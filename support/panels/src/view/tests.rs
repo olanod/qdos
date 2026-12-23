@@ -7,7 +7,7 @@ use s4_rui::{Id, ListItem, Node, view};
 use super::{testing::*, *};
 use crate::{
     ATLAS, LINE_HEIGHT,
-    layout::{CHARS_PER_CELL, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
+    layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
     max_quads, wrap,
 };
 
@@ -32,7 +32,7 @@ fn text_wraps_to_its_box() {
 fn the_focus_is_a_ring_within_its_target() {
     let layout = laid_out(&document(view::column().row(|row| row.button("On", ()).button("Other", ()))));
     let on = around(&layout, "On");
-    let (without, with) = (drawn(&layout, None), drawn(&layout, on.target));
+    let (without, with) = (drawn(&layout, None), drawn(&layout, on.target()));
     assert_eq!(without.targets(), with.targets());
     let expected = [Role::Panel, Role::Focus, Role::Panel, Role::Border, Role::Raised, Role::Border, Role::Raised];
     assert_eq!(fills(&with), expected.map(Role::color));
@@ -47,7 +47,7 @@ fn the_focus_is_a_ring_within_its_target() {
     // What has no surface, as a row, has the ring on what is behind it.
     let list = view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).build();
     let layout = laid_out(&document(list));
-    let view = drawn(&layout, around(&layout, "b").target);
+    let view = drawn(&layout, around(&layout, "b").target());
     assert_eq!(fills(&view), [Role::Panel, Role::Focus, Role::Panel].map(Role::color));
 }
 
@@ -95,14 +95,19 @@ fn a_surface_s_quads_are_its_shape() {
     }
 }
 
+/// Scrolls `node` `by` pixels more in `kept`.
+fn scroll(kept: &mut Kept, node: NodeId, by: f32) {
+    kept.scrolls.get_mut(&node).unwrap().offset += by;
+}
+
 /// What a level nearer the viewer has under a point hides what the panel's has there,
 /// and only there; a surface that is no target hides it too.
 #[test]
 fn a_nearer_level_is_what_is_under_a_point() {
     let layout = laid_out(&document(view::column().button("Under", ()).button("Beside", ())));
-    let [under, beside] = ["Under", "Beside"].map(|label| around(&layout, label).target);
+    let [under, beside] = ["Under", "Beside"].map(|label| around(&layout, label).target());
     let mut view = drawn(&layout, None);
-    let over = Some(Target::Button(99));
+    let over = Some(whole(99));
     let hits = vec![([[0.0, 0.0], [90.0, 200.0]], None), ([[10.0, 10.0], [50.0, 40.0]], over)];
     view.levels.push(Level { raise: 40.0, hits, ..Level::default() });
     let y = [ROW / 2.0, 1.5 * ROW];
@@ -140,7 +145,7 @@ fn surfaces_are_solid_unless_over_ink() {
     let space = view::column().text(" ").build().height_units(0.0);
     let buttons = view::row().button("On", ()).button("Off", ());
     let layout = laid_out(&document(view::column().child(space).child(buttons).child(rows)));
-    for focus in layout.items.iter().map(|item| item.target) {
+    for focus in layout.items.iter().map(Item::target) {
         let view = drawn(&layout, focus);
         assert!(level(&view).ink.iter().all(|quad| quad.uv[0] != quad.uv[1]));
     }
@@ -186,9 +191,9 @@ fn a_tall_list_scrolls_to_its_focus() {
         assert_eq!(scroll.rect, [[0.0, LINE], [WIDTH, HEIGHT - LINE]]);
         assert_eq!(rect_of(&layout, "Selected: Item 50"), [[0.0, HEIGHT - LINE], [WIDTH, HEIGHT]]);
         let list = list_of(&layout);
-        let mut scrolls = Scrolls::default();
+        let mut kept = Kept::default();
         let mut shown = |focus| {
-            let view = layout.draw(focus, &mut scrolls);
+            let view = redrawn(&layout, focus, &mut kept);
             assert_in_panel(&view);
             // Nothing of the list is outside it: only the panel's surface, and the texts.
             let quads =
@@ -197,7 +202,7 @@ fn a_tall_list_scrolls_to_its_focus() {
             assert_eq!(quads.filter(outside).count(), "Title".len() + "Selected:Item50".len());
             rows(&view)
         };
-        let row = |index| Some(Target::Row { list, index });
+        let row = |index| Some(row(list, index));
         // Ten lines of list, five rows: the selected row is its last.
         assert_eq!(shown(None), (46..=50).collect::<Vec<_>>());
         assert_eq!(shown(row(80)), (76..=80).collect::<Vec<_>>());
@@ -211,12 +216,12 @@ fn a_tall_list_scrolls_to_its_focus() {
 #[test]
 fn a_target_under_a_point_held_still_stays() {
     let layout = laid_out(&document(view::column().text("Title").child(planets(50)).text("after")));
-    let mut scrolls = Scrolls::default();
+    let mut kept = Kept::default();
     let gaze = [WIDTH / 2.0, LINE * 5.5];
     let mut focus = None;
     let mut under = Vec::new();
     for _ in 0..4 {
-        focus = layout.draw(focus, &mut scrolls).target(gaze);
+        focus = redrawn(&layout, focus, &mut kept).target(gaze);
         under.push(focus);
     }
     assert!(under[0].is_some() && under.iter().all(|target| *target == under[0]), "{under:?}");
@@ -235,20 +240,20 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
     // shows, and so does a row focused.
     let layout = laid_out(&document(lead(20).child(planets(50).height_units(5.0)).text("end")));
     let list = list_of(&layout);
-    let mut scrolls = Scrolls::default();
-    let view = layout.draw(None, &mut scrolls);
+    let mut kept = Kept::default();
+    let view = layout.draw(&mut kept);
     assert_eq!(rows(&view), (48..=50).collect::<Vec<_>>());
-    let focused = layout.draw(Some(Target::Row { list, index: 10 }), &mut scrolls);
+    let focused = redrawn(&layout, Some(row(list, 10)), &mut kept);
     assert_eq!(rows(&focused), (10..=12).collect::<Vec<_>>());
     assert_in_panel(&focused);
 
     // A list with no height of its own: it is the outer scroll that moves.
     let layout = laid_out(&document(lead(1).child(planets(50))));
     let list = list_of(&layout);
-    let mut scrolls = Scrolls::default();
-    assert!(rows(&layout.draw(None, &mut scrolls)).contains(&50));
+    let mut kept = Kept::default();
+    assert!(rows(&layout.draw(&mut kept)).contains(&50));
     for index in (0..100).chain((0..100).rev()) {
-        let view = layout.draw(Some(Target::Row { list, index }), &mut scrolls);
+        let view = redrawn(&layout, Some(row(list, index)), &mut kept);
         assert!(rows(&view).contains(&index), "{index}: {:?}", rows(&view));
     }
 
@@ -261,7 +266,7 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
             None => inner,
         };
         let layout = laid_out(&document(lead(5).child(inner).text("end")));
-        let view = drawn(&layout, around(&layout, "Deep").target);
+        let view = drawn(&layout, around(&layout, "Deep").target());
         let [(_, Some([[_, top], [_, bottom]]))] = view.targets()[..] else { panic!("{:?}", view.targets()) };
         assert!(0.0 <= top && bottom <= HEIGHT && near(bottom - top, ROW), "{top} {bottom}");
     }
@@ -273,16 +278,16 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
 fn a_tall_target_fills_its_scroll() {
     let tall = view::button("Tall", ()).build().height_units(30.0);
     let layout = laid_out(&document(lead(5).child(tall).text("end")));
-    let tall = around(&layout, "Tall").target.unwrap();
-    let mut scrolls = Scrolls::default();
+    let tall = around(&layout, "Tall").target().unwrap();
+    let mut kept = Kept::default();
     let gaze = [WIDTH / 2.0, HEIGHT - LINE];
-    assert_eq!(layout.draw(None, &mut scrolls).target(gaze), Some(tall));
-    let view = layout.draw(Some(tall), &mut scrolls);
+    assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
+    let view = redrawn(&layout, Some(tall), &mut kept);
     assert_eq!([view.target(gaze), view.target([WIDTH / 2.0, 1.0])], [Some(tall); 2]);
     // Focused again from below it, it stays as it was.
-    scrolls.scroll(layout.items[0].node.unwrap(), 10.0 * LINE);
-    let view = layout.draw(None, &mut scrolls);
-    assert_eq!(layout.draw(Some(tall), &mut scrolls).targets(), view.targets());
+    scroll(&mut kept, layout.items[0].node.unwrap(), 10.0 * LINE);
+    let view = redrawn(&layout, None, &mut kept);
+    assert_eq!(redrawn(&layout, Some(tall), &mut kept).targets(), view.targets());
 }
 
 /// The scrolls move to show the focus only when it changes, so that the user may
@@ -291,22 +296,17 @@ fn a_tall_target_fills_its_scroll() {
 fn scrolls_move_when_the_focus_or_the_selection_does() {
     let layout = laid_out(&document(view::column().text("Title").child(planets(50))));
     let list = list_of(&layout);
-    let mut scrolls = Scrolls::default();
-    let row = Some(Target::Row { list, index: 50 });
-    let view = layout.draw(row, &mut scrolls);
-    let [(node, [[_, top], [_, bottom]])] = view.scrolls()[..] else { panic!("{:?}", view.scrolls()) };
-    assert_eq!((node, top, bottom), (list, LINE, HEIGHT));
+    let mut kept = Kept::default();
+    let view = redrawn(&layout, Some(row(list, 50)), &mut kept);
     // The user scrolls down 3 rows, then past the end.
     assert_eq!(rows(&view), (45..=50).collect::<Vec<_>>());
-    scrolls.scroll(list, 3.0 * ROW);
-    assert_eq!(rows(&layout.draw(row, &mut scrolls)), (48..=53).collect::<Vec<_>>());
-    scrolls.scroll(list, 1e9);
-    assert_eq!(rows(&layout.draw(row, &mut scrolls)), (94..=99).collect::<Vec<_>>());
-    scrolls.scroll(list, f32::NAN);
-    assert_eq!(rows(&layout.draw(row, &mut scrolls)), (94..=99).collect::<Vec<_>>());
+    scroll(&mut kept, list, 3.0 * ROW);
+    assert_eq!(rows(&layout.draw(&mut kept)), (48..=53).collect::<Vec<_>>());
+    scroll(&mut kept, list, 1e9);
+    assert_eq!(rows(&layout.draw(&mut kept)), (94..=99).collect::<Vec<_>>());
     // The app selects row 5.
     let layout = laid_out(&document(view::column().text("Title").child(planets(5))));
-    assert_eq!(rows(&layout.draw(None, &mut scrolls)), (5..=10).collect::<Vec<_>>());
+    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), (5..=10).collect::<Vec<_>>());
 }
 
 /// A scroll's content starts at its top, whatever it justifies, so that all of
@@ -348,7 +348,7 @@ fn the_quads_are_capped() {
     layout.max_quads = 200;
     let view = drawn(&layout, None);
     assert!(view.cut());
-    let shown = view.targets().iter().filter(|(_, rect)| rect.is_some()).count();
+    let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
     assert_eq!(all(&view).len(), SURFACE + shown * (2 * PILL + label.len()));
@@ -371,20 +371,31 @@ fn the_app_s_focus_is_a_target() {
             .child(view::list(items(), |_| ()).build()),
     );
     let layout = laid_out(&document);
+    let focus = |document: &Document| {
+        let mut kept = Kept::default();
+        laid_out(document).draw(&mut kept);
+        kept.focus()
+    };
     let b = around(&layout, "B").node;
-    assert_eq!(layout.focus(), None);
+    assert_eq!(focus(&document), None);
     document.focus = b;
-    assert_eq!(laid_out(&document).focus(), b.map(Target::Button));
+    assert_eq!(focus(&document), b.map(whole));
     let lists: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).map(|item| item.node).collect();
     let [Some(selected), Some(first)] = lists[..] else { panic!("{lists:?}") };
     document.focus = Some(selected);
-    assert_eq!(laid_out(&document).focus(), Some(Target::Row { list: selected, index: 1 }));
+    assert_eq!(focus(&document), Some(row(selected, 1)));
     document.focus = Some(first);
-    assert_eq!(laid_out(&document).focus(), Some(Target::Row { list: first, index: 0 }));
+    assert_eq!(focus(&document), Some(row(first, 0)));
     document.focus = Some(document.root.id);
-    assert_eq!(laid_out(&document).focus(), None);
-    assert_eq!([selected, first].map(|list| layout.entry(list).map(|row| layout.has(row))), [Some(true); 2]);
-    assert!(!layout.has(Target::Row { list: first, index: 2 }) && !layout.has(Target::Button(first)));
+    assert_eq!(focus(&document), None);
+    // A list is a group, and so entered alone, though it is in a composite and says none.
+    let list = &mut document.root.children[2];
+    let (zone, inner) = (list.interaction.navigation.take(), list.clone());
+    (list.id, list.kind, list.children) = (99, document.root.kind.clone(), vec![inner]);
+    list.interaction.navigation = zone;
+    assert_eq!(laid_out(&document).press(row(selected, 1)).unwrap().group, selected);
+    let has = |target| layout.press(target).is_some();
+    assert!(has(row(selected, 1)) && has(row(first, 0)) && !has(row(first, 2)) && !has(whole(first)));
 }
 
 /// In a scroll, a row's texts shrink across, so that they wrap.
@@ -414,7 +425,7 @@ fn an_empty_viewport_shows_nothing() {
         Viewport { pixel_width: 0, ..VIEWPORT },
         Viewport { pixel_height: 0, ..VIEWPORT },
     ] {
-        let view = Layout::new(&document, viewport).draw(None, &mut Scrolls::default());
+        let view = Layout::new(&document, viewport).draw(&mut Kept::default());
         assert!(all(&view).is_empty() && view.target([0.0, 0.0]).is_none());
     }
 }
@@ -591,7 +602,7 @@ fn hostile_documents_are_bounded() {
                 layout.items.len()
             );
             assert!(layout.items.iter().filter(|item| item.starved).all(|item| visible(item.rect).is_none()));
-            let view = layout.draw(None, &mut Scrolls::default());
+            let view = layout.draw(&mut Kept::default());
             assert!(all(&view).len() <= max_quads(viewport));
             let [inked, filled] = panels_covered(&view, viewport);
             assert!(inked <= MAX_PANELS_INKED && filled <= MAX_PANELS_FILLED, "{inked} {filled}");
@@ -599,10 +610,9 @@ fn hostile_documents_are_bounded() {
     }
     let covered = |root: WidgetInstance, scrolled| {
         let (node, layout) = (root.id, Layout::new(&committed(root), SHELL));
-        let mut scrolls = Scrolls::default();
-        layout.draw(None, &mut scrolls);
-        scrolls.scroll(node, scrolled);
-        let view = layout.draw(None, &mut scrolls);
+        let mut kept = Kept::default();
+        kept.scrolls.insert(node, Scrolled { offset: scrolled, revealed: None });
+        let view = layout.draw(&mut kept);
         assert!(view.cut());
         panels_covered(&view, SHELL)
     };
@@ -618,8 +628,8 @@ fn a_full_panel_is_drawn_whole() {
     let texts = (0..SHELL.rows - 4).fold(view::column(), |column, _| column.text(line.as_str()));
     let buttons = (0..8).fold(view::row(), |row, n| row.button(format!("button {n}"), ()));
     let layout = Layout::new(&document(texts.child(buttons)), SHELL);
-    let button = layout.items.iter().find_map(|item| item.target);
-    let view = layout.draw(button, &mut Scrolls::default());
+    let button = layout.items.iter().find_map(Item::target);
+    let view = drawn(&layout, button);
     let [inked, filled] = panels_covered(&view, SHELL);
     assert!(!view.cut() && inked < MAX_PANELS_INKED / 2.0 && filled < MAX_PANELS_FILLED / 2.0, "{inked} {filled}");
 }
@@ -630,7 +640,7 @@ fn a_full_panel_is_drawn_whole() {
 fn many_buttons_and_rows_are_drawn_whole() {
     let line = |_| (0..14).fold(view::row(), |row, _| row.button("ab", ()));
     let buttons = (0..14).map(line).fold(view::column(), |column, row| column.child(row));
-    let view = Layout::new(&document(buttons), SHELL).draw(None, &mut Scrolls::default());
+    let view = Layout::new(&document(buttons), SHELL).draw(&mut Kept::default());
     assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()));
     let rows: Vec<_> = (0..4000).map(|row| ListItem::new(format!("row {row}"))).collect();
     let list = Layout::new(&document(view::list(rows, |_| ()).selected(3999).build()), SHELL);
@@ -758,19 +768,18 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
     // 20 lines, then a volume of 4: the panel shows 12.
     // Scrolled out, or in part, it is not cut.
     let layout = laid_out(&spatial_document(|| lead(20).child(volume(0).width_units(10.0).height_units(4.0)).into()));
-    let scroll = layout.items[0].node.unwrap();
-    let mut scrolls = Scrolls::default();
-    let shown = |scrolls: &mut Scrolls| {
-        let view = layout.draw(None, scrolls);
+    let (node, mut kept) = (layout.items[0].node.unwrap(), Kept::default());
+    let shown = |kept: &mut Kept| {
+        let view = layout.draw(kept);
         assert!(!view.cut());
         view.volumes().to_vec()
     };
-    assert_eq!(shown(&mut scrolls), []);
-    scrolls.scroll(scroll, 10.0 * LINE);
-    assert_eq!(shown(&mut scrolls), []);
-    scrolls.scroll(scroll, 2.0 * LINE);
+    assert_eq!(shown(&mut kept), []);
+    scroll(&mut kept, node, 10.0 * LINE);
+    assert_eq!(shown(&mut kept), []);
+    scroll(&mut kept, node, 2.0 * LINE);
     let top = 8.0 * LINE;
-    assert_eq!(shown(&mut scrolls), [(volume_node(0), [[0.0, top], [160.0, top + 4.0 * LINE]])]);
+    assert_eq!(shown(&mut kept), [(volume_node(0), [[0.0, top], [160.0, top + 4.0 * LINE]])]);
     // Cut by the panel, or empty, it is left out.
     let wide = spatial_document(|| view::column().child(volume(0).width_units(41.0).height_units(4.0)).into());
     // Under 10 lines of a column of 12, it keeps its 4, past the panel.

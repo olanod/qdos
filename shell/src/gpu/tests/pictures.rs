@@ -35,6 +35,9 @@ fn views_are_drawn_as_pictures() {
         ("others", drawn_as(others(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
+        ("toggles", drawn_as(toggles(), None)),
+        ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
+        ("toggles-switch-focused", drawn_as(toggles(), Some(3))),
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
@@ -88,11 +91,26 @@ fn list(count: u64, selected: u64) -> Node<()> {
     view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
 }
 
+fn toggles() -> Node<()> {
+    let both = [true, false].map(|on| {
+        let state = if on { "on" } else { "off" };
+        (
+            view::checkbox(format!("A checkbox that is {state}"), on, |_| ()),
+            view::switch(format!("A switch that is {state}"), on, |_| ()),
+        )
+    });
+    let [(checked, on), (unchecked, off)] = both;
+    let column = view::column().padding(1.0).child(checked).child(unchecked).child(on).child(off);
+    column
+        .child(view::checkbox("A long label wraps to the width there is, beside its mark. ".repeat(3), true, |_| ()))
+        .into()
+}
+
 fn others() -> Node<()> {
     view::column()
         .padding(1.0)
         .gap(1.0)
-        .child(view::checkbox("A checkbox", true, |_| ()))
+        .child(view::slider(0.0, 1.0, 0.4, 0.1, |_| ()))
         .child(view::card().header(view::text("A card")).body(view::text("What is in it")).build())
         .into()
 }

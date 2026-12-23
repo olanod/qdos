@@ -7,7 +7,7 @@ use s4_protocol::{
 use s4_rui::Node;
 
 use super::*;
-use crate::max_quads;
+use crate::{Key, Part, layout::Item, max_quads};
 
 /// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
 /// body's em 25.
@@ -32,6 +32,14 @@ pub(crate) fn committed(root: WidgetInstance) -> Document {
     store.document().unwrap().clone()
 }
 
+/// `document` as the shell has it, of `revision`, the last event the app had being
+/// `input_ack`.
+pub(crate) fn stored(document: &Document, revision: u64, input_ack: u64) -> DocumentStore {
+    let mut store = DocumentStore::new(Limits::default());
+    store.adopt(Document { revision, input_ack, ..document.clone() }).unwrap();
+    store
+}
+
 /// What an app's view of `root` sends.
 pub(crate) fn document(root: impl Into<Node<()>>) -> Document {
     committed(s4_rui::View::new(root).into_protocol())
@@ -54,7 +62,38 @@ pub(crate) fn laid_out(document: &Document) -> Layout {
 
 /// `layout` drawn with `focus`, for the first time.
 pub(crate) fn drawn(layout: &Layout, focus: Option<Target>) -> View {
-    layout.draw(focus, &mut Scrolls::default())
+    redrawn(layout, focus, &mut Kept::default())
+}
+
+/// `layout` drawn with the focus moved to `focus`, and else as `kept` has it.
+pub(crate) fn redrawn(layout: &Layout, focus: Option<Target>, kept: &mut Kept) -> View {
+    kept.focus_on(focus);
+    layout.draw(kept)
+}
+
+/// `root` laid out, and drawn.
+pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
+    let (layout, mut kept) = (laid_out(&document(root)), Kept::default());
+    let view = layout.draw(&mut kept);
+    (layout, kept, view)
+}
+
+/// The message the app of `root` gets as the target `n` of it is pressed.
+pub(crate) fn pressed<M: Clone + 'static, N: Into<Node<M>>>(root: impl Fn() -> N, n: usize) -> Option<M> {
+    let app = || s4_rui::View::new(root());
+    let (layout, mut kept) = (laid_out(&committed(app().into_protocol())), Kept::default());
+    let (target, _) = layout.draw(&mut kept).targets()[n];
+    let view = redrawn(&layout, Some(target), &mut kept);
+    app().dispatch(layout.key(&view, &mut kept, Key::Enter)?)
+}
+
+/// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
+pub(crate) fn whole(node: NodeId) -> Target {
+    Target { node, part: Part::Whole }
+}
+
+pub(crate) fn row(list: NodeId, index: u64) -> Target {
+    Target { node: list, part: Part::Item(index) }
 }
 
 /// The item showing the text `value`.
@@ -76,8 +115,8 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
     layout
         .items
         .iter()
-        .find_map(|item| match item.target {
-            Some(Target::Row { list, .. }) => Some(list),
+        .find_map(|item| match item.target() {
+            Some(Target { node, part: Part::Item(_) }) => Some(node),
             _ => None,
         })
         .unwrap()
@@ -87,7 +126,7 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
         .filter_map(|y| match view.target([WIDTH / 2.0, y as f32 + 0.5]) {
-            Some(Target::Row { index, .. }) => Some(index),
+            Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })
         .collect();
@@ -161,8 +200,12 @@ pub(crate) const PILL: usize = 1 + 4;
 /// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
 /// every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
-    let layout = Layout::new(&document(root), SHELL);
-    let focuses = layout.items.iter().map(|item| item.target).filter(Option::is_some);
+    assert_document_readable(&document(root));
+}
+
+pub(crate) fn assert_document_readable(document: &Document) {
+    let layout = Layout::new(document, SHELL);
+    let focuses = layout.items.iter().map(Item::target).filter(Option::is_some);
     for focus in [None].into_iter().chain(focuses) {
         let view = drawn(&layout, focus);
         assert!(!view.cut());

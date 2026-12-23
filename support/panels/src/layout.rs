@@ -27,16 +27,18 @@
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
-use s4_protocol::{CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NodeId, Viewport};
+use s4_protocol::{
+    CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
+};
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
     LayoutFlexboxContainer, LayoutInput, LayoutOutput, LayoutPartialTree, LengthPercentage, RunMode, Size, Style,
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{Icon, LINE_HEIGHT, Rect, Role, wrap};
+use crate::{Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, press::Press, wrap};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -63,14 +65,6 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
 
-/// What a user can press: an enabled button, or a list's row, at its index in the
-/// list's whole collection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    Button(NodeId),
-    Row { list: NodeId, index: u64 },
-}
-
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
 #[derive(Debug, Default)]
@@ -79,7 +73,8 @@ pub struct Layout {
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
-    focus: Option<Target>,
+    /// The node the document puts the focus on, if any.
+    pub(crate) asked: Option<NodeId>,
     /// How many texts and nodes were cut, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -121,7 +116,10 @@ impl Layout {
             layouts_left: 0,
             work: Work::default(),
         };
-        tree.node(&document.root, At { parent: None, depth: 0, in_scroll: false, vertical: true });
+        tree.node(
+            &document.root,
+            At { parent: None, depth: 0, in_scroll: false, vertical: true, aligned: false, group: None },
+        );
         tree.close();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
@@ -156,30 +154,29 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        let focus = document.focus.and_then(|node| {
-            let (i, item) = items.iter().enumerate().find(|(_, item)| item.node == Some(node))?;
-            item.target.or_else(|| first_row(&items, i))
-        });
-        (Self { items, focus, cut, starved, ..Self::empty(viewport) }, work)
+        (Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
-    /// The target the app puts the focus on, if any: on a list, its selected row,
-    /// or else its first. The shell adopts it at a view's first layout and once
-    /// the document moves its focus to a node; the user's keys move it from there.
-    pub fn focus(&self) -> Option<Target> {
-        self.focus
+    /// What the user can press, in the order of the tree.
+    pub(crate) fn presses(&self) -> impl Iterator<Item = &Press> {
+        self.items.iter().filter_map(|item| item.press.as_ref())
     }
 
-    /// Whether `target` is one of the layout's.
-    pub fn has(&self, target: Target) -> bool {
-        self.items.iter().any(|item| item.target == Some(target))
+    /// What pressing `target` does, if it is one of the layout's.
+    pub(crate) fn press(&self, target: Target) -> Option<&Press> {
+        self.presses().find(|press| press.target == target)
     }
 
-    /// Where the focus enters the list `list`: its selected row, or else its
-    /// first; none if it has no row.
-    pub fn entry(&self, list: NodeId) -> Option<Target> {
-        let at = self.items.iter().position(|item| item.node == Some(list))?;
-        first_row(&self.items, at)
+    /// The value that `node` shows, if any.
+    pub(crate) fn value(&self, node: NodeId, kept: &Kept) -> Option<f64> {
+        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
+    }
+
+    /// Where the focus enters `node`, a group or what has targets of its own: its selected
+    /// target, or else its first, if any.
+    pub(crate) fn entry(&self, node: NodeId) -> Option<Target> {
+        let presses = || self.presses().filter(|press| press.group == node || press.target.node == node);
+        Some(presses().find(|press| press.selected).or_else(|| presses().next())?.target)
     }
 }
 
@@ -195,15 +192,6 @@ pub const fn max_quads(viewport: Viewport) -> usize {
     let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
     let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS);
     if quads < MAX_QUADS { quads } else { MAX_QUADS }
-}
-
-/// The row of the list `items[list]` that is selected, or else its first.
-fn first_row(items: &[Item], list: usize) -> Option<Target> {
-    let item = items.get(list)?;
-    let of = |row: &&Item| matches!(row.target, Some(Target::Row { list, .. }) if Some(list) == item.node);
-    let mut rows = items.get(list + 1..item.end)?.iter().filter(of);
-    let selected = rows.clone().find(|row| row.selected);
-    selected.or(rows.next()).and_then(|row| row.target)
 }
 
 /// A viewport's sizes in pixels: a `ch`, a line, and the em of its body text.
@@ -276,7 +264,7 @@ impl Text {
             AvailableSpace::MinContent => 0.0,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
-        let lines = wrap(&self.text, width / self.size);
+        let lines = wrap(&self.text, (width + SLACK) / self.size);
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
         Size { width, height }
@@ -324,10 +312,17 @@ pub(crate) struct Item {
     /// The node of the document it shows, if it is not a part of one.
     pub node: Option<NodeId>,
     pub what: What,
-    /// What a user presses on it, if anything, and whether it is the selected row of
-    /// its list.
-    pub target: Option<Target>,
-    pub selected: bool,
+    /// What a user presses on it, if anything; and whether a scroll it is in shows it once
+    /// it is new there, as a list's selected row.
+    pub press: Option<Press>,
+    pub reveal: bool,
+    /// The value of its node, which the user gives it: by the action of this name, and
+    /// what it is in the document, if it has one yet. What is `on` in the item goes by it,
+    /// and no more by that of an item around.
+    pub value: Option<(&'static str, Option<f64>)>,
+    /// What it is instead, while the value it goes by, as the user last gave it, is one of
+    /// these.
+    pub on: Option<(RangeInclusive<f64>, What)>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,
     pub end: usize,
@@ -345,8 +340,10 @@ impl Item {
         Item {
             node,
             what,
-            target: None,
-            selected: false,
+            press: None,
+            reveal: false,
+            value: None,
+            on: None,
             parent: None,
             end: 0,
             rect: empty,
@@ -354,16 +351,54 @@ impl Item {
             starved: false,
         }
     }
+
+    /// Not placed yet, a part of its node: `off`, or `on` while the value it goes by is one
+    /// of `values`.
+    pub fn turned(off: What, on: What, values: RangeInclusive<f64>) -> Self {
+        Item { on: Some((values, on)), ..Item::new(None, off) }
+    }
+
+    /// The target it is, if any.
+    pub fn target(&self) -> Option<Target> {
+        self.press.as_ref().map(|press| press.target)
+    }
 }
 
 /// Where an item goes: the item it is in, how deep, whether in a scroll, at any depth,
-/// and whether its parent sets its children down.
+/// whether its parent sets its children down, and says how they are aligned, and the node
+/// whose group what is pressed there is of, if not one of its own ([`Press::group`]).
 #[derive(Clone, Copy)]
 pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
     in_scroll: bool,
     vertical: bool,
+    aligned: bool,
+    group: Option<NodeId>,
+}
+
+impl At {
+    /// `style` of an item as wide as what is in it, as far as there is room, in a column that
+    /// does not say how its children are, which else stretches it.
+    pub fn hug(self, mut style: Style) -> Style {
+        if self.vertical && !self.aligned {
+            style.align_self = Some(AlignItems::FLEX_START);
+            style.max_size.width = Dimension::percent(1.0);
+        }
+        style
+    }
+
+    /// Here, in the zone `node` is for the keys, if it is one. In S4's composite all that
+    /// is pressed is of its group, one stop for Tab, which the arrows walk; in a region,
+    /// and in the document's root whatever it says, each is its own.
+    pub fn zoned(self, node: &WidgetInstance) -> Self {
+        let group = match node.interaction.navigation.as_ref().map(|zone| zone.mode) {
+            Some(NavigationMode::Composite) if self.parent.is_some() => Some(node.id),
+            Some(_) => None,
+            None => self.group,
+        };
+        At { group, ..self }
+    }
 }
 
 /// A node of the tree taffy lays out, at the index of its item.
@@ -422,8 +457,14 @@ impl Tree {
             depth: at.depth + 1,
             in_scroll: at.in_scroll || entry.what == What::Scroll,
             vertical: style.flex_direction == FlexDirection::Column,
+            aligned: style.align_items.is_some(),
+            ..at
         };
-        self.items.push(Item { parent: at.parent, end: item + 1, ..entry });
+        let press = entry.press.map(|press| match press.target.part {
+            Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
+            Part::Item(_) => press,
+        });
+        self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);
         self.nodes.push(Node {
             style,

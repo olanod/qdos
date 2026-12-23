@@ -20,6 +20,7 @@ mod button;
 mod listbox;
 mod looks;
 mod props;
+mod toggle;
 
 impl Tree {
     /// Adds `node`, `at` its place, and what is in it, unless it is too deep. None once the
@@ -28,6 +29,7 @@ impl Tree {
         if self.too_deep(at) {
             return Some(());
         }
+        let at = at.zoned(node);
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
             return if volume { self.volume(node, at) } else { self.other(node, at) };
@@ -41,8 +43,8 @@ impl Tree {
             CoreWidget::Image => self.other(node, at),
             CoreWidget::Button => self.button(node, at),
             CoreWidget::Field => self.other(node, at),
-            CoreWidget::Checkbox => self.other(node, at),
-            CoreWidget::Switch => self.other(node, at),
+            CoreWidget::Checkbox => self.checkbox(node, at),
+            CoreWidget::Switch => self.switch(node, at),
             CoreWidget::Radio => self.other(node, at),
             CoreWidget::Slider => self.other(node, at),
             CoreWidget::Rating => self.other(node, at),

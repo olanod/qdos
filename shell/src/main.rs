@@ -2,7 +2,7 @@
 //! showing the views of the apps that have a conduit to it (`views`) and the lit
 //! boxes of their volumes, and a reticle ahead of the eyes, on the display the
 //! system leases it, seen as the head turns, tracked by the glasses it is given, if
-//! any. The keys of the keyboards it is given, and of the glasses, go to the view on
+//! any. The keys of the keyboards it is given, and the glasses' select, go to the view on
 //! the panel the head faces (`keys`), and so does the gaze, where the head looks on
 //! it, at each frame (`views`). An app granted `display`, `gpu`, `glasses` and
 //! `input` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion
@@ -250,13 +250,16 @@ fn run(connection: OwnedFd) -> Result<End> {
         if told.came_back {
             settled = Some(Instant::now() + SETTLE);
         }
-        // The glasses' keys, then the keyboards', read before the keyboards change, to
-        // the panel faced as last reported. The glasses' are dropped while no picture
-        // shows, as while their display settles back into the mode kept: the wearer
-        // saw nothing to press.
+        // The glasses' selects, then the keyboards' keys, read before the keyboards
+        // change, to the panel faced as last reported. The selects are dropped while no
+        // picture shows, as while their display settles back into the mode kept: the
+        // wearer saw nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
         let shows = screen.display().is_some() && settled.is_none();
-        for key in told.keys.into_iter().filter(|_| shows).chain(keyboards.read(typed)) {
+        for _ in (0..told.selects).filter(|_| shows) {
+            views.select(ahead);
+        }
+        for key in keyboards.read(typed) {
             views.key(ahead, key);
         }
         if let Screen::Shown { display, due } = &mut screen {

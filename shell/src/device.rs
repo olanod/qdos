@@ -22,7 +22,7 @@ use glasses::{Event, Fusion, Mode, Model, Quat, usb::Endpoints};
 use qdos::glasses::GlassesInfo;
 use rusty_usb::{Queue, Reader};
 
-use crate::{Result, failed, keys::Key};
+use crate::{Result, failed};
 
 /// The sensor's transfers kept queued: the reports of 64 ms at 1 kHz, more than a
 /// frame's work keeps the loop away.
@@ -65,8 +65,8 @@ pub struct Device {
 pub struct Told {
     /// Whether the glasses' display came back to the mode kept, after another.
     pub came_back: bool,
-    /// The keys the wearer pressed, in order.
-    pub keys: Vec<Key>,
+    /// How often the wearer selected.
+    pub selects: usize,
 }
 
 /// What a mode the glasses said, after the one they said before, asks.
@@ -157,7 +157,7 @@ impl Device {
             match event {
                 Event::Select => {
                     self.note(name, "a select");
-                    told.keys.push(Key::Enter);
+                    told.selects += 1;
                 }
                 Event::Recenter => match self.fusion.recenter() {
                     Some(yaw) => {

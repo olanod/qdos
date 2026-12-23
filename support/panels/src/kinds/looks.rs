@@ -19,7 +19,7 @@ pub(super) const SMALL: f32 = 0.85;
 /// `ch`; and what is between an icon and its text, in ems.
 pub(super) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
-pub(super) const BESIDE: f32 = 2.0;
+const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
 
 /// The radii of corners, in lines: of a control, which is round at its ends if it is no
@@ -30,6 +30,9 @@ pub(super) const ROW_RADIUS: f32 = 0.4;
 /// A control's surface, and that of what is chosen, whatever it is, but for their radii.
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
+
+/// Nothing, where something may be: its room.
+pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
 
 impl Tree {
     /// The style of `node`, a control: its icons and its text across it, in its middle.
@@ -49,10 +52,14 @@ impl Tree {
 
     /// Adds an icon, or its room, an em a side.
     pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
-        let side = Dimension::length(self.metrics.em);
-        let style = Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() };
-        self.add(Item::new(None, icon), style, at).map(drop)
+        self.add(Item::new(None, icon), square(self.metrics.em), at).map(drop)
     }
+}
+
+/// The style of a box `side` pixels a side, whatever room there is.
+pub(super) fn square(side: f32) -> Style {
+    let side = Dimension::length(side);
+    Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() }
 }
 
 /// The role of `node`'s text: faint if it is disabled.

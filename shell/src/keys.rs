@@ -1,61 +1,15 @@
 //! Keys, from the keyboards the system gives the shell (the `input` grant), each
-//! as its device's file, read-only, and from the glasses, whose select is Enter
-//! (`device`). They go to the view on the panel ahead, whose thread moves its
-//! focus and presses what is focused (`views`).
+//! as its device's file, read-only. They go to the view on the panel ahead, whose
+//! thread does what they ask (`views`, `panels::Key`).
 //!
-//! The shell's own minimal key model, until S4's keyboard navigator:
-//! - **Tab and Shift+Tab** move the focus to the next or previous button or
-//!   list, in the order of the tree, round from the last to the first. A list is
-//!   one stop, entered at its selected row, or else its first.
-//! - **The arrows** move among the focused list's rows, ↓ and → to the next, ↑
-//!   and ← to the previous, stopping at the ends; on a button they do nothing.
-//! - **Enter or Space** presses the focused target, once a press, if it shows: a
-//!   button is activated, a list's row selected.
-//!
-//! Tab and the arrows repeat as the kernel repeats them. With Ctrl, Alt or Meta
-//! down, no key is the model's, so Alt+Tab is not Tab. Focus moved to another
-//! button or list is reported to the app, as S4's clients do. Presses and
-//! reports are best-effort: one that finds the conduit full, or that a patch
-//! made stale, is dropped.
-//!
-//! The gaze moves the focus too, only once it comes on a target anew and rests
-//! there: held still, it never takes the focus, so whichever moved it last wins
-//! (`views`). Only Enter or Space presses.
+//! Those that move the focus repeat as the kernel repeats them; Enter and Space press once
+//! a press. With Ctrl, Alt or Meta down, no key is one of these, so Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use panels::{Rect, Target};
+use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
 use rusty_input::{InputEvent, KeyState, codes};
-use s4_conduit::s4_protocol::{Identifier, NodeId, UiEvent, Value};
-
-/// What a key asks of the focus of the view ahead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Tab,
-    /// Shift+Tab.
-    BackTab,
-    /// ↓ or →.
-    Down,
-    /// ↑ or ←.
-    Up,
-    /// Enter, the keypad's too, Space, or the glasses' select.
-    Enter,
-}
-
-/// Each key, at its byte.
-const KEYS: [Key; 5] = [Key::Tab, Key::BackTab, Key::Down, Key::Up, Key::Enter];
-
-impl Key {
-    /// The key as a byte, which [`Key::from_byte`] takes back.
-    pub fn byte(self) -> u8 {
-        self as u8
-    }
-
-    pub fn from_byte(byte: u8) -> Option<Key> {
-        KEYS.get(usize::from(byte)).copied()
-    }
-}
 
 /// The keyboards given, each its device's file, and which of its modifiers are
 /// down.
@@ -146,76 +100,16 @@ impl Keyboard {
         match (event.code, state) {
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => None,
             (codes::KEY_TAB, _) => Some(if self.held & SHIFT != 0 { Key::BackTab } else { Key::Tab }),
-            (codes::KEY_DOWN | codes::KEY_RIGHT, _) => Some(Key::Down),
-            (codes::KEY_UP | codes::KEY_LEFT, _) => Some(Key::Up),
-            (codes::KEY_ENTER | codes::KEY_KPENTER | codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Enter),
+            (codes::KEY_DOWN, _) => Some(Key::Down),
+            (codes::KEY_UP, _) => Some(Key::Up),
+            (codes::KEY_LEFT, _) => Some(Key::Left),
+            (codes::KEY_RIGHT, _) => Some(Key::Right),
+            (codes::KEY_HOME, _) => Some(Key::Home),
+            (codes::KEY_END, _) => Some(Key::End),
+            (codes::KEY_ENTER | codes::KEY_KPENTER, KeyState::Pressed) => Some(Key::Enter),
+            (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Space),
             _ => None,
         }
-    }
-}
-
-/// Where `key` moves the focus from `focus`, among `targets` in the order of the
-/// tree, as the model has it; a list is entered where `entry` says, or else at
-/// its first row. From no focus, or one not among them, Tab goes to the first
-/// stop and Shift+Tab to the last.
-pub fn moved(
-    targets: &[(Target, Option<Rect>)],
-    entry: impl Fn(NodeId) -> Option<Target>,
-    focus: Option<Target>,
-    key: Key,
-) -> Option<Target> {
-    let targets = targets.iter().map(|&(target, _)| target);
-    match key {
-        Key::Enter => focus,
-        Key::Tab | Key::BackTab => {
-            // Each button, and each list, its first row.
-            let mut stops: Vec<Target> = targets.collect();
-            stops.dedup_by_key(|target| node(*target));
-            let last = stops.len().checked_sub(1)?;
-            let at = focus.and_then(|focus| stops.iter().position(|&stop| node(stop) == node(focus)));
-            let to = match (key, at) {
-                (Key::Tab, Some(at)) if at < last => at + 1,
-                (Key::Tab, _) => 0,
-                (_, Some(at)) if at > 0 => at - 1,
-                _ => last,
-            };
-            stops.get(to).map(|&stop| match stop {
-                Target::Button(_) => stop,
-                Target::Row { list, .. } => entry(list).unwrap_or(stop),
-            })
-        }
-        Key::Up | Key::Down => {
-            let Some(focused @ Target::Row { list, .. }) = focus else { return focus };
-            let rows: Vec<Target> = targets.filter(|&target| node(target) == list).collect();
-            let Some(at) = rows.iter().position(|&row| row == focused) else { return focus };
-            let to = if key == Key::Down { at + 1 } else { at.saturating_sub(1) };
-            rows.get(to).or(rows.last()).copied()
-        }
-    }
-}
-
-/// What pressing `target` sends its app: a button is activated, a list's row
-/// selected, by its index.
-pub fn press(target: Target) -> Option<UiEvent> {
-    Some(match target {
-        Target::Button(node) => UiEvent::Activate { node },
-        Target::Row { list, index } => {
-            UiEvent::Action { node: list, name: Identifier::new("selected").ok()?, value: Value::from(index) }
-        }
-    })
-}
-
-/// The report of the focus moved `from` one target `to` another, once its node
-/// is another.
-pub fn report(from: Option<Target>, to: Option<Target>) -> Option<UiEvent> {
-    let [from, to] = [from, to].map(|target| target.map(node));
-    (from != to).then_some(UiEvent::Focus { node: to })
-}
-
-/// The node `target` is: a button, or a row's list.
-fn node(target: Target) -> NodeId {
-    match target {
-        Target::Button(node) | Target::Row { list: node, .. } => node,
     }
 }
 
@@ -243,25 +137,27 @@ mod tests {
         events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value))).collect()
     }
 
-    #[test]
-    fn a_key_is_a_byte() {
-        for key in KEYS {
-            assert_eq!(Key::from_byte(key.byte()), Some(key));
-        }
-        assert!((KEYS.len() as u8..=u8::MAX).all(|byte| Key::from_byte(byte).is_none()));
-    }
-
-    /// Tab and the arrows move on a press and on each repeat, Enter and Space on
-    /// a press alone; Tab with either Shift down goes back. Anything else, or a
-    /// value no key has, is no key.
+    /// Tab, the arrows and the like count on a press and on each repeat, Enter and Space
+    /// on a press alone; Tab with either Shift down goes back. Anything else, or a value no
+    /// key has, is no key.
     #[test]
     fn keys_are_read_as_the_model_has_them() {
         let mut keyboard = keyboard();
-        let (tab, enter, space, keypad) = (codes::KEY_TAB, codes::KEY_ENTER, codes::KEY_SPACE, codes::KEY_KPENTER);
-        let events = [(tab, 1), (tab, 2), (tab, 0), (enter, 1), (enter, 2), (enter, 0), (space, 1), (keypad, 1)];
-        assert_eq!(typed(&mut keyboard, &events), [Key::Tab, Key::Tab, Key::Enter, Key::Enter, Key::Enter]);
-        let arrows = [codes::KEY_DOWN, codes::KEY_RIGHT, codes::KEY_UP, codes::KEY_LEFT].map(|code| (code, 2));
-        assert_eq!(typed(&mut keyboard, &arrows), [Key::Down, Key::Down, Key::Up, Key::Up]);
+        let (tab, enter) = (codes::KEY_TAB, codes::KEY_ENTER);
+        assert_eq!(typed(&mut keyboard, &[(tab, 1), (tab, 2), (tab, 0)]), [Key::Tab, Key::Tab]);
+        for (code, key) in [(enter, Key::Enter), (codes::KEY_KPENTER, Key::Enter), (codes::KEY_SPACE, Key::Space)] {
+            assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key]);
+        }
+        for (code, key) in [
+            (codes::KEY_DOWN, Key::Down),
+            (codes::KEY_UP, Key::Up),
+            (codes::KEY_LEFT, Key::Left),
+            (codes::KEY_RIGHT, Key::Right),
+            (codes::KEY_HOME, Key::Home),
+            (codes::KEY_END, Key::End),
+        ] {
+            assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key; 2]);
+        }
         for shift in [codes::KEY_LEFTSHIFT, codes::KEY_RIGHTSHIFT] {
             let events = [(shift, 1), (tab, 1), (shift, 2), (tab, 2), (shift, 0), (tab, 1)];
             assert_eq!(typed(&mut keyboard, &events), [Key::BackTab, Key::BackTab, Key::Tab]);
@@ -323,59 +219,5 @@ mod tests {
         assert_eq!(keyboards.files().count(), 1);
         keyboards.remove(DeviceId(7));
         assert_eq!(keyboards.files().count(), 0);
-    }
-
-    /// Tab and Shift+Tab go round the buttons and lists, a list entered where it
-    /// says, or else at its first row; the arrows walk the focused list's rows,
-    /// stopping at the ends, and do nothing on a button or with no focus.
-    #[test]
-    fn the_focus_moves_among_buttons_lists_and_rows() {
-        let row = |list, index| Some(Target::Row { list, index });
-        let (first, last) = (Some(Target::Button(1)), Some(Target::Button(4)));
-        let order = [first, row(2, 0), row(2, 1), row(2, 2), row(3, 0), row(3, 1), last];
-        let targets = order.map(|target| (target.unwrap(), None));
-        // List 2 is entered at its selected row, 1; list 3 says none.
-        let entry = |list| (list == 2).then_some(Target::Row { list, index: 1 });
-        let moves = [
-            (None, Key::Tab, first),
-            (None, Key::BackTab, last),
-            (Some(Target::Button(9)), Key::Tab, first),
-            (first, Key::Tab, row(2, 1)),
-            (row(2, 2), Key::Tab, row(3, 0)),
-            (row(3, 1), Key::Tab, last),
-            (last, Key::Tab, first),
-            (first, Key::BackTab, last),
-            (last, Key::BackTab, row(3, 0)),
-            (row(3, 1), Key::BackTab, row(2, 1)),
-            (row(2, 0), Key::Down, row(2, 1)),
-            (row(2, 2), Key::Down, row(2, 2)),
-            (row(2, 1), Key::Up, row(2, 0)),
-            (row(2, 0), Key::Up, row(2, 0)),
-            (row(3, 1), Key::Up, row(3, 0)),
-            (first, Key::Down, first),
-            (None, Key::Up, None),
-            (row(2, 1), Key::Enter, row(2, 1)),
-            (None, Key::Enter, None),
-        ];
-        for (from, key, to) in moves {
-            assert_eq!(moved(&targets, entry, from, key), to, "{from:?} {key:?}");
-        }
-        assert_eq!(moved(&[], entry, first, Key::Tab), None);
-    }
-
-    /// A press activates a button, and selects a row in its list, by its index; a
-    /// report says the node focused, once it is another.
-    #[test]
-    fn presses_and_reports() {
-        let (button, row, next_row) =
-            (Target::Button(3), Target::Row { list: 4, index: 11 }, Target::Row { list: 4, index: 12 });
-        assert_eq!(press(button), Some(UiEvent::Activate { node: 3 }));
-        let name = Identifier::new("selected").unwrap();
-        assert_eq!(press(row), Some(UiEvent::Action { node: 4, name, value: Value::from(11u64) }));
-        assert_eq!(report(Some(button), Some(row)), Some(UiEvent::Focus { node: Some(4) }));
-        assert_eq!(report(None, Some(button)), Some(UiEvent::Focus { node: Some(3) }));
-        assert_eq!(report(Some(button), None), Some(UiEvent::Focus { node: None }));
-        assert_eq!(report(Some(row), Some(next_row)), None, "the same list");
-        assert_eq!(report(None, None), None);
     }
 }

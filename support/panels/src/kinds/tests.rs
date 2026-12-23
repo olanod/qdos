@@ -34,7 +34,7 @@ fn other_widgets_fall_back_to_a_column() {
     password.props.insert("type".into(), Value::Text("password".into()));
     let mut root = s4_rui::View::new(
         view::column()
-            .child(view::checkbox("Wi-Fi", true, |_| ()))
+            .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
             .child(view::card().header(view::text("Card")).body(view::text("Body")).build()),
     )
     .into_protocol();
@@ -49,7 +49,7 @@ fn other_widgets_fall_back_to_a_column() {
     assert_eq!(
         texts,
         [
-            ("checkbox", Role::Faint, SMALL * EM),
+            ("menu", Role::Faint, SMALL * EM),
             ("Wi-Fi", Role::Text, EM),
             ("card", Role::Faint, SMALL * EM),
             ("Card", Role::Text, HEADING * EM),
