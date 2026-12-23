@@ -26,8 +26,8 @@ impl Tree {
         let control =
             node.child_in("control").and_then(|control| Some((CoreWidget::from_type(&control.kind)?, control)));
         match control {
-            Some((CoreWidget::Checkbox, control)) => self.checkbox(control, Some(node), inside.zoned(control)),
-            Some((CoreWidget::Switch, control)) => self.switch(control, Some(node), inside.zoned(control)),
+            Some((CoreWidget::Checkbox, control)) => self.checkbox(control, Some(node), inside),
+            Some((CoreWidget::Switch, control)) => self.switch(control, Some(node), inside),
             _ => {
                 let mut place = inside;
                 place.invalid = is_invalid(node);
@@ -118,7 +118,7 @@ mod tests {
     }
 
     /// A toggle in a field is otherwise as any control: left out where it is too deep, and a
-    /// group of its own for the keys if it says so.
+    /// group of its own for the keys if it says so, without what is said of it.
     #[test]
     fn a_toggle_in_a_field_is_a_control() {
         let toggle = || view::checkbox("Choose", false, |_| ());
@@ -134,10 +134,12 @@ mod tests {
         assert_eq!([61, 62, 63, 64].map(|depth| shows(toggle(), depth)), shown);
 
         let group = toggle().navigation_composite("Choices").unwrap();
-        let form = view::column().child(view::form_field(group).build()).navigation_composite("Form").unwrap();
+        let field = view::form_field(group).hint(view::link("Why?", "s4:/why")).build();
+        let form = view::column().child(field).button("Send", ()).navigation_composite("Form").unwrap();
         let layout = laid_out(&document(view::column().child(form)));
-        let press = layout.presses(&Kept::default())[0];
-        assert_eq!(press.group, press.target.node);
+        let [toggle, why, send] = layout.presses(&Kept::default())[..] else { panic!("{:?}", layout.items) };
+        assert_eq!((toggle.group, why.group), (toggle.target.node, send.group));
+        assert_ne!(toggle.group, send.group);
     }
 
     /// An invalid field with nothing to say of its error shows no icon alone.

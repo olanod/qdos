@@ -514,7 +514,7 @@ pub(crate) struct At {
     in_scroll: bool,
     vertical: bool,
     aligned: bool,
-    group: Option<NodeId>,
+    pub group: Option<NodeId>,
     /// In ems of the body's.
     pub size: f32,
     pub role: Role,
