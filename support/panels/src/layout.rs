@@ -27,7 +27,10 @@
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
-use std::ops::{Range, RangeInclusive};
+use std::{
+    iter,
+    ops::{Range, RangeInclusive},
+};
 
 use s4_protocol::{
     CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
@@ -73,6 +76,8 @@ pub struct Layout {
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
+    /// How high a line is, in pixels.
+    pub(crate) line: f32,
     /// The node the document puts the focus on, if any.
     pub(crate) asked: Option<NodeId>,
     /// How many texts and nodes were cut, and how many items starved: a view drawn
@@ -98,8 +103,8 @@ impl Layout {
 
     /// The layout of no document in a panel of `viewport`: the panel alone.
     pub fn empty(viewport: Viewport) -> Self {
-        let Some(Metrics { width, height, .. }) = Metrics::new(viewport) else { return Self::default() };
-        Self { panel: [[0.0; 2], [width, height]], max_quads: max_quads(viewport), ..Self::default() }
+        let Some(Metrics { width, height, line, .. }) = Metrics::new(viewport) else { return Self::default() };
+        Self { panel: [[0.0; 2], [width, height]], max_quads: max_quads(viewport), line, ..Self::default() }
     }
 
     /// The layout of `document` in `viewport`, and what it took.
@@ -174,6 +179,20 @@ impl Layout {
         self.presses().find(|press| press.target == target)
     }
 
+    /// The item at `at`, and those it is in, from the innermost out.
+    pub(crate) fn around(&self, at: usize) -> impl Iterator<Item = &Item> {
+        iter::successors(self.items.get(at), |item| self.items.get(item.parent?))
+    }
+
+    /// The index of the item that is `target`, or that is the scroll it scrolls.
+    pub(crate) fn place(&self, target: Target) -> Option<usize> {
+        let is = |item: &Item| match target.part {
+            Part::Scroll(_) => item.what == What::Scroll && item.node == Some(target.node),
+            Part::Whole | Part::Item(_) => item.target() == Some(target),
+        };
+        self.items.iter().position(is)
+    }
+
     /// The value that `node` shows, if any.
     pub(crate) fn value(&self, node: NodeId, kept: &Kept) -> Option<f64> {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
@@ -189,15 +208,17 @@ impl Layout {
 
 /// The most quads any panel draws.
 pub const MAX_QUADS: usize = 1 << 16;
-/// The quads a panel draws for itself and its marks and boxes, beyond its glyphs.
+/// The quads a panel draws for itself and its marks and boxes, beyond its glyphs; and
+/// those kept for the pills of its scrolls, of which one takes 15, or 29 with the focus.
 const CHROME_QUADS: usize = 64;
+pub(crate) const PILL_QUADS: usize = 128;
 
 /// The most quads drawn of a panel of `viewport`: two a cell, more glyphs than
 /// show, and the panel's own, at most [`MAX_QUADS`]. The shell sizes its buffers
 /// for it.
 pub const fn max_quads(viewport: Viewport) -> usize {
     let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
-    let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS);
+    let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS + PILL_QUADS);
     if quads < MAX_QUADS { quads } else { MAX_QUADS }
 }
 
@@ -313,16 +334,30 @@ impl What {
     }
 }
 
+/// Some of a collection's items, one after another: S4's virtualization.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Slice {
+    /// The node that says so, and which numbering of the items it goes by.
+    pub node: NodeId,
+    pub epoch: u64,
+    /// The index of the first here, and how many there are, here or not.
+    pub start: u64,
+    pub total: u64,
+    /// How high one is, as the app takes it, in pixels.
+    pub height: f32,
+}
+
 /// One item of a layout, in the order of the tree, each before what is in it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Item {
     /// The node of the document it shows, if it is not a part of one.
     pub node: Option<NodeId>,
     pub what: What,
-    /// What a user presses on it, if anything; and whether a scroll it is in shows it once
-    /// it is new there, as a list's selected row.
+    /// What a user presses on it, if anything.
     pub press: Option<Press>,
-    pub reveal: bool,
+    /// What the document has of the collection it scrolls, if it is a scroll of one: each
+    /// item of the layout right in it is one of the collection's, in order.
+    pub slice: Option<Slice>,
     /// The value of its node, which the user gives it: by the action of this name, and
     /// what it is in the document, if it has one yet. What is `on` in the item goes by it,
     /// and no more by that of an item around.
@@ -348,7 +383,7 @@ impl Item {
             node,
             what,
             press: None,
-            reveal: false,
+            slice: None,
             value: None,
             on: None,
             parent: None,
@@ -478,7 +513,7 @@ impl Tree {
         };
         let press = entry.press.map(|press| match press.target.part {
             Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
-            Part::Item(_) => press,
+            Part::Item(_) | Part::Scroll(_) => press,
         });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);

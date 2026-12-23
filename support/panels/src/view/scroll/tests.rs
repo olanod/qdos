@@ -1,0 +1,371 @@
+use std::ops::Range;
+
+use s4_protocol::{Document, UiEvent, VirtualizationSpec};
+use s4_rui::{ListItem, view};
+
+use super::{super::testing::*, *};
+use crate::{Key, layout::PILL_QUADS};
+
+/// A list of `total` rows, `rows` of them here, with the one at `selected` selected.
+fn listed(rows: Range<u64>, total: u64, selected: Option<u64>) -> Document {
+    let items = rows.clone().map(|row| ListItem::new(format!("row {row}"))).collect();
+    let mut list = s4_rui::View::new(view::list(items, |_| ()).build()).into_protocol();
+    list.props.extend(selected.map(|selected| ("selected".into(), selected.into())));
+    list.children[0].virtualization =
+        Some(VirtualizationSpec { start: rows.start, total, exact: true, estimated_item_extent: 1.0, epoch: 0 });
+    committed(list)
+}
+
+/// The pills that show, and whether each goes further.
+fn pills(view: &View) -> Vec<(Way, bool)> {
+    let goes = |icon: Icon| level(view).ink.iter().any(|quad| quad.uv == icon.uv() && quad.color == Role::Text.color());
+    let ways = [(Way::Up, Icon::ChevronUp), (Way::Down, Icon::ChevronDown)];
+    let shown = |way| view.targets().iter().any(|(at, shown)| at.part == Part::Scroll(way) && shown.is_some());
+    ways.into_iter().filter(|&(way, _)| shown(way)).map(|(way, icon)| (way, goes(icon))).collect()
+}
+
+/// The bars that show where rows are not here: left of the pills.
+fn bars(view: &View) -> usize {
+    let bar = |quad: &&Quad| {
+        quad.color == Role::Line.color() && quad.rect[0][0] < WIDTH / 3.0 && quad.rect[1][0] - quad.rect[0][0] > LINE
+    };
+    level(view).solid.iter().filter(bar).count()
+}
+
+/// A pill shows at each edge there is more past, and pressing it scrolls by what shows
+/// between the two, less a line. The one at the end stays, dimmed, and does nothing, while
+/// the user looks at it.
+#[test]
+fn a_pill_scrolls_by_a_page() {
+    let (layout, mut kept, view) = shown(lines(30));
+    assert_eq!(pills(&view), [(Way::Down, true)]);
+    let (target, Some([[left, top], [right, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
+    assert_eq!(view.target([(left + right) / 2.0, (top + bottom) / 2.0]), Some(target));
+    assert!(near(right - left, PILL_WIDTH * LINE) && bottom < HEIGHT, "{left} {right} {bottom}");
+    kept.look_at(Some(target));
+    kept.focus_on(Some(target));
+    let press = |kept: &mut Kept| {
+        let view = layout.draw(kept);
+        assert_eq!(layout.key(&view, kept, Key::Enter), None);
+        let changed = kept.changed();
+        let view = layout.draw(kept);
+        assert_in_panel(&view);
+        (pills(&view), scrolled(&layout, kept, target.node), changed)
+    };
+    let page = 12.0 - 2.0 * (PILL_HEIGHT + 2.0 * PILL_GAP) - 1.0;
+    let (both, at, changed) = press(&mut kept);
+    assert!(both == [(Way::Up, true), (Way::Down, true)] && near(at, page) && changed, "{both:?} {at}");
+    press(&mut kept);
+    let end = (vec![(Way::Up, true), (Way::Down, false)], 18.0);
+    let (pills_at_end, at, changed) = press(&mut kept);
+    assert!((pills_at_end, at.round()) == end && changed);
+    let (pills_at_end, at, changed) = press(&mut kept);
+    assert!((pills_at_end, at.round()) == end && !changed, "one press too many");
+    let shorter = laid_out(&document(lines(3)));
+    assert_eq!(shorter.items[0].node, Some(target.node));
+    let mut looks = Kept::default();
+    looks.look_at(Some(target));
+    assert_eq!(pills(&shorter.draw(&mut looks)), [(Way::Down, false)], "not from under the gaze");
+    looks.look_at(None);
+    assert!(looks.changed());
+    assert_eq!(pills(&shorter.draw(&mut looks)), []);
+    kept.look_at(None);
+    assert!(kept.changed());
+    assert_eq!(pills(&layout.draw(&mut kept)), [(Way::Up, true)]);
+    kept.focus_on(Some(Target { part: Part::Scroll(Way::Up), ..target }));
+    assert!(near(press(&mut kept).1, 18.0 - page));
+}
+
+/// A scroll that shows all there is has no pills, and a low one has pills no higher than a
+/// third of it each.
+#[test]
+fn pills_fit_their_scroll() {
+    assert_eq!(pills(&shown(lines(12)).2), []);
+    let (_, _, view) = shown(view::column().child(lines(12).height_units(2.0)));
+    let (_, Some([[_, top], [_, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
+    assert!(top > 4.0 / 3.0 * LINE && bottom < 2.0 * LINE, "{top} {bottom}");
+}
+
+/// Of a list with a slice of its rows here, bars show where the others will be, and the list
+/// stays at its rows as they come. The app is told what shows once the end of the slice is
+/// near, once, and again once other rows show.
+#[test]
+fn a_list_goes_on_past_its_slice() {
+    let document = listed(0..30, 1000, None);
+    let (layout, mut kept) = (laid_out(&document), Kept::default());
+    let view = layout.draw(&mut kept);
+    assert_eq!((rows(&view), kept.report()), ((0..=5).collect(), None), "more are here than show");
+    let view = typed(&layout, &mut kept, &[Key::PageDown; 8]);
+    let Some(told) = kept.report() else { panic!("{:?}", kept.scrolls) };
+    let UiEvent::Scrolled { item, offset, first, last, epoch, .. } = told else { panic!("{told:?}") };
+    let shown = rows(&view);
+    assert!(shown.first() == Some(&first) && shown.last() == Some(&29) && last > 29, "{told:?} {shown:?}");
+    assert!((item, epoch) == (first, 0) && (0.0..2.0).contains(&offset), "{told:?}");
+    assert_eq!(bars(&view) as u64, last - 29, "{told:?}");
+    for input_ack in [0, 1] {
+        kept.sent(&told, 1, &stored(&document, 1, 0));
+        assert_eq!(kept.report(), None, "told");
+        kept.received(&stored(&document, 2, input_ack));
+        assert_eq!(kept.report().is_some(), input_ack == 0, "the list changed before the app had it");
+    }
+    // The slice around them comes: the same rows show, where they were.
+    let next = laid_out(&listed(10..60, 1000, None));
+    let view = next.draw(&mut kept);
+    assert_eq!((rows(&view), bars(&view), kept.report()), ((first..=last).collect(), 0, None));
+    // Back before it, there are bars above; and at the end of all, below nothing.
+    let view = typed(&next, &mut kept, &[Key::PageUp; 6]);
+    assert!(bars(&view) > 0 && matches!(kept.report(), Some(UiEvent::Scrolled { first: ..10, .. })));
+    let view = typed(&next, &mut kept, &[Key::End]);
+    assert!(rows(&view).is_empty() && bars(&view) == 6);
+    let Some(UiEvent::Scrolled { first: 994, last: 999, .. }) = kept.report() else { panic!("{:?}", kept.report()) };
+    let last = laid_out(&listed(940..1000, 1000, None));
+    assert_eq!(rows(&last.draw(&mut kept)), (994..=999).collect::<Vec<_>>());
+}
+
+/// Wherever a list is, rows or bars show, also where fewer are here than would.
+#[test]
+fn a_short_slice_leaves_nothing_blank() {
+    for slice in [0..3, 500..502, 997..1000] {
+        let (layout, mut kept) = (laid_out(&listed(slice.clone(), 1000, None)), Kept::default());
+        for key in [Key::PageDown, Key::PageUp, Key::PageUp, Key::Home, Key::PageDown, Key::End, Key::PageUp] {
+            let view = typed(&layout, &mut kept, &[key]);
+            assert!(rows(&view).len() + bars(&view) >= 6, "{key:?} {slice:?}: {:?} {}", rows(&view), bars(&view));
+        }
+        typed(&layout, &mut kept, &[Key::End]);
+        let Some(UiEvent::Scrolled { first: 994, last: 999, .. }) = kept.report() else { panic!("{slice:?}") };
+    }
+}
+
+/// The focus stays with its list as its row leaves the slice, on a pill that goes on, so
+/// that the list still scrolls and an arrow goes to a row that shows; if it has none, the
+/// focus is gone.
+#[test]
+fn the_focus_stays_with_its_list() {
+    let around = |list: Document| {
+        let mut root = s4_rui::View::new(view::column().child(lines(30).height_units(4.0)).build()).into_protocol();
+        root.children.push(*list.root);
+        laid_out(&committed(root))
+    };
+    let (mut layout, mut kept) = (around(listed(0..60, 1000, None)), Kept::default());
+    let list = list_of(&layout);
+    kept.focus_on(Some(row(list, 2)));
+    for (keys, slice, way) in [
+        ([Key::PageDown; 20], 40..100, Way::Down),
+        ([Key::PageUp; 20], 0..60, Way::Down),
+        ([Key::End; 20], 940..1000, Way::Up),
+    ] {
+        typed(&layout, &mut kept, &keys);
+        layout = around(listed(slice, 1000, None));
+        layout.draw(&mut kept);
+        assert_eq!(kept.focus(), Some(Target { node: list, part: Part::Scroll(way) }));
+        let was = kept.scrolls[&list].item;
+        typed(&layout, &mut kept, &[Key::Enter]);
+        assert_ne!(kept.scrolls[&list].item, was);
+        let view = typed(&layout, &mut kept, &[Key::Down]);
+        assert!(kept.focus().is_some_and(|focus| matches!(focus.part, Part::Item(_)) && view.shows(focus)));
+        kept.focus_on(layout.items.iter().rev().find_map(Item::target));
+    }
+    let (three, mut kept) = (laid_out(&listed(0..3, 3, None)), Kept::default());
+    redrawn(&three, Some(row(list_of(&three), 2)), &mut kept);
+    laid_out(&listed(0..2, 2, None)).draw(&mut kept);
+    assert_eq!(kept.focus(), None);
+    // One that is no part of a collection is just gone.
+    let button = |has: bool| {
+        let scroll = lines(30);
+        laid_out(&document(if has { scroll.button("Gone", ()) } else { scroll }))
+    };
+    let (layout, mut kept) = (button(true), Kept::default());
+    redrawn(&layout, layout.items.iter().find_map(Item::target), &mut kept);
+    button(false).draw(&mut kept);
+    assert_eq!(kept.focus(), None);
+}
+
+/// What the user looks at stays under the gaze as it gets the focus, and as the app selects
+/// it, near a pill too.
+#[test]
+fn what_is_looked_at_stays() {
+    let mut kept = Kept::default();
+    let layout = laid_out(&listed(0..40, 40, Some(20)));
+    let (list, view) = (list_of(&layout), layout.draw(&mut kept));
+    let shown = rows(&view);
+    for at in [shown[0], shown[shown.len() - 1]] {
+        kept.look_at(Some(row(list, at)));
+        kept.focus_on(Some(row(list, at)));
+        assert!(kept.changed());
+        assert_eq!(rows(&layout.draw(&mut kept)), shown);
+        let layout = laid_out(&listed(0..40, 40, Some(at)));
+        assert_eq!(rows(&layout.draw(&mut kept)), shown);
+    }
+    // Once it was scrolled from under the gaze, it is shown as any.
+    kept.focus_on(None);
+    assert!(!rows(&typed(&layout, &mut kept, &[Key::Home])).contains(&shown[0]));
+    kept.focus_on(Some(row(list, shown[0])));
+    kept.look_at(None);
+    assert!(rows(&layout.draw(&mut kept)).contains(&shown[0]));
+}
+
+/// The targets that show, and where.
+fn targets(view: &View) -> Vec<(Target, Rect)> {
+    view.targets().iter().filter_map(|&(target, shown)| Some((target, shown?))).collect()
+}
+
+/// Whether one lies on the other, by more than rounding makes.
+fn overlap(one: Rect, other: Rect) -> bool {
+    visible(inset(intersect(one, other), 0.5)).is_some()
+}
+
+/// The pills of a scroll in another and the other's never lie on each other, and who pages
+/// the other from above it down past it, or back up, comes by its pill that way, wherever
+/// the pages end; also where the inner one is the higher.
+#[test]
+fn nested_pills_are_apart() {
+    let past = |lines: f32| Scrolled { past: f64::from(lines * LINE), ..Scrolled::default() };
+    for (height, inner) in [(12.0, 7.0), (12.0, 5.0), (12.0, 10.0), (6.0, 10.0), (6.0, 5.0)] {
+        let scroll = more_lines(view::scroll(), 9).child(lines(30).height_units(inner));
+        let (layout, mut kept, _) = shown(view::column().child(more_lines(scroll, 9).height_units(height)));
+        // The innermost is the last.
+        let outer = layout.items.iter().filter(|item| item.what == What::Scroll).nth_back(1).unwrap();
+        let (outer, page) = (outer.node.unwrap(), layout.page(outer.rect));
+        let most = (18.0 + inner - height) as f32;
+        for (way, tenth) in [Way::Down, Way::Up].into_iter().flat_map(|way| (0..90).map(move |tenth| (way, tenth))) {
+            let from = tenth as f32 / 10.0;
+            kept.scrolls.values_mut().for_each(|scroll| *scroll = past(5.0));
+            kept.scrolls.insert(outer, past(if way == Way::Down { from } else { most - from }));
+            let mut had = false;
+            for _ in 0..20 {
+                let shown = targets(&layout.draw(&mut kept));
+                for (at, (_, rect)) in shown.iter().enumerate() {
+                    assert!(shown[at + 1..].iter().all(|(_, other)| !overlap(*rect, *other)), "{shown:?}");
+                }
+                had |= shown.iter().any(|(at, _)| at.node != outer && at.part == Part::Scroll(way));
+                kept.scroll_by(outer, way, page);
+            }
+            assert!(had, "{way:?} from {from}, {inner} in {height}");
+        }
+    }
+}
+
+/// Pressing a pill leaves it where it is, under the gaze, also where the two have little
+/// room.
+#[test]
+fn a_press_moves_no_pill() {
+    for (height, inner) in [(12.0, 5.0), (12.0, 7.0), (6.0, 10.0)] {
+        let scroll = more_lines(view::scroll(), 9).child(lines(30).height_units(inner));
+        let (layout, kept, _) = shown(view::column().child(more_lines(scroll, 9).height_units(height)));
+        for (scroll, tenth) in kept.scrolls.keys().flat_map(|&scroll| (0..180).map(move |tenth| (scroll, tenth))) {
+            let kept = || {
+                let past = f64::from(tenth as f32 / 10.0 * LINE);
+                let mut kept = Kept::default();
+                kept.scrolls.insert(scroll, Scrolled { past, ..Scrolled::default() });
+                kept
+            };
+            let view = layout.draw(&mut kept());
+            for (target, rect) in targets(&view).into_iter().filter(|(at, _)| matches!(at.part, Part::Scroll(_))) {
+                let mut kept = kept();
+                layout.draw(&mut kept);
+                kept.look_at(Some(target));
+                kept.focus_on(Some(target));
+                let after = targets(&typed(&layout, &mut kept, &[Key::Enter]));
+                assert!(after.contains(&(target, rect)), "{target:?} at {rect:?}: {after:?}");
+            }
+        }
+    }
+}
+
+/// A key that goes to a row of a list in a page shows it clear of the pills of both.
+#[test]
+fn no_pill_lies_on_the_focus() {
+    for height in [7.0, 10.0, 14.0] {
+        let rows = (0..30).map(|row| ListItem::new(format!("row {row}"))).collect();
+        let list = view::list(rows, |_| ()).build().height_units(height);
+        let page = more_lines(more_lines(view::scroll(), 30).child(list), 30);
+        let layout = Layout::new(&document(page), SHELL);
+        let (list, mut kept) = (list_of(&layout), Kept::default());
+        kept.focus_on(Some(row(list, 0)));
+        for key in [[Key::Down; 29], [Key::Up; 29]].concat() {
+            let shown = targets(&typed(&layout, &mut kept, &[key]));
+            let (_, focus) = shown.iter().find(|(at, _)| Some(*at) == kept.focus()).expect("it shows");
+            let on = |(at, rect): &&(Target, Rect)| matches!(at.part, Part::Scroll(_)) && overlap(*rect, *focus);
+            assert_eq!(shown.iter().find(on), None, "{:?} in {height}", kept.focus());
+        }
+    }
+}
+
+/// However many scrolls show, each has its pills, and the one around them all still scrolls.
+#[test]
+fn many_scrolls_have_their_pills() {
+    let page = (0..4).fold(lines(5), |page, _| page.child(lines(30).height_units(5.0)));
+    let layout = Layout::new(&document(more_lines(page, 30)), SHELL);
+    let mut kept = Kept::default();
+    layout.draw(&mut kept);
+    kept.scrolls.values_mut().for_each(|scroll| scroll.past = f64::from(2.5 * layout.line));
+    let view = layout.draw(&mut kept);
+    let is_pill = |(at, shown): &&(Target, Option<Rect>)| matches!(at.part, Part::Scroll(_)) && shown.is_some();
+    assert_eq!(view.targets().iter().filter(is_pill).count(), 10);
+    let outer = layout.items[0].node.unwrap();
+    let was = kept.scrolls[&outer].past;
+    layout.key(&view, &mut kept, Key::PageDown);
+    assert!(kept.scrolls[&outer].past > was);
+}
+
+/// A view that is full scrolls all the same, so that what was left out can be seen.
+#[test]
+fn a_full_view_scrolls() {
+    let mut layout = laid_out(&document(lines(30)));
+    layout.max_quads = PILL_QUADS + 20;
+    let mut kept = Kept::default();
+    let view = layout.draw(&mut kept);
+    assert!(view.cut());
+    assert_eq!(pills(&view), [(Way::Down, true)]);
+    let view = typed(&layout, &mut kept, &[Key::PageDown]);
+    assert_eq!(pills(&view), [(Way::Up, true), (Way::Down, true)]);
+    assert!(all(&view).len() <= layout.max_quads);
+}
+
+/// A list shows the row its app selects, here or not, once: it does not go back to it as it
+/// comes into the slice.
+#[test]
+fn a_list_goes_to_the_row_selected() {
+    // One with all its rows here, in a scroll of its own and in one around.
+    let items = (0..50).map(|row| ListItem::new(format!("row {row}"))).collect();
+    let list = view::list(items, |_| ()).selected(40).build().height_units(8.0);
+    let (_, _, view) = shown(more_lines(view::scroll(), 20).child(list));
+    assert!(rows(&view).contains(&40), "{:?}", rows(&view));
+    let mut kept = Kept::default();
+    let view = laid_out(&listed(0..30, 1000, Some(500))).draw(&mut kept);
+    assert_eq!((rows(&view), bars(&view)), (vec![], 6));
+    let Some(UiEvent::Scrolled { first, last, .. }) = kept.report() else { panic!("{:?}", kept.scrolls) };
+    assert!((first..=last).contains(&500));
+    let layout = laid_out(&listed(480..530, 1000, Some(500)));
+    assert_eq!(rows(&layout.draw(&mut kept)), (first..=last).collect::<Vec<_>>());
+    let view = layout.draw(&mut kept);
+    layout.key(&view, &mut kept, Key::Home);
+    layout.draw(&mut kept);
+    for slice in [0..30, 0..501] {
+        assert_eq!(rows(&laid_out(&listed(slice, 1000, Some(500))).draw(&mut kept)), (0..=5).collect::<Vec<_>>());
+    }
+}
+
+/// However many rows a list says it has, and however high, what shows of it is bounded, and
+/// it can be scrolled from end to end.
+#[test]
+fn hostile_collections_are_bounded() {
+    for (rows, total, height) in [
+        (0..0, u64::MAX, f64::MAX),
+        (0..0, u64::MAX, f64::MIN_POSITIVE),
+        (u64::MAX - 3..u64::MAX, u64::MAX, 1.0),
+        (7..9, 1 << 32, 1e300),
+        (0..0, 0, 1.0),
+    ] {
+        let mut document = listed(rows, total, Some(total.saturating_sub(1)).filter(|_| total > 0));
+        document.root.children[0].virtualization.as_mut().unwrap().estimated_item_extent = height;
+        let (layout, mut kept) = (laid_out(&document), Kept::default());
+        let mut view = layout.draw(&mut kept);
+        for key in [Key::End, Key::PageUp, Key::Home, Key::PageDown, Key::Up, Key::End, Key::Down] {
+            assert_eq!(layout.key(&view, &mut kept, key), None);
+            view = layout.draw(&mut kept);
+            assert!(bars(&view) <= 13, "{}", bars(&view));
+            assert_in_panel(&view);
+        }
+    }
+}

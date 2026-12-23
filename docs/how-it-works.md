@@ -213,12 +213,15 @@ it out, as the VMs have no GPU it draws with.
   client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
-  turning a switch, shows at once, until the app answers with its own. The gaze,
-  the point of that panel under the reticle while glasses track the head, goes to
-  the view too: once it comes on a target anew and rests there 150 ms, it moves the
-  focus there. It presses only by the glasses' select, which presses what it is on.
-  Held still, it never takes the focus, so whichever moved the focus last wins
-  ([views.rs](../shell/src/views.rs)).
+  turning a switch, shows at once, until the app answers with its own. A scroll with
+  more to show has a pill to press at that edge, a page at a time, as PageUp and
+  PageDown do; of a long collection the app sends the part it is told shows, with
+  some around it, and bars show where the rest will be
+  ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
+  panel under the reticle while glasses track the head, goes to the view too: once it
+  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
+  only by the glasses' select, and only a target it is on. Held still, it never takes
+  the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

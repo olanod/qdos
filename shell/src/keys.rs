@@ -2,8 +2,9 @@
 //! as its device's file, read-only. They go to the view on the panel ahead, whose
 //! thread does what they ask (`views`, `panels::Key`).
 //!
-//! Those that move the focus repeat as the kernel repeats them; Enter and Space press once
-//! a press. With Ctrl, Alt or Meta down, no key is one of these, so Alt+Tab is not Tab.
+//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter and
+//! Space press once a press. With Ctrl, Alt or Meta down, no key is one of these, so
+//! Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -106,6 +107,8 @@ impl Keyboard {
             (codes::KEY_RIGHT, _) => Some(Key::Right),
             (codes::KEY_HOME, _) => Some(Key::Home),
             (codes::KEY_END, _) => Some(Key::End),
+            (codes::KEY_PAGEUP, _) => Some(Key::PageUp),
+            (codes::KEY_PAGEDOWN, _) => Some(Key::PageDown),
             (codes::KEY_ENTER | codes::KEY_KPENTER, KeyState::Pressed) => Some(Key::Enter),
             (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Space),
             _ => None,
@@ -155,6 +158,8 @@ mod tests {
             (codes::KEY_RIGHT, Key::Right),
             (codes::KEY_HOME, Key::Home),
             (codes::KEY_END, Key::End),
+            (codes::KEY_PAGEUP, Key::PageUp),
+            (codes::KEY_PAGEDOWN, Key::PageDown),
         ] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key; 2]);
         }
