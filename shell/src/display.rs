@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rusty_drm::{Change, Connector, Dumb, ModeInfo, Property};
+use rusty_drm::{Change, Connector, Dumb, Format, ModeInfo, Property};
 
 use crate::{
     Result, failed,
@@ -207,7 +207,7 @@ impl AsFd for Display {
 fn framebuffer(lease: &OwnedFd, width: u32, height: u32) -> Result<(Dumb, u32)> {
     let dumb = rusty_drm::create_dumb(lease, width.next_multiple_of(ROW_PIXELS), height)
         .map_err(failed("allocating a display buffer"))?;
-    let fb = rusty_drm::add_fb(lease, width, height, &dumb).map_err(failed("making a framebuffer"))?;
+    let fb = rusty_drm::add_fb(lease, width, height, &dumb, Format::Xrgb8888).map_err(failed("making a framebuffer"))?;
     Ok((dumb, fb))
 }
 
