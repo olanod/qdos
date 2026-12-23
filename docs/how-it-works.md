@@ -237,8 +237,8 @@ it out, as the VMs have no GPU it draws with.
   the head turned elsewhere, or once a press of a key is lost: one that comes before the
   app's first layout, one for which there is no room, or any with the head turned from
   the last view before that took all it was given, unless the user types there
-  ([views.rs](../shell/src/views.rs)). A dialog
-  that comes meanwhile has the focus only then. A scroll with
+  ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
+  focus only once they are done. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
