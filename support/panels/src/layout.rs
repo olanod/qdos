@@ -131,6 +131,7 @@ impl Layout {
         let mut tree = Tree {
             items: Vec::new(),
             nodes: Vec::new(),
+            unstyled: Style::DEFAULT,
             metrics,
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
@@ -692,6 +693,9 @@ struct Node {
 pub(crate) struct Tree {
     items: Vec<Item>,
     nodes: Vec<Node>,
+    /// The style of no node: with the features of taffy that another crate may turn on, no
+    /// reference to a constant one lasts.
+    unstyled: Style,
     pub metrics: Metrics,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
@@ -863,7 +867,7 @@ impl Tree {
     }
 
     fn style_of(&self, node: taffy::NodeId) -> &Style {
-        self.get(node).map_or(&Style::DEFAULT, |node| &node.style)
+        self.get(node).map_or(&self.unstyled, |node| &node.style)
     }
 
     /// Lays out `id` for a size it has no answer for, unless that would take it
