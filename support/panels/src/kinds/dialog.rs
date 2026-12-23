@@ -206,7 +206,7 @@ mod tests {
         typed(&gone, &mut kept, &[Key::Tab]);
         let under = kept.focus();
         typed(&asks, &mut kept, &[Key::Tab, Key::Char('a')]);
-        typed(&gone, &mut kept, &[Key::Char('b')]);
+        gone.draw(&mut kept);
         assert!(kept.typing() && kept.focus().is_none());
         typed(&gone, &mut kept, &[Key::Escape]);
         assert_eq!(kept.focus(), under);
