@@ -6,8 +6,8 @@ use std::{fs::File, io::BufWriter};
 use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
-    s4_protocol::{CrossAlign, VirtualizationSpec},
-    s4_rui::{ButtonVariant, ListItem, MenuItem, Node, Side, view},
+    s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
+    s4_rui::{ButtonVariant, ListItem, MenuItem, Node, NodeBuilder, Side, Tone, view},
 };
 
 use super::*;
@@ -30,13 +30,20 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("alerts", drawn_as(alerts(), None)),
+        ("app-shell", drawn_as(app(1), None)),
+        ("app-shell-long", drawn_as(app(6), None)),
+        ("avatars", drawn_as(avatars(), None)),
+        ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
+        ("cards", drawn_as(cards(), None)),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
         ("drawer", drawn_as(tray(), None)),
         ("drawer-aside", aside(drawn_as(tray(), None))),
+        ("form", drawn_as(form(), None)),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -51,6 +58,11 @@ fn views_are_drawn_as_pictures() {
         ("popover-aside", aside(drawn_as(trip(), Some(1)))),
         ("select", typed(sowing(), Some(1), &[Key::Enter, Key::Down])),
         ("select-aside", aside(typed(sowing(), Some(1), &[Key::Enter]))),
+        ("progress", drawn_as(progress(), None)),
+        ("separators", drawn_as(separators(), None)),
+        ("skeletons", drawn_as(skeletons(), None)),
+        ("spinners", drawn_as(spinners(), None)),
+        ("status-bars", drawn_as(status_bars(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -133,7 +145,7 @@ fn bench() -> Node<()> {
     let footer = view::row().gap(1.0).button("Keep them out", ());
     let footer = footer.child(view::button("Clear it", ()).variant(ButtonVariant::Primary));
     let ask = view::dialog().header(view::text("Clear the bench?")).body(view::text(body)).footer(footer);
-    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Workshop")).unwrap();
+    let page = page("Workshop");
     let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet", "Saw", "Square", "Rasp"].map(ListItem::new);
     page.child(view::row().gap(1.0).button("Clear the bench…", ()).button("Lend a tool", ()))
         .child(view::list(tools.to_vec(), |_| ()).selected(2).build())
@@ -153,7 +165,7 @@ fn seeds() -> Node<()> {
     ];
     let packets = ["Broad bean", "Beetroot", "Chard", "Nasturtium", "Borage", "Leek", "Kale", "Sorrel", "Squash"];
     let bar = view::row().gap(1.0).child(view::menu("Packets", items, |_| ())).button("Sow", ());
-    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Seed library")).unwrap();
+    let page = page("Seed library");
     page.child(bar).child(view::list(packets.map(ListItem::new).to_vec(), |_| ()).build()).into()
 }
 
@@ -163,7 +175,7 @@ fn sowing() -> Node<()> {
         let options = options.iter().copied();
         view::row().gap(1.0).align(CrossAlign::Center).text(name).child(view::select(options, index, false, |_| ()))
     };
-    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Sow a packet")).unwrap();
+    let page = page("Sow a packet");
     page.child(select("Seed", &["Chard", "Borage", "Leek"], 0))
         .child(select("Soil", &["Clay", "Loam", "Sand", "Peat"], 1))
         .child(view::row().gap(1.0).button("Sow", ()).button("Keep for spring", ()))
@@ -175,7 +187,7 @@ fn tray() -> Node<()> {
     let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet"].map(ListItem::new);
     let body = view::column().gap(1.0).text("Steel, 25 mm wide.").text("Last sharpened in March.");
     let tray = view::drawer(Side::Right).header(view::text("Chisel")).body(body).footer(view::button("Lend it", ()));
-    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Workshop")).unwrap();
+    let page = page("Workshop");
     page.child(view::list(tools.to_vec(), |_| ()).selected(2).build())
         .child(tray.build())
         .child(view::toast(view::text("The clamps are back")).build())
@@ -184,7 +196,7 @@ fn tray() -> Node<()> {
 
 /// A popover, a tooltip and two toasts.
 fn trip() -> Node<()> {
-    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("A trip to the coast")).unwrap();
+    let page = page("A trip to the coast");
     let tides = view::popover(view::button("Tides", ())).content(view::text("Low at 7:40, and at 20:05."));
     let pack = view::tooltip(view::button("Pack", ())).content(view::text("What is not in the bag yet"));
     page.child(view::row().gap(36.0).child(tides.build()).child(pack.build()))
@@ -213,7 +225,7 @@ fn others() -> Node<()> {
         .padding(1.0)
         .gap(1.0)
         .child(view::slider(0.0, 1.0, 0.4, 0.1, |_| ()))
-        .child(view::card().header(view::text("A card")).body(view::text("What is in it")).build())
+        .child(view::splitter(view::text("One side"), view::text("The other"), 0.5, 0.2, |_| ()).build())
         .into()
 }
 
@@ -246,6 +258,200 @@ fn aside(mut shown: Shown) -> Shown {
     }
     shown.levels = levels.into();
     shown
+}
+
+/// A column as an app's page is: a title, and what is under it.
+fn page(title: &str) -> NodeBuilder<()> {
+    view::column().padding(1.0).gap(1.0).child_in("header", view::text(title)).unwrap()
+}
+
+fn separators() -> Node<()> {
+    let tools = view::row().gap(1.0).button("Undo", ()).button("Redo", ()).child(view::separator()).button("Share", ());
+    page("Workshop log")
+        .text("Two shelves were built on Monday, and the first coat of paint is dry.")
+        .child(view::separator())
+        .text("Wood is due on Thursday: there is nothing to buy before then.")
+        .child(view::separator())
+        .child(tools)
+        .into()
+}
+
+fn badges() -> Node<()> {
+    let row = |name: &'static str, label: &'static str, tone| {
+        let row = view::row().gap(2.0).align(CrossAlign::Center);
+        row.child(view::text::<()>(name).width_units(22.0)).child(view::badge(label, tone))
+    };
+    let tags = ["Linux", "macOS", "Windows", "Android"];
+    page("Workshop")
+        .child(tags.into_iter().fold(view::row().gap(1.0), |row, tag| row.child(view::badge(tag, Tone::Neutral))))
+        .child(view::separator())
+        .child(row("Heater", "4.2 kW", Tone::Neutral))
+        .child(row("Water pump", "Healthy", Tone::Success))
+        .child(row("Firmware", "Update ready", Tone::Info))
+        .child(row("Battery", "Low", Tone::Warn))
+        .child(row("Garage door", "Offline", Tone::Danger))
+        .row(|row| row.gap(1.0).button("Inspect", ()).child(view::badge("3 new", Tone::Info)))
+        .into()
+}
+
+fn progress() -> Node<()> {
+    let task = |name: &'static str, value: Option<f32>| {
+        let share = value.map_or("Waiting".into(), |value| format!("{:.0}%", 100.0 * value));
+        let names = view::row().justify(MainAlign::SpaceBetween).text(name).text(share);
+        view::column().child(names).child(view::progress(value))
+    };
+    let tasks = [
+        ("Workshop log", Some(1.0)),
+        ("Tool shelf", Some(0.62)),
+        ("Road trip", Some(0.01)),
+        ("Evening jazz", Some(0.0)),
+        ("Seed library", None),
+    ];
+    let page =
+        tasks.into_iter().fold(page("Downloading 5 folders"), |page, (name, value)| page.child(task(name, value)));
+    page.row(|row| row.gap(1.0).text("In a row").child(view::progress(Some(0.4))).text("8 MB left")).into()
+}
+
+fn skeletons() -> Node<()> {
+    page("Workshop log")
+        .child(view::skeleton(3))
+        .child(view::separator())
+        .row(|row| row.gap(2.0).child(view::avatar("Ivy", Tone::Neutral, None)).child(view::skeleton(2)))
+        .into()
+}
+
+fn spinners() -> Node<()> {
+    page("Music player")
+        .row(|row| row.gap(1.0).child(view::spinner()).text("Connecting to the speaker…"))
+        .row(|row| row.gap(1.0).button("Cancel", ()).child(view::spinner()))
+        .child(view::spinner())
+        .into()
+}
+
+fn avatars() -> Node<()> {
+    let person = |name: &'static str, does: &'static str, tone| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center);
+        row.child(view::avatar(name, tone, None)).column(|column| column.text(name).text(does))
+    };
+    page("Contacts")
+        .child(person("Ada Moss", "On the phone", Tone::Success))
+        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
+        .child(person("Sam Carter", "Brings the wood", Tone::Info))
+        .child(person("Tom", "Left the group", Tone::Danger))
+        .into()
+}
+
+fn cards() -> Node<()> {
+    let folder = |name: &'static str, does: &'static str, badge| {
+        let header = view::row().justify(MainAlign::SpaceBetween).align(CrossAlign::Center);
+        let header = header.text(name).child(badge);
+        view::card().header(header).body(view::text(does)).build().grow(1.0).width_units(24.0)
+    };
+    let workshop = view::card()
+        .header(view::text("Workshop"))
+        .body(view::text("Two shelves were built on Monday, and the first coat of paint is dry."))
+        .footer(view::row().gap(1.0).button("Open the log", ()).button("Share", ()));
+    let download = view::card()
+        .header(view::text("Road trip"))
+        .body(view::column().gap(0.5).text("Photos and maps of the way").child(view::progress(Some(0.62))))
+        .footer(view::text("12 of 20 MB"));
+    let working = view::row().gap(1.0).child(view::spinner()).text("Reading the seed library…");
+    let loading = view::card().body(view::column().gap(0.5).child(working).child(view::skeleton(2)));
+    page("Your folders")
+        .child(workshop.build())
+        .row(|row| {
+            row.gap(1.0)
+                .child(folder("Workshop log", "What was made, and when", view::badge("On", Tone::Success)))
+                .child(folder("Tool shelf", "Who has which tool, and until when", view::badge("New", Tone::Neutral)))
+        })
+        .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
+        .into()
+}
+
+fn alerts() -> Node<()> {
+    let alert = |tone, title: &'static str, body: &'static str| {
+        view::alert(view::text(body)).title(view::text(title)).tone(tone)
+    };
+    let actions =
+        view::row().gap(1.0).button("Later", ()).child(view::button("Restart", ()).variant(ButtonVariant::Primary));
+    page("Home")
+        .child(alert(Tone::Success, "Saved", "The trip is on all your devices.").build())
+        .child(
+            alert(Tone::Info, "An update is ready", "It takes a minute, and nothing you have open is lost.")
+                .actions(actions)
+                .build(),
+        )
+        .child(
+            alert(
+                Tone::Warn,
+                "The battery is at 8%",
+                "At this pace it lasts another 20 minutes. The music stops first, then the screen dims, and what you \
+                 are working on is saved before it goes dark.",
+            )
+            .build(),
+        )
+        .child(
+            alert(Tone::Danger, "The water pump has stopped", "No water has flowed since 06:40.")
+                .actions(view::button("Look", ()))
+                .build(),
+        )
+        .child(
+            view::alert(view::text("The garage door is open."))
+                .tone(Tone::Warn)
+                .actions(view::button("Close it", ()))
+                .build(),
+        )
+        .into()
+}
+
+fn status_bars() -> Node<()> {
+    let bar = || view::status_bar::<()>().start(view::text("Copying files"));
+    page("Seed library")
+        .child(bar().center(view::text("3 of 12 seeds")).end(view::text("Saved locally")).build())
+        .child(bar().end(view::badge("Offline", Tone::Warn)).build())
+        .child(bar().build())
+        .child(view::status_bar().end(view::text("14:32")).build())
+        .into()
+}
+
+/// An app whose content is `logs` cards and an alert.
+fn app(logs: usize) -> Node<()> {
+    let ghost = |name| view::button(name, ()).variant(ButtonVariant::Ghost);
+    let places = ["Log", "Tools", "Materials", "Plans"];
+    let navigation = places
+        .into_iter()
+        .fold(view::column().gap(0.25), |column, name| column.child(ghost(name).selected(name == "Log")));
+    let header = view::row().align(CrossAlign::Center).justify(MainAlign::SpaceBetween).text("Workshop").row(|row| {
+        row.gap(1.0).child(ghost("Guide")).child(view::button("Finish", ()).variant(ButtonVariant::Primary))
+    });
+    let log = || view::card().header(view::text("Workshop log")).body(view::text("Two shelves were built on Monday."));
+    let logs = (0..logs).fold(view::column().gap(0.75), |column, _| column.child(log().build()));
+    let wood = view::alert(view::text("Wood is due on Thursday.")).tone(Tone::Info);
+    let content = logs.child(wood.build());
+    let navigation = navigation.navigation_region("Places").unwrap().navigation_home().unwrap();
+    let footer = view::status_bar().start(view::text("Copying files")).end(view::text("Saved locally"));
+    view::app_shell(content).header(header).navigation(navigation).footer(footer.build()).build()
+}
+
+fn form() -> Node<()> {
+    let field = |label: &'static str, control: Node<()>| view::form_field(control).label(view::text(label));
+    let ways = ["Train", "Bus", "Car", "Bike"]
+        .into_iter()
+        .fold(view::row().gap(1.0), |row, way| row.child(view::button(way, ()).selected(way == "Bus").grow(1.0)));
+    let place = |name: &'static str| view::button(name, ()).expanded(false).into();
+    page("Your trip")
+        .child(field("Travel by", ways.into()).hint(view::text("You can change it later.")).build())
+        .child(field("First night", place("Harbour hotel")).error(view::text("Choose one that is not full.")).build())
+        .child(
+            field("Second night", place("Station hotel"))
+                .invalid(true)
+                .error(view::text("This hotel is full."))
+                .build(),
+        )
+        .child(
+            field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
+        )
+        .into()
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a

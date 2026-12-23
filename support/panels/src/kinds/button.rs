@@ -46,7 +46,7 @@ impl Tree {
         let inside =
             self.add(Item { press: (!disabled).then_some(press), ..Item::new(Some(node.id), what) }, style, at)?;
         if let Some(chevron) = chevron {
-            self.icon(chevron, inside)?;
+            self.icon(chevron, em, inside)?;
         }
         let label = self.text(label, em, role);
         self.part(label, inside)

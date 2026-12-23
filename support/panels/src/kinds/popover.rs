@@ -7,6 +7,7 @@ use taffy::{Dimension, JustifyContent, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
+    Role,
     layout::{At, Item, Tree},
     over::{Over, While},
 };
@@ -27,8 +28,10 @@ impl Tree {
     /// it, or if it is only read, with less around it.
     fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<()> {
         let trigger = self.add(Item::new(Some(node.id), ROOM), at.hug(self.style(node.layout, at)), at)?;
-        self.slot(node, "trigger", trigger)?;
-        let Some(content) = node.child_in("content") else { return Some(()) };
+        self.slot(node, "trigger", at.size, at.role, trigger)?;
+        if node.child_in("content").is_none() {
+            return Some(());
+        }
         let is_read = shows == While::Focused;
         let (what, mut style) = self.over(if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING });
         style.gap.width = LengthPercentage::length(BESIDE * self.metrics.ch);
@@ -40,8 +43,8 @@ impl Tree {
             ..self.style(LayoutSpec::default(), inside)
         };
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
-        let room = self.add(Item::new(None, ROOM), style, inside)?;
-        self.node(content, room)?;
+        let room = self.group(style, inside)?;
+        self.slot(node, "content", 1.0, Role::Text, room)?;
         if is_read { Some(()) } else { self.dismiss(node, inside) }
     }
 }

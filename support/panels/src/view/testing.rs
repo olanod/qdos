@@ -4,10 +4,10 @@
 use s4_protocol::{
     Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, UiEvent, Value, Viewport, WidgetInstance,
 };
-use s4_rui::{Node, view};
+use s4_rui::{Node, Tone, view};
 
 use super::*;
-use crate::{Key, Part, layout::Item, max_quads};
+use crate::{Icon, Key, Part, layout::Item, max_quads};
 
 /// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
 /// body's em 25.
@@ -18,6 +18,9 @@ pub(crate) const EM: f32 = 25.0;
 pub(crate) const LINE: f32 = 31.0;
 /// How high a button and a list's row are.
 pub(crate) const ROW: f32 = 2.0 * LINE;
+
+/// Every tone a widget may have.
+pub(crate) const TONES: [Tone; 5] = [Tone::Neutral, Tone::Info, Tone::Success, Tone::Warn, Tone::Danger];
 
 /// The shell's panel: 1.2 m by 0.8 m at 2.5 m, at 47 pixels a degree, its body
 /// text 24 pixels to an em.
@@ -158,6 +161,40 @@ pub(crate) fn rect_of(layout: &Layout, value: &str) -> Rect {
     item(layout, value).rect
 }
 
+/// The boxes that are filled, each before what is in it.
+pub(crate) fn filled(layout: &Layout) -> Vec<Rect> {
+    let filled = |item: &&Item| matches!(item.what, What::Box(Surface { fill: Some(_), .. }));
+    layout.items.iter().filter(filled).map(|item| item.rect).collect()
+}
+
+/// The boxes that are filled with `role`.
+pub(crate) fn filled_with(layout: &Layout, role: Role) -> Vec<Rect> {
+    let filled = |item: &&Item| matches!(item.what, What::Box(Surface { fill, .. }) if fill == Some(role));
+    layout.items.iter().filter(filled).map(|item| item.rect).collect()
+}
+
+/// What shows of an item: a surface, its fill and its border; an icon; or a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mark<'a> {
+    Surface(Option<Role>, Option<Role>),
+    Icon(Icon, Role),
+    Text(&'a str, Role),
+}
+
+/// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
+pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
+    let marks = layout.items.iter().filter_map(|item| match &item.what {
+        What::Box(Surface { fill: None, border: None, .. }) | What::Scroll | What::Volume => None,
+        What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
+        What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
+        What::Text(text) => Some(Mark::Text(&text.text, text.role)),
+    });
+    marks.collect()
+}
+
+/// A plate, as [`marks`] has it.
+pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
+
 /// The button or the row that the text `value` is in.
 pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {
     &layout.items[item(layout, value).parent.unwrap()]
@@ -239,19 +276,21 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether `quad` is of the atlas's disc: a corner.
+/// Whether `quad` is of the atlas's disc, but for rounding: a corner.
 pub(crate) fn is_corner(quad: &Quad) -> bool {
-    intersect(quad.uv, ROUND) == quad.uv
+    intersect(quad.uv, inset(ROUND, -1e-4)) == quad.uv
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its
-/// corners; and of a pill, which has no sides.
+/// corners; of a pill, which has no sides; and of a pill's border.
 pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
+pub(crate) const RIM: usize = 2 + 4;
 
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
-/// drawn on, whatever has the focus, and all of it shows; and wherever one looks on what
-/// can be pressed, a target is found. A kind has it hold for its every state.
+/// drawn on, and every line and track of 2 to 1, whatever has the focus, and all of it
+/// shows; and wherever one looks on what can be pressed, a target is found. A kind has it
+/// hold for its every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
     assert_document_readable(&document(root));
 }
@@ -271,9 +310,16 @@ pub(crate) fn assert_view_readable(view: &View) {
     for Level { solid, ink, hits, .. } in view.levels().iter().skip_while(dimmed) {
         let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
         assert!(!marks.is_empty());
-        for Quad { rect: [[left, top], [right, bottom]], color, .. } in marks {
+        let middle = |[[left, top], [right, bottom]]: Rect| [(left + right) / 2.0, (top + bottom) / 2.0];
+        let line = Role::Line.color();
+        for (n, quad) in solid.iter().enumerate().filter(|(_, quad)| quad.color == line) {
+            let mut under = solid[..n].iter().rev().filter(|quad| quad.color != line);
+            let ground = under.find(|under| contains(&under.rect, middle(quad.rect))).unwrap().color;
+            assert!(contrast(line, ground) >= 2.0, "a line on {ground:?}");
+        }
+        for Quad { rect, color, .. } in marks {
             // In a pill's round end, or else on what is solid.
-            let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+            let middle = middle(*rect);
             let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));

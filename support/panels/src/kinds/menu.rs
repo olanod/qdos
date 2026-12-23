@@ -3,7 +3,7 @@
 //! submenu show under its label, further in, for all to be a look and a press away.
 
 use s4_protocol::WidgetInstance;
-use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Size, Style};
+use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -14,11 +14,10 @@ use crate::{
 };
 
 /// What is around the items, in lines; how wide they are at least, and how much further in
-/// a submenu's are, in `ch`; and how high the line between two groups of them is, in pixels.
+/// a submenu's are, in `ch`.
 const PADDING: f32 = 0.4;
 const WIDE: f32 = 14.0;
 const INDENT: f32 = 2.0;
-const RULE: f32 = 2.0;
 
 impl Tree {
     pub(super) fn menu(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -43,11 +42,10 @@ impl Tree {
         let opener = self.add(opener, at.hug(self.control(node, at)), at)?;
         let label = self.text(label, em, Role::Text);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, opener)?;
-        self.icon(What::Icon(Icon::ChevronDown, Role::Text), opener)?;
-        let padding = LengthPercentage::length(PADDING * line);
+        self.icon(What::Icon(Icon::ChevronDown, Role::Text), em, opener)?;
         let style = Style {
             flex_direction: FlexDirection::Column,
-            padding: taffy::Rect { left: padding, right: padding, top: padding, bottom: padding },
+            padding: padding(PADDING * line, PADDING * line),
             ..Style::default()
         };
         let what = What::Box(Surface { radius: (PADDING + ROW_RADIUS) * line, ..OVER });
@@ -91,7 +89,7 @@ impl Tree {
     ) -> Option<()> {
         let Metrics { ch, line, em, .. } = self.metrics;
         let heads = item.child_in("submenu").is_some();
-        let (size, role) = if heads { (SMALL * em, Role::Muted) } else { (em, role(item)) };
+        let (size, role) = if heads { (SMALL * em, Role::Muted) } else { (em, shown_as(item, Role::Text)) };
         let press = (!heads && item.flag("disabled") != Some(true)).then(|| Press::item(menu.id, "select", index));
         let row = What::Box(Surface { radius: ROW_RADIUS * line, ..Surface::default() });
         let mut style = self.control(item, at);
@@ -108,14 +106,10 @@ impl Tree {
     /// The line between two groups of items.
     fn rule(&mut self, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
-        let [beside, above] = [BESIDE * ch, PADDING * line].map(LengthPercentage::length);
-        let padding = taffy::Rect { left: beside, right: beside, top: above, bottom: above };
+        let padding = padding(BESIDE * ch, PADDING * line);
         let around = Style { flex_direction: FlexDirection::Column, flex_shrink: 0.0, padding, ..Style::default() };
-        let around = self.add(Item::new(None, ROOM), around, at)?;
-        let line = What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() });
-        let style =
-            Style { size: Size { width: Dimension::auto(), height: Dimension::length(RULE) }, ..Style::default() };
-        self.add(Item::new(None, line), style, around).map(drop)
+        let around = self.group(around, at)?;
+        self.line(None, around)
     }
 }
 

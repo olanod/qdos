@@ -28,9 +28,9 @@
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
 //! stop of its own, for Tab to reach what is in it.
 //!
-//! The gaze moves the focus too ([`View::target`], [`Kept::focus_on`]), and only it to a
-//! pill; but for the focus on an item of a collection that goes as the app sends others: it
-//! goes to a pill of its scroll, if that has one, for the keys to go on from there.
+//! The gaze moves the focus too ([`View::target`], [`Kept::focus_on`]). Only the gaze puts
+//! it on a pill. But when the app sends other items and the focused one goes, the focus goes
+//! to a pill of its scroll, if it has one, for the keys to go on from there.
 
 use std::collections::BTreeSet;
 

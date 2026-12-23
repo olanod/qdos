@@ -7,6 +7,7 @@ use taffy::{AlignItems, Dimension, LengthPercentage};
 
 use super::looks::*;
 use crate::{
+    Role,
     layout::{At, Item, Tree},
     over::Over,
 };
@@ -23,9 +24,9 @@ impl Tree {
         let inside = self.add(Item { over: Some(Over::Corner), ..Item::new(Some(node.id), what) }, style, at)?;
         let mut style = self.style(LayoutSpec::default(), inside);
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
-        let room = self.add(Item::new(None, ROOM), style, inside)?;
-        self.slot(node, "content", room)?;
-        self.slot(node, "action", inside)
+        let room = self.group(style, inside)?;
+        self.slot(node, "content", 1.0, Role::Text, room)?;
+        self.slot(node, "action", 1.0, Role::Text, inside)
     }
 }
 

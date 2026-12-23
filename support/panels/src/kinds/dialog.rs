@@ -7,6 +7,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, Overflow, Size, Style};
 
 use super::{Props, looks::*};
 use crate::{
+    Role,
     layout::{At, Item, Tree, What},
     over::Over,
 };
@@ -41,16 +42,16 @@ impl Tree {
         let inside = self.add(Item { over: Some(over), ..Item::new(Some(node.id), what) }, style, at)?;
         self.head(node, inside)?;
         self.body(node, inside)?;
-        self.slot(node, "footer", inside)
+        self.slot(node, "footer", 1.0, Role::Text, inside)
     }
 
     /// The header of `node`, and the × that asks the app to take `node` away.
     fn head(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let style = Style { align_items: Some(AlignItems::CENTER), flex_shrink: 0.0, ..Style::default() };
-        let head = self.add(Item::new(None, ROOM), style, at)?;
+        let head = self.group(style, at)?;
         let style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
-        let header = self.add(Item::new(None, ROOM), Style { flex_basis: Dimension::length(0.0), ..style }, head)?;
-        self.slot(node, "header", header)?;
+        let header = self.group(Style { flex_basis: Dimension::length(0.0), ..style }, head)?;
+        self.slot(node, "header", HEADING, Role::Text, header)?;
         self.dismiss(node, head)
     }
 
@@ -60,7 +61,7 @@ impl Tree {
         let mut style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
         style.overflow.y = Overflow::Hidden;
         let inside = self.add(Item::new(Some(node.id), What::Scroll), style, at)?;
-        self.slot(node, "body", inside.unscrolled())
+        self.slot(node, "body", 1.0, Role::Text, inside.unscrolled())
     }
 }
 
