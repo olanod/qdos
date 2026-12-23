@@ -6,7 +6,17 @@ shader that discards, or writes a sample mask, depth or memory, and for a pipeli
 may have a sample mask, more than one sample or alpha to coverage. A shader that writes
 memory with an early depth test gets one that discards nothing, or a draw above could
 hide it.
-boards/a7z.toml says what this gives and until when.
+
+And whenever a shader's descriptors or constants change, the driver sets memory aside for
+the registers it spills, for every instance that may run at once: 32 KiB even if it spills
+none (`total_spill_mem_size` in pvr_arch_cmd_buffer.c). A frame of some 20 draws so made,
+mapped and unmapped more than ten buffers of 128 KiB, under a lock that every thread that
+records needs. With this patch a shader that spills none gets one word, which it never
+touches. One that spills gets what it got before: 32 KiB for each register, so better none
+does. PCO_DEBUG_PRINT=stats,vs,fs prints how many each spills. On the board shaders that
+spill 19 and 43 drew each of 3 million pixels right, with this part of the patch and without.
+
+boards/a7z.toml says what each of the two gives, and until when.
 
 --- a/src/imagination/pco/pco_data.h
 +++ b/src/imagination/pco/pco_data.h
@@ -198,3 +208,18 @@ boards/a7z.toml says what this gives and until when.
  
        if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
            (state->cb && state->cb->color_write_enables !=
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -6100,8 +6100,11 @@
+             spill_block_size = spill_block_size ? spill_block_size
+                                                 : sizeof(uint32_t);
+ 
++            /* Every shader is given a block, most of them spill nothing. */
+             size_t total_spill_mem_size =
+-               spill_block_size * rogue_get_total_instance_count(dev_info);
++               data->common.spilled_temps
++                  ? spill_block_size * rogue_get_total_instance_count(dev_info)
++                  : spill_block_size;
+             struct pvr_suballoc_bo *spill_buffer_bo;
+             result = pvr_arch_cmd_buffer_upload_general(cmd_buffer,
+                                                         NULL,

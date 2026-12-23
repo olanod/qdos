@@ -31,8 +31,8 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
-    layout::{Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
@@ -65,6 +65,8 @@ const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
 const PLACEHOLDER: Role = Role::Muted;
 const DOT: &str = "•";
+/// How high a disc's initials are set, of its height: 12 of S4's 32 pixels.
+const INITIALS: f32 = 3.0 / 8.0;
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -237,10 +239,13 @@ impl Pen {
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => {
+                self.surface(rect, &Surface::default(), ground, focused)
+            }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
-            What::Text(text) => self.text(text, content[0]),
+            What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
+            What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
@@ -371,6 +376,17 @@ impl Pen {
         Some(())
     }
 
+    /// Draws `disc` in the square `rect`, and its initials in its middle.
+    fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
+        let ([x, y], radius) = ([(left + right) / 2.0, (top + bottom) / 2.0], (right - left) / 2.0);
+        let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius };
+        self.surface(rect, &surface, ground, focused)?;
+        let size = INITIALS * 2.0 * radius;
+        let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
+        quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
+    }
+
     /// Finds whether what is drawn next, in `rect`, is over ink.
     fn goes_over(&mut self, rect: Rect) {
         let shown = intersect(rect, self.clip);
@@ -411,9 +427,10 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `text`'s lines from `[left, top]`: only the lines and glyphs in the clip
-    /// are made, walked up to its right. None once the view is full.
-    fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
+    /// Draws `text`'s lines down `rect`, each as far over in it as it is aligned: only the lines
+    /// and glyphs in the clip are made, walked up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect) -> Option<()> {
+        let from = |wide: f32| left + text.before * (right - left - wide).max(0.0);
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
         let before = self.level.ink.len();
@@ -424,13 +441,15 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [left, line_top], self.color(text.role));
+            let glyphs = quads(at, text.size, [from(measure(at) * text.size), line_top], self.color(text.role));
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
         }
         // A text of spaces covers nothing.
         if self.level.ink.len() > before {
+            // The widest line goes over the least, and no other further to either side.
+            let left = from(text.widest);
             let end = [left + text.widest, top + text.lines.len() as f32 * line_height];
             self.inked.push(intersect([[left, top], end], self.clip));
         }
@@ -651,10 +670,13 @@ impl Drawing<'_> {
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
-            let within = Inside { value, target: target.or(within.target), ..within };
+            let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            if target.is_some() && i >= pressed_end {
+            // A disc is pressed where it shows.
+            let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
+            // What is in one that goes around others may show with some of them.
+            if target.is_some_and(|target| target.part != Part::Around) && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
@@ -685,7 +707,7 @@ impl Drawing<'_> {
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
-            if let Some(rect) = shown.filter(|_| holds) {
+            if let Some(rect) = shown.filter(|_| holds || item.disabled) {
                 self.pen.level.hits.push((rect, within.target));
             }
             self.view.targets.extend(target.map(|target| (target, shown)));
@@ -799,6 +821,12 @@ impl Drawing<'_> {
     }
 }
 
+/// The largest square in the middle of a rectangle.
+fn squared([[left, top], [right, bottom]]: Rect) -> Rect {
+    let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+    inset([[x, y]; 2], -(x - left).min(y - top))
+}
+
 /// Where `what`, its box at `rect` and inside its padding `content`, may draw: its
 /// box, and its text, which may go beyond it, with an em around for its glyphs.
 fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
@@ -806,7 +834,7 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
     let height = text.lines.len() as f32 * text.line_height();
     let [to_x, to_y] = [from_x + text.widest + text.size, from_y + height + text.size];
-    [[left.min(from_x - text.size), top.min(from_y - text.size)], [right.max(to_x), bottom.max(to_y)]]
+    [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
 }
 
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of

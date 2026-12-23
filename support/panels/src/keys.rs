@@ -242,6 +242,7 @@ impl Layout {
     /// it opens: what to send the app.
     fn enter(&self, kept: &mut Kept, press: &Press) -> Option<UiEvent> {
         let node = press.target.node;
+        kept.pressed = Some(press.target);
         let event = press.event(self.value(node, kept));
         if press.does == Does::Open && !kept.opened(node) {
             kept.open(node);

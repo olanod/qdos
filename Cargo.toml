@@ -22,6 +22,7 @@ members = [
   "support/glasses",
   "support/panels",
   "support/spatial",
+  "support/scenery",
   "support/models",
   "support/link",
   "support/esprom",
@@ -40,8 +41,8 @@ members = [
 flate2 = "1.1.5"
 rustix = "1.1"
 # S4, at one pin for all that link it.
-s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "3d7c4b17ae7561137779180f6e5790ee3e650818" }
-s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "3d7c4b17ae7561137779180f6e5790ee3e650818" }
+s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "4b214d2bf918b7a6a3460070aa92454b53cce054" }
+s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "4b214d2bf918b7a6a3460070aa92454b53cce054" }
 
 # Unoptimised, an SLH-DSA signature takes seconds and its check 10 ms, and the bundle
 # tests make tens of thousands of checks. `bundle` holds the code generic over the
@@ -57,6 +58,10 @@ opt-level = 3
 
 # The GPT reader's CRC is bitwise, and its tests read tables thousands of times.
 [profile.dev.package.gpt]
+opt-level = 3
+
+# Computes 6 million pixels as a window opens.
+[profile.dev.package.scenery]
 opt-level = 3
 
 [profile.release]

@@ -3,8 +3,9 @@
 //! pulls the ring of them round, as a swipe sideways does; it comes to rest at the nearest
 //! that shows anything, where the keys go.
 //!
-//! Nothing is drawn while nothing changes: the views wake the window as they change, and
-//! [`Front::due`] says whether what is seen of them did.
+//! While nothing changes, only the world behind the panels, if there is one, goes on, a few
+//! pictures a second, and none while the window is hidden. The views wake the window as they
+//! change, and [`Front::due`] says whether what is seen of them did.
 
 use std::{
     array, mem,
@@ -22,9 +23,12 @@ use rustix::time::ClockId;
 
 use crate::look::Look;
 
-/// The colour behind the panels: of an overcast sky, dark enough for the shell's lines beside
-/// them, which are light.
-const SKY: [f32; 4] = [0.30, 0.38, 0.39, 1.0];
+/// The colour behind the panels without a world, or until it is made: about its sky's.
+const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
+/// How long until the world behind the panels is drawn again. Its clouds drift, and the shade on
+/// its floor sways, by a pixel or two at most in that time, and their edges are soft. It is also
+/// how the world comes to show once its pictures are computed, which nothing else tells of.
+const WORLD: Duration = Duration::from_millis(100);
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
 /// How long until a view that could not be told where the pointer is, is told again.
@@ -47,11 +51,14 @@ pub struct Front {
     /// When the last frame was that turned the ring, unless it rests.
     turning: Option<Instant>,
     drawn: Option<Drawn>,
+    /// Whether the window is out of sight.
+    hidden: bool,
 }
 
-/// What the window shows: from where, what is seen on each panel, and whether that moves by
-/// the time.
+/// What the window shows: since when, from where, what is seen on each panel, and whether that
+/// moves by the time.
 struct Drawn {
+    at: Instant,
     look: Look,
     seen: [Option<Shown>; PANELS],
     moves: bool,
@@ -72,6 +79,7 @@ impl Front {
             turned: 0.0,
             turning: None,
             drawn: None,
+            hidden: false,
         }
     }
 
@@ -88,6 +96,11 @@ impl Front {
 
     pub fn resize(&mut self, size: [u32; 2]) {
         self.look.resize(size);
+    }
+
+    /// The window went out of sight, or came back.
+    pub fn hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
     }
 
     /// The pointer moved to `at`, or left the window.
@@ -141,8 +154,9 @@ impl Front {
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
-    /// the window shows changed, or later; or not before something else happens.
-    pub fn due(&mut self) -> Option<Instant> {
+    /// the window shows changed; or later, as its `world` goes on, if it has one; or none while it
+    /// is hidden.
+    pub fn due(&mut self, world: bool) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
         let told = self.views.gaze(panel, gaze);
@@ -159,11 +173,10 @@ impl Front {
         };
         let as_drawn =
             |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
-        if !self.drawn.as_ref().is_some_and(as_drawn) {
-            return Some(now);
-        }
+        let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
-        [self.turns(), again].into_iter().flatten().min()
+        let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
+        [changed, self.turns(), again, world].into_iter().flatten().min().filter(|_| !self.hidden)
     }
 
     /// When the ring turns on to the panel it is to rest at, unless it is there, or pulled.
@@ -184,7 +197,7 @@ impl Front {
         let scene = Scene { background: SKY, reticle: false, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
-        self.drawn = shown.then_some(Drawn { look: self.look, seen, moves });
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
         Ok(())
     }
 
@@ -334,7 +347,7 @@ pub(crate) mod tests {
     /// Draws each frame that is due, until none is: how many.
     fn draw(front: &mut Front) -> usize {
         let mut frames = 0;
-        while let Some(at) = front.due() {
+        while let Some(at) = front.due(false) {
             thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
             front.frame(|_| Ok(true)).unwrap();
             frames += 1;
@@ -373,7 +386,7 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
         front.wheel(12.0);
-        front.due();
+        front.due(false);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
         front.key(Key::Down, false);
@@ -412,7 +425,7 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
         point(&mut front, 200.0, 100.0);
-        assert_eq!(front.due(), None);
+        assert_eq!(front.due(false), None);
         woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
@@ -426,12 +439,29 @@ pub(crate) mod tests {
         assert_eq!(draw(&mut front), 1, "as it did not show");
     }
 
+    /// At rest only the world, if there is one, goes on, a few pictures a second; and not while
+    /// the window is hidden, whatever happens, until it is back.
+    #[test]
+    fn the_world_goes_on_while_it_is_seen() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        rest(&mut front, &woken);
+        let start = Instant::now();
+        front.frame(|_| Ok(true)).unwrap();
+        assert!(front.due(true).is_some_and(|at| at >= start + WORLD && at <= Instant::now() + WORLD));
+        front.hidden(true);
+        front.key(Key::Down, false);
+        woken.recv_timeout(SOON).expect("the next row has the focus");
+        assert_eq!(front.due(true), None);
+        front.hidden(false);
+        assert!(front.due(true).is_some_and(|at| at <= Instant::now()));
+    }
+
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
         let mut front = Front::new(SIZE, || (), Empty);
         front.frame(|_| Ok(true)).unwrap();
-        assert_eq!(front.due(), None);
+        assert_eq!(front.due(false), None);
     }
 
     /// What is said takes the place of all views, which are used no more, and is drawn once.
@@ -456,7 +486,7 @@ pub(crate) mod tests {
         while frames < 20 {
             front.frame(|_| Ok(true)).unwrap();
             frames += 1;
-            if front.due().is_none() {
+            if front.due(false).is_none() {
                 woken.recv_timeout(SOON).expect("it turns");
                 frames = 0;
             }
@@ -495,7 +525,7 @@ pub(crate) mod tests {
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {
             front.point(points.next().map(|x| [x, 400.0]));
-            front.due().inspect(|_| front.frame(|_| Ok(true)).unwrap())
+            front.due(false).inspect(|_| front.frame(|_| Ok(true)).unwrap())
         };
         while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
             assert!(start.elapsed() < SOON);
@@ -511,7 +541,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         front.swipe([300.0, 0.0]);
         front.frame(|_| Ok(true)).unwrap();
-        assert!(front.due() >= Some(start + HELD));
+        assert!(front.due(false) >= Some(start + HELD));
         draw(&mut front);
         assert!(front.look.rests());
     }

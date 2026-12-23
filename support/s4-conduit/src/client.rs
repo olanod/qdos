@@ -250,13 +250,23 @@ impl Client {
         if now.document != drawn.document || now.revision < drawn.revision {
             return Err(Error::Stale);
         }
-        let documents = self.link.state.documents();
-        let generation = |node| documents.generation(node).filter(|&generation| generation <= drawn.revision);
-        let target_generation = target(&event).map(|node| generation(node).ok_or(Error::Stale)).transpose()?;
+        let generation = |node| {
+            let generation = self.documents().generation(node);
+            generation.filter(|&generation| generation <= drawn.revision).ok_or(Error::Stale)
+        };
+        let target_generation = target(&event).map(generation).transpose()?;
         let context = EventContext { document: drawn.document, revision: drawn.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
         Ok((sent == TrySend::Sent).then_some(sequence))
+    }
+
+    /// Whether `node` may no longer be what was `drawn`, so that a press on it may mean another:
+    /// it changed, it has gone, or one came or went around it. The app is asked this of the node
+    /// that an event is at, and can't be of one that was pressed to run another node's command.
+    pub fn is_stale(&self, node: NodeId, drawn: Drawing) -> bool {
+        let same = self.drawing().is_some_and(|now| now.document == drawn.document);
+        !same || self.documents().is_stale(node, drawn.revision)
     }
 
     /// Ends the session with a fatal error that says `why` the shell cannot go on,
