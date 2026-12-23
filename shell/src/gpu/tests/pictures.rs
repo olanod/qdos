@@ -44,6 +44,7 @@ fn views_are_drawn_as_pictures() {
         ("separators", drawn_as(separators(), None)),
         ("skeletons", drawn_as(skeletons(), None)),
         ("spinners", drawn_as(spinners(), None)),
+        ("status-bars", drawn_as(status_bars(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -284,6 +285,16 @@ fn alerts() -> Node<()> {
                 .actions(view::button("Close it", ()))
                 .build(),
         )
+        .into()
+}
+
+fn status_bars() -> Node<()> {
+    let bar = || view::status_bar::<()>().start(view::text("Copying files"));
+    page("Seed library")
+        .child(bar().center(view::text("3 of 12 seeds")).end(view::text("Saved locally")).build())
+        .child(bar().end(view::badge("Offline", Tone::Warn)).build())
+        .child(bar().build())
+        .child(view::status_bar().end(view::text("14:32")).build())
         .into()
 }
 

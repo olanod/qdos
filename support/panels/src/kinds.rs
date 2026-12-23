@@ -26,6 +26,7 @@ mod looks;
 mod progress;
 mod props;
 mod skeleton;
+mod status_bar;
 mod toggle;
 
 /// How wide a separator is, in pixels: as a border.
@@ -68,7 +69,7 @@ impl Tree {
             CoreWidget::Avatar => self.avatar(node, at),
             CoreWidget::Chart => self.other(node, at),
             CoreWidget::Alert => self.alert(node, at),
-            CoreWidget::StatusBar => self.other(node, at),
+            CoreWidget::StatusBar => self.status_bar(node, at),
             CoreWidget::Separator => self.line(Some(node.id), at),
             CoreWidget::Dialog => self.other(node, at),
             CoreWidget::Drawer => self.other(node, at),
