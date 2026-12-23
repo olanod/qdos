@@ -8,7 +8,3 @@ description = "A file that the user chooses in their desktop's own dialog"
 
 [dependencies]
 percent-encoding = "2.3"
-rustbus = "0.19"
-
-[dev-dependencies]
-nix = { version = "0.26", default-features = false, features = ["socket"] }

@@ -8,172 +8,110 @@
 //!   it, and gives to no other after it. The call goes to that one, and only its answer counts,
 //!   and only to this call. If it leaves the bus, that is the end: another that takes the
 //!   portal's name knows nothing of the call.
-//! - **What it is.** An answer is short, and is read here, from its raw bytes ([`body`]), with
-//!   each length checked and a limit to how deep values are in each other. Of all that it tells,
-//!   only how it went and the first file's address are taken.
+//! - **What it is.** Nothing but this crate reads what comes, from its raw bytes ([`wire`]): each
+//!   length is checked, and there is a limit to how long a message is and how deep values in it are
+//!   in each other. A message that is too long ends it all. Of a header, the fields that D-Bus has
+//!   are read, each of its own type and at most once, and any other is stepped over by its type; a
+//!   message whose header is not so is dropped. Of all that the answer tells, only how it went and
+//!   the first file's address are taken.
 //! - **Where the file is.** Only a path on this machine is taken.
-//!
-//! `rustbus`, which receives the messages, is not of the kind that this repository asks for where
-//! others' bytes are read: it has `unsafe` code, and in a body it can read past the end, and call
-//! itself without a limit. So it reads no body here but the bus's reply to the Hello. It does read
-//! each message's header, where only the depth of what is nested in a field that it doesn't know
-//! has no limit; the bus has one, and passes on no deeper header.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-mod body;
+mod bus;
+mod wire;
 
-use std::{
-    collections::HashMap, error::Error, ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf, time::Duration,
-};
+use std::{env, error::Error, ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
 
 use percent_encoding::percent_decode_str;
-use rustbus::{
-    DuplexConn, Marshal, MessageBuilder, MessageType, Signature,
-    connection::{self, Timeout},
-    get_session_bus_path,
-    message_builder::MarshalledMessage,
-};
 
-use body::Body;
+use bus::{BUS, Bus};
+use wire::{Message, Reader};
 
-/// The names of the bus itself, which no one else on it can have, and of the portal.
-const BUS: &str = "org.freedesktop.DBus";
+/// The portal's name on the bus.
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
-/// How often it is asked whether the file is still wanted, while the user chooses.
-const TICK: Duration = Duration::from_secs(1);
-/// The most bytes in an answer: one file, and a few words on how it was chosen.
-const MOST: usize = 64 << 10;
-/// How deep values in it may be in each other: twice as deep as what portals tell of a file.
-const DEEPEST: usize = 8;
-
-pub type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
+pub type Failure = Box<dyn Error + Send + Sync>;
+pub type Result<T, E = Failure> = std::result::Result<T, E>;
 
 /// Has the user choose a file whose name ends in one of `endings`, or any if there are none, in a
 /// dialog with this `title`: where it is, or `None` if they chose none. It waits for them for as
 /// long as the file is `wanted`; after that, within a second, the dialog closes and this fails.
 /// It fails too where there is no portal, or it has no such dialog.
 pub fn choose(title: &str, endings: &[String], wanted: impl Fn() -> bool) -> Result<Option<PathBuf>> {
-    // Without the descriptors that messages may carry: none comes.
-    let bus = DuplexConn::connect_to_bus(get_session_bus_path()?, false)?;
-    Bus { bus, wanted }.choose(title, endings)
+    let addresses = env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    choose_on(&addresses, title, endings, wanted)
 }
 
-/// A connection to the bus. As it is dropped, the portal closes the dialog that it has open for it.
-struct Bus<W> {
-    bus: DuplexConn,
-    wanted: W,
-}
+/// Chooses it by the portal on the bus at one of the `addresses`. As the connection ends, the portal
+/// closes the dialog that it has open for it.
+fn choose_on(addresses: &str, title: &str, endings: &[String], wanted: impl Fn() -> bool) -> Result<Option<PathBuf>> {
+    let mut bus = Bus::connect(addresses, wanted)?;
+    let own = bus.ask("Hello", "", |_| {})?.ok_or("the bus gives no name")?;
+    // It may not run yet; or run, but not be the bus's to start; or not be there, as the next says.
+    let _ = bus.ask("StartServiceByName", "su", |call| {
+        call.text(PORTAL);
+        call.number(0);
+    });
+    let portal = bus.ask("GetNameOwner", "s", |call| call.text(PORTAL))?.ok_or("the bus names no portal")?;
+    // Before the call, so that neither its answer nor the portal's end is missed.
+    for signal in [
+        format!("type='signal',sender='{portal}',interface='org.freedesktop.portal.Request',member='Response'"),
+        format!("type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{portal}'"),
+    ] {
+        bus.ask("AddMatch", "s", |call| call.text(&signal))?;
+    }
 
-/// The value of an option of the call.
-#[derive(Marshal, Signature)]
-enum Value {
-    Text(String),
-    /// Each a name, and what files are of it: by a pattern of their names, if its number is 0.
-    Kinds(Vec<(String, Vec<(u32, String)>)>),
-}
-
-impl<W: Fn() -> bool> Bus<W> {
-    fn choose(&mut self, title: &str, endings: &[String]) -> Result<Option<PathBuf>> {
-        let own = self.bus.send_hello(Timeout::Infinite)?;
-        // It may not run yet; or run, but not be the bus's to start; or not be there, as the next says.
-        let _ = self.ask("StartServiceByName", |call| call.body.push_param2(PORTAL, 0_u32));
-        let owner = self.ask("GetNameOwner", |call| call.body.push_param(PORTAL))?;
-        let portal = Body::of(&owner, "s").and_then(|mut owner| owner.text()).ok_or("the bus names no portal")?;
-        // Before the call, so that neither its answer nor the portal's end is missed.
-        for signal in [
-            format!("type='signal',sender='{portal}',interface='org.freedesktop.portal.Request',member='Response'"),
-            format!("type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{portal}'"),
-        ] {
-            self.ask("AddMatch", |call| call.body.push_param(signal))?;
-        }
-
-        // The portal answers from this path.
-        let path =
-            format!("/org/freedesktop/portal/desktop/request/{}/file", own.trim_start_matches(':').replace('.', "_"));
-        let mut options = HashMap::from([("handle_token", Value::Text("file".into()))]);
-        if !endings.is_empty() {
-            // Most dialogs tell `TXT` from `txt`.
-            let either = |ending: &String| [(0, format!("*.{ending}")), (0, format!("*.{}", ending.to_uppercase()))];
-            let name = endings.iter().map(|ending| format!(".{ending}")).collect::<Vec<_>>().join(", ");
-            options.insert("filters", Value::Kinds(vec![(name, endings.iter().flat_map(either).collect())]));
-        }
-        let mut call = MessageBuilder::new()
-            .call("OpenFile")
-            .with_interface("org.freedesktop.portal.FileChooser")
-            .on("/org/freedesktop/portal/desktop")
-            .at(portal)
-            .build();
+    // The portal answers from this path.
+    let path =
+        format!("/org/freedesktop/portal/desktop/request/{}/file", own.trim_start_matches(':').replace('.', "_"));
+    let chooser = [&portal, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser"];
+    let call = bus.call(chooser, "OpenFile", "ssa{sv}", |call| {
         // For no window by its name: the dialog stands by itself.
-        call.body.push_param3("", title, options)?;
-        let call = self.bus.send.send_message_write_all(&call)?;
-
-        loop {
-            let message = self.next()?;
-            let head = &message.dynheader;
-            let from = |name: &str| head.sender.as_deref() == Some(name);
-            let member = head.member.as_deref();
-            match message.typ {
-                MessageType::Signal
-                    if from(portal) && member == Some("Response") && head.object.as_ref() == Some(&path) =>
-                {
-                    return chosen(&message);
-                }
-                MessageType::Signal if from(BUS) && member == Some("NameOwnerChanged") => {
-                    return Err("the desktop's portal has gone".into());
-                }
-                MessageType::Error if (from(portal) || from(BUS)) && head.response_serial == Some(call) => {
-                    return Err(failed(&message));
-                }
-                _ => {}
+        call.text("");
+        call.text(title);
+        call.array(|options| {
+            options.text("handle_token");
+            options.types("s");
+            options.text("file");
+            if !endings.is_empty() {
+                options.align(8);
+                options.text("filters");
+                options.types("a(sa(us))");
+                options.array(|filters| {
+                    filters.text(&endings.iter().map(|ending| format!(".{ending}")).collect::<Vec<_>>().join(", "));
+                    filters.array(|patterns| {
+                        // Most dialogs tell `TXT` from `txt`.
+                        for ending in endings.iter().flat_map(|ending| [ending.clone(), ending.to_uppercase()]) {
+                            patterns.align(8);
+                            // By a pattern of its name.
+                            patterns.number(0);
+                            patterns.text(&format!("*.{ending}"));
+                        }
+                    });
+                });
             }
-        }
-    }
+        });
+    })?;
 
-    /// The bus's own reply to a call of its `method`, whose arguments `with` adds.
-    fn ask<E: Error + Send + Sync + 'static>(
-        &mut self,
-        method: &str,
-        with: impl FnOnce(&mut MarshalledMessage) -> Result<(), E>,
-    ) -> Result<MarshalledMessage> {
-        let mut call =
-            MessageBuilder::new().call(method).with_interface(BUS).on("/org/freedesktop/DBus").at(BUS).build();
-        with(&mut call)?;
-        let call = self.bus.send.send_message_write_all(&call)?;
-        loop {
-            let message = self.next()?;
-            let head = &message.dynheader;
-            if head.sender.as_deref() == Some(BUS) && head.response_serial == Some(call) {
-                return if message.typ == MessageType::Reply { Ok(message) } else { Err(failed(&message)) };
-            }
+    let (portal, path) = (Some(&*portal), Some(&*path));
+    bus.wait(|message| match (message.kind, message.member) {
+        (wire::SIGNAL, Some("Response")) if message.sender == portal && message.path == path => Some(chosen(message)),
+        (wire::SIGNAL, Some("NameOwnerChanged")) if message.sender == Some(BUS) => {
+            Some(Err("the desktop's portal has gone".into()))
         }
-    }
-
-    /// The next message, whoever sent it.
-    fn next(&mut self) -> Result<MarshalledMessage> {
-        while (self.wanted)() {
-            match self.bus.recv.get_next_message(Timeout::Duration(TICK)) {
-                Err(connection::Error::TimedOut) => {}
-                got => return Ok(got?),
-            }
+        (wire::ERROR, _) if [portal, Some(BUS)].contains(&message.sender) && message.answers == Some(call) => {
+            Some(Err(message.failed()))
         }
-        Err("the file is no longer wanted".into())
-    }
+        _ => None,
+    })?
 }
 
-/// Why a call failed, by the name of the error alone.
-fn failed(message: &MarshalledMessage) -> Box<dyn Error + Send + Sync> {
-    message.dynheader.error_name.as_deref().unwrap_or("no reply").into()
-}
-
-/// The file in the portal's answer, if the user chose one.
-fn chosen(answer: &MarshalledMessage) -> Result<Option<PathBuf>> {
-    if answer.get_buf().len() > MOST {
-        return Err("the portal's answer is too long".into());
-    }
-    let (how, file) = Body::of(answer, "ua{sv}").and_then(read).ok_or("the portal's answer is malformed")?;
+/// The file in the portal's `answer`, if the user chose one.
+fn chosen(answer: Message<'_>) -> Result<Option<PathBuf>> {
+    let told = (answer.types == "ua{sv}").then(|| read(answer.body)).flatten();
+    let (how, file) = told.ok_or("the portal's answer is malformed")?;
     match how {
         0 => {
             let file = file.ok_or("the portal's answer has no file")?;
@@ -186,7 +124,7 @@ fn chosen(answer: &MarshalledMessage) -> Result<Option<PathBuf>> {
 
 /// How it went, by a number, and the first of the files' addresses, if there are any: they are the
 /// strings under `uris` in what else the answer tells by name.
-fn read(mut answer: Body<'_>) -> Option<(u32, Option<&str>)> {
+fn read(mut answer: Reader<'_>) -> Option<(u32, Option<&str>)> {
     let how = answer.number()?;
     let mut file = None;
     let mut told = answer.array(8)?;
@@ -199,7 +137,7 @@ fn read(mut answer: Body<'_>) -> Option<(u32, Option<&str>)> {
                     file = file.or(Some(uris.text()?));
                 }
             }
-            (_, types) => told.skip(types, DEEPEST)?,
+            (_, types) => told.skip(types)?,
         }
     }
     answer.is_read().then_some((how, file))
@@ -224,19 +162,12 @@ mod tests {
         },
         path::Path,
         process,
-        sync::atomic::{AtomicU32, Ordering},
+        sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         thread,
     };
 
-    use nix::sys::socket::UnixAddr;
-    use rustbus::{
-        ByteOrder,
-        message_builder::MarshalledMessageBody,
-        wire::{
-            marshal::marshal,
-            unmarshal::{self, traits::Variant},
-        },
-    };
+    use bus::MOST;
+    use wire::{ERROR, HEAD, REPLY, SIGNAL, Writer};
 
     /// This connection's own name on the bus, the portal's, and a stranger's.
     const OWN: &str = ":1.7";
@@ -244,132 +175,150 @@ mod tests {
     const STRANGER: &str = ":1.9";
     const PATH: &str = "/org/freedesktop/portal/desktop/request/1_7/file";
     const PEAS: &str = "file:///home/robin/peas.txt";
+    const FORGED: &str = "file:///home/robin/forged";
 
-    /// What may stand in an answer.
-    #[derive(Marshal, Signature)]
-    enum Told {
-        Uris(Vec<String>),
-        Uri(String),
-        Number(u32),
-        Bytes(Vec<u8>),
-        Kinds(Vec<(String, Vec<(u32, String)>)>),
-        More((bool, u8, u64)),
+    /// A field of a header, whose value is text.
+    fn field(fields: &mut Writer, code: u8, text: &str) {
+        fields.align(8);
+        fields.0.push(code);
+        fields.types(if code == 1 { "o" } else { "s" });
+        fields.text(text);
     }
 
-    fn receive(socket: &mut UnixStream) -> Option<MarshalledMessage> {
-        let mut bytes = vec![0; 16];
-        socket.read_exact(&mut bytes).ok()?;
-        let (_, header) = unmarshal::unmarshal_header(&bytes, 0).unwrap();
-        let fields = u32::from_le_bytes(bytes[12..].try_into().unwrap()).next_multiple_of(8);
-        bytes.resize((16 + fields + header.body_len) as usize, 0);
-        socket.read_exact(&mut bytes[16..]).ok()?;
-        let (used, fields) = unmarshal::unmarshal_dynamic_header(&header, &bytes, 12).unwrap();
-        Some(unmarshal::unmarshal_next_message(&header, fields, &bytes, 12 + used).unwrap().1)
+    /// A message with these fields in its header, a `body` of values of these `types`, and the
+    /// `sender` last, as the bus adds it.
+    fn message(kind: u8, sender: &str, fields: impl FnOnce(&mut Writer), types: &str, body: &[u8]) -> Vec<u8> {
+        let mut message = Writer(vec![b'l', kind, 0, 1]);
+        message.number(body.len() as u32);
+        message.number(9);
+        message.array(|all| {
+            fields(all);
+            all.align(8);
+            all.0.push(8);
+            all.types("g");
+            all.types(types);
+            field(all, 7, sender);
+        });
+        message.align(8);
+        message.0.extend(body);
+        message.0
     }
 
-    /// Sends `message` with the two fields of its header that `rustbus` leaves out, as only a bus
-    /// writes the one, and an error has the other.
-    fn send(socket: &mut UnixStream, message: &MarshalledMessage) {
-        let mut bytes = vec![];
-        marshal(message, 1, &mut bytes).unwrap();
-        let fields = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-        bytes.truncate(16 + fields as usize);
-        for (field, text) in [(7, &message.dynheader.sender), (4, &message.dynheader.error_name)] {
-            let Some(text) = text else { continue };
-            bytes.resize(bytes.len().next_multiple_of(8), 0);
-            bytes.extend([field, 1, b's', 0]);
-            bytes.extend((text.len() as u32).to_le_bytes());
-            bytes.extend(text.as_bytes());
-            bytes.push(0);
-        }
-        let fields = bytes.len() as u32 - 16;
-        bytes[12..16].copy_from_slice(&fields.to_le_bytes());
-        bytes.resize(bytes.len().next_multiple_of(8), 0);
-        bytes.extend(message.get_buf());
-        // It may be gone.
-        let _ = socket.write_all(&bytes);
+    /// An answer to `call`, with a `text`, by the name of an error or without one.
+    fn reply(call: &[u8], sender: &str, error: Option<&str>, text: Option<&str>) -> Vec<u8> {
+        let fields = |fields: &mut Writer| {
+            fields.align(8);
+            fields.0.push(5);
+            fields.types("u");
+            fields.0.extend(&call[8..12]);
+            error.iter().for_each(|error| field(fields, 4, error));
+        };
+        let mut body = Writer::default();
+        text.iter().for_each(|text| body.text(text));
+        message(if error.is_some() { ERROR } else { REPLY }, sender, fields, text.map_or("", |_| "s"), &body.0)
     }
 
-    fn from(sender: &str, mut message: MarshalledMessage) -> MarshalledMessage {
-        message.dynheader.sender = Some(sender.into());
-        message
+    fn fails(call: &[u8], sender: &str) -> Vec<u8> {
+        reply(call, sender, Some("org.example.No"), None)
     }
 
-    fn error(call: &MarshalledMessage) -> MarshalledMessage {
-        let mut error = call.dynheader.make_error_response("org.example.No", None);
-        error.typ = MessageType::Error;
-        error
+    fn response(fields: &mut Writer, path: &str) {
+        field(fields, 1, path);
+        field(fields, 2, "org.freedesktop.portal.Request");
+        field(fields, 3, "Response");
     }
 
-    /// An answer to a call from `path`, with `how` it went and `told` under a `name`.
-    fn answer(path: &str, how: u32, name: &str, told: Told) -> MarshalledMessage {
-        let mut answer =
-            MessageBuilder::new().signal("org.freedesktop.portal.Request", "Response", path).to(OWN).build();
-        answer.body.push_param2(how, HashMap::from([(name, told)])).unwrap();
-        answer
+    fn answer(sender: &str, path: &str, body: &[u8]) -> Vec<u8> {
+        message(SIGNAL, sender, |fields| response(fields, path), "ua{sv}", body)
     }
 
-    fn uris(uris: &[&str]) -> Told {
-        Told::Uris(uris.iter().map(|uri| uri.to_string()).collect())
+    /// What an answer tells by a name: its type, and what writes it.
+    type Told<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Writer));
+
+    /// The body of an answer: `how` it went, and what else is `told`.
+    fn body(how: u32, told: &[Told]) -> Vec<u8> {
+        let mut body = Writer::default();
+        body.number(how);
+        body.array(|all| {
+            for (name, types, write) in told {
+                all.align(8);
+                all.text(name);
+                all.types(types);
+                write(all);
+            }
+        });
+        body.0
     }
 
-    /// The bus says that `name` has gone.
-    fn gone(name: &str) -> MarshalledMessage {
-        let mut gone = MessageBuilder::new().signal(BUS, "NameOwnerChanged", "/org/freedesktop/DBus").build();
-        gone.body.push_param3(name, name, "").unwrap();
-        from(BUS, gone)
+    fn uris(how: u32, uris: &[&str]) -> Vec<u8> {
+        body(how, &[("uris", "as", &|told| texts(told, uris))])
+    }
+
+    fn texts(told: &mut Writer, texts: &[&str]) {
+        let mut all = Writer::default();
+        texts.iter().for_each(|text| all.text(text));
+        told.number(all.0.len() as u32);
+        told.0.extend(all.0);
+    }
+
+    /// The bus says that `name` has gone, or `sender` does.
+    fn gone(sender: &str, name: &str) -> Vec<u8> {
+        let mut body = Writer::default();
+        [name, name, ""].iter().for_each(|text| body.text(text));
+        message(SIGNAL, sender, |fields| field(fields, 3, "NameOwnerChanged"), "sss", &body.0)
+    }
+
+    fn receive(socket: &mut UnixStream) -> Option<Vec<u8>> {
+        let mut call = vec![0; HEAD];
+        socket.read_exact(&mut call).ok()?;
+        call.resize(wire::len(&call).unwrap(), 0);
+        socket.read_exact(&mut call[HEAD..]).ok()?;
+        Some(call)
     }
 
     /// A user who chooses, on a bus of their own that is in this process: as the portal is called
     /// it sends what `calls` gives for that call. If that is nothing, there is no portal.
     fn chosen_on(
         endings: &[&str],
-        mut calls: impl FnMut(&MarshalledMessage) -> Vec<MarshalledMessage> + Send + 'static,
+        calls: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
         wanted: impl Fn() -> bool,
     ) -> Result<Option<PathBuf>> {
         static BUSES: AtomicU32 = AtomicU32::new(0);
-        let name = format!("qdos-portal-{}-{}", process::id(), BUSES.fetch_add(1, Ordering::Relaxed));
+        let name = format!("qdos-portal-{}-{}", process::id(), BUSES.fetch_add(1, Relaxed));
         let bus = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
         thread::spawn(move || {
             let (mut app, _) = bus.accept().unwrap();
-            for (line, reply) in [("\0AUTH EXTERNAL ", "OK 0\r\n"), ("BEGIN\r\n", "")] {
-                let mut said = String::new();
-                while !said.ends_with('\n') {
-                    let mut byte = [0];
-                    app.read_exact(&mut byte).unwrap();
-                    said.push(byte[0].into());
-                }
-                assert!(said.starts_with(line), "{said:?}");
+            for (says, reply) in [("\0AUTH EXTERNAL\r\n", "DATA\r\n"), ("DATA\r\n", "OK 0\r\n"), ("BEGIN\r\n", "")] {
+                let mut said = vec![0; says.len()];
+                app.read_exact(&mut said).unwrap();
+                assert_eq!(str::from_utf8(&said), Ok(says));
                 app.write_all(reply.as_bytes()).unwrap();
             }
             while let Some(call) = receive(&mut app) {
-                let mut reply = call.dynheader.make_response();
-                let replies = match call.dynheader.member.as_deref().unwrap() {
+                let replies = match Message::of(&call).unwrap().member.unwrap() {
                     "OpenFile" => calls(&call),
-                    "StartServiceByName" => vec![from(BUS, error(&call))],
-                    "GetNameOwner" if calls(&call).is_empty() => vec![from(BUS, error(&call))],
-                    member => {
-                        match member {
-                            "Hello" => reply.body.push_param(OWN).unwrap(),
-                            "GetNameOwner" => reply.body.push_param(OWNER).unwrap(),
-                            _ => {}
-                        }
-                        vec![from(BUS, reply)]
-                    }
+                    "StartServiceByName" => vec![fails(&call, BUS)],
+                    "GetNameOwner" if calls(&call).is_empty() => vec![fails(&call, BUS)],
+                    "GetNameOwner" => vec![reply(&call, BUS, None, Some(OWNER))],
+                    "Hello" => vec![reply(&call, BUS, None, Some(OWN))],
+                    _ => vec![reply(&call, BUS, None, None)],
                 };
-                replies.iter().for_each(|reply| send(&mut app, reply));
+                // It may be gone.
+                let _ = replies.iter().try_for_each(|reply| app.write_all(reply));
             }
         });
-        let bus = DuplexConn::connect_to_bus(UnixAddr::new_abstract(name.as_bytes()).unwrap(), false).unwrap();
+        let addresses = format!("tcp:host=localhost;unix:path=/none;unix:guid=1,abstract={}", name.replace('-', "%2d"));
         let endings: Vec<_> = endings.iter().map(|ending| ending.to_string()).collect();
-        Bus { bus, wanted }.choose("A file for the notes", &endings)
+        choose_on(&addresses, "A file for the notes", &endings, wanted)
     }
 
     /// As the portal is called, it answers so.
-    fn answered(
-        answers: impl Fn(&MarshalledMessage) -> Vec<MarshalledMessage> + Send + 'static,
-    ) -> Result<Option<PathBuf>> {
+    fn answered(answers: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static) -> Result<Option<PathBuf>> {
         chosen_on(&[], answers, || true)
+    }
+
+    fn peas() -> Option<PathBuf> {
+        Some("/home/robin/peas.txt".into())
     }
 
     /// The dialog says what it is for and which files to show, and is asked of the portal itself,
@@ -379,106 +328,163 @@ mod tests {
         for (endings, kinds) in
             [(&[][..], None), (&["txt", "md"], Some((".txt, .md", ["*.txt", "*.TXT", "*.md", "*.MD"])))]
         {
-            let calls = move |call: &MarshalledMessage| {
-                if call.dynheader.member.as_deref() == Some("OpenFile") {
-                    assert_eq!(call.dynheader.destination.as_deref(), Some(OWNER));
-                    call.body.validate().unwrap();
-                    let (_, title, options): (&str, &str, HashMap<&str, Variant>) = call.body.parser().get3().unwrap();
-                    assert_eq!(title, "A file for the notes");
-                    assert_eq!(options["handle_token"].get::<&str>().unwrap(), "file");
-                    type Kinds<'a> = Vec<(&'a str, Vec<(u32, &'a str)>)>;
-                    let shown = options.get("filters").map(|kinds| kinds.get::<Kinds>().unwrap());
-                    assert_eq!(shown, kinds.map(|(name, kinds)| vec![(name, kinds.map(|kind| (0, kind)).to_vec())]));
+            let calls = move |call: &[u8]| {
+                let Message { member, types, mut body, .. } = Message::of(call).unwrap();
+                if member == Some("OpenFile") {
+                    assert!(call.windows(13).any(|field| field == b"\x06\x01s\0\x04\0\0\0:1.3\0"));
+                    assert_eq!(types, "ssa{sv}");
+                    assert_eq!([body.text(), body.text()], [Some(""), Some("A file for the notes")]);
+                    let mut options = body.array(8).unwrap();
+                    assert_eq!([options.text(), options.types()], [Some("handle_token"), Some("s")]);
+                    assert_eq!(options.text(), Some("file"));
+                    if let Some((name, kinds)) = kinds {
+                        options.align(8).unwrap();
+                        assert_eq!([options.text(), options.types()], [Some("filters"), Some("a(sa(us))")]);
+                        let mut shown = options.array(8).unwrap();
+                        assert_eq!(shown.text(), Some(name));
+                        let mut patterns = shown.array(8).unwrap();
+                        for kind in kinds {
+                            patterns.align(8).unwrap();
+                            assert_eq!((patterns.number(), patterns.text()), (Some(0), Some(kind)));
+                        }
+                        assert!(patterns.is_read() && shown.is_read());
+                    }
+                    assert!(options.is_read() && body.is_read());
                 }
                 // The portal's reply to the call says nothing yet.
-                let reply = from(OWNER, call.dynheader.make_response());
-                vec![reply, from(OWNER, answer(PATH, 0, "uris", uris(&[PEAS])))]
+                vec![reply(call, OWNER, None, Some(PATH)), answer(OWNER, PATH, &uris(0, &[PEAS]))]
             };
-            assert_eq!(chosen_on(endings, calls, || true).unwrap().as_deref(), Some(Path::new("/home/robin/peas.txt")));
+            assert_eq!(chosen_on(endings, calls, || true).unwrap(), peas());
         }
     }
 
     #[test]
     fn no_file_is_chosen() {
-        let cancels = |_: &_| vec![from(OWNER, answer(PATH, 1, "uris", uris(&[])))];
-        assert_eq!(answered(cancels).unwrap(), None);
+        assert_eq!(answered(|_| vec![answer(OWNER, PATH, &uris(1, &[]))]).unwrap(), None);
+    }
+
+    /// A stranger's answer with a field that no one knows, as a bus may pass it on: a struct of
+    /// bytes that would be the portal's name as the sender, and a field that covers the true one, to
+    /// a reader that is off by the one byte of padding before it.
+    fn hidden_sender() -> Vec<u8> {
+        let fields = |fields: &mut Writer| {
+            field(fields, 1, PATH);
+            field(fields, 3, "Response");
+            field(fields, 2, "org.freedesktop.portal.Request");
+            assert_eq!(fields.0.len() % 8, 7);
+            fields.align(8);
+            fields.0.push(98);
+            fields.types(&format!("({})", "y".repeat(95)));
+            fields.align(8);
+            let within = fields.0.len();
+            field(fields, 7, OWNER);
+            field(fields, 4, "a.b.c.d");
+            fields.0.push(99);
+            fields.types("ay");
+            fields.number(80);
+            fields.0.resize(within + 95, 0);
+        };
+        message(SIGNAL, STRANGER, fields, "ua{sv}", &uris(0, &[FORGED]))
     }
 
     /// Whatever else is on the bus can't answer for the portal: not from its own name, not even
     /// if it has come to have the portal's; nor does the portal's answer to another call count.
     #[test]
     fn only_the_portal_answers() {
-        let forged = || answer(PATH, 0, "uris", uris(&["file:///home/robin/forged"]));
-        let answers = move |call: &MarshalledMessage| {
-            let mut called = forged();
-            called.typ = MessageType::Call;
+        let answers = |call: &[u8]| {
+            let forged = |sender| answer(sender, PATH, &uris(0, &[FORGED]));
+            let mut called = forged(OWNER);
+            called[1] = 1;
+            let twice = |fields: &mut Writer| {
+                response(fields, PATH);
+                field(fields, 7, OWNER);
+            };
             vec![
-                from(STRANGER, forged()),
-                from(PORTAL, forged()),
-                forged(),
-                from(STRANGER, error(call)),
-                from(STRANGER, gone(OWNER)),
-                from(OWNER, answer(&PATH.replace("file", "other"), 0, "uris", uris(&["file:///home/robin/forged"]))),
-                from(OWNER, called),
-                from(OWNER, answer(PATH, 0, "uris", uris(&[PEAS]))),
+                forged(STRANGER),
+                forged(PORTAL),
+                hidden_sender(),
+                message(SIGNAL, STRANGER, twice, "ua{sv}", &uris(0, &[FORGED])),
+                fails(call, STRANGER),
+                gone(STRANGER, OWNER),
+                answer(OWNER, &PATH.replace("file", "other"), &uris(0, &[FORGED])),
+                called,
+                answer(OWNER, PATH, &uris(0, &[PEAS])),
             ]
         };
-        assert_eq!(answered(answers).unwrap().as_deref(), Some(Path::new("/home/robin/peas.txt")));
+        assert_eq!(answered(answers).unwrap(), peas());
     }
 
     /// Where no file can be chosen, it says so rather than wait.
     #[test]
     fn a_portal_that_fails_is_told_of() {
-        type Answers = fn(&MarshalledMessage) -> Vec<MarshalledMessage>;
-        let calls: [(Answers, &str); 5] = [
+        type Answers = fn(&[u8]) -> Vec<Vec<u8>>;
+        let calls: [(Answers, &str); 6] = [
             (|_| vec![], "org.example.No"),
-            (|call| vec![from(OWNER, error(call))], "org.example.No"),
-            (|call| vec![from(BUS, error(call))], "org.example.No"),
-            (|_| vec![from(OWNER, answer(PATH, 2, "uris", uris(&[])))], "the dialog closed by itself"),
+            (|call| vec![fails(call, OWNER)], "org.example.No"),
+            (|call| vec![fails(call, BUS)], "org.example.No"),
+            (|_| vec![answer(OWNER, PATH, &uris(2, &[]))], "the dialog closed by itself"),
             // Another has its name by the time the user has chosen.
-            (
-                |_| vec![gone(OWNER), from(STRANGER, answer(PATH, 0, "uris", uris(&[PEAS])))],
-                "the desktop's portal has gone",
-            ),
+            (|_| vec![gone(BUS, OWNER), answer(STRANGER, PATH, &uris(0, &[PEAS]))], "the desktop's portal has gone"),
+            (|_| vec![answer(OWNER, PATH, &[0; MOST])], "a message on the bus is too long"),
         ];
         for (answers, why) in calls {
             assert_eq!(answered(answers).unwrap_err().to_string(), why);
         }
+        assert!(choose_on("", "A file for the notes", &[], || true).is_err(), "no bus");
     }
 
     /// An app that has ended leaves no dialog behind.
     #[test]
     fn a_dialog_closes_once_no_file_is_wanted() {
-        let asked = AtomicU32::new(0);
-        let wanted = || asked.fetch_add(1, Ordering::Relaxed) < 7;
-        let answers = |call: &MarshalledMessage| vec![from(OWNER, call.dynheader.make_response())];
-        assert!(chosen_on(&[], answers, wanted).is_err());
+        static OPENS: AtomicBool = AtomicBool::new(false);
+        let answers = |call: &[u8]| {
+            OPENS.store(Message::of(call).unwrap().member == Some("OpenFile"), Relaxed);
+            vec![reply(call, OWNER, None, Some(PATH))]
+        };
+        assert!(chosen_on(&[], answers, || !OPENS.load(Relaxed)).is_err());
     }
 
-    fn of(bytes: Vec<u8>) -> MarshalledMessage {
-        let mut answer = MarshalledMessage::new();
-        answer.body = MarshalledMessageBody::from_parts(bytes, vec![], "ua{sv}".into(), ByteOrder::LittleEndian);
-        answer
+    /// What an answer with this body, said to be of these `types`, comes to.
+    fn read_as(types: &str, body: &[u8]) -> Result<Option<PathBuf>, String> {
+        let answer = message(SIGNAL, OWNER, |_| {}, types, body);
+        chosen(Message::of(&answer).unwrap()).map_err(|e| e.to_string())
     }
 
-    /// An answer that tells more, of all kinds and in any order of its bytes, gives the file too.
+    /// An answer that tells more, of all kinds, gives the file too.
     #[test]
     fn a_file_is_found_among_what_else_is_told() {
-        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
-            for name in ["a", "zzzz"] {
-                let mut answer = MarshalledMessage::with_byteorder(order);
-                let text = || "seeds".to_string();
-                let more = Told::More((true, 7, 1 << 40));
-                let told = HashMap::from([
-                    (name, more),
-                    ("choices", Told::Kinds(vec![(text(), vec![(0, text())])])),
-                    ("uris", uris(&[PEAS, "file:///other"])),
-                    ("number", Told::Number(7)),
-                    ("bytes", Told::Bytes(vec![1, 2, 3])),
-                ]);
-                answer.body.push_param2(0_u32, told).unwrap();
-                assert_eq!(chosen(&answer).unwrap().as_deref(), Some(Path::new("/home/robin/peas.txt")));
-            }
+        for name in ["a", "zzzz"] {
+            let more = |told: &mut Writer| {
+                told.align(8);
+                told.0.extend([7, 0]);
+                told.0.extend(300_u16.to_le_bytes());
+                told.number(1);
+                told.0.extend((1_u64 << 40).to_le_bytes());
+                told.types("a{sv}");
+            };
+            let bytes = |told: &mut Writer| {
+                told.number(3);
+                told.0.extend([1, 2, 3]);
+            };
+            let nested = |told: &mut Writer| {
+                told.types("(sv)");
+                told.align(8);
+                told.text("seeds");
+                told.types("u");
+                told.number(7);
+            };
+            let choices = |told: &mut Writer| told.array(|all| all.0.extend([0xff; 5]));
+            let found = |told: &mut Writer| texts(told, &[PEAS, "file:///other"]);
+            let told: [Told; 5] = [
+                (name, "(yqbtg)", &more),
+                ("bytes", "ay", &bytes),
+                ("nested", "v", &nested),
+                ("choices", "a(sa{s(ua(ss))})", &choices),
+                ("uris", "as", &found),
+            ];
+            assert_eq!(read_as("ua{sv}", &body(0, &told)), Ok(peas()));
+            let last_first: Vec<_> = told.into_iter().rev().collect();
+            assert_eq!(read_as("ua{sv}", &body(0, &last_first)), Ok(peas()));
         }
     }
 
@@ -486,78 +492,64 @@ mod tests {
     /// types. Whichever of its bytes is changed, nothing panics.
     #[test]
     fn a_malformed_answer_is_an_error() {
-        let mut whole = answer(PATH, 0, "uris", uris(&[PEAS, PEAS])).get_buf().to_vec();
-        assert!(chosen(&of(whole.clone())).unwrap().is_some());
+        let read = |body: &[u8]| read_as("ua{sv}", body);
+        let mut whole = uris(0, &[PEAS, PEAS]);
+        assert_eq!(read(&whole), Ok(peas()));
         for len in 0..whole.len() {
-            assert!(chosen(&of(whole[..len].to_vec())).is_err(), "{len}");
+            assert!(read(&whole[..len]).is_err(), "{len}");
         }
-        assert!(chosen(&of([&whole[..], &[0]].concat())).is_err());
+        assert!(read(&[&whole[..], &[0]].concat()).is_err());
         // The lengths of the whole, of its first name, of the files and of the first of them.
         for at in [4, 8, 20, 24] {
             for len in [1 << 10, 1 << 31, u32::MAX] {
                 let mut long = whole.clone();
                 long[at..at + 4].copy_from_slice(&len.to_le_bytes());
-                assert!(chosen(&of(long)).is_err(), "{len} at {at}");
+                assert!(read(&long).is_err(), "{len} at {at}");
             }
         }
         for at in 0..whole.len() {
             for byte in 0..=u8::MAX {
                 let mut changed = whole.clone();
                 changed[at] = byte;
-                let _ = chosen(&of(changed));
+                let _ = read(&changed);
             }
         }
-        for told in
-            [Told::Uri(PEAS.into()), Told::Number(1 << 31), Told::Bytes(PEAS.into()), uris(&[]), uris(&["notes"])]
-        {
-            assert!(chosen(&answer(PATH, 0, "uris", told)).is_err());
+        for types in ["s", "y", "", "ss", "aa", "(s", "(s}", "a", "a{", "z", "é"] {
+            assert!(read(&body(0, &[("uris", types, &|told| told.text(PEAS))])).is_err(), "{types}");
         }
-        assert!(chosen(&answer(PATH, 0, "urls", uris(&[PEAS]))).is_err());
+        assert!(read(&uris(0, &[])).is_err() && read(&uris(0, &["notes"])).is_err());
+        assert!(read(&body(0, &[("urls", "as", &|told| texts(told, &[PEAS]))])).is_err());
         for types in ["", "u", "ua{ss}", "ua{sv}u"] {
-            let mut other = MarshalledMessage::new();
-            other.body =
-                MarshalledMessageBody::from_parts(whole.clone(), vec![], types.into(), ByteOrder::LittleEndian);
-            assert!(chosen(&other).is_err(), "{types}");
+            assert!(read_as(types, &whole).is_err(), "{types}");
         }
         // The zero after the last address.
         *whole.last_mut().unwrap() = b'a';
-        assert!(chosen(&of(whole)).is_err());
+        assert!(read(&whole).is_err());
     }
 
     /// Values in each other are followed as deep as eight, however deep they are: with variants
     /// alone, or with structs around each.
     #[test]
     fn a_deep_answer_is_an_error() {
-        let nested = |types: &[u8], times| {
-            let mut whole = answer(PATH, 1, "seeds", Told::Number(0)).get_buf().to_vec();
-            whole.truncate(whole.iter().rposition(|&byte| byte == b's').unwrap() + 2);
-            let mut nest = |types: &[u8]| {
-                whole.push(types.len() as u8);
-                whole.extend(types);
-                whole.push(0);
-                if types.starts_with(b"(") {
-                    whole.resize(whole.len().next_multiple_of(8), 0);
+        let nested = |types: &str, times| {
+            let nest = |told: &mut Writer| {
+                for _ in 0..times {
+                    told.types(types);
+                    if types.starts_with('(') {
+                        told.align(8);
+                    }
                 }
+                told.types("y");
+                told.0.push(7);
             };
-            (0..times).for_each(|_| nest(types));
-            nest(b"y");
-            whole.push(7);
-            let told = whole.len() as u32 - 8;
-            whole[4..8].copy_from_slice(&told.to_le_bytes());
-            chosen(&of(whole)).map_err(|e| e.to_string())
+            read_as("ua{sv}", &body(1, &[("seeds", "v", &nest)]))
         };
-        let malformed = Err("the portal's answer is malformed".to_string());
-        for (types, least, most) in [(&b"v"[..], 7, 21_000), (b"(v)", 3, 8_000), (b"((((v))))", 1, 4_000)] {
+        for (types, least, most) in [("v", 6, 21_000), ("(v)", 3, 8_000), ("((((v))))", 1, 4_000)] {
             assert_eq!(nested(types, least), Ok(None));
-            assert_eq!(nested(types, least + 1), malformed);
-            assert_eq!(nested(types, most), malformed);
+            for times in [least + 1, most] {
+                assert_eq!(nested(types, times), Err("the portal's answer is malformed".into()));
+            }
         }
-    }
-
-    #[test]
-    fn a_long_answer_is_refused() {
-        let long = |len| chosen(&answer(PATH, 0, "uris", uris(&[PEAS, &"a".repeat(len)])));
-        assert!(long(MOST - 200).is_ok() && long(MOST).is_err());
     }
 
     #[test]
