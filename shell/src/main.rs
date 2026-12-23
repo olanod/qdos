@@ -43,7 +43,7 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Gpu},
-    scene::{self, PANELS, Scene, Shown},
+    scene::{self, PANELS, Reticle, Scene, Shown},
     views::Views,
 };
 use rustix::{
@@ -185,6 +185,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
     // The panel the keys go to.
     let mut ahead = 0;
+    let mut reticle = Reticle::default();
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
@@ -195,7 +196,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             let head = tracked(glasses);
             views.gaze(ahead, head.and_then(|orientation| scene::gaze(orientation, ahead)));
             let shown = views.shown();
-            let frame = scene(glasses, &shown);
+            let mut frame = scene(glasses, &shown);
+            frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             display.show(&gpu, &frame)?;

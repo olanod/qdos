@@ -28,6 +28,7 @@ use std::{
     fmt,
     ops::ControlFlow,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
+    sync::Arc,
 };
 
 use qdos::{
@@ -35,7 +36,7 @@ use qdos::{
     conduits::{self, Conduit, LEN_CEILING},
 };
 use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
 };
 use s4_protocol::{
@@ -43,7 +44,7 @@ use s4_protocol::{
     SessionState, StateError,
     spatial::{self, poses},
 };
-use s4_rui::{App, DocumentSessionError};
+use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, Drawing, Received};
@@ -319,40 +320,141 @@ impl From<qdos::Error> for Error {
     }
 }
 
-/// Says the app is ready, then runs `app` as the view of each conduit the app
-/// named `shell` gives, until the app exits. A new conduit from it replaces the
-/// last; once one closes, it waits for the next. Conduits from other apps are
-/// ignored.
-///
-/// It runs the app's view, its events, its timers and its pose flows. An app that
-/// asks for another effect fails with [`Error::Effect`]. Fails once a session fails, or
-/// the connection to the system does.
+/// Runs `app` as [`Host::serve`] does, for one that no thread of its own wakes.
 pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), Error> {
-    system.ready()?;
-    let mut server = Server::new(conduit(&system, shell)?, app)?;
-    loop {
-        let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());
-        let mut fds = [PollFd::new(&system, PollFlags::IN), PollFd::new(&server, PollFlags::IN)];
-        match poll(&mut fds, timeout.as_ref()) {
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(e) => return Err(Error::Conduit(conduits::Error::Io(e.into()))),
-        }
-        let [given, _] = fds.map(|fd| !fd.revents().is_empty());
-        if given
-            && let Some(Update::Conduit { app, socket }) = system.try_next()?
-            && *app == *shell
-        {
-            server.reconnect(socket)?;
-        }
-        // A turn with nothing to take and no timer due does nothing.
-        match server.turn() {
-            Ok(ControlFlow::Continue(())) => {}
-            Ok(ControlFlow::Break(())) => return Ok(()),
-            Err(Error::Closed) => server.reconnect(conduit(&system, shell)?)?,
-            Err(e) => return Err(e),
+    Host::new(system)?.serve(shell, app)
+}
+
+/// What runs an app's view, for one that threads of its own wake, each by a [`Waker`], to look at
+/// what came from elsewhere, as over a conduit to a program of its own:
+///
+/// ```no_run
+/// # use std::{sync::mpsc::{Receiver, channel}, thread};
+/// # use qdos::{System, conduits::{Conduit, Message}};
+/// # use s4_conduit::{Error, Host, s4_rui::{App, Cx, Subscriptions, View, ViewContext, view}, woken};
+/// # #[derive(serde::Serialize, serde::Deserialize)]
+/// # struct Degrees(f64);
+/// # impl Message for Degrees { const MAX_LEN: usize = 8; }
+/// struct Greenhouse {
+///     told: Receiver<Degrees>,
+///     degrees: f64,
+/// }
+///
+/// impl App for Greenhouse {
+///     type Message = ();
+///
+///     fn view(&self, _: &ViewContext) -> View<()> {
+///         View::new(view::text(format!("{} °C", self.degrees)))
+///     }
+///
+///     fn update(&mut self, _look: (), _: &mut Cx<()>) {
+///         self.told.try_iter().for_each(|Degrees(now)| self.degrees = now);
+///     }
+///
+///     fn subscriptions(&self) -> Subscriptions<()> {
+///         Subscriptions::new().with(woken(|| ()))
+///     }
+/// }
+///
+/// fn run(system: System, thermometer: Conduit<Degrees, Degrees>) -> Result<(), Error> {
+///     let host = Host::new(system)?;
+///     let (waker, (tell, told)) = (host.waker(), channel());
+///     thread::spawn(move || {
+///         while thermometer.recv().is_ok_and(|now| tell.send(now).is_ok()) {
+///             waker.wake();
+///         }
+///     });
+///     host.serve("shell", Greenhouse { told, degrees: 0.0 })
+/// }
+/// ```
+pub struct Host {
+    system: System,
+    waker: Waker,
+}
+
+/// Has the app of a [`Host`] look, if it is to be [`woken`]: from any thread, at any time.
+#[derive(Clone)]
+pub struct Waker(
+    /// An eventfd, which can be read once the app is to look.
+    Arc<OwnedFd>,
+);
+
+impl Waker {
+    pub fn wake(&self) {
+        // It fails only if it was woken 2^64 times since it looked.
+        let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
+    }
+}
+
+/// What an app declares in `App::subscriptions` to get `look` once it is woken by a [`Waker`].
+/// However often that was since it last looked, it gets one; and it gets that only once the shell
+/// has its view. A wake that comes while the app does not declare this is dropped, so one that
+/// declares it only later looks by itself first.
+pub fn woken<M>(look: impl Fn() -> M + Send + 'static) -> Subscription<M> {
+    Subscription::new("s4-conduit.woken", WOKEN, move |_| look())
+}
+
+/// S4 has nothing that a thread of the app wakes it by: this stands for a resource, of which an
+/// app has none here.
+pub(crate) const WOKEN: SubscriptionSource = SubscriptionSource::Resource { resource: 0 };
+
+impl Host {
+    /// Runs the view of the app that `system` connects.
+    pub fn new(system: System) -> Result<Host, Error> {
+        let wakes = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io)?;
+        Ok(Host { system, waker: Waker(Arc::new(wakes)) })
+    }
+
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Says the app is ready, then runs `app` as the view of each conduit the app
+    /// named `shell` gives, until the app exits. A new conduit from it replaces the
+    /// last; once one closes, it waits for the next. Conduits from other apps are
+    /// ignored.
+    ///
+    /// It runs the app's view, its events, its timers and its pose flows, and wakes it. An
+    /// app that asks for another effect fails with [`Error::Effect`]. Fails once a session
+    /// fails, or the connection to the system does.
+    pub fn serve<A: App + Send>(self, shell: &str, app: A) -> Result<(), Error> {
+        let Host { system, waker: Waker(wakes) } = &self;
+        system.ready()?;
+        let mut server = Server::new(conduit(system, shell)?, app)?;
+        loop {
+            let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());
+            let [system_fd, server_fd] = [system.as_fd(), server.as_fd()];
+            let mut fds = [system_fd, wakes.as_fd(), server_fd].map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(io(e)),
+            }
+            let [given, woken, _] = fds.map(|fd| !fd.revents().is_empty());
+            if given
+                && let Some(Update::Conduit { app, socket }) = system.try_next()?
+                && *app == *shell
+            {
+                server.reconnect(socket)?;
+            }
+            if woken {
+                // First, so that it looks again if it is woken as it does.
+                let _ = rustix::io::read(wakes, &mut [0; 8]);
+                server.look();
+            }
+            // A turn with nothing to take and no timer due does nothing.
+            match server.turn() {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(())) => return Ok(()),
+                Err(Error::Closed) => server.reconnect(conduit(system, shell)?)?,
+                Err(e) => return Err(e),
+            }
         }
     }
+}
+
+fn io(e: Errno) -> Error {
+    Error::Conduit(conduits::Error::Io(e.into()))
 }
 
 /// The socket of the next conduit the app named `shell` gives.

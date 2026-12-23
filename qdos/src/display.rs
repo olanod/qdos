@@ -3,9 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
     /// A GPU was probed and its connectors identified. An app is sent it as
-    /// [`Update::Display`](crate::Update::Display), with a lease of the card: a
-    /// descriptor of it that holds every CRTC and connector the card had then,
-    /// through which the process sets modes and draws.
+    /// [`Update::Display`](crate::Update::Display), with a lease of the card, through
+    /// which the process sets modes and draws.
     Ready(DisplayInfo),
     /// A connector's status changed (hotplug).
     ConnectorChanged(ConnectorInfo),

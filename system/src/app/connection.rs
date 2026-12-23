@@ -375,8 +375,8 @@ impl Connection {
     ///
     /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
     /// build, or `EMFILE` as its descriptor is copied) is not held, and the one it
-    /// replaces is gone already. That is only logged, and not tried again: the
-    /// state after a `Lagged` would fail the same way.
+    /// replaces is gone already, but for one that stays. That is only logged, and not
+    /// tried again: the state after a `Lagged` would fail the same way.
     fn outgoing(&mut self, update: Update) -> Option<Datagram<ToUser>> {
         // First: an app not granted a card must not open it, which would make it
         // the card's master.
@@ -394,19 +394,19 @@ impl Connection {
         let (update, held) = match update {
             Update::Event(Event::Input(input::Event::DeviceAdded(info))) => {
                 let (held, fd) = self.give(Device::Input(info.id))?;
-                (Update::Input { info, fd }, Some(held))
+                (Update::Input { info, fd }, held)
             }
             Update::Event(Event::Display(display::Event::Ready(info))) => {
                 let (held, lease) = self.give(Device::Card(info.card.clone()))?;
-                (Update::Display { info, lease }, Some(held))
+                (Update::Display { info, lease }, held)
             }
             Update::Event(Event::Glasses(glasses::Event::Added(info))) => {
                 let (held, fd) = self.give(Device::Glasses(info.name.clone()))?;
-                (Update::Glasses { info, fd }, Some(held))
+                (Update::Glasses { info, fd }, held)
             }
             Update::Event(Event::Sound(sound::Event::Added(info))) => {
                 let (held, fd) = self.give(Device::Sound(info.id))?;
-                (Update::Sound { info, fd }, Some(held))
+                (Update::Sound { info, fd }, held)
             }
             update => (update, None),
         };
@@ -421,19 +421,16 @@ impl Connection {
     /// Opens `device` for the app: the file to hold, and the descriptor to send.
     /// What it replaces is dropped first: an input device's number may be
     /// another's by now, and a card's second open would not be its master. One that
-    /// stays is held on, and a copy of it is sent.
-    fn give(&mut self, device: Device) -> Option<(Held, OwnedFd)> {
+    /// stays is held on whatever comes of this, and only a copy of it is given.
+    fn give(&mut self, device: Device) -> Option<(Option<Held>, OwnedFd)> {
         let app = &self.app.name;
-        let opened = match self.held.remove(&device).filter(Held::stays) {
-            Some(held) => match held.file.try_clone() {
-                Ok(sent) => Ok((held, sent)),
-                Err(e) => {
-                    self.held.insert(device.clone(), held);
-                    Err(e)
-                }
-            },
-            None => (self.open)(&device)
-                .map(|(file, sent)| (Held { app: app.clone(), device: device.clone(), file }, sent)),
+        let opened = match self.held.get(&device).filter(|held| held.stays()) {
+            Some(held) => held.file.try_clone().map(|sent| (None, sent)),
+            None => {
+                self.held.remove(&device);
+                (self.open)(&device)
+                    .map(|(file, sent)| (Some(Held { app: app.clone(), device: device.clone(), file }), sent))
+            }
         };
         opened.inspect_err(|e| warn!("App {app} is not given {device}: {e}")).ok()
     }
@@ -492,6 +489,7 @@ mod tests {
     use qdos::{AppEnd, apps, sound::Way};
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use tokio::{task::JoinHandle, time::timeout};
 
     use super::super::mailboxes::tests::{AppToApp, app, closed, conduit, joined, name};
@@ -1022,6 +1020,35 @@ mod tests {
             assert_eq!(t.opened.lock().unwrap().len(), opened, "{granted:?}");
             t.served.abort();
         }
+    }
+
+    /// A stream that stays is held on though a copy of it for the app fails, the first or
+    /// the one its datagram holds, and comes again once there is room for them.
+    #[tokio::test]
+    #[ignore = "it uses up its process's descriptors: the test below runs it in one of its own"]
+    async fn a_sound_stream_without_room_for_a_copy() {
+        let id = stream(8, Way::Microphone);
+        let (open, opened) = pipes(&[]);
+        let (mut connection, _peer) = pair(open, &[Grant::Microphone]);
+        let mut sent = || {
+            let info = sound::StreamInfo { id, glasses: None };
+            connection.outgoing(Update::Event(sound::Event::Added(info).into())).is_some()
+        };
+        assert!(sent());
+        let limit = Rlimit { current: Some(100), ..getrlimit(Resource::Nofile) };
+        setrlimit(Resource::Nofile, limit).unwrap();
+        let mut all: Vec<_> = std::iter::from_fn(|| opened.lock().unwrap()[0].1.try_clone().ok()).collect();
+        assert_eq!([sent(), all.pop().is_some() && sent(), all.pop().is_some() && sent()], [false, false, true]);
+        assert_read_ends(&opened, &[true]);
+    }
+
+    #[test]
+    fn a_sound_stream_is_held_on_without_room_for_a_copy() {
+        let test = format!("{}::a_sound_stream_without_room_for_a_copy", module_path!().split_once("::").unwrap().1);
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        let output = alone.args(["--exact", &test, "--ignored"]).output().unwrap();
+        let output = String::from_utf8_lossy(&output.stdout);
+        assert!(output.contains("1 passed"), "{output}");
     }
 
     /// A busy sound stream does not open again, and nothing takes back the app's copy.
