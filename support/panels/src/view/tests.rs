@@ -344,6 +344,19 @@ fn a_clipped_quad_keeps_its_shape() {
     assert_eq!(clipped(quad, [[f32::NAN, 0.0], [20.0, 20.0]]).map(|quad| quad.rect), Some([[0.0, 0.0], [10.0, 20.0]]));
 }
 
+/// A page of cards in a card, with alerts in one, is drawn whole, down to what it ends with.
+#[test]
+fn cards_in_cards_are_drawn_whole() {
+    let alert = |n| view::alert(view::text("The soil is dry")).title(view::text(format!("Bed {n}"))).build();
+    let alerts = (0..6).fold(view::column(), |column, n| column.child(alert(n)));
+    let section = view::card().header(view::text("Alerts")).body(alerts).build();
+    let page = view::column().child(section).row(|row| row.button("Water all", ()).button("Later", ()));
+    let view = Layout::new(&document(view::card().header(view::text("Garden")).body(page).build()), SHELL);
+    let view = drawn(&view, None);
+    assert!(!view.cut());
+    assert!(view.targets().len() == 2 && view.targets().iter().all(|(_, shown)| shown.is_some()));
+}
+
 /// No more than `max_quads` are made, whatever a document holds, and the view says
 /// it was cut; an item that does not fit is left out whole: a button shows with
 /// its label, or not at all, and is a target only if it shows.
