@@ -204,7 +204,8 @@ it out, as the VMs have no GPU it draws with.
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, muted, and after it, bright, "content left out", or "stopped" once its
   view ended; why is in the log. Until its view's first layout a panel has one quiet
-  line, that the app is starting, or that it stopped before it showed anything. A panel
+  line, that the app is starting, or that it stopped before it showed anything. Both are
+  on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
