@@ -978,16 +978,19 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
     let panel = panel(0);
     let [_, top, z] = panel.top_left;
-    // Up, for the panel's top to be `ABOVE` pixels below the frame's.
+    let far = NECK.to_eye[2] - z;
+    // Up, for the panel's top to be `ABOVE` pixels below the frame's: each as much as is so
+    // much to the eye, which so sees all as from ahead of the panel.
     let up = (frame[1] as f32 / 2.0 - ABOVE) * panel.pixel - top;
+    let up = |z: f32| up * (NECK.to_eye[2] - z) / far;
     let mut levels = shown.levels.to_vec();
-    levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)).for_each(|v| v.at[1] += up);
+    let vertices = levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink));
+    vertices.for_each(|vertex| vertex.at[1] += up(vertex.at[2]));
     let raised =
-        |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up, c, d]], rgb };
+        |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
     let mut panels = Panels::default();
     panels[0] = Some(Shown { levels: levels.into(), boxes });
-    let far = NECK.to_eye[2] - z;
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);

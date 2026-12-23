@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Gaze, Key};
+use panels::Key;
 use qdos_shell::{
     Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
@@ -202,7 +202,7 @@ impl Front {
     }
 
     /// The panel under the pointer, of those that show anything, and where on it.
-    fn pointed(&self) -> Option<(usize, Gaze)> {
+    fn pointed(&self) -> Option<(usize, [f32; 2])> {
         let at = self.pointer?;
         (0..PANELS).filter(|&panel| self.open[panel]).find_map(|panel| Some((panel, self.look.gaze(at, panel)?)))
     }

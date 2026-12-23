@@ -91,7 +91,7 @@ mod tests {
     use s4_protocol::UiEvent;
     use s4_rui::{Dialog, Node, Side, view};
 
-    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
+    use crate::{Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -122,7 +122,7 @@ mod tests {
         let [under, over] = view.levels() else { panic!("{:?}", view.levels()) };
         let bright = |quads: &[crate::Quad]| quads.iter().map(|quad| luminance(quad.color)).fold(0.0, f32::max);
         assert!(bright(&under.solid) < luminance(Role::Raised.color()) && bright(&under.ink) < 0.1);
-        assert!(under.raise < over.raise && bright(&over.ink) > 0.9);
+        assert!(under.height < over.height && bright(&over.ink) > 0.9);
         let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
         assert_eq!(shown, [false, true, true]);
         assert_eq!(target_at(&view, around(&app.layout, "Under").rect[0].map(|at| at + LINE)), None);
@@ -288,24 +288,6 @@ mod tests {
                 assert!(kept.more(body.node.unwrap(), Way::Down));
             }
         }
-    }
-
-    /// The gaze finds a target of a dialog where it passes the dialog's plane, nearer than
-    /// the panel's, and nothing under it.
-    #[test]
-    fn the_gaze_finds_a_dialog_where_it_stands() {
-        let mut app = Used::new(|| over(dialog()));
-        let view = app.view();
-        let raise = view.levels()[1].raise;
-        let &(keep, Some([[left, top], _])) = view.targets().last().unwrap() else { panic!() };
-        let nearer = [0.2, -0.1];
-        // Inside its left on its plane, and so left of it on the panel's.
-        let at = [left + 2.0 - raise * nearer[0], top + LINE - raise * nearer[1]];
-        assert_eq!((view.target(Gaze { at, nearer }), target_at(&view, at)), (Some(keep), None));
-        // Left of it on its plane, and so in it on the panel's.
-        let nearer = [-0.2, 0.0];
-        let at = [left + 2.0, top + LINE];
-        assert_eq!((view.target(Gaze { at, nearer }), target_at(&view, at)), (None, Some(keep)));
     }
 
     /// The last of two dialogs is the one the user is in, and the other is under it.

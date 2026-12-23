@@ -188,9 +188,11 @@ it out, as the VMs have no GPU it draws with.
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
   with the focus has a brass ring within its box. What opens over the rest, as a menu
-  or a dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
-  is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
-  as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
+  or a dialog, stands in front of it, 5.4 of the panel's pixels between where the two eyes see
+  it, and is drawn as much smaller as it is nearer, so it covers what it is laid out over;
+  what is under a dialog is dimmed, and can't be looked at or pressed: the dialog's ×
+  stands for S4's backdrop, as a slip of the head beside it is no answer
+  ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
   for it: each frame copies those where they are by then, a spinner turned or a switch's
   knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
@@ -246,10 +248,9 @@ it out, as the VMs have no GPU it draws with.
   some around it, and bars show where the rest will be
   ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
   panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It finds
-  what is raised where the look passes its plane. It presses only by the glasses'
-  select, and only a target it is on; while a menu is open, a press out of it only
-  closes it. Held still, it never takes the focus, so whichever moved the focus last
+  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
+  only by the glasses' select, and only a target it is on; while a menu is open, a press out
+  of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
   wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to

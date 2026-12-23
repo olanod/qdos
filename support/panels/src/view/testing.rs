@@ -168,7 +168,7 @@ fn reported(layout: &Layout, kept: &mut Kept, mut event: Option<UiEvent>, sequen
 
 /// The target that who looks straight at `at` sees there in `view`, if any.
 pub(crate) fn target_at(view: &View, at: [f32; 2]) -> Option<Target> {
-    view.target(Gaze { at, nearer: [0.0; 2] })
+    view.target(at)
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.

@@ -125,7 +125,7 @@ fn a_nearer_level_is_what_is_under_a_point() {
     let mut view = drawn(&layout, None);
     let over = Some(whole(99));
     let hits = vec![([[0.0, 0.0], [90.0, 200.0]], None), ([[10.0, 10.0], [50.0, 40.0]], over)];
-    view.levels.push(Level { raise: 40.0, hits, ..Level::default() });
+    view.levels.push(Level { height: 5.0, hits, ..Level::default() });
     let y = [ROW / 2.0, 1.5 * ROW];
     assert_eq!([0, 1].map(|n| target_at(&view, [20.0, y[n]])), [over, None]);
     assert_eq!([0, 1].map(|n| target_at(&view, [100.0, y[n]])), [under, beside]);

@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(parts, [&[Part::Whole; 2], &items[..], &[Part::Scroll(crate::Way::Down)]].concat());
         assert_eq!(app.kept.focus().map(|target| target.part), Some(items[0]));
         let [panel, over] = view.levels() else { panic!("{:?}", view.levels()) };
-        assert!(panel.raise == 0.0 && over.raise > 0.0);
+        assert!(panel.height == 0.0 && over.height > 0.0);
         let first = view.targets()[2].1.unwrap();
         let middle = [first[0][0] + EM, (first[0][1] + first[1][1]) / 2.0];
         assert!(middle[1] > ROW && middle[1] < 2.0 * ROW + LINE, "over the button: {first:?}");

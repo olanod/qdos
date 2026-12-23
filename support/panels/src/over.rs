@@ -20,11 +20,12 @@ use crate::{
     view::visible,
 };
 
-/// How far a level is in front of the one it opened from, in the panel's pixels: at the
-/// ring's distance, 56 mm, and a pixel and a half more between where the two eyes see it. The
-/// nicest of three on the glasses, and the nearest: more disagrees with the reticle, which is
-/// as far as the panel.
-const RAISE: f32 = 60.0;
+/// How far what is over the rest is in front of the panel, how much further what is over that
+/// is, and the most, as a level says it ([`Level::height`](crate::Level)): the first was the
+/// nicest on the glasses, and a third more than the last was too near.
+const OVER: f32 = 5.4;
+const MORE: f32 = 2.1;
+const MOST: f32 = 9.5;
 /// The most levels a view has, the panel's own with them: each costs a frame some draws. Of
 /// more, those under what is over all else go first, and then the last ones.
 const LEVELS: usize = 8;
@@ -89,7 +90,8 @@ pub(crate) struct Stand {
     pub root: Option<usize>,
     end: usize,
     pub over: Option<Over>,
-    pub raise: f32,
+    /// How far in front of the panel it is, further than all it is over.
+    pub height: f32,
     /// Which it is over, whatever their order in the tree: those that have less.
     rank: u8,
     /// Whether it is under a level that is over all else.
@@ -107,7 +109,7 @@ impl Layout {
     /// The levels that show, as `kept` has them open, each after what it is over; the
     /// panel's own first. And whether there are more than a view may have.
     pub(crate) fn stands(&self, kept: &Kept) -> (Vec<Stand>, bool) {
-        let panel = Stand { root: None, end: self.items.len(), over: None, raise: 0.0, rank: 0, under: false };
+        let panel = Stand { root: None, end: self.items.len(), over: None, height: 0.0, rank: 0, under: false };
         let focus = kept.focus().filter(|_| !kept.any_opened()).and_then(|focus| self.place(focus));
         let (mut stands, mut at) = (vec![panel], 0);
         while let Some(item) = self.items.get(at) {
@@ -135,8 +137,7 @@ impl Layout {
                 Over::All { .. } => 1,
                 Over::Corner => 2,
             });
-            let (root, end, raise) = (Some(at), item.end, on.raise + RAISE);
-            stands.push(Stand { root, end, over: Some(over), raise, rank, under: false });
+            stands.push(Stand { root: Some(at), end: item.end, over: Some(over), height: 0.0, rank, under: false });
             at = if over == Over::Beside(While::Focused) { item.end.max(at + 1) } else { at + 1 };
         }
         stands.sort_by_key(|stand| stand.rank);
@@ -152,6 +153,13 @@ impl Layout {
             !goes
         });
         stands.truncate(LEVELS);
+        for nth in 1..stands.len() {
+            let (under, rest) = stands.split_at_mut(nth);
+            let Some(stand) = rest.first_mut() else { break };
+            let on = under.iter().filter(|on| is_top(stand) || on.rank < stand.rank || stand.root < Some(on.end));
+            let most = on.map(|on| on.height).fold(0.0, f32::max);
+            stand.height = if most == 0.0 { OVER } else { MOST.min(most + MORE) };
+        }
         (stands, more > 0)
     }
 
@@ -188,7 +196,8 @@ impl Layout {
 mod tests {
     use s4_rui::{MenuItem, Node, view};
 
-    use crate::{Key, Part, Rect, view::testing::*};
+    use super::*;
+    use crate::{Key, Part, view::testing::*};
 
     fn menu(items: usize) -> Node<u32> {
         view::menu("Tools", vec![MenuItem::item("Plane"); items], |index| index)
@@ -230,6 +239,31 @@ mod tests {
         });
         assert!(below[0] > ROW && above[1] < 9.0 * LINE, "{below:?} {above:?}");
         assert!(over[0] < 4.0 * LINE + ROW && over[0] > LINE, "{over:?}");
+    }
+
+    /// What is over the rest is in front of all it is over: a menu of the dialog it is in, and
+    /// of any before it a dialog or, with those beside it, a toast; however many there are, none
+    /// is too near.
+    #[test]
+    fn what_opens_is_in_front_of_what_it_is_over() {
+        let toast = || view::toast(view::text("Sown")).build();
+        let ask = |body: Node<u32>| view::dialog().body(body).on_dismiss(9).build();
+        let heights = |page: &dyn Fn() -> Node<u32>| {
+            let mut app = Used::new(page);
+            for key in [Key::Tab, Key::Enter] {
+                app.key(key);
+            }
+            app.view().levels().iter().map(|level| level.height).collect::<Vec<_>>()
+        };
+        let [first, next] = [OVER, OVER + MORE];
+        assert_eq!(heights(&|| view::column().child(toast()).child(toast()).into()), [0.0, first, first]);
+        assert_eq!(heights(&|| view::column().child(toast()).child(ask(menu(2))).into()), [0.0, first, next, MOST]);
+        assert_eq!(
+            heights(&|| view::column().child(ask(menu(2))).child(ask(toast())).into()),
+            [0.0, first, next, MOST]
+        );
+        let nested = heights(&|| (0..20).fold(toast(), |body, _| ask(body)));
+        assert!(nested.len() == LEVELS && nested.is_sorted() && nested.last() == Some(&MOST), "{nested:?}");
     }
 
     /// A menu goes with what it is beside as that scrolls, is not a part of the scroll, and
