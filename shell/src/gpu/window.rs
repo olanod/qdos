@@ -107,9 +107,9 @@ impl Window {
         &self.gpu.name
     }
 
-    /// Draws `scene`, the world, if any, behind it, into the window, now of `size`, for its next refresh,
-    /// and calls `shows` just before the desktop is given it. False if it did not show, as in a
-    /// window that is minimised: whoever draws only what changed is to draw it again.
+    /// Draws `scene`, the world, if any, behind it, into the window, now of `size`, for its next
+    /// refresh, and calls `shows` just before the desktop is given it. False if it did not show,
+    /// as in a window that is minimised: whoever draws only what changed is to draw it again.
     pub fn draw(&mut self, size: [u32; 2], scene: &Scene, mut shows: impl FnMut()) -> Result<bool> {
         if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
             let textures = textures.join().map_err(|_| "computing its pictures failed".into());
