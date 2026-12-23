@@ -123,7 +123,7 @@ get the stop at once, and none is started again.
 The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
 around the viewer, in the world, each showing an app's view and the lit boxes of its
 volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
-on the head, as far as the panels. It draws on the first display with a connected
+on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
 beside the demo app, optional too, whose view it shows, and the stand-in with
@@ -150,7 +150,7 @@ it out, as the VMs have no GPU it draws with.
   round corner's. Its edge fades over about a pixel, so that a stem of text two pixels
   wide is solid, and it blends by straight alpha. Solid quads are drawn by a pipeline
   that neither samples nor blends, over ten times as cheap by area. A panel's quads
-  are in levels, each on a plane of its own, raised from the panel towards the viewer,
+  are in levels, each on a plane of its own, in front of the panel,
   its solid quads under its ink: one, and one more for each thing open over the rest,
   eight at most. A frame draws a level of every panel at once, solid then ink, and the
   reticle last: three draws an eye with nothing open. The reticle is a brass ring from
@@ -201,9 +201,11 @@ it out, as the VMs have no GPU it draws with.
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
   with the focus has a brass ring within its box. What opens over the rest, as a menu
-  or a dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
-  is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
-  as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
+  or a dialog, stands in front of it, 5.4 of the panel's pixels between where the two eyes see
+  it, and is drawn as much smaller as it is nearer, so it covers what it is laid out over;
+  what is under a dialog is dimmed, and can't be looked at or pressed: the dialog's ×
+  stands for S4's backdrop, as a slip of the head beside it is no answer
+  ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
   for it: each frame copies those where they are by then, a spinner turned or a switch's
   knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
@@ -261,10 +263,9 @@ it out, as the VMs have no GPU it draws with.
   some around it, and bars show where the rest will be
   ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
   panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It finds
-  what is raised where the look passes its plane. It presses only by the glasses'
-  select, and only a target it is on; while a menu is open, a press out of it only
-  closes it. Held still, it never takes the focus, so whichever moved the focus last
+  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
+  only by the glasses' select, and only a target it is on; while a menu is open, a press out
+  of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
   wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
@@ -318,9 +319,9 @@ it out, as the VMs have no GPU it draws with.
   each eye on its half, the left eye's on the left, through the model's field of
   view, from where `NECK.eyes` puts that eye: how far apart the eyes are is the
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
-  frame and drawn for each eye through its own clip. The reticle is as far as the
-  panel faced, so the eyes meet on it where they rest on the panel (`RETICLE_AT`
-  in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  frame and drawn for each eye through its own clip. The reticle
+  moves over what the look is on, a hair in front of it, so the eyes meet on both at once
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.

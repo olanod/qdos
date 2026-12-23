@@ -119,7 +119,7 @@ mod tests {
         let levels = [Key::Escape, Key::Tab, Key::Tab].map(|key| {
             app.key(key);
             let view = app.view();
-            assert_eq!(target_at(&view, at), next);
+            assert_eq!(view.target(at), next);
             view.levels().len()
         });
         assert_eq!(levels, [1, 2, 1]);

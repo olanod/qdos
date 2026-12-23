@@ -1189,8 +1189,8 @@ mod tests {
             let color = [r, g, b, 255];
             let ground = panels::Quad { rect: [[0.0; 2], side], slant: [0.0; 2], uv: panels::SOLID, color };
             let word: Vec<_> = panels::quads("qdos", 48.0, [48.0; 2], [0, 0, 0, 255]).collect();
-            let ink = if panel == 0 { placed(panel, 0.0, &word) } else { Vec::new() };
-            let levels = [Level { solid: placed(panel, 0.0, &[ground]), ink, ..Level::default() }].into();
+            let ink = if panel == 0 { placed(panel, &word) } else { Vec::new() };
+            let levels = [Level { solid: placed(panel, &[ground]), ink, ..Level::default() }].into();
             panels[panel] = Some(Shown { levels, boxes: Arc::default() });
         }
         panels
@@ -1311,10 +1311,10 @@ mod tests {
         let [across, down] = [90.0, 30.0].map(|t| (t * scale) as u32);
         let text = (x0..x0 + across).flat_map(|x| (y0..y0 + down).map(move |y| (x, y)));
         assert!(text.clone().map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
-        // A second level, raised over that text: its solid quad hides it, though the
+        // A second level, over that text: its solid quad hides it, though the
         // text is blended, and its own ink shows over that.
         let quad = |rect, uv, role: Role| panels::Quad { rect, slant: [0.0; 2], uv, color: role.color() };
-        let quads = |rect, uv, role| placed(0, 40.0, &[quad(rect, uv, role)]);
+        let quads = |rect, uv, role| placed(0, &[quad(rect, uv, role)]);
         let solid = quads([[-60.0, -60.0], [600.0, 300.0]], panels::SOLID, Role::Accent);
         let ink = quads([[300.0, 100.0], [400.0, 200.0]], panels::SOLID, Role::Danger);
         let [x, y] = screen(std::array::from_fn(|i| (ink[1].at[i] + ink[5].at[i]) / 2.0)).map(|at| at as u32);
@@ -1323,7 +1323,7 @@ mod tests {
         draw(Quat::IDENTITY, &shown, &[]);
         let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| role.color()[c]));
         assert!(text.clone().all(|(x, y)| near(pixel(x, y), accent)), "the text shows through the level over it");
-        assert!(near(pixel(x, y), danger), "the raised level's ink {:?}", pixel(x, y));
+        assert!(near(pixel(x, y), danger), "the ink of the level over it {:?}", pixel(x, y));
         // A box ahead, in front of the first panel, turned to show three of its faces: the
         // middle of each is the box's colour as the light shades that face, the panel
         // behind it hidden, each face shaded apart; and beside it, the panel.
@@ -1374,7 +1374,7 @@ mod tests {
         shown[0] = Some(view.clone());
         draw(Quat::IDENTITY, &shown, &[]);
         assert_eq!(faces(at_rest).len(), 3);
-        let corners = placed(0, 0.0, &[panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color: [0; 4] }]);
+        let corners = placed(0, &[panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color: [0; 4] }]);
         let ([from_x, from_y], [to_x, to_y]) = (screen(corners[5].at), screen(corners[1].at));
         let blue = (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).filter(|&(x, y)| {
             let [r, _, b] = pixel(x, y);

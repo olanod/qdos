@@ -5,7 +5,6 @@
 use std::f32::consts::{PI, TAU};
 
 use glasses::{NECK, Quat};
-use panels::Gaze;
 use qdos_shell::scene::{self, PANELS};
 
 /// The least there is around a panel, in its pixels: either side of it; and above it, where
@@ -60,7 +59,7 @@ impl Look {
     }
 
     /// Where on `panel` the point `at` of the window is, from its top left, if it is on it.
-    pub fn gaze(&self, [x, y]: [f32; 2], panel: usize) -> Option<Gaze> {
+    pub fn gaze(&self, [x, y]: [f32; 2], panel: usize) -> Option<[f32; 2]> {
         let [width, height] = self.size;
         // From the middle, in halves of the window's height.
         let [right, up] = [(2.0 * x - width) / height, (height - 2.0 * y) / height];
@@ -126,7 +125,7 @@ pub(crate) mod tests {
         let nothing = [const { None }; PANELS];
         let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
         let quad = Quad { rect: [at; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
-        let [x, y, z] = placed(panel, 0.0, &[quad])[0].at;
+        let [x, y, z] = placed(panel, &[quad])[0].at;
         let clip = scene.eyes(size)[0].world;
         let [x, y, _, w] = [0, 1, 2, 3].map(|n| clip[0][n] * x + clip[1][n] * y + clip[2][n] * z + clip[3][n]);
         [(1.0 + x / w) / 2.0 * size[0] as f32, (1.0 - y / w) / 2.0 * size[1] as f32]
@@ -141,7 +140,7 @@ pub(crate) mod tests {
                 look.pull(pull, [true; PANELS]);
                 for at in [[1.0, 1.0], [700.0, 300.0], [1290.0, 860.0]] {
                     let gaze = look.gaze(seen(&look, size, panel, at), panel).unwrap();
-                    assert!(gaze.at.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.5), "{size:?} {at:?}: {gaze:?}");
+                    assert!(gaze.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.5), "{size:?} {at:?}: {gaze:?}");
                 }
             }
         }
@@ -209,7 +208,7 @@ pub(crate) mod tests {
             (0..100).for_each(|_| look.turn(1.0 / 60.0));
             let middle = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32 / 2.0);
             let gaze = look.gaze([640.0, 400.0], panel).unwrap();
-            assert!(gaze.at.iter().zip(middle).all(|(at, middle)| (at - middle).abs() < 1.0), "{gaze:?}");
+            assert!(gaze.iter().zip(middle).all(|(at, middle)| (at - middle).abs() < 1.0), "{gaze:?}");
             assert!(look.rests());
         }
     }

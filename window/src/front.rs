@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Gaze, Key};
+use panels::Key;
 use qdos_shell::{
     Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
@@ -194,7 +194,7 @@ impl Front {
         self.turning = turns.then_some(now);
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
-        let scene = Scene { background: SKY, reticle: false, ..scene };
+        let scene = Scene { background: SKY, reticle: None, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
         self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
@@ -215,7 +215,7 @@ impl Front {
     }
 
     /// The panel under the pointer, of those that show anything, and where on it.
-    fn pointed(&self) -> Option<(usize, Gaze)> {
+    fn pointed(&self) -> Option<(usize, [f32; 2])> {
         let at = self.pointer?;
         (0..PANELS).filter(|&panel| self.open[panel]).find_map(|panel| Some((panel, self.look.gaze(at, panel)?)))
     }
