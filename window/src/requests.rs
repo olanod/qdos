@@ -13,7 +13,7 @@ use std::{
 use portal::Result;
 use qdos::{
     FromUser, Reply, Request, SystemEnd, ToUser, Update, conduits,
-    files::{Endings, Name},
+    files::{Chosen, Endings, Name, NoFile},
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -47,22 +47,23 @@ pub fn answer(
             }
         };
         let reply = match request {
-            Request::File(endings) if faced.load(Ordering::Relaxed) => {
-                match choose(&format!("A file for {name}"), &endings, &|| !ended(system)) {
-                    Ok(Some(path)) => file(&path).unwrap_or_else(|e| {
+            Request::Power(_) => Reply::Refused,
+            Request::File(_) if !faced.load(Ordering::Relaxed) => Reply::File(Err(NoFile::Elsewhere)),
+            Request::File(endings) => {
+                Reply::File(match choose(&format!("A file for {name}"), &endings, &|| !ended(system)) {
+                    Ok(Some(path)) => file(&path).map_err(|e| {
                         eprintln!("The file chosen for {name} can't be read: {e}");
-                        Reply::Unreadable
+                        NoFile::Unreadable
                     }),
-                    Ok(None) => Reply::Cancelled,
+                    Ok(None) => Err(NoFile::Cancelled),
                     Err(e) => {
                         eprintln!("No file can be chosen for {name}: {e}");
-                        Reply::NoPicker
+                        Err(NoFile::NoPicker)
                     }
-                }
+                })
             }
-            Request::File(_) | Request::Power(_) => Reply::Refused,
         };
-        let cancelled = matches!(reply, Reply::Cancelled);
+        let cancelled = matches!(reply, Reply::File(Err(NoFile::Cancelled)));
         if system.send(&ToUser::Update(Update::Reply { id, reply })).is_err() {
             return;
         }
@@ -80,14 +81,14 @@ fn ended(system: &SystemEnd) -> bool {
 
 /// The file at `path`, to be read. Another kind of file, such as a pipe, may never end, or hold
 /// up who opens it.
-fn file(path: &Path) -> Result<Reply> {
+fn file(path: &Path) -> Result<Chosen> {
     let name = Name::of(path).ok_or("it has no name")?;
     let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC, Mode::empty())?;
     let file = File::from(fd);
     if !file.metadata()?.is_file() {
         return Err("it is no regular file".into());
     }
-    Ok(Reply::File { name, fd: file.into() })
+    Ok(Chosen { name, fd: file.into() })
 }
 
 #[cfg(test)]
@@ -119,7 +120,7 @@ mod tests {
     }
 
     fn text() -> Request {
-        Request::File(vec!["txt".to_string()].try_into().unwrap())
+        Request::File(Endings::new(["txt"]).unwrap())
     }
 
     /// A folder of the test's own, gone after it.
@@ -150,7 +151,7 @@ mod tests {
             assert_eq!((title, &endings[..]), ("A file for notes", &["txt".to_string()][..]));
             Ok(Some(path.clone()))
         });
-        let Reply::File { name, fd } = reply else { panic!("{reply:?}") };
+        let Reply::File(Ok(Chosen { name, fd })) = reply else { panic!("{reply:?}") };
         let mut read = String::new();
         File::from(fd.try_clone().unwrap()).read_to_string(&mut read).unwrap();
         assert_eq!((&*name, &*read), ("peas.txt", "sown in March"));
@@ -165,22 +166,22 @@ mod tests {
         mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
         for path in [&folder.0, &pipe, &folder.0.join("none")] {
             let reply = told(text(), true, |_, _, _| Ok(Some(path.clone())));
-            assert!(matches!(reply, Reply::Unreadable), "{path:?}: {reply:?}");
+            assert!(matches!(reply, Reply::File(Err(NoFile::Unreadable))), "{path:?}: {reply:?}");
         }
     }
 
     #[test]
     fn an_app_is_told_why_there_is_no_file() {
-        assert!(matches!(told(text(), true, |_, _, _| Ok(None)), Reply::Cancelled));
-        assert!(matches!(told(text(), true, |_, _, _| Err("no portal".into())), Reply::NoPicker));
+        assert!(matches!(told(text(), true, |_, _, _| Ok(None)), Reply::File(Err(NoFile::Cancelled))));
+        assert!(matches!(told(text(), true, |_, _, _| Err("no portal".into())), Reply::File(Err(NoFile::NoPicker))));
     }
 
     /// The user is not asked for an app they don't face; nor does an app end the machine.
     #[test]
     fn what_is_not_the_apps_to_ask_is_refused() {
-        for (request, faced) in [(text(), false), (Request::Power(Power::Shutdown), true)] {
-            assert!(matches!(told(request, faced, |_, _, _| panic!("the user is asked")), Reply::Refused));
-        }
+        let told = |request, faced| told(request, faced, |_, _, _| panic!("the user is asked"));
+        assert!(matches!(told(text(), false), Reply::File(Err(NoFile::Elsewhere))));
+        assert!(matches!(told(Request::Power(Power::Shutdown), true), Reply::Refused));
     }
 
     /// The user who chose no file is not asked for the next one at once, though the app does so.

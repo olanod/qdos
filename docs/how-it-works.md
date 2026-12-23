@@ -352,8 +352,8 @@ it out, as the VMs have no GPU it draws with.
   on it ([apps.rs](../window/src/apps.rs)), but for the files it asks for; but it is not
   confined, as it runs as the user. The user chooses such a file in the desktop's own dialog,
   which names the app: the desktop's portal opens it over the session's bus
-  ([portal](../support/portal/src/lib.rs)). An app is `Refused` one unless its view is ahead,
-  in a window in front; it has one dialog at a time, and no next one for 3 s after the user
+  ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
+  ahead, in a window in front; it has one dialog at a time, and no next one for 3 s after the user
   cancelled. The window opens the file itself. Without a portal the answer is `NoPicker`. Once
   the last app ended, the window closes, unless one crashed: then it says which, and stays. As
   the user closes it, an app that says it has something unsaved

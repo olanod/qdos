@@ -1,7 +1,7 @@
 //! A file of the user's, which an app gets as they choose it ([`Request::File`](crate::Request::File)):
 //! a descriptor to read it from, and its name, but not where it is.
 
-use std::{ops::Deref, path::Path};
+use std::{ops::Deref, os::fd::OwnedFd, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,12 @@ pub const MAX_NAME: usize = 255;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>")]
 pub struct Endings(Vec<String>);
+
+impl Endings {
+    pub fn new<const N: usize>(endings: [&str; N]) -> Result<Endings, String> {
+        endings.map(String::from).to_vec().try_into()
+    }
+}
 
 impl TryFrom<Vec<String>> for Endings {
     type Error = String;
@@ -39,6 +45,27 @@ impl Deref for Endings {
     fn deref(&self) -> &[String] {
         &self.0
     }
+}
+
+/// The file that the user chose, to read.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Chosen {
+    pub name: Name,
+    #[serde(with = "conduits::fd")]
+    pub fd: OwnedFd,
+}
+
+/// Why there is no file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoFile {
+    /// The user is not asked, as they are not in the app.
+    Elsewhere,
+    /// The user chose none.
+    Cancelled,
+    /// There is nothing here that lets the user choose, or it failed.
+    NoPicker,
+    /// The user chose one that can't be read.
+    Unreadable,
 }
 
 /// A file's name, for an app to show: 1 to `MAX_NAME` bytes, with no `/`, no control characters,

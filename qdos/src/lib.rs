@@ -104,7 +104,7 @@ pub enum Request {
     /// Answered `Ok` once taken, or `Refused`.
     Power(Power),
     /// A file for the app to read, which the user is to choose: their answer may take
-    /// minutes. Answered `File`, or why there is none.
+    /// minutes. Answered `File`.
     File(files::Endings),
 }
 
@@ -195,21 +195,11 @@ pub enum Update {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
     Ok,
-    /// Not taken. For `Power`: the app was not granted it, another request is pending, or the
-    /// system is stopping. For a file: the user was not in the app.
+    /// Not taken: the app was not granted `Power`, another request is pending, or the system is
+    /// stopping.
     Refused,
-    /// The file that the user chose, to read.
-    File {
-        name: files::Name,
-        #[serde(with = "conduits::fd")]
-        fd: OwnedFd,
-    },
-    /// The user chose no file.
-    Cancelled,
-    /// There is nothing here that lets the user choose a file, or it failed.
-    NoPicker,
-    /// The user chose a file that can't be read.
-    Unreadable,
+    /// The file that the user chose, or why there is none.
+    File(Result<files::Chosen, files::NoFile>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

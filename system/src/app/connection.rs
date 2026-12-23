@@ -29,8 +29,9 @@ use conduits::{
 use qdos::{
     Event, FromUser, Power, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
-    display, glasses, input,
-    sound, system,
+    display,
+    files::NoFile,
+    glasses, input, sound, system,
 };
 use rustix::fs::fstat;
 use tokio::{
@@ -260,7 +261,7 @@ impl Connection {
                             // One is enough: the system stops either way.
                             Request::Power(power) if granted && requests.try_send(power).is_ok() => Reply::Ok,
                             Request::Power(_) => Reply::Refused,
-                            Request::File(_) => Reply::NoPicker,
+                            Request::File(_) => Reply::File(Err(NoFile::NoPicker)),
                         };
                         self.queue(Update::Reply { id, reply });
                     }
@@ -1069,13 +1070,13 @@ mod tests {
         t.served.abort();
     }
 
-    /// The system lets the user choose no file yet, and says so.
+    /// Any app may ask for a file; the system lets the user choose none yet, and says so.
     #[tokio::test]
-    async fn there_is_no_picker_for_a_file() {
-        let t = setup(&[]);
+    async fn a_file_needs_no_grant_but_there_is_no_picker() {
+        let t = granted(&[], &[]);
         t.peer.hello();
         t.peer.say(&FromUser::Request { id: 1, request: Request::File(Default::default()) });
-        assert_eq!(t.peer.all().await, ["hello", "reply 1 NoPicker"]);
+        assert_eq!(t.peer.all().await, ["hello", "reply 1 File(Err(NoPicker))"]);
         t.served.abort();
     }
 
