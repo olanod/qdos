@@ -199,7 +199,7 @@ impl Layout {
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
         let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
-        let cut = cut + items.iter().filter(past).count() + items.iter().filter(squeezed).count();
+        let cut = cut + items.iter().filter(|item| past(item) || squeezed(item)).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }

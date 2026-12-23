@@ -1,7 +1,8 @@
 //! `s4.chart`. A line chart is its series as lines, on a grid with values, under their names
 //! and marks. A bar chart is its first series as bars, each with its value, or on a grid if
-//! they have no room for theirs. A sparkline is its first series as a line alone, as large
-//! as a line of text, and its name is dropped: what is beside it says what it is.
+//! they have no room for theirs. A sparkline is its first series as a line alone, one line
+//! high and 16 `ch` wide unless the app says otherwise, and its name is dropped: what is
+//! beside it says what it is.
 //!
 //! S4 has no names for points, no units, and nothing to press.
 
@@ -72,12 +73,20 @@ impl Tree {
         }
         // As wide as there is room, and as high; where there is little, it gives way before the
         // names do, down to its least.
-        let least = Size::from_lengths(0.0, least * line);
-        let high = Size { width: Dimension::auto(), height: Dimension::length(high * line) };
-        let across = Style { size: high, min_size: least, flex_grow: 1.0, flex_shrink: 1e3, ..Style::default() };
+        let across = Style {
+            size: Size { width: Dimension::auto(), height: Dimension::length(high * line) },
+            min_size: Size::from_lengths(0.0, least * line),
+            flex_grow: 1.0,
+            flex_shrink: 1e3,
+            ..Style::default()
+        };
         let across = self.group(across, inside)?;
-        let wide = Size { width: Dimension::length(wide * ch), height: Dimension::auto() };
-        let style = Style { size: wide, min_size: Size::zero(), flex_grow: 1.0, ..Style::default() };
+        let style = Style {
+            size: Size { width: Dimension::length(wide * ch), height: Dimension::auto() },
+            min_size: Size::zero(),
+            flex_grow: 1.0,
+            ..Style::default()
+        };
         self.add(Item::new(None, What::Plot(Plot { form, series, size })), style, across).map(drop)
     }
 }
@@ -108,11 +117,11 @@ fn read((nth, series): (usize, &Value)) -> (&str, Series) {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::CrossAlign;
+    use s4_protocol::{CrossAlign, Viewport};
     use s4_rui::{ChartKind, ChartSeries, Node, Tone, view};
 
     use super::*;
-    use crate::{Color, Kept, Layout, Level, Quad, ROUND, Rect, View, kept::Scrolled, view::testing::*};
+    use crate::{Kept, Layout, Level, Quad, ROUND, Rect, View, kept::Scrolled, view::testing::*};
 
     fn chart(kind: ChartKind, series: &[&[f32]]) -> Node<()> {
         let series = (0..).zip(series).map(|(n, points)| ChartSeries::new(format!("Bed {n}"), points.to_vec()));
@@ -125,10 +134,11 @@ mod tests {
         quads.map(|quad| quad.rect).collect()
     }
 
-    /// The lines between points on `level`: the colour of each, and where it starts and ends,
-    /// from left to right.
-    fn strokes(level: &Level) -> impl Iterator<Item = (Color, [[f32; 2]; 2])> {
-        level.ink.iter().filter_map(|&Quad { rect, slant: [right_by, down_by], uv: [from, to], color }| {
+    /// The lines between points on `level`: each, and where it starts and ends, from left to
+    /// right.
+    fn strokes(level: &Level) -> impl Iterator<Item = (&Quad, [[f32; 2]; 2])> {
+        level.ink.iter().filter_map(|quad| {
+            let &Quad { rect, slant: [right_by, down_by], uv: [from, to], .. } = quad;
             let [[left, top], [right, bottom]] = rect;
             let [middle_x, middle_y] = [(left + right) / 2.0, (top + bottom) / 2.0];
             // Only a line is a single column of the atlas, or a single row.
@@ -138,12 +148,12 @@ mod tests {
                 [false, true] => [[middle_x, top], [middle_x + right_by, bottom]],
                 _ => return None,
             };
-            Some((color, ends))
+            Some((quad, ends))
         })
     }
 
     fn lines(view: &View, role: Role) -> Vec<[[f32; 2]; 2]> {
-        strokes(level(view)).filter(|&(color, _)| color == role.color()).map(|(_, ends)| ends).collect()
+        strokes(level(view)).filter(|(quad, _)| quad.color == role.color()).map(|(_, ends)| ends).collect()
     }
 
     /// Bars stand on zero, or hang from it, each as long as its value; and each says it where
@@ -281,6 +291,16 @@ mod tests {
             solid(&shown(view::column().align(CrossAlign::Start).child(chart)).2, Role::Raised).len()
         };
         assert!(grid(8.0) == 0 && grid(30.0) > 0);
+        // Nor where they would leave its line no room, though they are short: it still rises.
+        let small =
+            Viewport { pixel_width: VIEWPORT.pixel_width / 2, pixel_height: VIEWPORT.pixel_height / 2, ..VIEWPORT };
+        for tenths in 1..80 {
+            let line = view::chart(ChartKind::Line, vec![ChartSeries::new("", vec![1.0, 5.0])]);
+            let line = view::column().align(CrossAlign::Start).child(line.width_units(f64::from(tenths) / 10.0));
+            let view = drawn(&Layout::new(&document(line), small), None);
+            let rises = |(_, [from, to]): (&Quad, [[f32; 2]; 2])| from[1] > to[1];
+            assert!(view.cut() || strokes(level(&view)).any(rises), "{tenths}");
+        }
     }
 
     /// With no points there is nothing to see: a line alone would look like a separator.
@@ -324,7 +344,7 @@ mod tests {
         let [under, dialog] = view.levels() else { panic!("{view:?}") };
         let dimmed: Vec<_> = colors(level(&alone)).into_iter().map(|[r, g, b, a]| [r / 3, g / 3, b / 3, a]).collect();
         assert_eq!(colors(under), dimmed);
-        let of = |level| strokes(level).map(|(color, _)| color).collect::<Vec<_>>();
+        let of = |level| strokes(level).map(|(quad, _)| quad.color).collect::<Vec<_>>();
         assert!(of(dialog).len() == 6 && of(dialog) == of(level(&alone)));
     }
 
@@ -362,17 +382,13 @@ mod tests {
     #[test]
     fn a_line_is_as_thick_all_along() {
         let points = [1.0, 9.0, 8.0, 2.0, 2.0, 3.5];
-        let thick = |&Quad { rect: [[left, top], [right, bottom]], slant: [across, down], uv, .. }: &Quad| {
-            let (long, short, by) = if uv[0][0] == uv[1][0] {
-                (right - left, bottom - top, down)
-            } else {
-                (bottom - top, right - left, across)
-            };
-            short * long / long.hypot(by)
+        // A quad covers as much however it slants.
+        let thick = |(quad, [from, to]): (&Quad, [[f32; 2]; 2])| {
+            let [[left, top], [right, bottom]] = quad.rect;
+            (right - left) * (bottom - top) / (to[0] - from[0]).hypot(to[1] - from[1])
         };
-        let line = |quad: &&Quad| (quad.uv[0][0] == quad.uv[1][0]) != (quad.uv[0][1] == quad.uv[1][1]);
         let (_, _, view) = shown(chart(ChartKind::Line, &[&points]));
-        let widths: Vec<f32> = level(&view).ink.iter().filter(line).map(thick).collect();
+        let widths: Vec<f32> = strokes(level(&view)).map(thick).collect();
         assert!(widths.len() == 5 && widths.iter().all(|&wide| near(wide, widths[0])), "{widths:?}");
 
         for high in [0.15, 3.0] {
@@ -383,8 +399,8 @@ mod tests {
                 let mut kept = Kept::default();
                 kept.scrolls.insert(node, Scrolled { past: past.into(), ..Scrolled::default() });
                 let view = layout.draw(&mut kept);
-                let ends = |quad: &Quad| [quad.rect[0][1], quad.rect[1][1]].map(|y| [y, y + quad.slant[1]]);
-                let mut ends = level(&view).ink.iter().filter(line).flat_map(ends).flatten();
+                let ends = |(quad, _): (&Quad, _)| [quad.rect[0][1], quad.rect[1][1]].map(|y| [y, y + quad.slant[1]]);
+                let mut ends = strokes(level(&view)).flat_map(ends).flatten();
                 assert!(ends.all(|y| (0.0..=high as f32 * LINE).contains(&y)), "{high} {past}");
             }
         }
@@ -440,11 +456,11 @@ mod tests {
         for tone in TONES {
             let series = ChartSeries::new("Bed", vec![1.0, 2.0, 2.0, 3.0]).tone(tone);
             let (_, _, view) = shown(view::chart(ChartKind::Line, vec![series]));
-            let (color, [[_, y], _]) = strokes(level(&view)).find(|(_, [from, to])| from[1] == to[1]).unwrap();
+            let (line, [[_, y], _]) = strokes(level(&view)).find(|(_, [from, to])| from[1] == to[1]).unwrap();
             let grid = level(&view).solid.iter().rfind(|quad| (quad.rect[0][1]..quad.rect[1][1]).contains(&y));
             let ground = grid.unwrap().color;
             assert_ne!(ground, Role::Panel.color());
-            assert!(contrast(color, ground) >= 3.0, "{tone:?} on {ground:?}");
+            assert!(contrast(line.color, ground) >= 3.0, "{tone:?} on {ground:?}");
         }
     }
 }

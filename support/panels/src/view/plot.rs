@@ -14,11 +14,12 @@ use crate::{
 const STROKE: f32 = 3.0;
 const APART: f32 = 40.0;
 /// The most steps a grid has, how high each is at least, in lines of its labels, and the
-/// most of the plot's width that these take.
+/// most of the plot's width that its labels take.
 const STEPS: f32 = 4.0;
 const STEP: f32 = 1.1;
 const LABELS: f32 = 0.3;
-/// How much of its room a bar takes, and how much of it is around its value, in ems.
+/// How much of its room a bar takes; and how much room its value has around it, in ems, as
+/// a grid's labels have beside them.
 const BAR: f32 = 0.7;
 const AROUND: f32 = 0.6;
 /// How far apart points are drawn at least, in pixels, and how many of them at most, in all.
@@ -75,7 +76,7 @@ impl Pen {
             points.array_windows().try_for_each(|&ends| self.stroke(ends, self.color(series.role)))?;
         }
         // Where not each point has room for a mark, some have one, others for each series;
-        // and none if there is but one.
+        // and none if there is but one. A sparkline has one where it ends.
         for (nth, (series, points)) in plot.series.iter().zip(&lines).enumerate() {
             let last = points.len().saturating_sub(1);
             let pitch = series.points.len().saturating_sub(1) as f32 * apart / last as f32;

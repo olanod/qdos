@@ -44,8 +44,9 @@ pub use font::SOLID;
 /// The font's metrics, in ems: how far its ascender reaches above the baseline,
 /// the height of a line, and the width of `0`.
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
-/// The disc, whose quarters are a surface's corners, that with the field around it, how many
-/// times larger that is; and the icons, each a square an em a side (`build.rs`).
+/// The disc: `ROUND`, whose quarters are a surface's corners, and `DISC_CELL`, that with the
+/// field around it, `SPREAD` times as wide; and the icons, each a square an em a side
+/// (`build.rs`).
 use font::{DISC_CELL, Icon, ROUND, SPREAD};
 /// The reticle: a ring, and its rim, a wider ring to draw under it, three quarters of its
 /// square across.
