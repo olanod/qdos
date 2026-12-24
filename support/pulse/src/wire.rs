@@ -1,12 +1,18 @@
 //! The protocol's messages, as far as a stream that records needs them: a [`Header`], and
 //! then either sound or values, each after a letter for its type, big end first.
+//!
+//! PulseAudio writes the protocol down in its sources: the numbers in `native-common.h`, the
+//! letters in `tagstruct.h`, and the order of what [`record`] asks in
+//! `command_create_record_stream` of `protocol-native.c`. Their own names stand here in capitals.
 
 use std::io::{Error, ErrorKind, Result};
 
 /// The bytes before each message.
 pub const HEADER: usize = 20;
-/// The bytes of the secret that a server knows its user's programs by.
-pub const COOKIE: usize = 256;
+/// The place of the secret that lets the programs of another user in. The server knows its own
+/// user's by their socket, in `command_auth` of `protocol-native.c`; and PipeWire's, in
+/// `do_command_auth` of its `pulse-server.c`, looks only at how long this is.
+const NO_COOKIE: [u8; 256] = [0; 256];
 /// The most bytes in a message.
 const MOST: usize = 256 << 10;
 
@@ -17,12 +23,17 @@ const VERSIONS: u32 = 0xffff;
 /// The channel of what is no sound.
 const WORDS: u32 = u32::MAX;
 
+/// `PA_COMMAND_…`: what a message is.
 const ERROR: u32 = 0;
 const REPLY: u32 = 2;
-const RECORD: u32 = 5;
-const LET_IN: u32 = 8;
-const NAME: u32 = 9;
-const KILLED: u32 = 65;
+const CREATE_RECORD_STREAM: u32 = 5;
+const AUTH: u32 = 8;
+const SET_CLIENT_NAME: u32 = 9;
+const RECORD_STREAM_KILLED: u32 = 65;
+
+/// `PA_ERR_…`: why the server says no.
+const ACCESS: u32 = 1;
+const NOENTITY: u32 = 5;
 
 /// Samples of 16 bit, the little end first, in one channel.
 const S16LE: u8 = 3;
@@ -107,29 +118,32 @@ impl Ask {
 }
 
 /// To be let in: with no shared memory, so that all sound comes in the messages.
-pub fn let_in(ask: u32, cookie: &[u8; COOKIE]) -> Vec<u8> {
-    Ask::new(LET_IN, ask).number(VERSION).bytes(cookie).done()
+pub fn let_in(ask: u32) -> Vec<u8> {
+    Ask::new(AUTH, ask).number(VERSION).bytes(&NO_COOKIE).done()
 }
 
 /// To be known as `name`.
 pub fn name(ask: u32, name: &str) -> Vec<u8> {
-    Ask::new(NAME, ask).property("application.name", name).done()
+    Ask::new(SET_CLIENT_NAME, ask).property("application.name", name).done()
 }
 
 /// To record from the microphone that the user chose, `rate` samples a second, `at_once` bytes
 /// at a time, of which the server keeps up to `most`.
 pub fn record(ask: u32, name: &str, rate: u32, at_once: u32, most: u32) -> Vec<u8> {
-    let ask = Ask::new(RECORD, ask).value(b'a', &sample_spec(rate)).value(b'm', &[1, MONO]);
+    let ask = Ask::new(CREATE_RECORD_STREAM, ask).value(b'a', &sample_spec(rate)).value(b'm', &[1, MONO]);
     // No number, but a name.
     let ask = ask.number(u32::MAX).text("@DEFAULT_SOURCE@");
-    // It begins at once; and the server may change what comes from the microphone into what
-    // is asked for here, and take another microphone.
+    // Not `corked`: it begins at once. `no_remap`, `no_remix`, `fix_format`, `fix_rate`,
+    // `fix_channels`, `no_move`, `variable_rate`, `peak_detect`: the server may change what comes
+    // from the microphone into what is asked for here, and take another microphone.
     let ask = ask.number(most).no(1).number(at_once).no(8);
-    // The microphone's own pieces are to be no longer than ours.
+    // `adjust_latency`: the microphone's own pieces are to be no longer than ours.
     let ask = ask.yes().property("media.name", name);
-    // Not what one other program plays; none of three habits; and no other formats.
+    // Not what one other program plays; no `early_requests`, `dont_inhibit_auto_suspend`,
+    // `fail_on_suspend`; and no other formats.
     let ask = ask.number(u32::MAX).no(3).value(b'B', &[0]);
-    // Nor a volume, so that it is as loud as the server has it.
+    // Nor a volume, so that it is as loud as the server has it: no `muted`, `volume_set`,
+    // `muted_set`, `relative_volume`, and no `passthrough`.
     ask.value(b'v', &[1, 0, 0, 0, 0]).no(5).done()
 }
 
@@ -165,8 +179,8 @@ pub fn answer(said: &[u8], ask: u32) -> Result<Option<Values<'_>>> {
         return Ok(Some(values));
     }
     Err(match values.number()? {
-        1 => Error::new(ErrorKind::PermissionDenied, "the sound server does not let this program in"),
-        5 => Error::new(ErrorKind::NotFound, "the sound server has no microphone"),
+        ACCESS => Error::new(ErrorKind::PermissionDenied, "the sound server lets nobody in who shows no cookie"),
+        NOENTITY => Error::new(ErrorKind::NotFound, "the sound server has no microphone"),
         code => Error::other(format!("the sound server says no, with its error {code}")),
     })
 }
@@ -195,5 +209,5 @@ pub fn channel(mut answer: Values, rate: u32) -> Result<u32> {
 
 /// Whether the server says that the stream has ended.
 pub fn ended(said: &[u8]) -> Result<bool> {
-    Ok(Values(said).number()? == KILLED)
+    Ok(Values(said).number()? == RECORD_STREAM_KILLED)
 }
