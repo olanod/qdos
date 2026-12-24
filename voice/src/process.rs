@@ -115,6 +115,7 @@ fn step(
         Some(Ok(sound)) => conversation.heard(&sound)?,
         Some(Err(error)) => {
             eprintln!("the microphone: {error}");
+            *microphone = None;
             conversation.no_microphone()?;
         }
         None if listens.is_some() => conversation.no_microphone()?,

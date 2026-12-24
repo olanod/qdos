@@ -15,6 +15,10 @@ use crate::{engine::Engine, pause::Pause, samples};
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
+/// Before the limit no words are begun for so long, so that it is kept by the clock too: on
+/// the board those of 20 s take 1.5 s.
+const LAST: Duration = Duration::from_secs(2);
+
 pub struct Conversation {
     shell: VoiceEnd,
     /// Remembers sound only while there is a `listen`.
@@ -78,7 +82,8 @@ impl Conversation {
     }
 
     /// Writes the text of a `Listen` that heard its end, if there is one, which can take
-    /// seconds, more if the model still loads: the microphone is to be closed before.
+    /// seconds, more if the model still loads. The microphone is to be closed before, as the
+    /// shell is told first that it is.
     pub fn written(&mut self) -> Result<(), Error> {
         let done = self.write();
         self.unless_failed(done)
@@ -131,7 +136,8 @@ impl Conversation {
         model.push(&mem::take(&mut listen.waiting));
         // Only while someone speaks: words begun in the quiet could still be written as the pause
         // is over, and would hold up the text.
-        if !listen.over && listen.pause.speaks() && listen.samples >= listen.words_at {
+        let last = listen.samples > samples(LISTEN_MAX) - samples(LAST);
+        if listen.pause.speaks() && listen.samples >= listen.words_at && !last {
             let from = Instant::now();
             let words = model.words(stops(&self.shell, listen.id, &mut self.next));
             // At most half of the time goes into them, so that the sound never falls behind.
@@ -149,6 +155,7 @@ impl Conversation {
         if !listen.pause.spoke() {
             return self.end(Err(NoText::NothingHeard));
         }
+        send(&self.shell, listen.id, Heard::Closed)?;
         let model = match self.engine.model(true) {
             Ok(Some(model)) => model,
             Ok(None) => return self.end(Err(NoText::NoModel)),
@@ -296,10 +303,10 @@ mod tests {
             }
         }
 
-        /// What came to the shell since the last call, without the levels.
+        /// What came to the shell since the last call, without the levels and the microphone's end.
         fn answers(&self) -> Vec<(u32, Heard)> {
             let all = std::iter::from_fn(|| self.shell.try_recv().unwrap()).map(|answer| (answer.id, answer.heard));
-            all.filter(|(_, heard)| !matches!(heard, Heard::Level(_))).collect()
+            all.filter(|(_, heard)| !matches!(heard, Heard::Level(_) | Heard::Closed)).collect()
         }
     }
 
@@ -318,6 +325,7 @@ mod tests {
         let mut all: Vec<_> = std::iter::from_fn(|| test.shell.try_recv().unwrap()).collect();
         assert!(all.iter().all(|answer| answer.id == 7));
         assert_eq!(all.pop().unwrap().heard, Heard::Ended(Ok(line("hello world"))));
+        assert_eq!(all.pop().unwrap().heard, Heard::Closed);
         let mut levels = Vec::new();
         for FromVoice { heard, .. } in all {
             match heard {
@@ -360,6 +368,18 @@ mod tests {
         test.hear(&fake::silence(0.2));
         assert_eq!(test.answers(), [(1, Heard::Ended(Err(NoText::NothingHeard)))]);
         assert_eq!(test.conversation.listens(), None);
+    }
+
+    /// They would hold up the end, which is to come after 20 s by the clock.
+    #[test]
+    fn no_words_are_begun_shortly_before_the_limit() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.listen(1);
+        let speech = fake::clip("en")[RATE * 3 / 10..RATE * 5 / 2].repeat(10);
+        test.hear(&speech[..RATE * 18]);
+        assert!(test.answers().len() > 10);
+        test.hear(&speech[RATE * 18..RATE * 199 / 10]);
+        assert!(test.answers().is_empty() && test.conversation.listens().is_some());
     }
 
     /// Someone speaks up to the limit: the text comes without its last word, which may be
