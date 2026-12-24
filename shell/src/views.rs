@@ -1279,7 +1279,6 @@ impl Viewer {
         if self.holds_until.is_none_or(|until| unfinished && now < until) {
             return Ok(false);
         }
-        self.holds_until = None;
         let mut drawn = false;
         while let Some((input, aimed)) = self.held.pop_front() {
             let now_for = match input {
@@ -1299,6 +1298,8 @@ impl Viewer {
                 }
             }
         }
+        // Only now, for no microphone to open in a field that one of them only comes by.
+        self.holds_until = None;
         self.loses_after();
         Ok(drawn)
     }
@@ -1404,10 +1405,20 @@ impl Viewer {
 
     /// Whether the field that the user picked is to listen. The microphone opens by this alone: in the field
     /// that they picked last, of all views, for as long as they are there (`Typing::picked` in `panels` says
-    /// until when), and no press waits that leaves it. It is not for a password, the user sees the marker,
-    /// and they have not muted it. If a dictation breaks off, or the field is full, they are to pick it anew.
+    /// until when), and once no press waits. It is not for a password, the user sees the marker, and they
+    /// have not muted it. If a dictation breaks off, or the field is full, they are to pick it anew.
     fn is_to_listen(&self) -> bool {
-        self.is_picked() && self.holds_until.is_none() && self.voice.may_listen() && self.takes_speech()
+        self.holds_until.is_none() && self.may_listen()
+    }
+
+    /// The same, but for the presses that wait.
+    fn may_listen(&self) -> bool {
+        self.is_picked() && self.voice.may_listen() && self.takes_speech()
+    }
+
+    /// Whether the user types here or is heard, or is once no press waits: the keys are for this view.
+    fn is_at_work(&self) -> bool {
+        self.kept.is_at_work() || self.holds_until.is_some() && self.may_listen()
     }
 
     /// Has the user heard by `now` in the field they picked, for as long as they are there and it may
@@ -1581,7 +1592,7 @@ impl Viewer {
 
     /// Whether a key is for this view, by whether it is the one ahead.
     fn is_for_here(&self, faced: bool) -> bool {
-        !self.lost && self.takes_keys() && (faced || self.kept.is_at_work())
+        !self.lost && self.takes_keys() && (faced || self.is_at_work())
     }
 
     /// Whether there is anything here for a key: the view shows, and what the user is typing in, if
@@ -1599,7 +1610,7 @@ impl Viewer {
     /// Tells the shell whether the user is typing or heard in the view, and whether the next keys are for
     /// none: one that waits is woken to say so.
     fn tells(&self) {
-        self.shared.typing.store(self.kept.is_at_work(), Ordering::Relaxed);
+        self.shared.typing.store(self.is_at_work(), Ordering::Relaxed);
         if self.shared.lost.swap(self.lost, Ordering::Relaxed) != self.lost {
             self.wakes();
         }
@@ -1630,7 +1641,7 @@ impl Viewer {
             self.pick(now);
         }
         self.keep_listening(now);
-        self.lost = elsewhere && !self.kept.is_at_work();
+        self.lost = elsewhere && !self.is_at_work();
         self.taken();
         let told = self.report(client)?;
         // Dropped if there was no room for all before it: a name is not to be submitted
@@ -4750,6 +4761,33 @@ pub(crate) mod tests {
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
         spoken.hears(Heard::Ended(Ok(())));
         assert_eq!(spoken.steps.viewer.kept.focus(), Some(spoken.steps.target(1).0));
+    }
+
+    /// As those that waited do what they are for, no microphone opens in a field on their way: one that is sent
+    /// by them, or that more came after than can wait. Only where they end does the field listen, and what is
+    /// typed goes there meanwhile, wherever the user looks.
+    #[test]
+    fn presses_that_waited_open_no_microphone_on_their_way() {
+        let too_many = [&[Key::BackTab][..], &[Key::Char('m'); 2 * HOLDS_MOST]].concat();
+        for (keys, listens, typed) in [
+            (&[Key::BackTab, Key::Enter][..], false, None),
+            (&too_many, false, Some("m".repeat(HOLDS_MOST - 1))),
+            (&[Key::BackTab, Key::Char('m')], true, Some("m".into())),
+        ] {
+            let names = Names::new(|text| text);
+            let mut spoken = Spoken::silent(names.clone());
+            let Steps { viewer, client, .. } = &mut spoken.steps;
+            let keys = keys.iter().map(|&key| Input::Key { key, faced: false, repeat: false });
+            viewer.input(client, keys, Instant::now()).unwrap();
+            assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Finish { .. })));
+            spoken.hears(Heard::Ended(Ok(())));
+            assert_eq!(!spoken.ear.is_asked_nothing(), listens);
+            for _ in 0..HOLDS_MOST {
+                spoken.steps.settle();
+                spoken.steps.lay_out();
+            }
+            assert_eq!(names.got().0.last(), typed.as_ref());
+        }
     }
 
     /// While a select waits the user looks on, and what they look at then stays so.
