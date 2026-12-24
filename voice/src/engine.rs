@@ -249,7 +249,7 @@ mod tests {
             let right = fs::read(&path).unwrap();
             let mut other = right.clone();
             *other.last_mut().unwrap() ^= 1;
-            for wrong in [&other[..], &right[1..], &[]] {
+            for wrong in [&other[..], &right[1..], &[], &[&right[..], &[0]].concat()] {
                 fs::write(&path, wrong).unwrap();
                 assert_eq!(hears().unwrap_err().kind(), io::ErrorKind::InvalidData, "{name}");
             }

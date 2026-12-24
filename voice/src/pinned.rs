@@ -24,6 +24,8 @@ pub struct Reader<'a> {
     hash: Sha256,
     pinned: &'a Pinned,
     path: PathBuf,
+    /// Bytes still to be read, as the file may have grown since it was opened.
+    left: usize,
 }
 
 impl Pinned {
@@ -31,7 +33,7 @@ impl Pinned {
     pub fn open(&self, path: &Path) -> io::Result<Reader<'_>> {
         let file = File::open(path).map_err(|e| at(path, e))?;
         match file.metadata()?.len() == self.len as u64 {
-            true => Ok(Reader { file, hash: Sha256::new(), pinned: self, path: path.into() }),
+            true => Ok(Reader { file, hash: Sha256::new(), pinned: self, path: path.into(), left: self.len }),
             false => Err(at(path, wrong("of another length than the one meant"))),
         }
     }
@@ -47,16 +49,23 @@ impl Pinned {
 }
 
 impl Reader<'_> {
-    /// The length the whole file has if it is the one meant.
-    pub fn len(&self) -> usize {
-        self.pinned.len
+    /// How many bytes are still to come, if it is the file meant.
+    pub fn left(&self) -> usize {
+        self.left
     }
 
     /// Reads the next bytes, as many as `to` takes.
     pub fn fill(&mut self, to: &mut [u8]) -> io::Result<()> {
-        self.file.read_exact(to)?;
+        self.left = self.left.checked_sub(to.len()).ok_or_else(|| self.wrong("it is shorter than it says"))?;
+        self.file.read_exact(to).map_err(|e| at(&self.path, e))?;
         self.hash.update(to);
         Ok(())
+    }
+
+    /// An error of this file. What is in it stays out of `what`, which goes to the log, as long
+    /// as nobody knows whose it is.
+    pub fn wrong(&self, what: &str) -> io::Error {
+        at(&self.path, wrong(what))
     }
 
     /// Whether what was read is the file meant, from its beginning to its end.
@@ -79,4 +88,25 @@ pub fn wrong(what: impl Into<String>) -> io::Error {
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake;
+    use std::{fs, io::Write};
+
+    #[test]
+    fn a_file_that_grows_is_read_no_further() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("grows");
+        let pinned = fake::pinned(&path, b"eight by");
+        let mut reader = pinned.open(&path).unwrap();
+        fs::File::options().append(true).open(&path).unwrap().write_all(&[0; 1000]).unwrap();
+        reader.fill(&mut [0; 6]).unwrap();
+        assert_eq!(reader.left(), 2);
+        let error = reader.fill(&mut [0; 3]).unwrap_err();
+        assert!(error.to_string().starts_with(path.to_str().unwrap()), "{error}");
+        assert_eq!(pinned.open(&path).err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
 }
