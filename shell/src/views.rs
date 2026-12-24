@@ -879,7 +879,7 @@ impl Viewer {
                 self.next_layout = Instant::now() + RELAYOUT;
             }
             // After the layout: `heard` waits while there is a document yet to be laid out, and an app that
-            // changes by itself may have sent the next by the next turn. What was said would never go in.
+            // changes by itself may have sent the next by the next turn. What was said would then never go in.
             self.heard(Instant::now());
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
@@ -3055,8 +3055,8 @@ pub(crate) mod tests {
             };
             let changed = self.changes && !self.got().0.is_empty();
             let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
-            let count = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
-            s4_rui::View::new(count.child(name).button("Next", Got::Submitted).child(field("last", "")))
+            let column = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
+            s4_rui::View::new(column.child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
         fn update(&mut self, got: Got, _cx: &mut Cx<Got>) {
