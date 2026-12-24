@@ -238,7 +238,10 @@ impl Layout {
         // Whether what is in an item has no room there.
         let squeezed = |(i, item): (usize, &Item)| match &item.what {
             What::Plot(plot) => plot.squeezed(item.content),
-            What::Scroll => item.end > i + 1 && [0, 1].iter().any(|&n| item.rect[1][n] - item.rect[0][n] < 1.0),
+            What::Scroll => {
+                let [[left, top], [right, bottom]] = item.rect;
+                item.end > i + 1 && (right - left).min(bottom - top) < 1.0
+            }
             _ => false,
         };
         let cut = cut + items.iter().enumerate().filter(|&(i, item)| past(&item) || squeezed((i, item))).count();
