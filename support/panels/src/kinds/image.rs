@@ -142,7 +142,7 @@ mod tests {
             );
             assert!(near(picture[1][1] - picture[0][1], to[1] - from[1]), "{picture:?} in {from:?} to {to:?}");
             let past = layout.items.iter().any(|item| item.rect[1][0] > WIDTH + 1.0);
-            assert_eq!((past, layout.cut > 0), (cut, cut), "{} of {text}", pictures.len());
+            assert_eq!((past, drawn(&layout, None).cut()), (cut, cut), "{} of {text}", pictures.len());
         }
         // Of a height alone it is no wider than the panel, where nothing tells it a width.
         let thin = view::row().child(view::row().child(image([4096, 1]).height_units(2.0)));
