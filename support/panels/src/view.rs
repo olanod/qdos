@@ -249,7 +249,7 @@ impl Pen {
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Clip | What::Scroll | What::Volume | What::Field(_) => {
+            What::Clip | What::Scroll | What::Volume(_) | What::Field(_) => {
                 self.surface(rect, &Surface::default(), ground, focused)
             }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
@@ -761,7 +761,7 @@ impl Drawing<'_> {
             }
             self.view.targets.extend(target.map(|target| (target, shown)));
             let inside = match (what, item.node) {
-                (What::Volume, Some(node)) => {
+                (What::Volume(_), Some(node)) => {
                     let whole = visible(rect).is_some_and(|rect| intersect(rect, clip) == rect);
                     if !item.starved && whole && stand.root.is_none() {
                         self.view.volumes.push((node, rect));

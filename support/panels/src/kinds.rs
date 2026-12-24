@@ -225,13 +225,15 @@ impl Tree {
     /// A volume, no wider than there is room, and as high as it is to be.
     fn volume(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let mut style = self.style(node.layout, at);
-        if let Length::Units(_) = node.layout.width {
+        let mut own = 0.0;
+        if matches!(node.layout.width, Length::Units(_)) {
+            own = style.size.width.value();
             (style.max_size.width, style.size.width) = (style.size.width, Dimension::auto());
         }
         if at.vertical {
             style.flex_shrink = 0.0;
         }
-        self.add(Item::new(Some(node.id), What::Volume), style, at).map(drop)
+        self.add(Item::new(Some(node.id), What::Volume(own)), style, at).map(drop)
     }
 
     /// A widget not drawn as itself: its kind, faint, then its text and what is in it. Any

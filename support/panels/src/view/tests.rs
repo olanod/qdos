@@ -949,29 +949,30 @@ fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
     assert!(!view.cut() && view.targets().is_empty());
 }
 
-/// A volume shows whole in a panel that is narrower than it, as high as it was, and only once
-/// what is beside it has given way: 40 columns by 14 lines in 600 pixels.
+/// A volume shows whole in a panel that is narrower than it, as high as it was, and leaves a third of
+/// a row to what is beside it: 40 columns by 14 lines, in 600 pixels.
 #[test]
 fn a_volume_is_narrower_where_there_is_less_room() {
     fn wide(n: u64) -> s4_rui::spatial::Volume<()> {
         volume(n).width_units(40.0).height_units(14.0)
     }
     const LONG: &str = "Beans climb, peas climb, and marrows creep along the ground beside them. ";
-    let pages: [(fn() -> Node<()>, _); 6] = [
-        (|| view::column().child(wide(0)).into(), 600.0..600.0),
-        (|| view::row().child(wide(0)).into(), 600.0..600.0),
-        (|| view::row().text(LONG).child(wide(0)).into(), 450.0..560.0),
-        (|| view::row().text(LONG).child(volume(0).width_units(10.0).height_units(14.0)).into(), 162.0..163.0),
-        (|| view::row().child(wide(0)).child(wide(1)).into(), 300.0..300.0),
+    let pages: [(fn() -> Node<()>, _); 7] = [
+        (|| view::column().child(wide(0)).into(), 600.0),
+        (|| view::row().child(wide(0)).into(), 600.0),
+        (|| view::row().text(LONG).child(wide(0)).into(), 400.0),
+        (|| view::row().text(LONG).child(volume(0).width_units(10.0).height_units(14.0)).into(), 162.0),
+        (|| view::row().child(wide(0)).child(wide(1)).into(), 300.0),
+        (|| view::row().wrap().text("Peas").child(wide(0)).into(), 600.0),
         // In a column of its own, beside others.
-        (|| view::row().button("Peas", ()).column(|column| column.child(wide(0)).text("Below")).into(), 400.0..560.0),
+        (|| view::row().button("Peas", ()).column(|column| column.child(wide(0)).text("Below")).into(), 482.0),
     ];
-    for (i, (page, widths)) in pages.into_iter().enumerate() {
+    for (i, (page, width)) in pages.into_iter().enumerate() {
         let viewport = Viewport { columns: 37, rows: 20, pixel_width: 600, pixel_height: 620 };
         let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
         assert!(!view.cut() && !view.volumes().is_empty(), "{i}: {:?}", view.volumes());
         for (_, [from, to]) in view.volumes() {
-            assert!((widths.start - 1.0..=widths.end + 1.0).contains(&(to[0] - from[0])), "{i}: {from:?} to {to:?}");
+            assert!((to[0] - from[0] - width).abs() < 1.0, "{i}: {from:?} to {to:?}");
             assert!(to[0] <= 601.0 && (to[1] - from[1] - 14.0 * LINE).abs() < 1.0, "{i}: {from:?} to {to:?}");
         }
     }
@@ -1063,6 +1064,6 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
         assert!(view.volumes().is_empty() && view.cut(), "{:?}", view.volumes());
     }
     let low = laid_out(&low());
-    let volume = low.items.iter().find(|item| item.what == What::Volume).unwrap();
+    let volume = low.items.iter().find(|item| matches!(item.what, What::Volume(_))).unwrap();
     assert_eq!(volume.rect, [[0.0, 10.0 * LINE], [160.0, 14.0 * LINE]]);
 }

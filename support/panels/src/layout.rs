@@ -23,8 +23,10 @@
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
 //! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
-//! shows nothing: in a row it gives way once all beside it has, to two lines at the least.
-//! It keeps its height; what is in it is fitted to its rect, never squeezed.
+//! shows nothing: in a row, unless that wraps, it takes two thirds at most with anything beside it,
+//! and gives way once all of that has, till it is as wide as two lines are high. In a column
+//! that is in a row, it shares the room as the column does. It keeps its height; what is in
+//! it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
 //!
@@ -80,8 +82,13 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
-/// How narrow what is beside a volume may make it, in lines.
-const LEAST: f32 = 2.0;
+/// How narrow what is beside a volume may make it: as wide as so many lines are high. And how
+/// much of a row it takes at most, with anything beside it.
+const NARROWEST: f32 = 2.0;
+const MOST: f32 = 2.0 / 3.0;
+/// How many times as fast as a volume what is beside it gives way. The volume itself has no small
+/// `flex_shrink` for that, as where those of a row sum to less than 1 it gives way only in part.
+const YIELDS: f32 = 1e6;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
 
@@ -174,6 +181,7 @@ impl Layout {
         };
         tree.node(&document.root, root);
         tree.close();
+        tree.share_rows();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
                 Size { width: Dimension::length(metrics.width), height: Dimension::length(metrics.height) };
@@ -541,8 +549,9 @@ pub(crate) enum What {
     Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
-    /// A volume, whose boxes the shell draws in 3D.
-    Volume,
+    /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
+    /// is a part of its parent's width.
+    Volume(f32),
     Text(Text),
     Field(Field),
     /// An icon, as large as its square box.
@@ -561,7 +570,7 @@ impl What {
             What::Box(_)
             | What::Clip
             | What::Scroll
-            | What::Volume
+            | What::Volume(_)
             | What::Field(_)
             | What::Icon(..)
             | What::Plot(_)
@@ -913,11 +922,9 @@ impl Tree {
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in
     /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
-    /// more than the panel leaves it, however deep it is. And what is beside a volume gives way
-    /// before the volume does.
+    /// more than the panel leaves it, however deep it is.
     fn close(&mut self) {
         let mut scrolls = vec![false; self.items.len()];
-        let mut volumes = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
@@ -930,14 +937,29 @@ impl Tree {
                 item.end = item.end.max(end);
                 *holds |= scroll && !over;
             }
-            if let (Some(Item { what: What::Volume, .. }), Some(holds)) = (self.items.get(i), volumes.get_mut(parent)) {
-                *holds = true;
+        }
+    }
+
+    /// Has a volume leave a part of its row to what is beside it there, which gives way before the
+    /// volume does. In a row that wraps, what has no room goes under the rest.
+    fn share_rows(&mut self) {
+        // How many are in each item, and whether a volume is.
+        let mut insides = vec![(0, false); self.items.len()];
+        for item in self.items.iter().filter(|item| item.over.is_none()) {
+            if let Some((count, has_volume)) = item.parent.and_then(|parent| insides.get_mut(parent)) {
+                *count += 1;
+                *has_volume |= matches!(item.what, What::Volume(_));
             }
         }
-        for (item, node) in self.items.iter().zip(&mut self.nodes) {
-            let beside = item.parent.and_then(|parent| volumes.get(parent)) == Some(&true);
-            if beside && item.what != What::Volume {
-                node.style.flex_shrink *= 1e6;
+        for (node, inside) in self.nodes.iter().zip(&mut insides) {
+            let Style { flex_direction, flex_wrap, .. } = node.style;
+            inside.1 &= (flex_direction, flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap);
+        }
+        for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
+            match (item.parent.and_then(|parent| insides.get(parent)), &item.what) {
+                (Some((2.., true)), What::Volume(_)) => node.style.max_size.width = Dimension::percent(MOST),
+                (Some((2.., true)), _) => node.style.flex_shrink *= YIELDS,
+                _ => {}
             }
         }
     }
@@ -1018,14 +1040,12 @@ impl Tree {
         if let (Some(Node { style, .. }), Some(text)) = (self.get(id), self.text_of(id)) {
             return compute_leaf_layout(inputs, style, |_, _| 0.0, |_, available| text.measure(available.width));
         }
-        if let (Some(Node { style, .. }), Some(Item { what: What::Volume, .. })) =
+        if let (Some(Node { style, .. }), Some(&Item { what: What::Volume(own), .. })) =
             (self.get(id), self.items.get(usize::from(id)))
         {
-            // The most its style lets it have: 0 where it is to have a part of its parent's.
-            let own = style.max_size.width.value();
             let width = |available| match available {
                 AvailableSpace::Definite(room) => own.min(room),
-                AvailableSpace::MinContent => own.min(LEAST * self.metrics.line),
+                AvailableSpace::MinContent => own.min(NARROWEST * self.metrics.line),
                 AvailableSpace::MaxContent => own,
             };
             let measure = |known: Size<Option<f32>>, available: Size<_>| Size {
