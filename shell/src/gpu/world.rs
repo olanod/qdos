@@ -250,8 +250,6 @@ impl World {
         // SAFETY: as the caller ensures; no padding in a `Vertex`, nor in a `Shade` or a `Corner`: they
         // are of floats, and of four bytes.
         unsafe {
-            let (layout, sampler) =
-                set_layout(&device, pictures.len() as u32, &linear(vk::SamplerAddressMode::REPEAT))?;
             let (mut textures, mut left) = (Vec::new(), Vec::new());
             for Texture { size, levels } in pictures {
                 let levels: Vec<_> = levels.iter().map(|level| level.as_flattened()).collect();
@@ -259,12 +257,17 @@ impl World {
                 textures.push(texture);
                 left.push(staging);
             }
-            let pictures = images(&device, layout, textures)?;
+            let repeated = linear(vk::SamplerAddressMode::REPEAT);
+            let (layout, sampler) = set_layout(&device, textures.len() as u32, &repeated)?;
+            let pictures = images(&device, layout, textures).inspect_err(|_| {
+                device.destroy_descriptor_set_layout(layout, None);
+                device.destroy_sampler(sampler, None);
+            })?;
             // Before the rest that may fail, so that all of it goes with it.
             let mut world = World { device, layers: Vec::new(), pictures, layout, sampler, left: Mutex::new(left) };
             let [sky, floor] =
                 [dome(), floor()].map(|(corners, triangles)| mesh(&world.device, memory, &corners, &triangles));
-            let (shades, things) = world.meshes(memory, things)?;
+            let (shades, things) = world.meshes(memory, things);
             let shaded = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
             let lit = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
             world.add(render_pass, draws(c"vs_sky", c"fs_sky"), vec![sky?])?;
@@ -318,36 +321,42 @@ impl World {
         }
     }
 
-    /// The meshes of the shades under these things, and those of the things.
+    /// The meshes of the shades under these things, and those of the things. One that can't be made
+    /// costs its thing alone.
     ///
     /// # Safety
     /// As `new` says.
-    unsafe fn meshes(
-        &self,
-        memory: &vk::PhysicalDeviceMemoryProperties,
-        things: &[Thing],
-    ) -> Result<(Vec<Mesh>, Vec<Mesh>)> {
+    unsafe fn meshes(&self, memory: &vk::PhysicalDeviceMemoryProperties, things: &[Thing]) -> (Vec<Mesh>, Vec<Mesh>) {
         if things.len() > GIVEN {
             eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
         }
         let (mut shades, mut meshes, mut left, mut unshaded) = (Vec::new(), Vec::new(), MOST, SHADED);
         for (nth, thing) in things.iter().take(GIVEN).enumerate() {
-            match thing.placed(&mut left) {
+            // What there is left without it, if all of it is made.
+            let (mut less, mut unshaded_less) = (left, unshaded);
+            let made = thing.placed(&mut less).and_then(|(corners, triangles)| {
+                let under = Shade::under(&corners);
+                let shade = (under[0].dark > 0.0).then(|| Shade::fitted(under, &mut unshaded_less));
+                if let Some(None) = shade {
+                    eprintln!("thing {nth} of the world has no shade: there is too much of it already");
+                }
                 // SAFETY: as in `new`.
-                Ok((corners, triangles)) => unsafe {
-                    let shade = Shade::under(&corners);
-                    if shade[0].dark > 0.0 {
-                        match Shade::fitted(shade, &mut unshaded) {
-                            Some(shade) => shades.push(mesh(&self.device, memory, &shade, &grid(1, 1))?),
-                            None => eprintln!("thing {nth} of the world has no shade: there is too much of it already"),
-                        }
-                    }
-                    meshes.push(mesh(&self.device, memory, &corners, &triangles)?);
-                },
+                unsafe {
+                    let made = mesh(&self.device, memory, &corners, &triangles)?;
+                    let shade = shade.flatten().map(|shade| mesh(&self.device, memory, &shade, &grid(1, 1)));
+                    Ok((made, shade.transpose()?))
+                }
+            });
+            match made {
+                Ok((mesh, shade)) => {
+                    (left, unshaded) = (less, unshaded_less);
+                    meshes.push(mesh);
+                    shades.extend(shade);
+                }
                 Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
             }
         }
-        Ok((shades, meshes))
+        (shades, meshes)
     }
 
     /// Adds the layer of these meshes, drawn as `draws` says.
