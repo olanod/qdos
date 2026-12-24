@@ -11,8 +11,9 @@ use rusty_alsa::{Config, Error, Format, Recorder};
 
 use crate::{AT_ONCE, RATE, maths::dot};
 
-/// What the driver holds while the words of what was said are written.
-const HOLDS: Duration = Duration::from_secs(3);
+/// What the driver holds while the words of what was said are written: Linux lets one of USB hold
+/// no more.
+const HOLDS: Duration = Duration::from_secs(2);
 
 /// One that is open, until it is dropped. There is something to read once its file is readable.
 pub trait Microphone: AsFd {

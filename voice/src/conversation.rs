@@ -21,9 +21,10 @@ use crate::{
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
-/// Before the limit no words are begun for so long, so that it is kept by the clock too: on
-/// the board those of 20 s take up to 2.5 s.
-const LAST: Duration = Duration::from_secs(3);
+/// The words so far may take so long, as the sound meanwhile has to find room in the driver: on
+/// the board those of up to some 13 s of speech do. None are begun for so long before the limit,
+/// so that it is kept by the clock too.
+const LONGEST: Duration = Duration::from_millis(1500);
 
 /// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
 pub const LATE: Duration = Duration::from_secs(2);
@@ -170,12 +171,16 @@ impl Conversation {
         model.push(&mem::take(&mut listen.waiting));
         // Only while someone speaks: words begun in the quiet could still be written as the pause
         // is over, and would hold up the text.
-        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(LAST);
+        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(LONGEST);
         if listen.pause.speaks() && listen.samples >= listen.words_at && !last {
             let from = Instant::now();
-            let words = model.words(stops(&self.shell, listen, &mut self.next));
-            // At most half of the time goes into them, so that the sound never falls behind.
-            listen.words_at = listen.samples + samples(WORDS_EVERY.max(2 * from.elapsed()));
+            let mut stops = stops(&self.shell, listen, &mut self.next);
+            let words = model.words(move || from.elapsed() > LONGEST || stops());
+            let took = from.elapsed();
+            // Later ones would take longer still. And at most half of the time goes into them, so
+            // that the sound never falls behind.
+            let next = if took > LONGEST { LISTEN_MAX } else { WORDS_EVERY.max(2 * took) };
+            listen.words_at = listen.samples + samples(next);
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, listen.id, Heard::Words(words))?;
             }
@@ -560,9 +565,9 @@ mod tests {
         let mut test = Test::new(&["▁hello"], false);
         test.listen(1);
         let speech = fake::clip("en")[RATE * 3 / 10..RATE * 5 / 2].repeat(10);
-        test.hear(&speech[..RATE * 18]);
+        test.hear(&speech[..RATE * 37 / 2]);
         assert!(test.answers().len() > 10);
-        test.hear(&speech[RATE * 18..RATE * 199 / 10]);
+        test.hear(&speech[RATE * 37 / 2..RATE * 199 / 10]);
         assert!(test.answers().is_empty() && test.listens());
     }
 
