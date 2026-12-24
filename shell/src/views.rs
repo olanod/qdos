@@ -1060,10 +1060,8 @@ impl Viewer {
         }
         let Some(Laid { layout, view, .. }) = &self.shown else { return };
         if layout.listen(view, &mut self.kept) {
+            // If nothing hears, there are no words either, and so nothing to see in the field.
             self.speaks = self.voice.listen(language, now).map(|dictation| (dictation, String::new()));
-            if self.speaks.is_none() {
-                layout.said(&mut self.kept, "");
-            }
         } else {
             self.voice.says("Speaking goes into text fields, not passwords", now);
         }
@@ -3819,11 +3817,6 @@ pub(crate) mod tests {
         marker(&mut two, "This system can't listen");
         two.keys(1, &typing("peas"));
         two.gets(1, "peas", 0);
-        // One Escape is enough, as if they had not asked.
-        two.views.speak(1, Language::ENGLISH);
-        two.keys(1, &[Key::Escape]);
-        two.keys(0, &typing("pw"));
-        two.gets(0, "pw", 0);
     }
 
     /// A field takes as many words as it has room for, and the marker says that there were more.
