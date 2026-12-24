@@ -58,6 +58,7 @@ fn views_are_drawn_as_pictures() {
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
+        ("controls-wrapped", drawn_as(narrow(), None)),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -945,6 +946,17 @@ fn tabs() -> Node<()> {
     page("Workshop")
         .child(view::tabs(vec!["Plans", "Wood", "Tools", "Paint", "Orders"], 3, panel, |_| ()).build().grow(0.0))
         .child(open.on_close(|_| ()).build())
+        .into()
+}
+
+/// The controls that wrap, each with more than there is room for beside each other.
+fn narrow() -> Node<()> {
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    page("Watering")
+        .child(named("Day", view::segmented(days, 1, |_| ()).width_units(32.0)))
+        .child(named("Bed", view::pagination(248, 117, |_| ()).width_units(24.0)))
+        .child(view::steps(1).step("Bed", ()).step("Day", ()).step("Hour", ()).build().width_units(24.0))
+        .child(view::breadcrumb("Garden", ()).crumb("Beds", ()).crumb("By the wall", ()).build().width_units(16.0))
         .into()
 }
 
