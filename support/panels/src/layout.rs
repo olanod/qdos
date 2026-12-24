@@ -223,16 +223,8 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
-        let past = |item: &&Item| {
-            let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
-            let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
-                return false;
-            };
-            right > to_x + 1.0 || bottom > to_y + 1.0
-        };
         let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
-        let cut = cut + items.iter().filter(|item| past(item) || squeezed(item)).count();
+        let cut = cut + items.iter().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -564,6 +556,11 @@ pub(crate) enum What {
 }
 
 impl What {
+    /// Whether it is only room for others, with nothing to see of its own.
+    pub fn is_room(&self) -> bool {
+        matches!(self, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
+    }
+
     /// The text it shows, and is measured as, if any.
     pub fn text(&self) -> Option<&Text> {
         match self {
@@ -683,11 +680,6 @@ impl Item {
     /// What it is instead by `value`, if it is anything else.
     pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
-    }
-
-    /// Whether it is only room for others, with nothing to see of its own.
-    pub fn is_room(&self) -> bool {
-        matches!(self.what, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
     }
 
     /// The target it is, if any.
