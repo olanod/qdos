@@ -58,8 +58,7 @@ impl System {
     }
 
     /// Asks the system for `request`, and returns its id, which the
-    /// [`Update::Reply`] to it has. The reply is `Refused` if the app was not
-    /// granted it, another request is pending, or the system is stopping.
+    /// [`Update::Reply`] to it has.
     pub fn request(&self, request: Request) -> Result<u32, Error> {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         self.conduit.send(&FromUser::Request { id, request })?;
@@ -160,7 +159,7 @@ pub(crate) fn update(msg: ToUser) -> Result<Update, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Event, Reply, SystemEnd, apps, display, input, system};
+    use crate::{Event, Power, Reply, SystemEnd, apps, display, input, system};
     use rustix::{
         io::{fcntl_getfd, read, write},
         net::{AddressFamily, SocketFlags, SocketType, socketpair},
@@ -240,14 +239,14 @@ mod tests {
         for update in [
             Update::Input { info: keys, fd: w0 },
             Update::Display { info: card0, lease: w1 },
-            Update::Conduit { app: vos, socket: w2 },
+            Update::Conduit { app: vos, world: true, socket: w2 },
         ] {
             sys.send(&ToUser::Update(update)).unwrap();
         }
         let fds = [app.next().unwrap(), app.next().unwrap(), app.next().unwrap()].map(|update| match update {
             Update::Input { info, fd } if info.id == input::DeviceId(3) => fd,
             Update::Display { info, lease } if info.card == "card0" => lease,
-            Update::Conduit { app, socket } if &*app == "vos" => socket,
+            Update::Conduit { app, world: true, socket } if &*app == "vos" => socket,
             update => panic!("{update:?}"),
         });
         // Each writes into its own pipe, and is its last writer.
@@ -293,14 +292,14 @@ mod tests {
     #[test]
     fn requests_have_ids() {
         let (app, sys) = connected();
-        assert_eq!(app.request(Request::Reboot).unwrap(), 0);
+        assert_eq!(app.request(Request::Power(Power::Reboot)).unwrap(), 0);
         app.ready().unwrap();
-        assert_eq!(app.request(Request::Shutdown).unwrap(), 1);
+        assert_eq!(app.request(Request::File(Default::default())).unwrap(), 1);
         let sent: Vec<_> = (0..3).map(|_| sys.recv().unwrap()).collect();
         let expected = [
-            FromUser::Request { id: 0, request: Request::Reboot },
+            FromUser::Request { id: 0, request: Request::Power(Power::Reboot) },
             FromUser::Ready,
-            FromUser::Request { id: 1, request: Request::Shutdown },
+            FromUser::Request { id: 1, request: Request::File(Default::default()) },
         ];
         assert_eq!(sent, expected);
         sys.send(&ToUser::Update(Update::Reply { id: 1, reply: Reply::Refused })).unwrap();

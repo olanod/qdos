@@ -22,8 +22,8 @@ use crate::{
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-pub(crate) use looks::CONTROL_LINES;
 use looks::{ABOVE, BESIDE, HEADING, ROW_RADIUS, SMALL, padding, shown_as, square};
+pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
 mod alert;

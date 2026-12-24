@@ -37,13 +37,13 @@ use std::{
 
 use glasses::{Model, Quat};
 use qdos::{
-    CONNECTION_FD, Event, System, Update, display::Event as DisplayEvent, glasses::Event as GlassesEvent,
-    input::Event as InputEvent, system::Event as SystemEvent,
+    CONNECTION_FD, Event, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
+    glasses::Event as GlassesEvent, input::Event as InputEvent, system::Event as SystemEvent,
 };
 use qdos_shell::{
     Result, clock, failed,
-    gpu::{self, Gpu},
-    scene::{self, PANELS, Reticle, Scene, Shown},
+    gpu::{self, Backdrop, Gpu},
+    scene::{self, Aim, PANELS, Reticle, Scene, Shown},
     views::Views,
 };
 use rustix::{
@@ -186,6 +186,9 @@ fn run(connection: OwnedFd) -> Result<End> {
     // The panel the keys go to.
     let mut ahead = 0;
     let mut reticle = Reticle::default();
+    // The world behind the panels, from when an app is first to have one: the shell's own, as
+    // no app can say yet what one is.
+    let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
@@ -194,13 +197,15 @@ fn run(connection: OwnedFd) -> Result<End> {
         |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
-            views.gaze(ahead, head.and_then(|orientation| scene::gaze(orientation, ahead)));
+            views.gaze(ahead, gaze(glasses, ahead));
             let shown = views.shown();
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            display.show(&gpu, &frame)?;
+            let backdrop = views.has_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
+            let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
+            display.show(&gpu, &frame, world)?;
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
                 None => {
@@ -248,10 +253,10 @@ fn run(connection: OwnedFd) -> Result<End> {
         // display settles back into the mode kept: the wearer saw nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
         let shows = screen.display().is_some() && settled.is_none();
-        let gaze = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
+        let gaze = gaze(glasses.as_ref(), ahead).filter(|_| shows);
         if let Some(gaze) = gaze {
             for _ in 0..told.selects {
-                views.select(ahead, gaze);
+                views.select(ahead, gaze, keyboards.on_screen());
             }
         }
         for (key, repeat) in keyboards.read(typed) {
@@ -305,7 +310,13 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, socket } => views.connect(&app, socket),
+                Update::Conduit { app, world, socket } => {
+                    views.connect(&app, socket);
+                    if world {
+                        views.allow_world(&app);
+                    }
+                }
+                Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),
@@ -410,7 +421,8 @@ fn read(glasses: &mut Glasses) -> Result<Told> {
 /// sensor turns, if it reads; or ahead.
 fn scene<'a>(glasses: Option<&Glasses>, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
     let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
-    Scene::new(clock(ClockId::Monotonic), orientation(glasses), fov, stereo(glasses), shown)
+    let scene = Scene::new(clock(ClockId::Monotonic), orientation(glasses), fov, stereo(glasses), shown);
+    Scene { steady: steady(glasses).unwrap_or(scene.steady), ..scene }
 }
 
 /// The size of the stereo mode of `glasses`, if they have one.
@@ -517,6 +529,16 @@ fn orientation(glasses: Option<&Glasses>) -> Quat {
 /// read it: the head is tracked.
 fn tracked(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.orientation()
+}
+
+/// The same without the head's tremble.
+fn steady(glasses: Option<&Glasses>) -> Option<Quat> {
+    glasses?.device.as_ref()?.steady()
+}
+
+/// Where the head looks on `panel`, if it is tracked and does.
+fn gaze(glasses: Option<&Glasses>, panel: usize) -> Option<Aim> {
+    scene::gaze(tracked(glasses)?, steady(glasses)?, panel)
 }
 
 /// Where the head faces as `orientation` turns it, in degrees: how far it turned

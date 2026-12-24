@@ -7,8 +7,9 @@
 //! against the boxes' depth but do not write it, so that a box hides what is behind it
 //! and the quads still go over each other in their order. Side by side, each eye's
 //! half is drawn so in turn, through its own clip, from the same boxes and vertices,
-//! copied once. In a window the world (`world.rs`) is behind them. The shell's Vulkan
-//! calls, all `unsafe`, are here and in the modules below: Vulkan's API is C's.
+//! copied once. The world (`world.rs`), if any, is behind them: in a window drawn first of
+//! all, and on a display into an image of its own, for the display to lay them over. The
+//! shell's Vulkan calls, all `unsafe`, are here and in the modules below: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -34,7 +35,7 @@ use crate::{
 pub mod window;
 mod world;
 
-use world::World;
+pub use world::{Backdrop, World};
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -124,13 +125,22 @@ impl Mesh {
 }
 
 /// An image the GPU draws into, with a depth buffer of its own.
-struct Canvas {
+pub struct Canvas {
     image: vk::Image,
     extent: vk::Extent2D,
     /// The views of the image and of its depth buffer, that buffer, and its memory.
     views: [vk::ImageView; 2],
     depth: (vk::Image, vk::DeviceMemory),
     framebuffer: vk::Framebuffer,
+}
+
+/// A world behind a frame, and what it is drawn on.
+#[derive(Clone, Copy)]
+pub struct Behind<'a> {
+    pub world: &'a World,
+    /// The canvas that the display shows behind the frame, as large as that: the frame is then
+    /// clear where it shows nothing. Or none, and the world is drawn in the frame.
+    pub canvas: Option<&'a Canvas>,
 }
 
 /// What the GPU draws a frame into, as one of the display's buffers.
@@ -301,9 +311,18 @@ impl Gpu {
     }
 
     /// The display's buffer `dmabuf` of `size` bytes, `width` by `height` pixels of
-    /// XRGB8888 in rows of `pitch` bytes, as a target to draw into. Refused if the
-    /// driver needs more than `size` bytes for it.
+    /// 8 bits each of blue, green, red and alpha in rows of `pitch` bytes, as a target to
+    /// draw into. Refused if the driver needs more than `size` bytes for it.
     pub fn target(&self, dmabuf: OwnedFd, size: u64, width: u32, height: u32, pitch: u32) -> Result<Target> {
+        let canvas = self.canvas(dmabuf, size, width, height, pitch)?;
+        let mut export =
+            vk::ExportSemaphoreCreateInfo::default().handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        // SAFETY: the canvas is of `device`, and the structure valid.
+        unsafe { self.target_on(canvas, &vk::SemaphoreCreateInfo::default().push_next(&mut export)) }
+    }
+
+    /// Such a buffer, in the same way, as a canvas for the world behind a frame.
+    pub fn canvas(&self, dmabuf: OwnedFd, size: u64, width: u32, height: u32, pitch: u32) -> Result<Canvas> {
         let device = &self.device;
         let extent = vk::Extent2D { width, height };
         let layouts = [vk::SubresourceLayout { row_pitch: pitch.into(), ..Default::default() }];
@@ -351,9 +370,7 @@ impl Gpu {
             let memory = device.allocate_memory(&allocation, None).map_err(failed("importing a display buffer"))?;
             let _ = dmabuf.into_raw_fd();
             device.bind_image_memory(image, memory, 0).map_err(failed("binding a display buffer"))?;
-            let mut export =
-                vk::ExportSemaphoreCreateInfo::default().handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
-            self.target_on(self.canvas(image, extent)?, &vk::SemaphoreCreateInfo::default().push_next(&mut export))
+            self.canvas_on(image, extent)
         }
     }
 
@@ -361,7 +378,7 @@ impl Gpu {
     ///
     /// # Safety
     /// `image` is of `device`, and bound to memory.
-    unsafe fn canvas(&self, image: vk::Image, extent: vk::Extent2D) -> Result<Canvas> {
+    unsafe fn canvas_on(&self, image: vk::Image, extent: vk::Extent2D) -> Result<Canvas> {
         let device = &self.device;
         // SAFETY: as in `open`.
         unsafe {
@@ -413,12 +430,14 @@ impl Gpu {
     /// Draws `scene` into `target` once its last frame is drawn, waiting at most
     /// `TIMEOUT` for that: of its boxes those `Scene::instances` gives, and of its
     /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
-    /// the target. Returns the frame submitted, or none if it is drawn already.
-    pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<Frame>> {
+    /// the target, with what is `behind` them, if anything, whose canvas the last frame of
+    /// another target must not still use. Returns the frame submitted, or none if it is drawn
+    /// already.
+    pub fn draw(&self, target: &mut Target, scene: &Scene, behind: Option<Behind>) -> Result<Option<Frame>> {
         // SAFETY: valid handles and structures, as in `open`.
         unsafe {
-            // Handed to the display, which reads it as it is: its contents are kept.
-            self.record(target, scene, None, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
+            // Handed to the display, which reads them as they are: their contents are kept.
+            self.record(target, scene, behind, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
             // On the clock the kernel notes a sync file's signal by.
             let submitted = clock(ClockId::Monotonic);
             self.submit(target, &[])?;
@@ -447,8 +466,8 @@ impl Gpu {
         unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
     }
 
-    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with the
-    /// `world`, if any, behind it; and then hands the image over in the `layout` that the
+    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with what is
+    /// `behind` it, if anything; and then hands each image over in the `layout` that the
     /// queues of `family` read it in.
     ///
     /// # Safety
@@ -457,7 +476,7 @@ impl Gpu {
         &self,
         target: &mut Target,
         scene: &Scene,
-        world: Option<&World>,
+        behind: Option<Behind>,
         layout: vk::ImageLayout,
         family: u32,
     ) -> Result<()> {
@@ -472,34 +491,69 @@ impl Gpu {
             device
                 .reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())
                 .map_err(failed("resetting a command buffer"))?;
-            let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            device.begin_command_buffer(commands, &begin).map_err(failed("recording a frame"))?;
-            // The background, and the depth of nothing: 0, as far as can be.
-            let clear = [
-                vk::ClearValue { color: vk::ClearColorValue { float32: scene.background } },
-                vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } },
-            ];
-            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
-            let pass = vk::RenderPassBeginInfo::default()
-                .render_pass(self.render_pass)
-                .framebuffer(target.canvas.framebuffer)
-                .render_area(area)
-                .clear_values(&clear);
-            device.cmd_begin_render_pass(commands, &pass, vk::SubpassContents::INLINE);
-            // Each eye's part of the screen, its whole height.
-            let view = |eye: &Eye| {
-                let (x, width, height) = (eye.x as f32, eye.width as f32, area.extent.height as f32);
+            let once = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
+            let begin = |canvas: &Canvas, background| {
+                // The background, and the depth of nothing: 0, as far as can be.
+                let clear = [
+                    vk::ClearValue { color: vk::ClearColorValue { float32: background } },
+                    vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } },
+                ];
+                let pass = vk::RenderPassBeginInfo::default()
+                    .render_pass(self.render_pass)
+                    .framebuffer(canvas.framebuffer)
+                    .render_area(canvas.extent.into())
+                    .clear_values(&clear);
+                device.cmd_begin_render_pass(commands, &pass, vk::SubpassContents::INLINE);
+            };
+            let hand_over = |canvas: &Canvas| {
+                device.cmd_end_render_pass(commands);
+                let release = vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(layout)
+                    .src_queue_family_index(self.family)
+                    .dst_queue_family_index(family)
+                    .image(canvas.image)
+                    .subresource_range(COLOR);
+                device.cmd_pipeline_barrier(
+                    commands,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[release],
+                );
+            };
+            // Each eye's part of the screen, its whole height, on a canvas as large or smaller.
+            let view = |eye: &Eye, on: &Canvas| {
+                let [x, width] = [eye.x, eye.width].map(|across| across * on.extent.width / extent.width);
+                let on = vk::Extent2D { width, ..on.extent };
+                let (x, width, height) = (x as f32, width as f32, on.height as f32);
                 let viewport = vk::Viewport { x, width, height, max_depth: 1.0, ..Default::default() };
                 device.cmd_set_viewport(commands, 0, &[viewport]);
-                let offset = vk::Offset2D { x: eye.x as i32, y: 0 };
-                let extent = vk::Extent2D { width: eye.width, ..area.extent };
-                device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent }]);
+                let offset = vk::Offset2D { x: x as i32, y: 0 };
+                device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
-            if let Some(world) = world {
+            let world = |world: &World, on: &Canvas| {
                 for eye in &eyes {
-                    view(eye);
+                    view(eye, on);
                     world.record(self, commands, eye, scene.time);
                 }
+            };
+            match behind {
+                Some(Behind { world: behind, canvas: Some(canvas) }) => {
+                    begin(canvas, scene.background);
+                    world(behind, canvas);
+                    hand_over(canvas);
+                    begin(&target.canvas, [0.0; 4]);
+                }
+                Some(Behind { world: behind, canvas: None }) => {
+                    begin(&target.canvas, scene.background);
+                    world(behind, &target.canvas);
+                }
+                None => begin(&target.canvas, scene.background),
             }
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn
@@ -514,7 +568,7 @@ impl Gpu {
                 self.cube.bind(device, commands);
                 device.cmd_bind_vertex_buffers(commands, 1, &[target.buffer], &[0]);
                 for eye in &eyes {
-                    view(eye);
+                    view(eye, &target.canvas);
                     device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&eye.world));
                     device.cmd_draw_indexed(commands, self.cube.indices, instances, 0, 0, 0);
                 }
@@ -538,7 +592,7 @@ impl Gpu {
             device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
             let mut bound = None;
             for eye in &eyes {
-                view(eye);
+                view(eye, &target.canvas);
                 for &(blended, on_head, first, count) in &runs {
                     let pipeline = if blended { &self.blended } else { &self.opaque };
                     let clip = if on_head { &eye.on_head } else { &eye.world };
@@ -549,24 +603,7 @@ impl Gpu {
                     device.cmd_draw(commands, count, 1, first, 0);
                 }
             }
-            device.cmd_end_render_pass(commands);
-            let release = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(layout)
-                .src_queue_family_index(self.family)
-                .dst_queue_family_index(family)
-                .image(target.canvas.image)
-                .subresource_range(COLOR);
-            device.cmd_pipeline_barrier(
-                commands,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[release],
-            );
+            hand_over(&target.canvas);
             device.end_command_buffer(commands).map_err(failed("recording a frame"))
         }
     }
@@ -1134,23 +1171,29 @@ mod tests {
 
     type Panels = [Option<Shown>; PANELS];
 
-    /// A dumb buffer of `card`, `width` by `height` pixels, as a target of `gpu`;
-    /// and the red, green and blue of its pixel at x and y, from the blue first of
-    /// XRGB8888, read through a mapping of it as the GPU last left it.
-    fn buffer(card: &OwnedFd, gpu: &Gpu, width: u32, height: u32) -> (Target, impl Fn(u32, u32) -> [u8; 3]) {
+    /// A dumb buffer of `card`, `width` by `height` pixels; and the red, green, blue and alpha
+    /// of its pixel at x and y, from the blue first of ARGB8888, read through a mapping of it
+    /// as the GPU last left it.
+    fn dumb(card: &OwnedFd, width: u32, height: u32) -> (OwnedFd, rusty_drm::Dumb, impl Fn(u32, u32) -> [u8; 4]) {
         let dumb = rusty_drm::create_dumb(card, width, height).unwrap();
         let dmabuf = rusty_drm::export(card, dumb.handle).unwrap();
         let (size, pitch) = (dumb.size as usize, dumb.pitch);
         // SAFETY: a shared mapping of the buffer, never unmapped.
         let map = unsafe { mmap(ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &dmabuf, 0) }.unwrap();
-        let target = gpu.target(dmabuf, dumb.size, width, height, pitch).unwrap();
         let pixel = move |x: u32, y: u32| {
             let at = (y * pitch + x * 4) as usize;
             assert!(at + 4 <= size);
             // SAFETY: within the mapping, read once the GPU is done with the buffer.
-            [2, 1, 0].map(|byte| unsafe { map.cast::<u8>().add(at + byte).read_volatile() })
+            [2, 1, 0, 3].map(|byte| unsafe { map.cast::<u8>().add(at + byte).read_volatile() })
         };
-        (target, pixel)
+        (dmabuf, dumb, pixel)
+    }
+
+    /// Such a buffer as a target of `gpu`, and its pixels without the alpha.
+    fn buffer(card: &OwnedFd, gpu: &Gpu, width: u32, height: u32) -> (Target, impl Fn(u32, u32) -> [u8; 3]) {
+        let (dmabuf, dumb, pixel) = dumb(card, width, height);
+        let target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
+        (target, move |x, y| std::array::from_fn(|channel| pixel(x, y)[channel]))
     }
 
     /// Waits for the frame `Gpu::draw` gave, if any, to be drawn, and returns how
@@ -1237,7 +1280,7 @@ mod tests {
         // The frames the GPU's time is known of.
         let mut timed = 0;
         let mut draw = |orientation, shown: &Panels, boxes: &[&[Cuboid]]| {
-            let frame = gpu.draw(&mut target, &scene(orientation, None, shown, boxes)).unwrap();
+            let frame = gpu.draw(&mut target, &scene(orientation, None, shown, boxes), None).unwrap();
             timed += usize::from(drawn(frame).is_some());
         };
         let (middle, row) = (width / 2, height / 2);
@@ -1457,7 +1500,7 @@ mod tests {
         for (orientation, boxes) in
             [(Quat::IDENTITY, &[][..]), (turned, &[]), (Quat::IDENTITY, std::slice::from_ref(&near_by))]
         {
-            drawn(gpu.draw(&mut target, &scene(orientation, None, &plain, &[boxes])).unwrap());
+            drawn(gpu.draw(&mut target, &scene(orientation, None, &plain, &[boxes]), None).unwrap());
             // Out from the middle, which is between two pixels, to each side.
             for [across, down] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
                 let at = |side: u32, way: i32, far| (side as i32 / 2 + way * far + way.min(0)) as u32;
@@ -1484,7 +1527,7 @@ mod tests {
         let plain = plain();
         let stereo = Some([width, height]);
         let mut draw = |boxes: &[&[Cuboid]]| {
-            drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, stereo, &plain, boxes)).unwrap());
+            drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, stereo, &plain, boxes), None).unwrap());
         };
         draw(&[]);
         let ahead = scene(Quat::IDENTITY, stereo, &plain, &[]);

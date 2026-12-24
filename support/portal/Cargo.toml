@@ -1,0 +1,10 @@
+[package]
+name = "portal"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "A file that the user chooses in their desktop's own dialog"
+
+[dependencies]
+percent-encoding = "2.3"

@@ -33,6 +33,7 @@ use s4_protocol::NodeId;
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
+    kinds::OVER,
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
@@ -61,6 +62,8 @@ const PANELS_SHADED: f32 = 0.5;
 /// ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
+/// The same of one that is over another: that of what opens over the rest.
+const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
 const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
@@ -83,7 +86,7 @@ const LAP: f32 = 1.0;
 const MOVERS: usize = 64;
 
 /// What a view draws on one plane.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Level {
     /// How far the plane is in front of the panel (`height.rs`). Its quads are to
     /// cover what they do in the layout, as much smaller as they are nearer: so what is under a
@@ -129,6 +132,7 @@ pub struct View {
     targets: Vec<(Target, Option<Rect>)>,
     /// The volumes that show whole, and where.
     volumes: Vec<(NodeId, Rect)>,
+    caret: Option<Rect>,
     cut: bool,
 }
 
@@ -178,6 +182,11 @@ impl View {
         &self.volumes
     }
 
+    /// The line that the caret is on, as far as it shows, if the user is typing in a field.
+    pub fn caret(&self) -> Option<Rect> {
+        self.caret
+    }
+
     /// Whether anything was left out: a text cut, an item starved in the layout, or
     /// what was past the bounds of what is drawn. The chrome may say so.
     pub fn cut(&self) -> bool {
@@ -196,6 +205,8 @@ struct Pen {
     over_ink: bool,
     /// Whether what is drawn is under what is over all else.
     dimmed: bool,
+    /// The line drawn that the caret is on.
+    caret: Option<Rect>,
     /// What stands out of the level and is not all drawn yet, each in those before it.
     rising: Vec<Rising>,
     left: Left,
@@ -343,6 +354,7 @@ impl Pen {
             self.inked.push(intersect(rect, self.clip));
         }
         let Some(at) = at else { return Some(()) };
+        self.caret = Some(intersect(rect, self.clip));
         // Clear of the first character and of the last, and between two others.
         let back = match at {
             0.0 => CARET + 1.0,
@@ -581,6 +593,7 @@ impl Layout {
                 inked: Vec::new(),
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
+                caret: None,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
@@ -591,15 +604,21 @@ impl Layout {
             inside: vec![None; self.items.len()],
             early: None,
         };
-        drawing.full =
-            visible(self.panel).is_none() || drawing.pen.surface(around, &PANEL, Role::Panel, false).is_none();
+        let (surface, ground) = self.ground();
+        drawing.full = visible(self.panel).is_none() || drawing.pen.surface(around, surface, ground, false).is_none();
         stands.into_iter().for_each(|stand| drawing.level(stand));
         let mut left = MOVERS;
         for level in drawing.view.levels.iter_mut().rev() {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
+        drawing.view.caret = drawing.pen.caret;
         drawing.view
+    }
+
+    /// The surface that all is on, and what that is filled with: the ground of what is on it.
+    fn ground(&self) -> (&'static Surface, Role) {
+        if self.height > 0.0 { (&PANEL_OVER, Role::Surface) } else { (&PANEL, Role::Panel) }
     }
 }
 
@@ -684,17 +703,8 @@ impl Drawing<'_> {
         let clip = self.layout.panel;
         let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
-        Inside {
-            up: 0.0,
-            clip,
-            scrolled: false,
-            free,
-            pill,
-            ground: Role::Panel,
-            value: None,
-            target: None,
-            plated: false,
-        }
+        let (_, ground) = self.layout.ground();
+        Inside { up: 0.0, clip, scrolled: false, free, pill, ground, value: None, target: None, plated: false }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.

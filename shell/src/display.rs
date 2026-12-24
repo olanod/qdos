@@ -4,25 +4,34 @@
 //! mode that the GPU draws into in turn. Each frame is shown by an atomic commit that
 //! waits for the GPU's sync file, at most one a vblank.
 //!
+//! A world behind the panels has a plane of its own (`Apart`), if the display has two and
+//! scales: the frame is then on the other, over it.
+//!
 //! The buffers are the display's own, dumb buffers, imported by the GPU: a display
 //! may scan out only memory it allocated, contiguous for one without an IOMMU (the
 //! A733's DE33 under sun4i-drm), and Mesa's own display path does the same.
 
 use std::{
+    cell::OnceCell,
+    iter,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     time::Duration,
 };
 
-use rusty_drm::{Change, Connector, Dumb, ModeInfo, Property};
+use rusty_drm::{Change, Connector, Dumb, Format, ModeInfo, Property};
 
 use crate::{
     Result, failed,
-    gpu::{Frame, Gpu, ROW_PIXELS, Target},
+    gpu::{Behind, Canvas, Frame, Gpu, ROW_PIXELS, Target, World},
     scene::Scene,
 };
 
-/// The `type` of a primary plane.
+/// The `type` of an overlay plane, and of a primary one.
+const OVERLAY: u64 = 0;
 const PRIMARY: u64 = 1;
+/// A display buffer is of a multiple of so many rows, for it to be of whole pages, all of which
+/// the GPU needs: its rows are of 256 bytes at least.
+const ROWS: u32 = 16;
 /// The flags of a commit that tests a mode set, and does nothing.
 const TEST: u32 = rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET;
 
@@ -42,15 +51,17 @@ pub struct Display {
     lease: OwnedFd,
     /// The name of the connector shown on, such as `DP-1`.
     pub connector: String,
-    /// The primary plane, and its `FB_ID` and `IN_FENCE_FD`.
-    plane: u32,
-    fb_id: u32,
-    in_fence: u32,
+    /// The CRTC, as its bit in what a plane says of its CRTCs, and its primary plane.
+    crtc: (u32, u32),
+    primary: Plane,
     buffers: [Buffer; 2],
     /// The buffer drawn next: the other is shown, or about to be.
     next: usize,
     /// The frame committed last, unless the GPU had drawn it by then.
     committed: Option<Frame>,
+    /// How it shows a world, once it has one to show, if it can; and whether it did last.
+    apart: OnceCell<Option<Apart>>,
+    shows_world: bool,
     /// What a commit before the first sets: the CRTC off.
     off: Change,
     /// What the first commit sets besides the frame: the mode.
@@ -62,8 +73,133 @@ pub struct Display {
 
 /// A buffer of the mode: a framebuffer of the display and a target of the GPU.
 struct Buffer {
+    dumb: Dumb,
     fb: u32,
     target: Target,
+}
+
+/// A plane, and its `FB_ID` and `IN_FENCE_FD`.
+struct Plane {
+    id: u32,
+    fb_id: u32,
+    in_fence: u32,
+}
+
+impl Plane {
+    fn new(id: u32, properties: &[Property]) -> Result<Plane> {
+        Ok(Plane { id, fb_id: find(properties, "FB_ID")?.id, in_fence: find(properties, "IN_FENCE_FD")?.id })
+    }
+
+    /// The changes that show the framebuffer `fb` on it once `frame`, if any, is drawn.
+    fn shows(&self, fb: u32, frame: Option<&Frame>) -> impl Iterator<Item = Change> {
+        let object = self.id;
+        // The kernel holds the sync file from the commit on.
+        let fence = frame.map(|frame| (self.in_fence, frame.as_fd().as_raw_fd() as u64));
+        let changes = iter::once((self.fb_id, fb.into())).chain(fence);
+        changes.map(move |(property, value)| Change { object, property, value })
+    }
+}
+
+/// A world apart from the panels: on the primary plane, drawn at half the width and height, a
+/// quarter of the work, and scaled up by the display; and the frame over it, on an overlay
+/// plane, blended by its alpha, which its colours are multiplied by, as planes take them.
+struct Apart {
+    /// For each of the display's buffers, that one with its alpha, and what the world of its
+    /// frame is drawn on: a framebuffer and a canvas of the GPU.
+    over: [u32; 2],
+    behind: [(u32, Canvas); 2],
+    overlay: Plane,
+    /// What sets the planes for a world, and for none.
+    turns: [Vec<Change>; 2],
+}
+
+impl Apart {
+    /// How a display of `lease` shows a world, on `primary` and an overlay plane of the CRTC, in
+    /// a mode of `size`. Fails if it can't, as a test commit says: as it is asked once, what it
+    /// made until then is left to the end of the lease.
+    fn new(
+        lease: &OwnedFd,
+        gpu: &Gpu,
+        (crtc, bit): (u32, u32),
+        primary: &Plane,
+        buffers: &[Buffer; 2],
+        size: [u32; 2],
+    ) -> Result<Apart> {
+        let properties = |id| rusty_drm::properties(lease, id).map_err(failed("listing properties"));
+        let mut overlay = None;
+        for plane in rusty_drm::planes(lease).map_err(failed("listing the lease's planes"))? {
+            let crtcs = rusty_drm::plane_crtcs(lease, plane).map_err(failed("asking a plane's CRTCs"))?;
+            let at_plane = properties(plane)?;
+            if crtcs & bit != 0 && find(&at_plane, "type")?.value == OVERLAY {
+                overlay = Some((plane, at_plane));
+                break;
+            }
+        }
+        let (overlay, at_overlay) = overlay.ok_or("the lease has no overlay plane for it")?;
+        let turns = turns(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
+        let overlay = Plane::new(overlay, &at_overlay)?;
+        let [width, height] = size;
+        let over = |buffer: &Buffer| {
+            rusty_drm::add_fb(lease, width, height, &buffer.dumb, Format::Argb8888)
+                .map_err(failed("making a framebuffer with alpha"))
+        };
+        let over = [over(&buffers[0])?, over(&buffers[1])?];
+        let behind = || -> Result<(u32, Canvas)> {
+            let (width, height) = (width / 2, height / 2);
+            let (dumb, fb) = framebuffer(lease, width, height)?;
+            Ok((fb, gpu.canvas(export(lease, &dumb)?, dumb.size, width, height, dumb.pitch)?))
+        };
+        let apart = Apart { over, behind: [behind()?, behind()?], overlay, turns };
+        let shown = apart.shows(primary, 0, None);
+        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.turns[0][..], &shown].concat())
+            .map_err(failed("its two planes"))?;
+        Ok(apart)
+    }
+
+    /// The changes that show the `nth` buffers, the world's on `primary`, once `frame` is drawn.
+    fn shows(&self, primary: &Plane, nth: usize, frame: Option<&Frame>) -> Vec<Change> {
+        primary.shows(self.behind[nth].0, frame).chain(self.overlay.shows(self.over[nth], frame)).collect()
+    }
+}
+
+/// What sets the planes `primary` and `overlay`, with their properties, for a world on the
+/// `crtc`, in a mode of `size`, and for none again. Fails if the primary plane does not scale:
+/// one that says nothing of how, though a test commit passes, may show black, as the A733's did.
+fn turns(
+    crtc: u32,
+    (primary, at_primary): (u32, &[Property]),
+    (overlay, at_overlay): (u32, &[Property]),
+    size: [u32; 2],
+) -> Result<[Vec<Change>; 2]> {
+    find(at_primary, "SCALING_FILTER")?;
+    let part = |[width, height]: [u32; 2]| -> Result<[Change; 2]> {
+        Ok([
+            set(primary, at_primary, "SRC_W", u64::from(width) << 16)?,
+            set(primary, at_primary, "SRC_H", u64::from(height) << 16)?,
+        ])
+    };
+    let on = [&part(size.map(|side| side / 2))?[..], &whole(overlay, at_overlay, crtc, size)?].concat();
+    let off = [set(overlay, at_overlay, "CRTC_ID", 0)?, set(overlay, at_overlay, "FB_ID", 0)?];
+    Ok([on, [&part(size)?[..], &off].concat()])
+}
+
+/// The changes that have `plane`, of those properties, show a buffer of `size`, a mode's, all
+/// over the `crtc`.
+fn whole(plane: u32, properties: &[Property], crtc: u32, [width, height]: [u32; 2]) -> Result<Vec<Change>> {
+    let [width, height] = [width, height].map(u64::from);
+    // What is read of the buffer is in 16.16 fixed point.
+    let changes = [
+        ("CRTC_ID", crtc.into()),
+        ("SRC_X", 0),
+        ("SRC_Y", 0),
+        ("SRC_W", width << 16),
+        ("SRC_H", height << 16),
+        ("CRTC_X", 0),
+        ("CRTC_Y", 0),
+        ("CRTC_W", width),
+        ("CRTC_H", height),
+    ];
+    changes.into_iter().map(|(name, value)| set(plane, properties, name, value)).collect()
 }
 
 impl Display {
@@ -98,29 +234,19 @@ impl Display {
                     if crtcs & bit == 0 || find(&at_plane, "type")?.value != PRIMARY {
                         continue;
                     }
-                    let modeset = vec![
+                    let mut modeset = whole(plane, &at_plane, crtc, mode.size())?;
+                    modeset.extend([
                         set(connector, &at_connector, "CRTC_ID", crtc.into())?,
                         set(crtc, &at_crtc, "MODE_ID", blob.into())?,
                         set(crtc, &at_crtc, "ACTIVE", 1)?,
-                        set(plane, &at_plane, "CRTC_ID", crtc.into())?,
-                        set(plane, &at_plane, "SRC_X", 0)?,
-                        set(plane, &at_plane, "SRC_Y", 0)?,
-                        // In 16.16 fixed point.
-                        set(plane, &at_plane, "SRC_W", u64::from(width) << 16)?,
-                        set(plane, &at_plane, "SRC_H", u64::from(height) << 16)?,
-                        set(plane, &at_plane, "CRTC_X", 0)?,
-                        set(plane, &at_plane, "CRTC_Y", 0)?,
-                        set(plane, &at_plane, "CRTC_W", width.into())?,
-                        set(plane, &at_plane, "CRTC_H", height.into())?,
-                    ];
-                    let first = set(plane, &at_plane, "FB_ID", fb.into())?;
-                    let tested = [&modeset[..], &[first]].concat();
+                    ]);
+                    let primary = Plane::new(plane, &at_plane)?;
+                    let tested: Vec<_> = modeset.iter().copied().chain(primary.shows(fb, None)).collect();
                     if let Err(e) = rusty_drm::commit(&lease, TEST, &tested) {
                         why = Some(e);
                         continue;
                     }
                     let off = set(crtc, &at_crtc, "ACTIVE", 0)?;
-                    let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
                     let shown = buffer(&lease, gpu, width, height, dumb, fb)?;
                     let (dumb, fb) = framebuffer(&lease, width, height)?;
                     let buffers = [shown, buffer(&lease, gpu, width, height, dumb, fb)?];
@@ -128,12 +254,13 @@ impl Display {
                         card: card.to_owned(),
                         lease,
                         connector: wired.name(),
-                        plane,
-                        fb_id: first.property,
-                        in_fence,
+                        crtc: (crtc, bit),
+                        primary,
                         buffers,
                         next: 0,
                         committed: None,
+                        apart: OnceCell::new(),
+                        shows_world: false,
                         off,
                         modeset: Some(modeset),
                         mode,
@@ -167,10 +294,18 @@ impl Display {
     /// vblank after the GPU drew it; the lease reads a page-flip event then. The
     /// first commit sets the mode too, after one that turns the CRTC off: set again on
     /// a CRTC left on in it, a mode changes nothing, and a link that failed or was lost
-    /// since, as by glasses unplugged, would stay off.
-    pub fn show(&mut self, gpu: &Gpu, scene: &Scene) -> Result<()> {
-        let Buffer { fb, target } = &mut self.buffers[self.next];
-        let frame = gpu.draw(target, scene)?;
+    /// since, as by glasses unplugged, would stay off. After it a `world`, if any, is behind
+    /// the scene, unless the display can't show one, which is logged once.
+    pub fn show(&mut self, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> Result<()> {
+        // A test commit says something only once the display is on.
+        let world = world.filter(|_| self.modeset.is_none()).and_then(|world| {
+            let made = || Apart::new(&self.lease, gpu, self.crtc, &self.primary, &self.buffers, self.mode.size());
+            let told = |e: &_| eprintln!("Display {} shows no world behind the panels: {e}", self.card);
+            Some((world, self.apart.get_or_init(|| made().inspect_err(told).ok()).as_ref()?))
+        });
+        let Buffer { fb, target, .. } = &mut self.buffers[self.next];
+        let behind = world.map(|(world, apart)| Behind { world, canvas: Some(&apart.behind[self.next].1) });
+        let frame = gpu.draw(target, scene, behind)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
             rusty_drm::commit(&self.lease, rusty_drm::ALLOW_MODESET, &[self.off])
@@ -178,11 +313,17 @@ impl Display {
             flags |= rusty_drm::ALLOW_MODESET;
         }
         let mut changes = self.modeset.take().unwrap_or_default();
-        changes.push(Change { object: self.plane, property: self.fb_id, value: (*fb).into() });
-        // The kernel holds the sync file from the commit on.
-        if let Some(frame) = &frame {
-            let value = frame.as_fd().as_raw_fd() as u64;
-            changes.push(Change { object: self.plane, property: self.in_fence, value });
+        if self.shows_world != world.is_some()
+            && let Some(Some(Apart { turns: [on, off], .. })) = self.apart.get()
+        {
+            self.shows_world = world.is_some();
+            let (turn, is) = if self.shows_world { (on, "a world is") } else { (off, "nothing is") };
+            eprintln!("Display {}: {is} behind the panels", self.card);
+            changes.extend(turn);
+        }
+        match world {
+            Some((_, apart)) => changes.extend(apart.shows(&self.primary, self.next, frame.as_ref())),
+            None => changes.extend(self.primary.shows(*fb, frame.as_ref())),
         }
         rusty_drm::commit(&self.lease, flags, &changes).map_err(failed("showing a frame"))?;
         self.next ^= 1;
@@ -205,17 +346,23 @@ impl AsFd for Display {
 
 /// A dumb buffer of `lease`, `width` by `height` pixels, and its framebuffer.
 fn framebuffer(lease: &OwnedFd, width: u32, height: u32) -> Result<(Dumb, u32)> {
-    let dumb = rusty_drm::create_dumb(lease, width.next_multiple_of(ROW_PIXELS), height)
+    let dumb = rusty_drm::create_dumb(lease, width.next_multiple_of(ROW_PIXELS), height.next_multiple_of(ROWS))
         .map_err(failed("allocating a display buffer"))?;
-    let fb = rusty_drm::add_fb(lease, width, height, &dumb).map_err(failed("making a framebuffer"))?;
+    let fb =
+        rusty_drm::add_fb(lease, width, height, &dumb, Format::Xrgb8888).map_err(failed("making a framebuffer"))?;
     Ok((dumb, fb))
 }
 
 /// The dumb buffer `dumb` of `lease`, `width` by `height` pixels, and its
 /// framebuffer `fb`, as a buffer `gpu` draws into through its dma-buf.
 fn buffer(lease: &OwnedFd, gpu: &Gpu, width: u32, height: u32, dumb: Dumb, fb: u32) -> Result<Buffer> {
-    let dmabuf = rusty_drm::export(lease, dumb.handle).map_err(failed("exporting a display buffer"))?;
-    Ok(Buffer { fb, target: gpu.target(dmabuf, dumb.size, width, height, dumb.pitch)? })
+    let target = gpu.target(export(lease, &dumb)?, dumb.size, width, height, dumb.pitch)?;
+    Ok(Buffer { dumb, fb, target })
+}
+
+/// The dma-buf of `dumb`, a buffer of `lease`.
+fn export(lease: &OwnedFd, dumb: &Dumb) -> Result<OwnedFd> {
+    rusty_drm::export(lease, dumb.handle).map_err(failed("exporting a display buffer"))
 }
 
 /// The first of `connectors` that is connected and has a mode, with its id.
@@ -310,6 +457,30 @@ mod tests {
         assert!(!changes([3840, 1080], &offered, [3840, 1080]));
         assert!(!changes([1920, 1080], &offered[..1], [3840, 1080]));
         assert!(!changes([1920, 1080], &offered, [3840, 2160]));
+    }
+
+    /// For a world, a primary plane that scales reads half of each side, and the overlay plane
+    /// all of the mode; for none, the primary plane all, and the overlay plane is off. A primary
+    /// plane that doesn't scale is refused.
+    #[test]
+    fn a_world_has_a_plane_of_its_own() {
+        let names = ["CRTC_ID", "FB_ID", "SRC_X", "SRC_Y", "SRC_W", "SRC_H", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H"];
+        let plane = |from: u32| -> Vec<_> {
+            (from..).zip(names).map(|(id, name)| Property { id, name: name.into(), value: 0 }).collect()
+        };
+        let (mut primary, overlay) = (plane(100), plane(200));
+        assert!(turns(3, (1, &primary), (2, &overlay), [3840, 1080]).is_err());
+        primary.push(Property { id: 110, name: "SCALING_FILTER".into(), value: 0 });
+        let turns = turns(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
+        let [on, off] = turns.map(|changes| {
+            let told = |Change { object, property, value }: &Change| (*object, names[*property as usize % 100], *value);
+            changes.iter().map(told).collect::<Vec<_>>()
+        });
+        let whole = [("CRTC_ID", 3), ("SRC_X", 0), ("SRC_Y", 0), ("SRC_W", 3840 << 16), ("SRC_H", 1080 << 16)];
+        let whole = whole.into_iter().chain([("CRTC_X", 0), ("CRTC_Y", 0), ("CRTC_W", 3840), ("CRTC_H", 1080)]);
+        let half = [(1, "SRC_W", 1920 << 16), (1, "SRC_H", 540 << 16)];
+        assert_eq!(on, half.into_iter().chain(whole.map(|(name, value)| (2, name, value))).collect::<Vec<_>>());
+        assert_eq!(off, [(1, "SRC_W", 3840 << 16), (1, "SRC_H", 1080 << 16), (2, "CRTC_ID", 0), (2, "FB_ID", 0)]);
     }
 
     #[test]

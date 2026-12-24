@@ -2544,6 +2544,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 
 [[package]]
+name = "portal"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+]
+
+[[package]]
 name = "posix-regex"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2768,6 +2775,7 @@ dependencies = [
  "copypasta",
  "glasses",
  "panels",
+ "portal",
  "qdos",
  "qdos-shell",
  "rustix 1.1.4",
