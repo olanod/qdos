@@ -48,6 +48,8 @@ pub struct Kept {
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
     /// What was pressed, until it is let go.
     pub(crate) pressed: Option<Target>,
+    /// Whether nothing stands out of its level.
+    pub(crate) flat: bool,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -171,6 +173,12 @@ impl Kept {
     /// Lets go of what was pressed.
     pub fn release(&mut self) {
         self.redraw |= self.pressed.take().is_some();
+    }
+
+    /// Has the view drawn with nothing that stands out of its level, if `flat`, as under what the
+    /// shell draws over it.
+    pub fn flatten(&mut self, flat: bool) {
+        self.redraw |= mem::replace(&mut self.flat, flat) != flat;
     }
 
     /// The target the user is on, if any.

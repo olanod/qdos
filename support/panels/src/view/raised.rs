@@ -150,6 +150,9 @@ impl Drawing<'_> {
         within: Inside,
         inner: bool,
     ) -> Option<Raised> {
+        if self.kept.flat {
+            return None;
+        }
         let target = item.target().filter(|_| !inner);
         let rest = match what {
             What::Box(Surface { stands: Stands::Plate, .. }) if !within.plated => height::PLATE,
@@ -168,9 +171,12 @@ impl Drawing<'_> {
 
 /// How what scrolls a scroll stands out, at `rect`: over any plate in the scroll, unless that is
 /// on one itself.
-pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool, pressed: Option<Target>) -> Raised {
+pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool, kept: &Kept) -> Raised {
+    if kept.flat {
+        return Raised::new(rect, None, 0.0, 0.0, None);
+    }
     let rest = if around.plated { height::PRESS } else { height::PLATE + height::PRESS };
-    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 }, pressed)
+    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 }, kept.pressed)
 }
 
 #[cfg(test)]
