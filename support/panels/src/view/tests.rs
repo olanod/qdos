@@ -669,9 +669,9 @@ fn what_goes_on_past_a_box_is_left_out() {
         (CrossAlign::Center, 100.0, true),
         (CrossAlign::Center, 0.5, false),
     ] {
-        assert_eq!(cut(view::column().child(aligned(align, wide))), lost, "{align:?}");
+        assert_eq!(cut(view::column().child(aligned(align, wide))), lost, "{align:?} in {wide}");
         let scroll = view::scroll().child(view::column().child(aligned(align, wide)));
-        assert_eq!(cut(view::column().child(scroll)), lost, "{align:?} in a scroll");
+        assert_eq!(cut(view::column().child(scroll)), lost, "{align:?} in {wide}, in a scroll");
     }
     let empty = view::column().build().width_units(90.0);
     assert!(!cut(view::column().child(empty).text("Beans")));

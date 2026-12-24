@@ -1,8 +1,8 @@
 //! `s4.segmented`: its options beside each other on one quiet surface, each as wide as the
 //! widest, or wider if there is room. Those there is none for go under the first, and none is
-//! wider than the control: what is beside its label gives way first. One that is disabled is
-//! faint and not pressed; it has a plain border if it is the chosen one. An option's `href` is
-//! dropped.
+//! wider than the control: a label of several words then takes more lines, and one word goes
+//! over the room beside it, and is cut at both ends past that. One that is disabled is faint and
+//! not pressed; it has a plain border if it is the chosen one. An option's `href` is dropped.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AvailableSpace, Dimension, FlexDirection, FlexWrap, Style};
@@ -100,6 +100,11 @@ mod tests {
             }
             assert_eq!(view.cut(), cut, "{wide}");
         }
+        // Several words take more lines.
+        let beds = view::segmented(["All of them", "One"], 0, |_| ()).width_units(6.0);
+        let (layout, _, view) = shown(view::column().child(beds));
+        let [from, to] = around(&layout, "All of them").rect;
+        assert!(near(to[0], 6.0 * CH) && to[1] - from[1] > ROW && !view.cut());
     }
 
     /// Options that wrap are as far under each other as beside, if the app sets them apart.
