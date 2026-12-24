@@ -110,8 +110,9 @@ pub struct Layout {
     /// Which document it is of, and the node that one puts the focus on, if any.
     pub(crate) version: Version,
     pub(crate) asked: Option<NodeId>,
-    /// The share that each splitter gives its first side here, as it was said: it may be out of bounds.
-    pub(crate) shares: Vec<(NodeId, f64)>,
+    /// Each splitter, with the share of its first side that the app said, and the one it has here, as it was
+    /// said or given: it may be out of bounds.
+    pub(crate) shares: Vec<(NodeId, f64, f64)>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -158,8 +159,8 @@ impl Layout {
     /// Whether the line of a splitter is to be elsewhere, as `kept` has it now: the layout is then to
     /// be made again.
     pub fn is_stale(&self, kept: &Kept) -> bool {
-        let moved = |&(node, share): &(NodeId, f64)| self.value(node, kept).is_some_and(|now| now != share);
-        self.shares.iter().any(moved)
+        let given = kept.shares();
+        self.shares.iter().any(|(node, said, share)| given.get(node).unwrap_or(said) != share)
     }
 
     /// The layout of no document in a panel of `viewport`: the panel alone.
@@ -898,9 +899,9 @@ pub(crate) struct Tree {
     pub metrics: Metrics,
     /// Those not yet given to the first item of the node that names them.
     commands: Commands,
-    /// The share the user gave the first side of a splitter, and the one that each has here.
+    /// The share the user gave the first side of a splitter, and what each has here (`Layout::shares`).
     pub given: BTreeMap<NodeId, f64>,
-    pub shares: Vec<(NodeId, f64)>,
+    pub shares: Vec<(NodeId, f64, f64)>,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,

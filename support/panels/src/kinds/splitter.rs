@@ -34,7 +34,7 @@ impl Tree {
         let min = node.number("min").unwrap_or_default().clamp(0.0, 0.5);
         let said = node.number(RATIO).unwrap_or(0.5);
         let now = self.given.get(&node.id).copied().unwrap_or(said);
-        self.shares.push((node.id, now));
+        self.shares.push((node.id, said, now));
         let ratio = now.clamp(min, 1.0 - min);
         let step = Step { by: RATIO, min, max: 1.0 - min, every: STEP, fine: None, whole: false };
         node.children.iter().zip([ratio, 1.0 - ratio]).enumerate().try_for_each(|(index, (side, share))| {
@@ -75,6 +75,8 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use s4_protocol::{Document, Value};
     use s4_rui::{Node, view};
 
@@ -155,6 +157,23 @@ mod tests {
             kept.settle(&stored(&was, 1, 1));
             assert!(moved.is_stale(&kept) && !layout.is_stale(&kept));
         }
+    }
+
+    /// Whether the layout is to be made again is asked as each frame is drawn: of very many splitters
+    /// too it is known many times over before one layout is made.
+    #[test]
+    fn a_line_that_moved_is_found_at_once() {
+        let beds = (0..1000).fold(view::scroll(), |beds, _| {
+            beds.child(view::splitter(view::text("Sun"), view::text("Moon"), 0.5, 0.1, |_| ()).build())
+        });
+        let (page, kept) = (document(beds), Kept::default());
+        let begun = Instant::now();
+        let layout = laid_out(&page);
+        let laid_out = begun.elapsed();
+        assert_eq!(layout.shares.len(), 1000);
+        let begun = Instant::now();
+        assert!((0..20).all(|_| !layout.is_stale(&kept)));
+        assert!(begun.elapsed() < laid_out, "{:?} {laid_out:?}", begun.elapsed());
     }
 
     /// What is in the sides goes by its own value, and not by the line's.
