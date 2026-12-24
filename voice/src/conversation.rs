@@ -21,9 +21,8 @@ use crate::{
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
-/// So much of the sound before the finder is sure of speech goes to the model: the 0.19 s that it is
-/// sure by, and a soft beginning. After more quiet the model loses words that are said alone: of
-/// 200 in English it wrote 184 after 0.4 s, 154 after 0.8 s and 2 after 3 s.
+/// So much of the sound before the finder is sure of speech goes to a model that doesn't stand all
+/// of it: the 0.19 s that it is sure by, and a soft beginning.
 const BEFORE: Duration = Duration::from_millis(400);
 
 /// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
@@ -152,12 +151,15 @@ impl Conversation {
         let left = samples(LISTEN_MAX) - listen.samples;
         let sound = sound.get(..left).unwrap_or(sound);
         listen.samples += sound.len();
+        let spoke = listen.pause.spoke();
         listen.pause.heard(sound);
-        listen.waiting.extend(sound);
-        if !listen.pause.spoke() {
-            let early = listen.waiting.len().saturating_sub(samples(BEFORE));
-            listen.waiting.drain(..early);
+        if !spoke && listen.pause.spoke() {
+            let most = self.engine.of(listen.language).and_then(|model| model.quiet);
+            if most.is_some_and(|most| listen.waiting.len() > samples(most)) {
+                listen.waiting.drain(..listen.waiting.len() - samples(BEFORE));
+            }
         }
+        listen.waiting.extend(sound);
         if let Some(level) = listen.level(sound) {
             send(&self.shell, listen.id, Heard::Level(level))?;
         }
@@ -324,7 +326,7 @@ fn send(shell: &VoiceEnd, id: u32, heard: Heard) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake;
+    use crate::{engine::Model, fake};
     use speech::ShellEnd;
     use std::{cell::RefCell, collections::VecDeque, fs, fs::File, path::Path, rc::Rc, thread};
     use tempfile::TempDir;
@@ -595,8 +597,12 @@ mod tests {
         let mut test = Test::new(&["▁hello"], false);
         test.listen(1);
         let speech = fake::clip("en")[RATE * 3 / 10..RATE * 5 / 2].repeat(10);
-        test.hear(&speech[..RATE * 37 / 2]);
+        test.hear(&speech[..RATE * 18]);
         assert!(test.answers().len() > 10);
+        // They are held to three quarters of the 2 s that this microphone holds.
+        test.conversation.listen.as_mut().unwrap().words_at = 0;
+        test.hear(&speech[RATE * 18..RATE * 37 / 2]);
+        assert!(!test.answers().is_empty());
         test.hear(&speech[RATE * 37 / 2..RATE * 199 / 10]);
         assert!(test.answers().is_empty() && test.listens());
     }
@@ -777,25 +783,50 @@ mod tests {
         assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
     }
 
-    /// The quiet before them does not count, however long, nor does a click in it.
+    /// After more quiet than its model stands, with a click in it or not, only the last of it is
+    /// heard with the first words; after less, or with a model that stands any, all is.
     #[test]
-    fn what_comes_long_before_the_first_words_is_forgotten() {
-        // As the model has no end, its text is the longer the more it heard.
-        let mut test = Test::new(&["▁on"], true);
-        let clip = [fake::clip("en"), fake::silence(2.0)].concat();
-        // Each is a multiple of 0.4 s, so that the clip after it falls on the same frames of the
-        // finder and the same pieces of `hear`.
+    fn long_quiet_before_the_first_words_is_not_heard() {
         let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
-        let mut texts = Vec::new();
-        for before in [fake::silence(0.8), fake::silence(4.0), click] {
-            test.listen(1);
-            test.hear(&before);
-            assert!(test.conversation.engine.model(true).unwrap().unwrap().is_fresh());
-            test.hear(&clip);
-            texts.push(test.answers().pop().unwrap().1);
+        let long = fake::silence(4.0);
+        for (before, stands, whole) in
+            [(&long, 1, false), (&click, 1, false), (&fake::silence(0.5), 1, true), (&long, 5, true)]
+        {
+            let (shell, voice) = ShellEnd::pair().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let model = fake::model(folder.path(), &["▁on"], false);
+            let model = Model { quiet: Some(Duration::from_secs(stands)), ..model };
+            let mut test = Test::of(shell, Conversation::with(voice, Engine::with(folder.path(), model)), folder);
+            // While it loads, what it will hear waits.
+            test.conversation.engine.slow(Duration::from_secs(60));
+            test.ask(1);
+            let sound = [&before[..], &fake::clip("en")].concat();
+            let mut pieces = sound.chunks(RATE / 20);
+            let mut heard = 0;
+            let waiting = loop {
+                let piece = pieces.next().unwrap();
+                heard += piece.len();
+                test.hears(Ok(piece.to_vec()));
+                let listen = test.conversation.listen.as_ref().unwrap();
+                if listen.pause.spoke() {
+                    break &listen.waiting;
+                }
+            };
+            let from = if whole { 0 } else { heard - RATE / 20 - samples(BEFORE) };
+            assert!(*waiting == sound[from..heard], "{} of {heard} samples", waiting.len());
         }
-        assert!(matches!(&texts[0], Heard::Ended(Ok(_))));
-        assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
+    }
+
+    /// As after a load that took long. Words beside that would hold up the sound.
+    #[test]
+    fn a_model_with_much_to_hear_writes_no_words_yet() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.listen(1);
+        let clip = fake::clip("en");
+        test.hears(Ok(clip[..RATE * 3 / 2].to_vec()));
+        assert!(test.answers().is_empty());
+        test.hears(Ok(clip[RATE * 3 / 2..RATE * 8 / 5].to_vec()));
+        assert_eq!(test.answers(), [(1, Heard::Words(line("hello")))]);
     }
 
     /// The first word begins within 200 ms of the ask, and the model is there only after all
