@@ -300,8 +300,8 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
-    /// The user speaks from now on, in this language, or is done, if they do already; and whether the
-    /// view is the one ahead.
+    /// The user speaks from now on, in this language, or is done, if they do in it already; and whether
+    /// the view is the one ahead.
     Speak { language: Language, faced: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
     /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
@@ -524,7 +524,7 @@ impl Views {
         self.press(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
     }
 
-    /// Has the user speak from now on where a key would go, in this `language`; or if they do there
+    /// Has the user speak from now on where a key would go, in this `language`; or if they do so there
     /// already, ends that as a pause does.
     fn speak(&mut self, ahead: usize, language: Language) {
         self.press(ahead, false, false, |faced| Input::Speak { language, faced });
@@ -1100,9 +1100,8 @@ impl Viewer {
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
-                        let speech = self.voice.can_hear() && self.takes_speech();
-                        self.pad =
-                            keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line, self.size, speech));
+                        let opened = keymap.zip(self.typed_on());
+                        self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in()));
                         drawn |= was.is_some() || self.pad.is_some();
                         self.draw();
                     }
@@ -1162,12 +1161,17 @@ impl Viewer {
         self.draw()
     }
 
-    /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does.
+    /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does. If they do
+    /// in another language, what was heard stays, and it goes on in this one.
     fn speak(&mut self, language: Language, now: Instant) {
+        self.voice.speak_in(language);
         // The last may be over by now.
         self.heard(now);
         if let Some(dictation) = self.speaks.as_ref().filter(|_| self.kept.listens()) {
-            return dictation.finish();
+            if dictation.language == language || dictation.is_done() {
+                return dictation.finish();
+            }
+            self.keep_heard(now);
         }
         let Some(Laid { layout, view, .. }) = &self.shown else { return };
         if !layout.takes_speech(view, &self.kept) {
@@ -1188,7 +1192,7 @@ impl Viewer {
         let Some(dictation) = self.speaks.as_ref().filter(|_| !self.changed) else { return };
         if self.kept.listens() {
             match dictation.words() {
-                None => return,
+                None => {}
                 Some(Words::SoFar(words)) => _ = self.kept.hears(words.as_str()),
                 Some(Words::All(text)) => self.said(Some(text.as_str()), now),
                 Some(Words::Shown) => self.said(None, now),
@@ -1240,7 +1244,7 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let typed = pad.press(aim);
+        let typed = pad.press(aim, &self.voice);
         for typed in &typed {
             match *typed {
                 Typed::Speak(language) => self.speak(language, now),
@@ -1269,6 +1273,11 @@ impl Viewer {
         self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
     }
 
+    /// The language that they can do so in now, if something hears.
+    fn speaks_in(&self) -> Option<Language> {
+        Some(self.voice.language()).filter(|_| self.voice.can_hear() && self.takes_speech())
+    }
+
     /// The field that the user is typing in, if it is still there.
     fn typed_in(&self) -> Option<Target> {
         self.kept.focus().filter(|_| self.kept.typing() && self.takes_keys())
@@ -1284,21 +1293,21 @@ impl Viewer {
 
     /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
     /// takes them away once the user types no more, or the field has gone, by surprise: a press on
-    /// its way to a key is not for what was under it.
-    fn keep_pad(&mut self) {
+    /// its way to a key is not for what was under it. Whether what is on them changed.
+    fn keep_pad(&mut self) -> bool {
         if self.typed_in().is_none() {
             if self.pad.take().is_some() && self.kept.typing() {
                 self.deaf = Some(Instant::now() + DEAF);
             }
-            return;
+            return false;
         }
         let line = self.typed_on();
-        if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
-            // The words heard so far are not typed yet, and stand after what is.
-            let typed = self.kept.before_caret(&shown.layout).filter(|_| !self.kept.listens());
-            let undoes = shown.layout.undoes(&shown.view, &self.kept);
-            pad.keep_up(&shown.view, line, typed, undoes, self.speaks.as_ref().map(|dictation| dictation.language));
-        }
+        let language = self.speaks_in();
+        let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
+        // The words heard so far are not typed yet, and stand after what is.
+        let typed = self.kept.before_caret(&shown.layout).filter(|_| !self.kept.listens());
+        let undoes = shown.layout.undoes(&shown.view, &self.kept);
+        pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
     }
 
     /// Whether a key is for this view, by whether it is the one ahead.
@@ -1401,12 +1410,12 @@ impl Viewer {
         self.shown.as_ref()?.view.target(aim.gaze)
     }
 
-    /// Draws the view again if what is kept of it changed: whether it did. It is flat under the
-    /// keys on the screen, and so drawn once more if they go with what it shows now.
+    /// Draws the view again if what is kept of it changed: whether it did, or the keys on the screen. It is
+    /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
         loop {
-            self.keep_pad();
+            drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
             self.kept.flatten(self.pad.is_some());
             let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
@@ -3351,6 +3360,8 @@ pub(crate) mod tests {
         answered: bool,
         /// Whether it takes no more names: there is a button in the name's place, of the same id.
         full: bool,
+        /// Whether the name is typed as a password.
+        secret: bool,
     }
 
     #[derive(Clone)]
@@ -3364,7 +3375,7 @@ pub(crate) mod tests {
         type Message = Join;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Join> {
-            let Joining { name, password, answered, full } = self.0.lock().unwrap().clone();
+            let Joining { name, password, answered, full, secret: hidden } = self.0.lock().unwrap().clone();
             if full {
                 return s4_rui::View::new(
                     view::column().child(view::button("Too late", Join::Answer).with_id(Id::root("name"))),
@@ -3372,12 +3383,14 @@ pub(crate) mod tests {
             }
             let long = password.len() == 2;
             let secret = view::field(password, Join::Password).password();
+            let name = view::field(name, Join::Name).with_id(Id::root("name"));
+            let name = if hidden { name.password() } else { name };
             let labelled = |label, field: s4_rui::Node<Join>| view::form_field(field).label(view::text(label));
             let form = view::column()
                 .padding(1.0)
                 .gap(1.0)
                 .child(view::text("Join the seed library"))
-                .child(labelled("Your name", view::field(name, Join::Name).with_id(Id::root("name")).into()))
+                .child(labelled("Your name", name.into()))
                 .child(labelled("Password", secret.into()))
                 .child(view::button("Join", Join::Answer));
             let ask = || view::dialog().header(view::text("Is it yours?")).footer(view::button("Yes", Join::Answer));
@@ -3458,9 +3471,9 @@ pub(crate) mod tests {
         assert!(steps.viewer.pad.is_none());
     }
 
-    /// With the glasses alone a name can be spoken, by a key for each language: the same key ends it, or
-    /// Done, and either way the words stay. Another takes them back. Nothing completes what is typed as
-    /// the user speaks after it. A password can't be spoken, nor anything if nothing hears.
+    /// With the glasses alone a name can be spoken, by a key that shows how loud the user is: it ends that
+    /// too, or Done does, and either way the words stay. Another takes them back. Nothing completes what is
+    /// typed as the user speaks after it. A password can't be spoken, nor anything if nothing hears.
     #[test]
     fn a_name_is_spoken_with_the_glasses() {
         let joins = Joins::default();
@@ -3497,20 +3510,122 @@ pub(crate) mod tests {
         steps.tap(&["Undo", "g", "r", "e"]);
         assert_eq!(name(), "gre");
         assert!(has(&steps, "great") && !has(&steps, "Undo"));
-        steps.tap(&["Hablar"]);
-        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
-        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Parar"));
-        steps.tap(&["Hablar"]);
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        assert!(!has(&steps, "great") && !has(&steps, "Speak"));
+        // Whether the keys are handed over again.
+        let mut moves = |level| {
+            let before = lock(&steps.viewer.shared).shown.levels.clone();
+            ear.hears(Heard::Level(level));
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            !Arc::ptr_eq(&before, &lock(&steps.viewer.shared).shown.levels)
+        };
+        assert!(moves(200) && moves(120));
+        // Once all of the last are as loud.
+        assert_eq!([120; 20].map(&mut moves)[10..], [false; 10]);
+        steps.tap(&["Speak"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Rosa").unwrap())));
         assert_eq!(name(), "gre Rosa");
-        assert!(has(&steps, "Undo") && has(&steps, "Hablar") && steps.pad().is_some());
+        assert!(has(&steps, "Undo") && has(&steps, "Speak") && steps.pad().is_some());
         steps.tap(&["Speak"]);
-        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })) && has(&steps, "Stop"));
-        ear.hears(Heard::Ended(Err(NoText::NothingHeard)));
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        steps.viewer.heard(Instant::now());
-        assert!(!has(&steps, "Stop") && steps.pad().is_some());
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })) && !has(&steps, "Speak"));
+        hears(&mut steps, &ear, Heard::Ended(Err(NoText::NothingHeard)));
+        assert!(has(&steps, "Speak") && steps.pad().is_some());
+    }
+
+    /// While the keys are open none takes the place of another, whether the user can speak by then or not:
+    /// what was one to speak never types, and says why it can't, and what was Space never listens.
+    #[test]
+    fn the_keys_to_speak_keep_their_place() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let mut ear = Ear::new(&steps.viewer.voice, || ());
+        let pressed = |steps: &mut Steps, aim| {
+            steps.press_at(aim, steps.past_deaf());
+            steps.settle();
+            steps.lay_out();
+            let listens = steps.viewer.speaks.is_some();
+            (joins.0.lock().unwrap().name.clone(), listens, steps.viewer.voice.marker(Instant::now()))
+        };
+        let typed = |name: &str, says: Option<Why>| (name.to_owned(), false, says.map(Marker::Says));
+        steps.press(0);
+        let [speak, language, space] = ["Speak", "EN", "Space"].map(|key| at(steps.viewer.pad.as_ref().unwrap(), key));
+        drop(ear);
+        while steps.viewer.voice.can_hear() {
+            thread::yield_now();
+        }
+        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, space).0, " ");
+        ear = Ear::new(&steps.viewer.voice, || ());
+        joins.0.lock().unwrap().secret = true;
+        steps.tap(&["a"]);
+        assert_eq!(pressed(&mut steps, speak), typed(" a", Some(Why::Password)));
+        joins.0.lock().unwrap().secret = false;
+        steps.tap(&["b"]);
+        assert_eq!(pressed(&mut steps, speak), (" ab".into(), true, Some(Marker::Opens)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        steps.tap(&["Done"]);
+        drop(ear);
+        while steps.viewer.voice.can_hear() {
+            thread::yield_now();
+        }
+        // Opened without them.
+        steps.press(0);
+        ear = Ear::new(&steps.viewer.voice, || ());
+        assert_eq!(pressed(&mut steps, speak).0, " ab ");
+        assert!(steps.viewer.speaks.is_none());
+        steps.tap(&["Done"]);
+        steps.press(0);
+        assert_eq!(pressed(&mut steps, speak), (" ab ".into(), true, Some(Marker::Opens)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+    }
+
+    /// The user speaks in the language they chose last, by its key or a keyboard's, in whatever field. As
+    /// they speak, what was heard stays, and it goes on in the other. Once they have said all, that is
+    /// still to come.
+    #[test]
+    fn the_language_is_the_one_chosen_last() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        let has = |steps: &Steps, label| pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), label);
+        let hears = |steps: &mut Steps, ear: &Ear, heard| {
+            ear.hears(heard);
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            steps.viewer.report(&mut steps.client).unwrap();
+        };
+        steps.press(0);
+        assert!(has(&steps, "Speak") && has(&steps, "EN"));
+        steps.tap(&["EN"]);
+        assert!(has(&steps, "Hablar") && has(&steps, "ES"));
+        assert_eq!(steps.viewer.voice.marker(Instant::now()), None);
+        steps.tap(&["Done"]);
+        steps.press(0);
+        steps.tap(&["Hablar"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Rosa").unwrap()));
+        steps.tap(&["ES"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        assert!(has(&steps, "EN") && !has(&steps, "Speak"));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Lind").unwrap()));
+        assert!(shows(&steps, "Rosa Lind"));
+        steps.tap(&["Speak", "EN"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Linden").unwrap())));
+        steps.settle();
+        assert_eq!(joins.0.lock().unwrap().name, "Rosa Linden");
+        steps.lay_out();
+        assert!(has(&steps, "Hablar"));
+        let speak = Input::Speak { language: Language::ENGLISH, faced: true };
+        steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        steps.press(0);
+        assert!(has(&steps, "EN"));
     }
 
     /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
@@ -3765,7 +3880,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Spinner::default());
         let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
         for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
-            let pad = Pad::new(Keymap::default(), field, VIEWPORT, false);
+            let pad = Pad::new(Keymap::default(), field, VIEWPORT, None);
             assert_eq!(pad.covers(volume), boxes == 0);
             steps.viewer.pad = Some(pad);
             assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);
@@ -5541,13 +5656,28 @@ pub(crate) mod tests {
     }
 
     /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
-    /// pressed, the last still `down` or not, as `orientation` turns the head, all risen to where
-    /// it rests.
-    pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
+    /// pressed, the last still `down` or not, and the user was as loud as these `levels`, as
+    /// `orientation` turns the head, all risen to where it rests.
+    pub(crate) fn tapped(
+        field: usize,
+        labels: &[&str],
+        levels: &[u8],
+        down: bool,
+        orientation: glasses::Quat,
+    ) -> Shown {
         let mut steps = Steps::new(Joins::default());
-        let _ear = Ear::new(&steps.viewer.voice, || ());
+        let mut ear = Ear::new(&steps.viewer.voice, || ());
         steps.press(field);
         steps.tap(labels);
+        if let [.., last] = *levels {
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+            levels.iter().for_each(|&level| ear.hears(Heard::Level(level)));
+            let loud = |marker| matches!(marker, Some(Marker::Listens { level, .. }) if level == last);
+            while !loud(steps.viewer.voice.marker(Instant::now())) {
+                thread::yield_now();
+            }
+            steps.viewer.heard(Instant::now());
+        }
         if !down {
             steps.viewer.come_up(Instant::now() + HELD);
         }
