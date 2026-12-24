@@ -15,6 +15,9 @@ use udisks::{Device, Disk, UDisks};
 
 /// How much is compared, and written if it differs, at a time.
 const PIECE: usize = 1 << 20;
+/// How much is written before it has to be on the card: memory takes it many times as fast, and
+/// the progress would seem to hang at the end.
+const UNFLUSHED: u64 = 16 << 20;
 
 /// Writes `image` to the disk named `to`, or to the only one that can be taken out, once
 /// the person has seen what is on it and agreed. With `empty` nothing on it is kept.
@@ -212,10 +215,11 @@ fn place(image: &mut (impl Read + Seek), name: &str) -> Result<Range<u64>> {
 /// Gives how many bytes were written: what the card holds already isn't.
 ///
 /// Wherever it is cut short, the next run knows what to do with the card, and the card
-/// doesn't start in between. One that keeps its `data` gets the new table first, the copy
-/// before the primary, so one of the two is always whole; the first block of `boot`, without
-/// which U-Boot finds no filesystem, is wiped then and written last. Any other card loses
-/// its table first and gets the new one last: until then, there is no `data` to keep.
+/// doesn't start in between: what it can't start without is wiped first, and written last,
+/// once all else is read back. For one that keeps its `data` that is the first block of
+/// `boot`, without which U-Boot finds no filesystem; its new table follows the wipe, the copy
+/// before the primary, so one of the two is always whole. For any other it is the table: until
+/// that is there, there is no `data` to keep.
 fn write(
     image: &mut (impl Read + Seek),
     card: &mut (impl Read + Write + Seek),
@@ -223,40 +227,51 @@ fn write(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<u64> {
     let size = image.seek(SeekFrom::End(0))?;
-    let table = 0..TABLE_END;
-    let mut written = 0;
-    let last = match keep {
+    let (table, backup) = (0..TABLE_END, (last_usable(size) + 1) * SECTOR..size);
+    let (last, first) = match keep {
         Some(_) => {
-            for part in [(last_usable(size) + 1) * SECTOR..size, table] {
-                written += copy(image, card, part)?;
-                card.flush()?;
-            }
             let boot = place(image, "boot")?.start;
-            boot..boot + 4096
+            (boot..boot + 4096, vec![backup, table])
         }
-        None => table,
+        None => (table, vec![]),
     };
     card.seek(SeekFrom::Start(last.start))?;
     card.write_all(&vec![0; (last.end - last.start) as usize])?;
     card.flush()?;
 
-    let most = pieces(size, [Some(last.clone()), keep.clone()]);
-    let all = pieces(size, [keep, None]);
-    let (to_write, of) = (most.len(), most.len() + all.len());
-    for (part, done) in most.into_iter().zip(1..) {
+    let mut written = 0;
+    for part in first {
         written += copy(image, card, part)?;
-        progress(done, of);
+        card.flush()?;
     }
-    card.flush()?;
-    written += copy(image, card, last)?;
-    card.flush()?;
-    for (part, done) in all.into_iter().zip(to_write + 1..) {
-        if read(image, &part)? != read(card, &part)? {
-            return Err(eyre!("what was read back at byte {} isn't what was written: the card may be broken", part.start));
+    let rest = pieces(size, [Some(last.clone()), keep]);
+    let of = 2 * rest.len();
+    let mut flushed = written;
+    for (part, done) in rest.iter().zip(1..) {
+        written += copy(image, card, part.clone())?;
+        if written - flushed >= UNFLUSHED {
+            card.flush()?;
+            flushed = written;
         }
         progress(done, of);
     }
+    card.flush()?;
+    for (part, done) in rest.iter().zip(rest.len() + 1..) {
+        check(image, card, part)?;
+        progress(done, of);
+    }
+    written += copy(image, card, last.clone())?;
+    card.flush()?;
+    check(image, card, &last)?;
     Ok(written)
+}
+
+/// Refuses a card that doesn't hold `part` of the image.
+fn check(image: &mut (impl Read + Seek), card: &mut (impl Read + Seek), part: &Range<u64>) -> Result<()> {
+    if read(image, part)? != read(card, part)? {
+        return Err(eyre!("what was read back at byte {} isn't what was written: the card may be broken", part.start));
+    }
+    Ok(())
 }
 
 /// `0..size` without the parts `without`, which don't overlap, in pieces.
@@ -329,12 +344,21 @@ mod tests {
 
     /// Writes `image` to `card` until `left` writes are done: half of the next one arrives.
     fn write_until(image: &[u8], card: &mut Vec<u8>, keep: Option<Range<u64>>, left: usize) -> Result<u64> {
-        write(&mut Cursor::new(image), &mut Pulled { card: Cursor::new(card), left }, keep, &mut |_, _| ())
+        write(&mut Cursor::new(image), &mut Pulled { left, ..pulled(card) }, keep, &mut |_, _| ())
+    }
+
+    fn pulled(card: &mut Vec<u8>) -> Pulled<'_> {
+        Pulled { card: Cursor::new(card), left: usize::MAX, broken: None, unflushed: 0, most: 0 }
     }
 
     struct Pulled<'a> {
         card: Cursor<&'a mut Vec<u8>>,
         left: usize,
+        /// A byte of it that is always this.
+        broken: Option<(usize, u8)>,
+        /// How much was written since the last flush, and before any.
+        unflushed: usize,
+        most: usize,
     }
 
     impl Read for Pulled<'_> {
@@ -356,17 +380,24 @@ mod tests {
                 return Err(io::Error::other("the card is gone"));
             };
             self.left = left;
-            self.card.write(buf)
+            let taken = self.card.write(buf)?;
+            if let Some((at, byte)) = self.broken {
+                self.card.get_mut()[at] = byte;
+            }
+            self.unflushed += taken;
+            self.most = self.most.max(self.unflushed);
+            Ok(taken)
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            self.unflushed = 0;
             Ok(())
         }
     }
 
     /// The card is `image` but for its `data`, which is that of `files`; what follows the
     /// image is as it was.
-    fn check(card: &[u8], image: &[u8], files: &[u8], why: &str) {
+    fn is_written(card: &[u8], image: &[u8], files: &[u8], why: &str) {
         let (before, after) = (0..at(DATA).start, at(DATA).end..image.len());
         assert!(card[before.clone()] == image[before], "{why}: before `data`");
         assert!(card[at(DATA)] == files[at(DATA)], "{why}: `data`");
@@ -390,8 +421,13 @@ mod tests {
                 assert!(card[at(DATA)] == old[at(DATA)], "{why}: `data` after the cut");
                 if let Err(e) = &done {
                     assert_eq!(e.to_string(), "the card is gone");
-                    let boot = &card[MIB as usize..][..4096];
-                    assert!(boot != &new[MIB as usize..][..4096], "{why}: it starts");
+                    // With the first sector of `boot` it starts. The old one is there only while
+                    // nothing was written, and the new one once all but its block was.
+                    let boot = |disk: &[u8]| disk[MIB as usize..][..512].to_vec();
+                    let rest = [0..MIB as usize, MIB as usize + 4096..at(DATA).start, at(DATA).end..new.len()];
+                    let is_whole = rest.into_iter().all(|part| card[part.clone()] == new[part]);
+                    assert!(boot(&card) != boot(&old), "{why}: it starts as it did");
+                    assert!(boot(&card) != boot(&new) || is_whole, "{why}: it starts");
                 }
                 let keep = find(&new, &card);
                 assert_eq!(keep, Some(DATA), "{why}: after the cut");
@@ -420,9 +456,34 @@ mod tests {
                 assert!(card[at(DATA)] == new[at(DATA)], "cut at write {writes}");
             }
             if done.is_ok() {
-                return check(&card, &new, &new, "emptied");
+                return is_written(&card, &new, &new, "emptied");
             }
         }
+    }
+
+    /// A card that doesn't keep what is written doesn't start, nor has it a table if it lost all.
+    #[test]
+    fn a_broken_card_does_not_start() {
+        let (old, new) = (image(SIZES[0], 1), image(SIZES[1], 2));
+        let at = 5 * MIB as usize / 2;
+        for (keep, wiped) in [(Some(DATA), MIB as usize), (None, 0)] {
+            let mut card = card(&old);
+            let mut broken = Pulled { broken: Some((at, !new[at])), ..pulled(&mut card) };
+            let error = write(&mut Cursor::new(&new), &mut broken, keep, &mut |_, _| ()).unwrap_err().to_string();
+            assert!(error.starts_with("what was read back"), "{error}");
+            assert!(card[wiped..][..512].iter().all(|&byte| byte == 0));
+        }
+    }
+
+    /// Little waits in memory, so that the progress is the card's.
+    #[test]
+    fn what_is_written_is_soon_on_the_card() {
+        let new = vec![7; 3 * UNFLUSHED as usize];
+        let mut card = vec![0; new.len()];
+        let mut slow = pulled(&mut card);
+        write(&mut Cursor::new(&new), &mut slow, None, &mut |_, _| ()).unwrap();
+        assert!(slow.most <= UNFLUSHED as usize + PIECE, "{} bytes", slow.most);
+        assert!(card == new);
     }
 
     /// What the card holds already is not written again: neither the models nor, the second
@@ -435,9 +496,9 @@ mod tests {
         let mut card = card(&old);
         let written = write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap();
         assert!((2 * MIB..3 * MIB + 40_000).contains(&written), "{written} bytes");
-        check(&card, &new, &old, "written");
+        is_written(&card, &new, &old, "written");
         assert_eq!(write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap(), 4096);
-        check(&card, &new, &old, "written twice");
+        is_written(&card, &new, &old, "written twice");
     }
 
     #[test]

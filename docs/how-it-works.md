@@ -477,10 +477,10 @@ device rewrites the partition table.
 `qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card has
 the image's `data`, of its type, place and size, and no partition the image doesn't have
 (`models` aside), `data` is left alone and all else is made the image's, table and state
-included. The order makes any break one that the next run mends: the table's copy, then the
-table, so one of the two is always whole; the first block of `boot` wiped, without which
-U-Boot finds nothing to start; the rest; that block. Any other card, or one to be emptied,
-loses its table first and gets the image's last. The table's copy is at the end of the
+included. The order makes any break one that the next run mends: the first block of `boot`
+wiped, without which U-Boot finds nothing to start; the table's copy, then the table, so one
+of the two is always whole; the rest, which is read back; that block. Any other card, or one
+to be emptied, loses its table first and gets the image's last. The table's copy is at the end of the
 image, not of the card, and counts only behind a first sector that is still a GPT's: a card
 that a camera partitioned since is not taken for ours. After the answer the size and the table
 are read once more, so that no other card put into the reader meanwhile is written.
