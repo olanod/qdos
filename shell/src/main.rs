@@ -186,8 +186,8 @@ fn run(connection: OwnedFd) -> Result<End> {
     // The panel the keys go to.
     let mut ahead = 0;
     let mut reticle = Reticle::default();
-    // The world behind the panels, from when an app is first to have one: the shell's own, as
-    // no app can say yet what one is.
+    // The world behind the panels, from when an app is first to have one, and kept when that app
+    // ends, for when it runs again: the shell's own, as no app can say yet what one is.
     let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
@@ -203,7 +203,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let backdrop = views.has_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
+            let backdrop = views.wants_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
             let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
             display.show(&gpu, &frame, world)?;
             match &mut pace {
