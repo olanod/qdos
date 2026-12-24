@@ -180,6 +180,11 @@ impl Voice {
         state.close_unseen();
     }
 
+    /// Whether a process hears.
+    pub(crate) fn hears(&self) -> bool {
+        self.lock().conduit.is_some()
+    }
+
     /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so;
     /// and if the user doesn't see the marker, nothing begins.
     pub(crate) fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
