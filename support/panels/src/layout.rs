@@ -609,7 +609,7 @@ pub(crate) enum What {
     /// A box whose children are clipped to it and scrolled.
     Scroll,
     /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
-    /// is a part of its parent's width.
+    /// is a part of its parent's width. Kept here, as in a row its style's most is a part of the row.
     Volume(f32),
     Text(Text),
     Field(Field),
@@ -1003,7 +1003,7 @@ impl Tree {
     }
 
     /// Has a volume or a picture leave a part of its row to what is beside it there, which gives way
-    /// before it does. In a row that wraps, what has no room goes under the rest.
+    /// before it does. A row that wraps is left alone: what has no room there goes under the rest.
     fn share_rows(&mut self) {
         // How many are in each item, and whether one of them is such.
         let mut insides = vec![(0, false); self.items.len()];
@@ -1013,17 +1013,18 @@ impl Tree {
                 *shares |= matches!(item.what, What::Volume(_) | What::Picture(_));
             }
         }
-        for (node, inside) in self.nodes.iter().zip(&mut insides) {
-            let Style { flex_direction, flex_wrap, .. } = node.style;
-            inside.1 &= (flex_direction, flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap);
-        }
+        let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
+            (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
+        };
+        let shares = |((count, shares), node): (_, &Node)| count > 1 && shares && row(&node.style);
+        let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
         for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
-            match (item.parent.and_then(|parent| insides.get(parent)), &item.what) {
-                (Some((2.., true)), What::Volume(_) | What::Picture(_)) => {
-                    node.style.max_size.width = Dimension::percent(MOST)
-                }
-                (Some((2.., true)), _) => node.style.flex_shrink *= YIELDS,
-                _ => {}
+            if item.parent.and_then(|parent| shared.get(parent)) != Some(&true) {
+                continue;
+            }
+            match item.what {
+                What::Volume(_) | What::Picture(_) => node.style.max_size.width = Dimension::percent(MOST),
+                _ => node.style.flex_shrink *= YIELDS,
             }
         }
     }
