@@ -21,8 +21,16 @@
 //! volume's fallback. Pose flows go beside the documents, one chunk a datagram:
 //! the app drops a chunk the socket has no room for. Poses change no document.
 //!
-//! A document names a picture by the hash of its file. The app sends each file once a session, over
-//! a flow of its own beside the documents, as fast as the shell gives credit for it.
+//! A document names a picture by the hash of its file, and the app's session sends each file once,
+//! over a flow of its own beside the documents: an app's author does nothing for it. The shell takes
+//! only what the document names, and of that
+//!
+//! - PNGs of at most 1 MiB, each side at most [`MAX_SIDE`] pixels;
+//! - at most 32 at once: one more waits, and comes once the document names one of them no longer;
+//! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
+//!   it, though another goes, and the app is not told.
+//!
+//! Until a picture is there, and if it doesn't come, its image shows its alt.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -49,7 +57,7 @@ use s4_protocol::{
 use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, Drawing, Received};
+pub use client::{Client, Drawing, File, Received};
 pub use s4_protocol;
 pub use s4_rui;
 pub use server::Server;
@@ -112,9 +120,10 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
-/// The most pixels of all the pictures that the shell takes for a view: more than there are on both
-/// displays of the glasses.
-const MAX_PIXELS: u64 = 1 << 22;
+/// The most pixels of a side of a picture, and of all those that the shell takes for a view: more
+/// than there are on both displays of the glasses.
+pub const MAX_SIDE: u32 = 4096;
+pub const VIEW_PIXELS: u64 = 1 << 22;
 
 /// The kind of the flow of a file's bytes.
 const FILE_BYTES: &str = "s4.resource-bytes";

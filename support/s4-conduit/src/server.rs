@@ -44,7 +44,7 @@ const TURNS: usize = 256;
 /// new session. One past the session's limit of open flows, counting offers not
 /// yet answered, is refused, and the app hears so.
 ///
-/// The shell gets each picture that the document names, as far as it takes it.
+/// The shell gets each picture that the document names, within the limits the crate's doc tells.
 pub struct Server {
     session: DocumentSession,
     /// The sessions so far, which number them.
@@ -67,15 +67,15 @@ pub struct Server {
 /// A flow, which holds a place among the session's open flows until it closes or
 /// is refused.
 enum Flow {
-    /// Offered for the effect of the key, not yet answered.
+    /// Offered for the effect of the key, not yet answered; and whether a chunk may be lost.
     Offered(EffectKey, Reliability),
     /// Offered, its effect ended since: it is closed once accepted, and the app
     /// never hears of it.
     Cancelled,
-    /// Of poses, accepted, with the sequence of its next chunk.
-    Poses(u64),
-    /// Of a file's bytes, accepted.
-    Bytes(Sending),
+    /// Accepted, a chunk the socket has no room for lost: the sequence of its next one.
+    Realtime(u64),
+    /// Accepted, no chunk lost, nor sent before the shell gave credit for it.
+    Reliable(Sending),
 }
 
 impl Server {
@@ -270,32 +270,32 @@ impl Server {
             }
             HostCommand::SendFlow { flow, bytes } => {
                 match self.flows.get_mut(&flow) {
-                    Some(Flow::Poses(next)) => {
+                    Some(Flow::Realtime(next)) => {
                         let sequence = *next;
                         *next = sequence.saturating_add(1);
                         let frame = self.link.frame(&Message::FlowData(FlowData { flow, sequence, bytes }))?;
                         // A realtime flow may lose a chunk.
                         let _ = self.link.frames.try_send(&frame)?;
                     }
-                    Some(Flow::Bytes(sending)) => sending.push(bytes),
+                    Some(Flow::Reliable(sending)) => sending.push(bytes),
                     _ => {}
                 }
                 self.send_on(flow)
             }
             HostCommand::CloseFlow { flow, reason } => {
                 match self.flows.get_mut(&flow) {
-                    Some(Flow::Poses(_)) => {
+                    Some(Flow::Realtime(_)) => {
                         self.flows.remove(&flow);
                         self.close(flow, reason)?;
                     }
-                    Some(Flow::Bytes(sending)) => sending.closes = Some(reason),
+                    Some(Flow::Reliable(sending)) => sending.closes = Some(reason),
                     _ => {}
                 }
                 self.send_on(flow)
             }
             HostCommand::CancelEffect { key } => {
                 for flow in self.flows.values_mut() {
-                    // A file's goes on to its end, as S4 has it.
+                    // A reliable one goes on to its end, as S4 has it.
                     if matches!(flow, Flow::Offered(offered, Reliability::Realtime) if *offered == key) {
                         *flow = Flow::Cancelled;
                     }
@@ -334,8 +334,8 @@ impl Server {
         let turn = match (self.flows.remove(&flow), selection) {
             (Some(Flow::Offered(key, reliability)), Some(selection)) => {
                 let open = match reliability {
-                    Reliability::Realtime => Flow::Poses(0),
-                    Reliability::Reliable => Flow::Bytes(Sending::new(selection)),
+                    Reliability::Realtime => Flow::Realtime(0),
+                    Reliability::Reliable => Flow::Reliable(Sending::new(selection)),
                 };
                 self.flows.insert(flow, open);
                 self.session.accept_flow(&key, flow, selection.max_chunk)
@@ -350,10 +350,10 @@ impl Server {
         turn.map(Some).map_err(Error::Session)
     }
 
-    /// What is on its way over `flow`, if that is of a file's bytes.
+    /// What is on its way over `flow`, if that is a reliable one.
     fn sending(&mut self, flow: FlowId) -> Option<&mut Sending> {
         match self.flows.get_mut(&flow)? {
-            Flow::Bytes(sending) => Some(sending),
+            Flow::Reliable(sending) => Some(sending),
             _ => None,
         }
     }
