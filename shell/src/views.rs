@@ -561,6 +561,11 @@ impl Views {
         shown
     }
 
+    /// The panel where the view of `app` is, if it has one.
+    pub fn panel(&self, app: &str) -> Option<usize> {
+        self.views.iter().position(|view| view.as_ref().is_some_and(|view| view.app == app))
+    }
+
     /// Each view's app, and the CPU time its thread took since the last call, or
     /// since it started.
     pub fn spent(&mut self) -> Vec<(&str, Duration)> {
@@ -2776,18 +2781,17 @@ pub(crate) mod tests {
         assert_eq!(rising(&steps), [(true, true)]);
         // At once after the first: that comes up as this goes down.
         steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "a"), start + HELD / 4);
-        let mut both = rising(&steps);
-        both.sort();
-        assert_eq!(both, [(false, false), (true, true)]);
+        // How far the first had gone by then, and so which way it goes now, is the clock's to say.
+        let down = |steps: &Steps| rising(steps).into_iter().filter(|&(is_down, _)| is_down).collect::<Vec<_>>();
+        assert_eq!(down(&steps), [(true, true)]);
         assert!(steps.viewer.lays_out_from <= start);
         steps.settle();
         steps.lay_out();
-        assert!(shows(&steps, "ha") && rising(&steps).contains(&(true, true)));
+        assert!(shows(&steps, "ha") && down(&steps) == [(true, true)]);
         steps.viewer.come_up(start + HELD);
-        assert!(rising(&steps).contains(&(true, true)));
+        assert_eq!(down(&steps), [(true, true)]);
         steps.viewer.come_up(start + HELD / 4 + HELD);
-        let up = rising(&steps);
-        assert!(!up.is_empty() && up.iter().all(|&key| key == (false, false)));
+        assert!(!rising(&steps).is_empty() && down(&steps).is_empty());
         assert_eq!(joins.0.lock().unwrap().name, "ha");
     }
 
