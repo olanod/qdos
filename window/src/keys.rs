@@ -13,6 +13,7 @@ pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: boo
             "c" => Key::Copy,
             "x" => Key::Cut,
             "v" => Key::Paste,
+            "z" => Key::Undo,
             _ => return Vec::new(),
         },
         _ if held.intersects(ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER) => {
@@ -71,8 +72,8 @@ mod tests {
     fn ctrl_copies_and_pastes() {
         let ctrl = ModifiersState::CONTROL;
         let press = |letter: &str, held| keys(&Pressed::Character(letter.into()), None, held, false);
-        let all = ["a", "c", "x", "V"].map(|letter| press(letter, ctrl));
-        assert_eq!(all.concat(), [Key::All, Key::Copy, Key::Cut, Key::Paste]);
+        let all = ["a", "c", "x", "V", "z"].map(|letter| press(letter, ctrl));
+        assert_eq!(all.concat(), [Key::All, Key::Copy, Key::Cut, Key::Paste, Key::Undo]);
         for held in [ModifiersState::ALT, ModifiersState::SHIFT, ModifiersState::SUPER] {
             assert_eq!(press("v", ctrl | held), []);
         }

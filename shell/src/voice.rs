@@ -26,7 +26,7 @@ use crate::views::NOTICE;
 
 /// What the process that hears sent is read this often, and so many messages of it at once: a level
 /// comes ten times a second, and the words once.
-const READS: Duration = Duration::from_millis(100);
+pub(crate) const READS: Duration = Duration::from_millis(100);
 const AT_ONCE: usize = 32;
 /// How long the marker says why there is no text.
 const SAYS: Duration = Duration::from_secs(4);
@@ -61,7 +61,7 @@ struct State {
     id: u32,
     now: Option<Now>,
     /// What came of it since that was last asked for.
-    said: Option<Said>,
+    words: Option<Words>,
     /// Why there is no text, and until when the marker says it.
     why: Option<(&'static str, Instant)>,
 }
@@ -86,7 +86,7 @@ enum Microphone {
 
 /// What came of a dictation, for the field that it is for.
 #[derive(Debug, PartialEq)]
-pub enum Said {
+pub enum Words {
     /// The words so far, instead of those before.
     SoFar(Line),
     /// It is over, with this text, if any.
@@ -135,8 +135,13 @@ impl Voice {
             return None;
         }
         let begun = Now { language, microphone: Microphone::Asked, words: None, cancelled: false };
-        (state.id, state.now, state.said, state.why) = (id, Some(begun), None, None);
+        (state.id, state.now, state.words, state.why) = (id, Some(begun), None, None);
         Some(Dictation { voice: self.clone(), id })
+    }
+
+    /// Has the marker say from `now` why there is no text, or not all of it.
+    pub fn says(&self, why: &'static str, now: Instant) {
+        self.lock().why = Some((why, now + SAYS));
     }
 
     /// What to show at `now`, if anything.
@@ -164,10 +169,10 @@ impl Voice {
 }
 
 impl Dictation {
-    /// What came of it since this was last called, if anything did.
-    pub fn said(&self) -> Option<Said> {
+    /// What came of it since this was last called, if anything did. It is over once another began.
+    pub fn words(&self) -> Option<Words> {
         let mut state = self.voice.lock();
-        if state.id == self.id { state.said.take() } else { None }
+        if state.id == self.id { state.words.take() } else { Some(Words::All(None)) }
     }
 
     /// Ends it as a pause does: its text comes.
@@ -184,7 +189,7 @@ impl Drop for Dictation {
         if state.id != self.id {
             return;
         }
-        state.said = None;
+        state.words = None;
         if let Some(now) = &mut state.now {
             now.cancelled = true;
             state.tell(ToVoice::Cancel { id: self.id });
@@ -250,7 +255,7 @@ impl State {
             Heard::Words(_) if dictation.cancelled => {}
             Heard::Words(words) => {
                 dictation.words = Some(words.clone());
-                self.said = Some(Said::SoFar(words));
+                self.words = Some(Words::SoFar(words));
             }
             Heard::Ended(text) => self.ends(text, now),
         }
@@ -261,7 +266,7 @@ impl State {
     fn ends(&mut self, text: Result<Line, NoText>, now: Instant) {
         let Some(dictation) = self.now.take().filter(|dictation| !dictation.cancelled) else { return };
         let why = match text {
-            Ok(text) => return self.said = Some(Said::All(Some(text))),
+            Ok(text) => return self.words = Some(Words::All(Some(text))),
             Err(NoText::NothingHeard) => "Nothing heard",
             Err(NoText::NoMicrophone) => "No microphone",
             Err(NoText::NoModel) => match dictation.language {
@@ -272,7 +277,7 @@ impl State {
             Err(NoText::Cancelled) => "The listening stopped",
         };
         self.why = Some((why, now + SAYS));
-        self.said = Some(Said::All(dictation.words.filter(|_| text != Err(NoText::NothingHeard))));
+        self.words = Some(Words::All(dictation.words.filter(|_| text != Err(NoText::NothingHeard))));
     }
 
     /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
@@ -323,7 +328,7 @@ fn read(conduit: &Arc<ShellEnd>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
@@ -339,44 +344,59 @@ mod tests {
         Line::new(text).unwrap()
     }
 
-    /// The process that hears, as the test plays it, with the shell's part, which it wakes.
+    /// The process that hears, as a test plays it, and the id of what it was asked to listen to last.
+    pub(crate) struct Ear {
+        end: VoiceEnd,
+        id: u32,
+    }
+
+    impl Ear {
+        /// That of `voice`, which `wakes` the shell.
+        pub(crate) fn new(voice: &Voice, wakes: impl Fn() + Send + 'static) -> Ear {
+            let (shell, end) = ShellEnd::pair().unwrap();
+            voice.hear_by(rustix::io::dup(&shell).unwrap(), wakes);
+            Ear { end, id: 0 }
+        }
+
+        /// What the shell asked for next, or how its conduit ended: within a while.
+        pub(crate) fn asked(&mut self) -> std::result::Result<ToVoice, Error> {
+            let soon = Timespec { tv_sec: SOON.as_secs() as i64, tv_nsec: 0 };
+            assert_eq!(poll(&mut [PollFd::new(&self.end, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
+            let asked = self.end.recv()?;
+            if let ToVoice::Listen { id, .. } = asked {
+                self.id = id;
+            }
+            Ok(asked)
+        }
+
+        pub(crate) fn hears(&self, heard: Heard) {
+            self.end.send(&FromVoice { id: self.id, heard }).unwrap();
+        }
+    }
+
+    /// Such a process, and the shell's part, which it wakes.
     struct Played {
         voice: Voice,
         dictation: Option<Dictation>,
-        ear: VoiceEnd,
+        ear: Ear,
         woken: Receiver<()>,
-        id: u32,
     }
 
     impl Played {
         fn new() -> Played {
-            let (shell, ear) = ShellEnd::pair().unwrap();
-            let (wakes, woken) = channel();
-            let voice = Voice::default();
-            voice.hear_by(rustix::io::dup(&shell).unwrap(), move || wakes.send(()).unwrap_or_default());
-            Played { voice, dictation: None, ear, woken, id: 0 }
-        }
-
-        /// What the shell asked for next, or how its conduit ended: within a while.
-        fn asked(&self) -> std::result::Result<ToVoice, Error> {
-            let soon = Timespec { tv_sec: SOON.as_secs() as i64, tv_nsec: 0 };
-            assert_eq!(poll(&mut [PollFd::new(&self.ear, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
-            self.ear.recv()
+            let ((wakes, woken), voice) = (channel(), Voice::default());
+            let ear = Ear::new(&voice, move || wakes.send(()).unwrap_or_default());
+            Played { voice, dictation: None, ear, woken }
         }
 
         /// Begins a dictation in English, which the process that hears is asked for.
         fn listens(&mut self) {
             self.dictation = Some(self.voice.listen(Language::ENGLISH, Instant::now()).unwrap());
-            let Ok(ToVoice::Listen { id, language: Language::ENGLISH }) = self.asked() else { panic!() };
-            self.id = id;
+            assert!(matches!(self.ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
         }
 
-        fn hears(&self, heard: Heard) {
-            self.ear.send(&FromVoice { id: self.id, heard }).unwrap();
-        }
-
-        fn said(&self) -> Option<Said> {
-            self.dictation.as_ref().unwrap().said()
+        fn words(&self) -> Option<Words> {
+            self.dictation.as_ref().unwrap().words()
         }
 
         fn marker(&self) -> Option<Marker> {
@@ -403,23 +423,23 @@ mod tests {
         assert_eq!(played.marker(), None);
         played.listens();
         assert_eq!(played.marker(), Some(Marker::Opens));
-        played.hears(Heard::Level(90));
+        played.ear.hears(Heard::Level(90));
         played.shows(Some(LISTENS));
         for words in ["Water the", "Water the peas"] {
-            played.hears(Heard::Words(line(words)));
-            played.hears(Heard::Closed);
+            played.ear.hears(Heard::Words(line(words)));
+            played.ear.hears(Heard::Closed);
             played.shows(Some(Marker::Writes));
-            assert_eq!(played.said(), Some(Said::SoFar(line(words))));
-            assert_eq!(played.said(), None);
+            assert_eq!(played.words(), Some(Words::SoFar(line(words))));
+            assert_eq!(played.words(), None);
             // Were it to open again, that would show.
-            played.hears(Heard::Level(90));
+            played.ear.hears(Heard::Level(90));
             played.shows(Some(LISTENS));
         }
         played.dictation.as_ref().unwrap().finish();
-        assert_eq!(played.asked().unwrap(), ToVoice::Finish { id: played.id });
-        played.hears(Heard::Ended(Ok(line("Water the peas."))));
+        assert_eq!(played.ear.asked().unwrap(), ToVoice::Finish { id: played.ear.id });
+        played.ear.hears(Heard::Ended(Ok(line("Water the peas."))));
         played.shows(None);
-        assert_eq!(played.said(), Some(Said::All(Some(line("Water the peas.")))));
+        assert_eq!(played.words(), Some(Words::All(Some(line("Water the peas.")))));
     }
 
     /// Nothing more comes of a dictation that was cancelled, but it shows until the process that hears
@@ -429,15 +449,15 @@ mod tests {
         for last in [Heard::Closed, Heard::Ended(Ok(line("Peas."))), Heard::Ended(Err(NoText::Cancelled))] {
             let mut played = Played::new();
             played.listens();
-            played.hears(Heard::Words(line("Water")));
-            played.hears(Heard::Level(90));
+            played.ear.hears(Heard::Words(line("Water")));
+            played.ear.hears(Heard::Level(90));
             played.shows(Some(LISTENS));
             played.dictation = None;
-            assert_eq!(played.asked().unwrap(), ToVoice::Cancel { id: played.id });
-            played.hears(Heard::Words(line("Water the")));
-            played.hears(Heard::Level(91));
+            assert_eq!(played.ear.asked().unwrap(), ToVoice::Cancel { id: played.ear.id });
+            played.ear.hears(Heard::Words(line("Water the")));
+            played.ear.hears(Heard::Level(91));
             played.shows(Some(Marker::Listens(Language::ENGLISH, 91)));
-            played.hears(last);
+            played.ear.hears(last);
             played.shows(None);
         }
     }
@@ -447,17 +467,17 @@ mod tests {
     fn only_the_dictation_itself_ends_it() {
         let mut played = Played::new();
         played.listens();
-        let before = played.id;
+        let before = played.ear.id;
         played.listens();
-        send(&played.ear, &[0xff; 9], SendFlags::empty()).unwrap();
-        for id in [before, played.id + 1] {
+        send(&played.ear.end, &[0xff; 9], SendFlags::empty()).unwrap();
+        for id in [before, played.ear.id + 1] {
             for heard in [Heard::Words(line("Beans")), Heard::Closed, Heard::Ended(Err(NoText::Cancelled))] {
-                played.ear.send(&FromVoice { id, heard }).unwrap();
+                played.ear.end.send(&FromVoice { id, heard }).unwrap();
             }
         }
         played.woken.recv_timeout(SOON).unwrap();
-        assert_eq!((played.marker(), played.said()), (Some(Marker::Opens), None));
-        played.hears(Heard::Level(90));
+        assert_eq!((played.marker(), played.words()), (Some(Marker::Opens), None));
+        played.ear.hears(Heard::Level(90));
         played.shows(Some(LISTENS));
     }
 
@@ -473,13 +493,13 @@ mod tests {
         ] {
             let mut played = Played::new();
             played.listens();
-            played.hears(Heard::Words(line("Water the")));
+            played.ear.hears(Heard::Words(line("Water the")));
             match end {
-                Some(end) => played.hears(Heard::Ended(Err(end))),
-                None => played.ear = ShellEnd::pair().unwrap().1,
+                Some(end) => played.ear.hears(Heard::Ended(Err(end))),
+                None => played.ear.end = ShellEnd::pair().unwrap().1,
             }
             played.shows(Some(Marker::Says(why)));
-            assert_eq!(played.said(), Some(Said::All(stays.then(|| line("Water the")))), "{why}");
+            assert_eq!(played.words(), Some(Words::All(stays.then(|| line("Water the")))), "{why}");
             let until = played.voice.due(Instant::now()).unwrap();
             assert!(until <= Instant::now() + SAYS);
             assert_eq!((played.voice.marker(until), played.voice.due(until)), (None, None));
@@ -490,7 +510,7 @@ mod tests {
     #[test]
     fn a_system_that_cannot_listen_says_so() {
         let mut gone = Played::new();
-        gone.ear = ShellEnd::pair().unwrap().1;
+        gone.ear.end = ShellEnd::pair().unwrap().1;
         gone.woken.recv_timeout(SOON).unwrap();
         for voice in [Voice::default(), gone.voice] {
             let now = Instant::now();
@@ -506,7 +526,7 @@ mod tests {
         played.listens();
         let from = Instant::now();
         for level in 0..100 {
-            played.hears(Heard::Level(level));
+            played.ear.hears(Heard::Level(level));
             thread::sleep(Duration::from_millis(2));
         }
         while played.marker() != Some(Marker::Listens(Language::ENGLISH, 99)) {
@@ -523,8 +543,8 @@ mod tests {
         let mut played = Played::new();
         played.listens();
         (played.voice, played.dictation) = (Voice::default(), None);
-        assert!(matches!(played.asked(), Ok(ToVoice::Cancel { .. })));
-        assert!(matches!(played.asked(), Err(Error::Closed)));
+        assert!(matches!(played.ear.asked(), Ok(ToVoice::Cancel { .. })));
+        assert!(matches!(played.ear.asked(), Err(Error::Closed)));
     }
 
     /// Another process that hears, as when the system started it again, takes the place of the last,
@@ -533,10 +553,9 @@ mod tests {
     fn another_takes_the_place_of_the_last() {
         let mut played = Played::new();
         played.listens();
-        let (shell, ear) = ShellEnd::pair().unwrap();
-        played.voice.hear_by(rustix::io::dup(&shell).unwrap(), || ());
+        let ear = Ear::new(&played.voice, || ());
         played.shows(Some(Marker::Says("The listening stopped")));
-        assert!(matches!(played.asked(), Err(Error::Closed)));
+        assert!(matches!(played.ear.asked(), Err(Error::Closed)));
         played.ear = ear;
         played.listens();
         played.woken.recv_timeout(SOON).unwrap();

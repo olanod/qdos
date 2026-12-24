@@ -5,7 +5,7 @@
 //! The kernel repeats a key that is held, which is then what `Key::repeated` says. The
 //! characters are those of a layout, US or Colemak-DH, which Meta+Space switches for all
 //! keyboards at once. With Ctrl, Alt or Meta down, no other key is one of these, so Alt+Tab is
-//! not Tab.
+//! not Tab; but Ctrl+Z takes back what the user said last.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -91,6 +91,7 @@ const MODIFIERS: [u16; 8] = [
     codes::KEY_RIGHTMETA,
 ];
 const SHIFT: u8 = 0b11;
+const CTRL: u8 = 0b1100;
 const META: u8 = 0b1100_0000;
 
 impl Keyboard {
@@ -115,6 +116,10 @@ impl Keyboard {
             codes::KEY_SPACE if state == KeyState::Pressed && self.held & META != 0 && self.held & !META == 0 => {
                 *keymap = keymap.other();
                 return None;
+            }
+            // The key that types a z in this layout.
+            code if self.held & CTRL != 0 && self.held & !CTRL == 0 && keymap.character(code, false) == Some('z') => {
+                return (state == KeyState::Pressed).then_some((Key::Undo, false));
             }
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
             codes::KEY_TAB if shift => Key::BackTab,
@@ -207,7 +212,7 @@ mod tests {
         assert_eq!(keyboard.key(event(codes::EV_SYN, codes::SYN_DROPPED, 0), &mut Keymap::default()), None);
         assert_eq!(typed(&mut keyboard, &[(tab, 1), (codes::KEY_F1, 1), (tab, 3), (tab, i32::MIN)]), [Key::Tab]);
         assert_eq!(keyboard.key(event(u16::MAX, tab, 1), &mut Keymap::default()), None);
-        // With Ctrl, Alt or Meta down, no key, Shift or not.
+        // With Ctrl, Alt or Meta down, no key, Shift or not, but for one.
         for modifier in [codes::KEY_LEFTCTRL, codes::KEY_RIGHTALT, codes::KEY_LEFTMETA] {
             let events = [(modifier, 1), (tab, 1), (enter, 1), (codes::KEY_A, 1), (modifier, 0), (tab, 1)];
             assert_eq!(typed(&mut keyboard, &events), [Key::Tab]);

@@ -68,6 +68,11 @@
 //! held arrow while the head turns: who holds a key looks before typing on. While it is so, the
 //! view the head is on says it, if it shows, and to press Escape.
 //!
+//! While the user speaks (`Views::speak`), that is typing too, in the field where they began. Its
+//! view's thread holds the dictation (`voice`), shows the words so far there, and puts the text in as
+//! one. Whatever ends that in the field, as a key or a select, cancels it, which closes the microphone;
+//! the words that show stay then, as if typed, but for Escape.
+//!
 //! If the glasses' select began the typing and there is no keyboard, keys on the screen show
 //! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
 //! user looks at them, and one pressed goes the way of a key.
@@ -107,7 +112,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -119,13 +124,14 @@ use s4_conduit::{
     s4_protocol::{UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
+use speech::{Language, Line};
 
 use crate::{
     clock,
     keymap::Keymap,
     pad::Pad,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
-    voice::Voice,
+    voice::{Dictation, READS, Voice, Words},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -272,6 +278,9 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
+    /// The user speaks from now on, in this language, or is done, if they do already; and whether the
+    /// view is the one ahead.
+    Speak { language: Language, faced: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
     /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
     Select { aim: Aim, keymap: Option<Keymap>, at: Instant },
@@ -415,8 +424,8 @@ impl Views {
             return;
         };
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
-        let (pointer, side) = (self.pointer, self.side);
-        let viewer = Viewer { pointer, wake, clipboard, side, ..Viewer::new(panel, VIEWPORT, app) };
+        let (pointer, side, voice) = (self.pointer, self.side, self.voice.clone());
+        let viewer = Viewer { pointer, wake, clipboard, side, voice, ..Viewer::new(panel, VIEWPORT, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -464,9 +473,20 @@ impl Views {
     /// none, and so is each after it, until a select, or an Escape, which does only that. A press
     /// is lost too with no view there, not yet or no more: the next one's isn't what it was for.
     pub fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
-        self.goes_on();
         // It ends typing, whatever its thread has yet to take.
-        let ends = key == Key::Escape;
+        self.typed(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
+    }
+
+    /// Has the user speak from now on, in this `language`, where a key would go; or if they do there
+    /// already, ends that as a pause does.
+    pub fn speak(&mut self, ahead: usize, language: Language) {
+        self.typed(ahead, false, false, |faced| Input::Speak { language, faced });
+    }
+
+    /// Gives the `input` that a press, or a `repeat` of it, is, by whether the view is the one on the
+    /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not.
+    fn typed(&mut self, ahead: usize, ends: bool, repeat: bool, input: impl Fn(bool) -> Input) {
+        self.goes_on();
         if self.lost {
             self.lost = !ends;
             return;
@@ -478,7 +498,7 @@ impl Views {
             let Some(view) = view.as_mut().filter(|view| !view.ended()) else { continue };
             let faced = panel == ahead;
             if self.last.as_ref().map_or(faced, |last| Arc::ptr_eq(last, &view.shared)) {
-                view.left = !view.give(Input::Key { key, faced, repeat }) && !repeat;
+                view.left = !view.give(input(faced)) && !repeat;
                 self.lost = view.left && !ends;
                 self.last = Some(view.shared.clone());
             }
@@ -676,6 +696,9 @@ struct Viewer {
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
+    /// What hears the user, and while they speak in a field here, that, and the words so far.
+    voice: Voice,
+    speaks: Option<(Dictation, String)>,
     /// The keys on the screen, while the user types with them.
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
@@ -740,6 +763,8 @@ impl Viewer {
             asked: 0,
             aim: None,
             dwell: None,
+            voice: Voice::default(),
+            speaks: None,
             pad: None,
             deaf: None,
             comes_up: None,
@@ -773,7 +798,8 @@ impl Viewer {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
             let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, again].into_iter().flatten().min();
+            let heard = self.speaks.as_ref().map(|_| Instant::now() + READS);
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, again, heard].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -792,6 +818,7 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             let now = Instant::now();
+            self.hears(now);
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -920,6 +947,9 @@ impl Viewer {
                 Input::Key { key, faced, .. } if !self.lost && self.takes_keys() && (faced || self.kept.typing()) => {
                     // There is a keyboard after all.
                     drawn |= self.pad.take().is_some();
+                    if matches!(key, Key::Copy | Key::Cut) {
+                        self.keep_heard(now);
+                    }
                     let elsewhere = !faced && key != Key::Escape;
                     let clipboard = self.clipboard.clone();
                     drawn |=
@@ -939,15 +969,16 @@ impl Viewer {
                             _ => layout.key(view, kept, key),
                         })?;
                 }
-                Input::Key { key, repeat, .. } => {
-                    self.lost = key != Key::Escape && (self.lost || !repeat);
-                    if !repeat {
-                        // In a field that has gone.
-                        self.kept.set_typing(false);
-                    }
+                Input::Key { key, repeat, .. } => drawn |= self.loses(key == Key::Escape, repeat),
+                Input::Speak { language, faced }
+                    if !self.lost && self.takes_keys() && (faced || self.kept.typing()) =>
+                {
+                    drawn |= self.pad.take().is_some();
+                    self.speak(language, now);
                     self.taken();
                     drawn |= self.draw();
                 }
+                Input::Speak { .. } => drawn |= self.loses(false, false),
                 Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
                 Input::Select { aim, keymap, at } => {
                     drawn |= self.look(Some(aim), now);
@@ -977,6 +1008,7 @@ impl Viewer {
                     drawn |= self.draw();
                 }
                 Input::StopTyping => {
+                    self.keep_heard(now);
                     self.kept.set_typing(false);
                     self.lost = false;
                     self.tells();
@@ -1007,6 +1039,73 @@ impl Viewer {
             self.hand_over(false);
         }
         Ok(())
+    }
+
+    /// Takes it that a press, or a `repeat` of one, was for nothing here, and so the next ones are for
+    /// no view, unless it `ends` that. Whether the view is drawn again.
+    fn loses(&mut self, ends: bool, repeat: bool) -> bool {
+        self.lost = !ends && (self.lost || !repeat);
+        if !repeat {
+            // In a field that has gone.
+            self.kept.set_typing(false);
+        }
+        self.taken();
+        self.draw()
+    }
+
+    /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does.
+    fn speak(&mut self, language: Language, now: Instant) {
+        if let Some((dictation, _)) = self.speaks.as_ref().filter(|_| self.kept.listens()) {
+            return dictation.finish();
+        }
+        let Some(Laid { layout, view, .. }) = &self.shown else { return };
+        if layout.listen(view, &mut self.kept) {
+            self.speaks = self.voice.listen(language, now).map(|dictation| (dictation, String::new()));
+            if self.speaks.is_none() {
+                layout.said(&mut self.kept, "");
+            }
+        } else {
+            self.voice.says("Speaking goes into text fields, not passwords", now);
+        }
+        // The marker shows.
+        self.wakes();
+    }
+
+    /// Shows by `now` what the user was heard to say where they speak, or puts it in there, once that is
+    /// all. Lets go of the dictation once they speak there no more, as after a key.
+    fn hears(&mut self, now: Instant) {
+        let Some((dictation, words)) = &mut self.speaks else { return };
+        if self.kept.listens() {
+            match dictation.words() {
+                None => return,
+                Some(Words::SoFar(line)) => {
+                    *words = line.as_str().into();
+                    self.kept.hears(words);
+                }
+                Some(Words::All(line)) => self.said(line.as_ref().map_or("", Line::as_str), now),
+            }
+        }
+        if !self.kept.listens() {
+            self.speaks = None;
+        }
+        if self.draw() {
+            self.hand_over(false);
+        }
+    }
+
+    /// Puts in the `text` that the user said by `now` where they speak, who then speaks no more.
+    fn said(&mut self, text: &str, now: Instant) {
+        let Some(Laid { layout, .. }) = &self.shown else { return };
+        if layout.said(&mut self.kept, text) == Said::Cut {
+            self.voice.says("The field is full", now);
+        }
+    }
+
+    /// Puts in the words heard so far, if the user speaks, before what would take them away by `now`.
+    fn keep_heard(&mut self, now: Instant) {
+        if let Some((_, words)) = self.speaks.take() {
+            self.said(&words, now);
+        }
     }
 
     /// Takes where the user looks, their `aim`, if they do, by `now`, and dwells on the target that
@@ -1404,6 +1503,7 @@ pub(crate) mod tests {
             view,
         },
     };
+    use speech::{Heard, ToVoice};
 
     use crate::{
         pad::tests::at,
@@ -1411,6 +1511,7 @@ pub(crate) mod tests {
             Of, PAD, Scene, Went,
             tests::{on, placed},
         },
+        voice::{Marker, tests::Ear},
     };
 
     /// `levels`, on a panel that asks for nothing.
@@ -3619,6 +3720,101 @@ pub(crate) mod tests {
         two.keys(1, &typing("pw"));
         two.gets(1, "pw", 0);
         two.gets(0, "a\nb\nc", 0);
+    }
+
+    /// Two views on their fields, of these `kinds`, and what hears the user speak in the first.
+    fn spoken_in(kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> (Two, Ear) {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), kinds);
+        let ear = Ear::new(&two.views.voice, || ());
+        two.on_fields();
+        two.views.speak(0, Language::ENGLISH);
+        (two, ear)
+    }
+
+    /// The same, once the user was heard to say `words`, which show in the first.
+    fn heard_so_far(words: &str) -> (Two, Ear) {
+        let (mut two, mut ear) = spoken_in([|field| field; 2]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        two.taken();
+        let before = two.views.shown()[0].clone().unwrap();
+        ear.hears(Heard::Words(Line::new(words).unwrap()));
+        two.until(|_, shown| !shown[0].as_ref().unwrap().is(&before));
+        (two, ear)
+    }
+
+    /// What the user says goes where they began, though they look at another view by then. The app gets
+    /// all of it at once, and nothing before; and it can be taken back.
+    #[test]
+    fn what_is_said_is_typed_where_it_began() {
+        let (mut two, mut ear) = heard_so_far("Water the");
+        while !two.views.gaze(1, None) {}
+        two.views.speak(1, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })), "they are done");
+        ear.hears(Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        two.gets(0, "Water the peas.", 0);
+        assert_eq!(two.apps[0].got().0.len(), 1);
+        two.keys(1, &[Key::Undo]);
+        two.gets(0, "", 0);
+        two.gets(1, "", 0);
+    }
+
+    /// Whatever else the user does as they speak, what they saw of their words stays, unless that was
+    /// Escape, and the microphone is closed.
+    #[test]
+    fn what_shows_of_the_words_stays_as_the_user_goes_on() {
+        let on = |does: fn(&mut Two), text| {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            does(&mut two);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })), "{text}");
+            two.gets(0, text, 0);
+        };
+        on(|two| two.keys(0, &typing("m")), "Water them");
+        on(|two| two.keys(0, &[Key::All, Key::Copy]), "Water the");
+        on(|two| two.keys(0, &[Key::Copy]), "Water the");
+        on(|two| two.views.select(1, two.field, None), "Water the");
+        on(|two| two.keys(0, &[Key::Escape]), "");
+    }
+
+    /// The microphone is closed as the view goes that the user speaks in.
+    #[test]
+    fn a_view_that_ends_is_not_spoken_in() {
+        let (mut two, mut ear) = heard_so_far("Water the");
+        two.servers[0] = None;
+        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
+    }
+
+    /// Where the user can't speak the marker says so, the microphone stays closed, and the keys go on.
+    #[test]
+    fn a_user_who_can_not_speak_there_types_on() {
+        let marker = |two: &mut Two, says| {
+            two.taken();
+            assert_eq!(two.views.voice.marker(Instant::now()), Some(Marker::Says(says)));
+        };
+        let (mut two, ear) = spoken_in([Field::password, |field| field]);
+        marker(&mut two, "Speaking goes into text fields, not passwords");
+        drop(ear);
+        // With its end, the process is gone.
+        until(&two.views, &mut [], |_| two.views.voice.listen(Language::ENGLISH, Instant::now()).is_none());
+        two.keys(0, &[Key::Escape]);
+        two.views.speak(1, Language::ENGLISH);
+        marker(&mut two, "This system can't listen");
+        two.keys(1, &typing("peas"));
+        two.gets(1, "peas", 0);
+    }
+
+    /// A field takes as many words as it has room for, and the marker says that there were more.
+    #[test]
+    fn a_full_field_says_so() {
+        let (mut two, mut ear) = heard_so_far("Peas");
+        let peas = Line::new(&"Peas. ".repeat(340)).unwrap();
+        for full in [None, None, Some(Marker::Says("The field is full"))] {
+            ear.hears(Heard::Ended(Ok(peas.clone())));
+            let times = two.apps[0].got().0.len();
+            two.until(|two, _| two.apps[0].got().0.len() > times);
+            assert_eq!(two.views.voice.marker(Instant::now()), full);
+            two.views.speak(0, Language::ENGLISH);
+            while !matches!(ear.asked(), Ok(ToVoice::Listen { .. })) {}
+        }
     }
 
     /// Whatever the user does, with no wait and the head turning, no key comes to a view that it
