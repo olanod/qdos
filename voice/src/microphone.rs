@@ -21,8 +21,38 @@ pub trait Microphone: AsFd {
     /// first [`AT_ONCE`] of it. Fails if it has gone.
     fn read(&mut self) -> io::Result<Vec<f32>>;
 
-    /// How much it holds between two reads. A read fails if more came.
+    /// How much it holds between two reads. A read fails if more came and some of it is lost.
     fn holds(&self) -> Duration;
+}
+
+/// Opens the one that the user chose for their desktop, of its sound server.
+pub fn of_desktop() -> io::Result<Box<dyn Microphone>> {
+    Ok(Box::new(Desktop(pulse::Recorder::start("Dictation", RATE as u32)?)))
+}
+
+pub struct Desktop(pub pulse::Recorder);
+
+impl Microphone for Desktop {
+    fn read(&mut self) -> io::Result<Vec<f32>> {
+        let mut room = [0; AT_ONCE];
+        let read = self.0.read(&mut room)?;
+        Ok(room.iter().take(read).copied().map(part).collect())
+    }
+
+    fn holds(&self) -> Duration {
+        self.0.holds()
+    }
+}
+
+impl AsFd for Desktop {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// A sample as a part of the loudest there can be.
+fn part(sample: i16) -> f32 {
+    f32::from(sample) / 32768.0
 }
 
 /// Opens the stream `file`, which the system gave. What it held before is dropped.
@@ -63,7 +93,7 @@ impl Microphone for Stream {
             read => read.map_err(io::Error::other)?,
         };
         let first = self.room.chunks_exact(self.channels).take(read).filter_map(|frame| frame.first());
-        Ok(self.filter.some(first.map(|sample| f32::from(*sample) / 32768.0)))
+        Ok(self.filter.some(first.copied().map(part)))
     }
 
     fn holds(&self) -> Duration {

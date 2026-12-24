@@ -90,10 +90,16 @@ impl Engine {
         Self { folder, models: MODELS, loading: None, loaded: None, used: Instant::now() }
     }
 
-    /// With one model, of the tests.
+    /// With the `models` of a test.
+    #[cfg(test)]
+    pub fn of(folder: &std::path::Path, models: Vec<Model>) -> Self {
+        Self { models: models.leak(), ..Self::new(folder.into()) }
+    }
+
+    /// With one.
     #[cfg(test)]
     pub fn with(folder: &std::path::Path, model: Model) -> Self {
-        Self { models: vec![model].leak(), ..Self::new(folder.into()) }
+        Self::of(folder, vec![model])
     }
 
     /// Has the next load take so much longer, as one from a slow card.
