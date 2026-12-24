@@ -1,12 +1,13 @@
 //! `s4.image`: a picture, whole, in the middle of its box. One side that the app gives, or a parent
 //! that stretches it, gives the other by the picture's shape; with neither it is as wide as the
-//! picture has pixels. It keeps its size beside a long text, but is no wider than its parent, and then
-//! less high too. Its padding is dropped. Its corners are round as a plate's, and on a plate as a row's. Its alt is in its
-//! place until the picture is there, on a plain surface, if all of it has room; an image that names no
-//! picture is its alt, a text.
+//! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, and
+//! then less high too; in a row it gives way only once what is beside it has. Its padding is dropped.
+//! Its corners are round as a plate's, and on a plate as a row's. Its alt is in its place until the
+//! picture is there, on a plain surface, if all of it has room; an image that names no picture is its
+//! alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
-use taffy::{Dimension, Style};
+use taffy::Dimension;
 
 use super::{Props, looks::*};
 use crate::{
@@ -22,22 +23,34 @@ impl Tree {
             return self.add(Item::new(Some(node.id), alt), self.style(node.layout, at), at).map(drop);
         };
         let alt = Text::new(self.bounded(alt), SMALL * self.metrics.em, Role::Muted, Some(CrossAlign::Center));
-        let mut size = [of.width, of.height].map(|side| side as f32);
+        let [width, height] = [of.width, of.height].map(|side| side as f32);
+        let mut wide = width;
         let mut style = at.unstretched(self.style(LayoutSpec { padding: Insets::default(), ..node.layout }, at));
-        // Of a height alone, it is a picture that has as many pixels.
-        if let (Length::Auto, Length::Units(_)) = (node.layout.width, node.layout.height) {
-            let high = style.size.height.value().max(1.0);
-            size = [high * size[0] / size[1], high];
-            style.size.height = Dimension::auto();
-        }
         style.max_size.width = Dimension::percent(1.0);
+        // Of one side alone, it is a picture that has as many pixels, so that it is smaller where its
+        // parent is.
+        match (node.layout.width, node.layout.height) {
+            (Length::Auto, Length::Units(_)) => {
+                wide = style.size.height.value() * width / height;
+                (style.max_size.height, style.size.height) = (style.size.height, Dimension::auto());
+            }
+            (Length::Units(_), Length::Auto) if at.vertical => {
+                wide = style.size.width.value();
+                (style.max_size.width, style.size.width) = (style.size.width, Dimension::auto());
+            }
+            _ => {}
+        }
+        if at.vertical {
+            style.flex_shrink = 0.0;
+        }
+        let wide = wide.clamp(1.0, self.metrics.width.max(1.0));
         let picture = What::Picture(Picture {
             of,
-            size,
+            size: [wide, wide * height / width],
             radii: [PLATE_RADIUS, ROW_RADIUS].map(|lines| lines * self.metrics.line),
             alt,
         });
-        self.add(Item::new(Some(node.id), picture), Style { flex_shrink: 0.0, ..style }, at).map(drop)
+        self.add(Item::new(Some(node.id), picture), style, at).map(drop)
     }
 }
 
@@ -79,12 +92,18 @@ mod tests {
             (page(image([wide, wide / 4])), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
             (page(row(image(own)).into()), [320.0, 160.0], [320.0, 160.0]),
             (page(row(image(own)).text(long.clone()).into()), [320.0, 160.0], [320.0, 160.0]),
-            (page(row(image(own)).child(image(own)).text(long).into()), [320.0, 160.0], [320.0, 160.0]),
-            (page(row(image([wide, wide / 4])).into()), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
+            (page(row(image([160, 80])).child(image(own)).text(long).into()), [160.0, 80.0], [160.0, 80.0]),
+            (page(view::row().child(image([wide, wide / 4])).into()), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
             (page(image(own).width_units(40.0)), [640.0, 320.0], [640.0, 320.0]),
             (page(image(own).height_units(2.0)), [4.0 * LINE, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
             (page(row(image(own).height_units(2.0)).into()), [4.0 * LINE, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
             (page(image(own).width_units(40.0).height_units(2.0)), [640.0, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
+            (page(image(own).width_units(100.0)), [WIDTH, WIDTH / 2.0], [WIDTH, WIDTH / 2.0]),
+            (
+                page(image(own).height_units(2.0)).align(CrossAlign::Stretch),
+                [WIDTH, 2.0 * LINE],
+                [4.0 * LINE, 2.0 * LINE],
+            ),
             (page(image([2000, 500]).height_units(10.0)), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
             (page(image(own)).align(CrossAlign::Stretch), [WIDTH, WIDTH / 2.0], [WIDTH, WIDTH / 2.0]),
             (page(image(own).padding(2.0)), [320.0, 160.0], [320.0, 160.0]),
@@ -96,6 +115,39 @@ mod tests {
             }
             assert!([0, 1].iter().all(|&n| near(picture[0][n] - own[0][n], own[1][n] - picture[1][n])));
         }
+    }
+
+    /// Pictures leave what is beside them in the panel, and what still has no room is counted.
+    #[test]
+    fn a_picture_gives_way_only_where_nothing_else_does() {
+        let row = |pictures: &[[u32; 2]], text: &str| {
+            let row = pictures.iter().fold(view::row(), |row, &size| row.child(image(size)));
+            laid_out(&document(view::column().child(row.text(text.to_owned()))))
+        };
+        let long = "Beans climb. ".repeat(20);
+        let most = 60;
+        for (pictures, text, wide, cut) in [
+            (&[[320, 160]][..], &*long, 320.0..320.0, false),
+            (&[[320, 160]; 3], "Beans", 190.0..WIDTH / 3.0, false),
+            (&[[600, 300]], &long, 500.0..600.0, false),
+            (&[[600, 300]; 10], &long, 40.0..WIDTH / 10.0, false),
+            (&[[32, 32], [600, 300]], &long, 32.0..32.0, false),
+            (&vec![[600, 300]; most], &long, 30.0..60.0, true),
+        ] {
+            let layout = row(pictures, text);
+            let ([from, to], picture, _) = placed(&layout);
+            assert!(
+                (wide.start - 0.5..wide.end + 0.5).contains(&(to[0] - from[0])),
+                "{from:?} to {to:?}, not {wide:?}"
+            );
+            assert!(near(picture[1][1] - picture[0][1], to[1] - from[1]), "{picture:?} in {from:?} to {to:?}");
+            let past = layout.items.iter().any(|item| item.rect[1][0] > WIDTH + 1.0);
+            assert_eq!((past, layout.cut > 0), (cut, cut), "{} of {text}", pictures.len());
+        }
+        // Of a height alone it is no wider than the panel, where nothing tells it a width.
+        let thin = view::row().child(view::row().child(image([4096, 1]).height_units(2.0)));
+        let ([from, to], ..) = placed(&laid_out(&document(thin)));
+        assert!(to[0] - from[0] <= WIDTH);
     }
 
     /// Its alt is in the middle of its place, whole, or not at all if it has no room there.
