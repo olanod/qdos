@@ -1,0 +1,14 @@
+[package]
+name = "pictures"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The pictures an app sends the shell: a reader of the PNG files they are"
+
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false }
+
+[dev-dependencies]
+miniz_oxide = "0.8"
+png = "0.18"

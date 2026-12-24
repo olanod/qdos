@@ -16,7 +16,7 @@
 //! println!("it takes {}", rusty_alsa::takes(&speaker)?);
 //! let mut speaker = Player::new(&speaker, &Config::new(48_000, 2, Format::S16Le))?;
 //! speaker.write_all(&[0i16; 2 * 48_000], Duration::from_secs(1))?;
-//! speaker.drain(Duration::from_secs(1))?;
+//! speaker.drain()?;
 //!
 //! let mut microphone = Recorder::new(&open("pcmC0D0c")?, &Config::new(48_000, 1, Format::S16Le))?;
 //! microphone.start()?;
