@@ -136,8 +136,7 @@ impl Tree {
     /// corners, and the room around what is in it, for the focus's ring to be clear of that,
     /// unless the app gives it a padding: one of zero is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
-        let (mut surface, mut style) = (Surface::default(), self.style(node.layout, at));
-        style.flex_direction = direction;
+        let (mut surface, mut style) = (Surface::default(), self.line_of(node.layout, direction, at));
         if node.interaction.invoke.is_some() {
             let Metrics { ch, line, .. } = self.metrics;
             surface.radius = ROW_RADIUS * line;
@@ -147,6 +146,16 @@ impl Tree {
         }
         let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
+    }
+
+    /// The style of a column, or of a row: one that wraps has its rows as far apart as what is in
+    /// them, so that they read as one, and is no higher for it than S4 counts, in lines.
+    fn line_of(&self, layout: LayoutSpec, flex_direction: FlexDirection, at: At) -> Style {
+        let mut style = Style { flex_direction, ..self.style(layout, at) };
+        if flex_direction == FlexDirection::Row {
+            style.gap.height = style.gap.width;
+        }
+        style
     }
 
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more

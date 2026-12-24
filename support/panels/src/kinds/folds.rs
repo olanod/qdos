@@ -14,6 +14,9 @@ use crate::{
 
 /// How wide a chevron is with its gap, in ems: how far in what a row holds is set.
 const CHEVRON: f32 = 1.0 + ICON_GAP;
+/// What is below what a section holds, in lines: more than there is between rows of buttons in it,
+/// so that they read as one, apart from the next section.
+const BELOW: f32 = 0.75;
 
 impl Tree {
     pub(super) fn accordion(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -21,7 +24,7 @@ impl Tree {
         let inside = self.add(Item::new(Some(node.id), ROOM), self.style(node.layout, at), at)?;
         let mut held = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         held.padding.left = LengthPercentage::length(BESIDE * ch + CHEVRON * em);
-        held.padding.bottom = LengthPercentage::length(BY_LINE * line);
+        held.padding.bottom = LengthPercentage::length(BELOW * line);
         node.children.iter().enumerate().try_for_each(|(index, section)| {
             if index > 0 {
                 self.line(None, inside)?;
@@ -106,6 +109,24 @@ mod tests {
         assert_in_panel(&view);
         assert_eq!((icons(&view, Icon::ChevronRight).len(), icons(&view, Icon::ChevronDown).len()), (2, 1));
         assert_eq!([0, 1, 2].map(|row| app.press(row)), [Some(1), Some(2), Some(3)]);
+    }
+
+    /// Rows of buttons in an open section are nearer to each other than to the next section.
+    #[test]
+    fn what_a_section_holds_reads_as_one() {
+        let row = view::row()
+            .wrap()
+            .gap(1.0)
+            .width_units(20.0)
+            .button("One", ())
+            .button("Two", ())
+            .button("Three", ())
+            .build();
+        let page = view::accordion().section("Open", true, row, ()).section("Next", false, view::text(""), ());
+        let layout = laid_out(&document(page.build()));
+        let [one, three, next] = ["One", "Three", "Next"].map(|label| around(&layout, label).rect);
+        let (between, below) = (three[0][1] - one[1][1], next[0][1] - three[1][1]);
+        assert!(between > 0.0 && below > 1.25 * between, "{between} {below}");
     }
 
     fn planets() -> Tree<&'static str> {

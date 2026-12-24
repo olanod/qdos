@@ -155,6 +155,13 @@ pub struct Target {
     shown: vk::Semaphore,
 }
 
+impl Target {
+    /// Has all of its frames drawn in one again, as before `Gpu::apart`.
+    pub fn whole(&mut self) {
+        self.behind = None;
+    }
+}
+
 impl Gpu {
     /// Loads the Vulkan driver at `driver`, opens its first GPU, and uploads `atlas`
     /// for the quads and the unit cube for the boxes. Nothing it keeps is destroyed,
@@ -552,22 +559,20 @@ impl Gpu {
                     world.record(self, commands, eye, scene.time);
                 }
             };
-            match (world, &target.behind) {
-                (Some(world), Some(behind)) => {
-                    begin(behind, scene.background);
-                    draw_world(world, behind);
-                    hand_over(behind);
-                    begin(&target.canvas, [0.0; 4]);
-                }
-                (Some(world), None) => {
-                    begin(&target.canvas, scene.background);
-                    draw_world(world, &target.canvas);
-                    // However near a thing of the world is, it is behind the panels.
-                    let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
-                    let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
-                    device.cmd_clear_attachments(commands, &[depth], &[whole]);
-                }
-                (None, _) => begin(&target.canvas, scene.background),
+            let behind = target.behind.as_ref();
+            let under = behind.unwrap_or(&target.canvas);
+            begin(under, scene.background);
+            if let Some(world) = world {
+                draw_world(world, under);
+            }
+            if let Some(behind) = behind {
+                hand_over(behind);
+                begin(&target.canvas, [0.0; 4]);
+            } else if world.is_some() {
+                // However near a thing of the world is, it is behind the panels.
+                let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
+                let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
+                device.cmd_clear_attachments(commands, &[depth], &[whole]);
             }
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn

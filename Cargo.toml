@@ -25,6 +25,7 @@ members = [
   "support/spatial",
   "support/scenery",
   "support/models",
+  "support/speech",
   "support/pictures",
   "support/link",
   "support/esprom",
