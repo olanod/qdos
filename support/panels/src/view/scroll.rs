@@ -9,6 +9,9 @@
 //! no room for two, a pill takes half of it, even alone, so that none moves as the other
 //! comes.
 //!
+//! Empty space below the last thing to see or to press, as a padding, is not more to go on for;
+//! but a scroll that goes on for such a thing goes to the end of that space too.
+//!
 //! A mouse's wheel scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
 //!
 //! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
@@ -216,13 +219,14 @@ impl Layout {
             offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
         }
         let [before, after] = rows.beyond();
-        let most = f64::from(self.extent(scroll)) + after - bottom;
+        let [shows, all] = self.extent(scroll).map(|end| f64::from(end) + after - bottom);
+        let most = if shows > LEAST { all } else { shows };
         offset = offset.min(most).max(-before);
         let (first, last) = (rows.at(top + offset + LEAST), rows.at(bottom + offset - LEAST));
         let past = offset - (rows.top_of(first) - rows.top());
         let seen = item.slice.filter(|_| height > LEAST && rows.end_near(first, last));
         let seen = seen.map(|Slice { node, epoch, .. }| Seen { node, epoch, first, last, offset: past / line });
-        let more = [offset + before > LEAST, most - offset > LEAST];
+        let more = [offset + before > LEAST, shows - offset > LEAST];
         (offset, Scrolled { item: first, past, more, seen, ..was })
     }
 
@@ -255,20 +259,25 @@ impl Layout {
         })
     }
 
-    /// The bottom of what is in the scroll `items[scroll]`, but for what is clipped
-    /// inside the scrolls in it.
-    fn extent(&self, scroll: usize) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [[_, mut bottom], _] = item.rect;
+    /// The bottom of what there is to see or to press in the scroll `items[scroll]`, and of all that
+    /// is in it, but for what is clipped inside the scrolls in it.
+    fn extent(&self, scroll: usize) -> [f32; 2] {
+        let Some(item) = self.items.get(scroll) else { return [0.0; 2] };
+        let [[_, top], _] = item.rect;
+        let (mut shows, mut all) = (top, top);
         let mut at = scroll + 1;
         while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
             if inside.over.is_none() {
-                bottom = bottom.max(inside.rect[1][1]);
+                let [_, [_, bottom]] = inside.rect;
+                all = all.max(bottom);
+                if inside.press.is_some() || !inside.is_room() {
+                    shows = shows.max(bottom);
+                }
             }
             let whole = inside.what == What::Scroll || inside.over.is_some();
             at = if whole { inside.end.max(at + 1) } else { at + 1 };
         }
-        bottom
+        [shows, all]
     }
 
     /// How much of the scroll at `rect` a pill takes, at the top or at the bottom.

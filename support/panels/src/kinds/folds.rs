@@ -14,8 +14,8 @@ use crate::{
 
 /// How wide a chevron is with its gap, in ems: how far in what a row holds is set.
 const CHEVRON: f32 = 1.0 + ICON_GAP;
-/// What is below what a section holds, but for the last, in lines: more than there is between rows of buttons up to a
-/// `ch` apart, so that they read as one, clear of the next section.
+/// What is below what a section holds, but for the last, in lines: more than there is between
+/// rows of buttons up to a `ch` apart, so that they read as one, clear of the next section.
 const BELOW: f32 = 0.75;
 
 impl Tree {
