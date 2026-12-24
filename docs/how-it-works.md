@@ -318,19 +318,21 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
   wins ([views.rs](../shell/src/views.rs)).
 - **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English. The words so far show in
-  the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,
-  of the whole text ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say
-  nothing for 5 s, and after 20 s of speech; and any other key, or a select, ends it with the words
-  that show, but Escape drops them. Ctrl+Z takes the text back. With the glasses alone,
-  the keys on the panel have one to speak in each language, where the system can hear and not in
-  a password, and one that takes the text back while there is any
-  ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the microphone.
-  From the ask on, until that process says it is closed, the shell shows a marker over all else,
-  which also says why there is no text. Where the marker can't be seen, with the display gone, or
-  the window hidden or not in front, a dictation ends with the words that show, and
-  Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that the user
-  speaks, and nothing said is logged.
+  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
+  the other language goes on in that. The words so far show in the field. The user ends it with a
+  pause, or with the same keys again, and the app is told once, of the whole text
+  ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
+  after 20 s of speech; and any other key, or a select, ends it with the words that show, but
+  Escape drops them. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
+  have one to speak, where the system can hear and not in a password. While it listens that key
+  shows how loud the user is, and ends it. One beside it changes the language, which stays so for
+  all fields, and as they speak keeps their words and goes on in the other. Another takes the text
+  back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
+  that has the microphone. From the ask on, until that process says it is closed, the shell shows
+  a marker over all else, which also says why there is no text. Where the marker can't be seen,
+  with the display gone, or the window hidden or not in front, a dictation ends with the words
+  that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that
+  the user speaks, and nothing said is logged.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

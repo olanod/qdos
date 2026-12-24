@@ -170,28 +170,31 @@ fn views_are_drawn_as_pictures() {
 }
 
 /// The keys on the screen as an eye sees them, each with the head turned so many degrees to the
-/// left and up, once these were pressed by a name, or by a password, and the last still down or not.
+/// left and up, once these were pressed by a name, or by a password, and the last still down or not; and
+/// as the user speaks, as loud as that the last times.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_keys_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let typed = ["Shift", "G", "r", "e"];
-    for (name, field, labels, down, [left, up]) in [
-        ("keys-open", 0, &[][..], false, [0.0, 4.0]),
-        ("keys-from-the-field", 0, &typed, false, [10.0, 4.0]),
-        ("keys-words", 0, &typed, false, [0.0, 1.0]),
-        ("keys-down", 0, &typed, true, [2.0, -1.0]),
-        ("keys-left", 0, &typed, false, [4.6, 0.0]),
-        ("keys-middle", 0, &typed, false, [0.0, -1.0]),
-        ("keys-right", 0, &typed, false, [-4.6, -1.0]),
-        ("keys-signs", 0, &["o", "123"], false, [1.0, 0.0]),
-        ("keys-stop", 0, &["Speak"], false, [0.0, 0.0]),
-        ("keys-password", 1, &["b"], false, [0.0, -1.5]),
-        ("keys-over-dialog", 1, &["b", "e"], false, [0.0, -1.5]),
+    for (name, field, labels, levels, down, [left, up]) in [
+        ("keys-open", 0, &[][..], &[][..], false, [0.0, 4.0]),
+        ("keys-from-the-field", 0, &typed, &[], false, [10.0, 4.0]),
+        ("keys-words", 0, &typed, &[], false, [0.0, 1.0]),
+        ("keys-down", 0, &typed, &[], true, [2.0, -1.0]),
+        ("keys-left", 0, &typed, &[], false, [4.6, 0.0]),
+        ("keys-middle", 0, &typed, &[], false, [0.0, -1.0]),
+        ("keys-right", 0, &typed, &[], false, [-4.6, -1.0]),
+        ("keys-signs", 0, &["o", "123"], &[], false, [1.0, 0.0]),
+        ("keys-hears-quiet", 0, &["Speak"], &[45, 60, 50, 45, 55, 50, 48], false, [2.0, -1.5]),
+        ("keys-hears-loud", 0, &["Speak"], &[120, 190, 235, 160, 90, 180, 215], false, [2.0, -1.5]),
+        ("keys-hears-spanish", 0, &["EN", "Hablar"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
+        ("keys-password", 1, &["b"], &[], false, [0.0, -1.5]),
+        ("keys-over-dialog", 1, &["b", "e"], &[], false, [0.0, -1.5]),
     ] {
         let turn = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
         let orientation = turn([0.0, left, 0.0]) * turn([up, 0.0, 0.0]);
-        let shown = tapped(field, labels, down, orientation);
+        let shown = tapped(field, labels, levels, down, orientation);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         seen(&card, &gpu, name, orientation, &panels);
     }
