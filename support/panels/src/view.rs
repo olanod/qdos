@@ -904,9 +904,9 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
 }
 
-/// Where the lines of `text` are in its place, `content`, if it is set at the start of that: one that
-/// is set in the middle or at the end is as wide, and further in.
-fn written(text: &Text, [[left, top], _]: Rect) -> Rect {
+/// Where the lines of `text` are in its place, `content`.
+fn written(text: &Text, [[left, top], [right, _]]: Rect) -> Rect {
+    let left = left + text.before * (right - left - text.widest).max(0.0);
     [[left, top], [left + text.widest, top + text.lines.len() as f32 * text.line_height()]]
 }
 

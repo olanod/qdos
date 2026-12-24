@@ -647,9 +647,10 @@ fn what_has_no_room_is_left_out() {
     assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
 }
 
-/// So is what goes on past a box, though the panel has room:
+/// What a box cuts, or brings past the edge, is left out too:
 /// - a text past its own box, as high as its row, or past a card of a set height, but not one under
 ///   an empty box that is too wide;
+/// - a text at the end or in the middle of a box that is too wide, but not one at its start;
 /// - what is too wide for a scroll;
 /// - what opens from inside a scroll and is too high for the panel, but not what is only wider than
 ///   the scroll.
@@ -660,6 +661,14 @@ fn what_goes_on_past_a_box_is_left_out() {
     assert!(cut(view::row().child(text(13))) && !cut(view::row().child(text(12))));
     let card = |high: f64| view::card().body(text(5)).build().height_units(high);
     assert!(cut(view::column().child(card(4.0))) && !cut(view::column().child(card(9.0))));
+    let aligned = |align, wide: f64| view::text("Beans").align(align).width_units(wide);
+    for (align, wide, lost) in
+        [(CrossAlign::Start, 60.0, false), (CrossAlign::End, 60.0, true), (CrossAlign::Center, 100.0, true)]
+    {
+        assert_eq!(cut(view::column().child(aligned(align, wide))), lost, "{align:?}");
+        let scroll = view::scroll().child(view::column().child(aligned(align, wide)));
+        assert_eq!(cut(view::column().child(scroll)), lost, "{align:?} in a scroll");
+    }
     let empty = view::column().build().width_units(90.0);
     assert!(!cut(view::column().child(empty).text("Beans")));
     let scroll = |buttons| {
