@@ -2685,6 +2685,7 @@ dependencies = [
  "libloading",
  "naga",
  "panels",
+ "pictures",
  "png",
  "qdos",
  "rustix 1.1.4",

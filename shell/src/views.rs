@@ -113,11 +113,15 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
     time::ClockId,
 };
-use s4_conduit::{CLOSE, Client, Drawing, Error, Received, s4_protocol::UiEvent};
+use s4_conduit::{
+    CLOSE, Client, Drawing, Error, File, Received, VIEW_PIXELS,
+    s4_protocol::{PictureRef, UiEvent},
+};
 use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
+    gpu::Picture,
     keymap::Keymap,
     pad::Pad,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, placed},
@@ -606,6 +610,8 @@ struct Viewer {
     clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
+    /// The pictures that the app sent, of those that its document names.
+    pictures: Vec<Arc<Picture>>,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -671,6 +677,7 @@ impl Viewer {
             wake: None,
             clipboard: None,
             shown: None,
+            pictures: Vec::new(),
             kept: Kept::default(),
             lost: false,
             says_lost: false,
@@ -756,6 +763,7 @@ impl Viewer {
     /// volumes are taken at once, and which is laid out later. A value the user gave that
     /// the app answered with no change is drawn as it was at once.
     fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        let mut pictured = false;
         for _ in 0..RECEIVES {
             match client.try_recv().map_err(|e| ended(&e))? {
                 None => break,
@@ -763,6 +771,8 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
+                    let named = named(client);
+                    self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
                 }
@@ -774,17 +784,30 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
-                // Not drawn yet.
-                Some(Received::Picture { .. }) => {}
+                Some(Received::Picture { picture, file }) => pictured |= self.keep(client, picture, file),
             }
         }
         if !self.changed {
             self.kept.settle(client.documents());
-            if self.draw() {
+            if self.draw() || pictured && self.shown.is_some() {
                 self.hand_over(false);
             }
         }
         Ok(())
+    }
+
+    /// Keeps the `file` of the picture `of`, if the document of `client` still names that, and there is
+    /// room: an app may take back a file it sent, and send others. Whether it did.
+    fn keep(&mut self, client: &Client, of: PictureRef, file: File) -> bool {
+        let pixels = |of: PictureRef| u64::from(of.width) * u64::from(of.height);
+        let held: u64 = self.pictures.iter().map(|picture| pixels(picture.of)).sum();
+        let keeps = held + pixels(of) <= VIEW_PIXELS
+            && named(client).contains(&of)
+            && self.pictures.iter().all(|picture| picture.of != of);
+        if keeps {
+            self.pictures.push(Arc::new(Picture::new(of, file)));
+        }
+        keeps
     }
 
     /// Lays out the document `client` has, if any, draws it and hands it over; the `inputs`
@@ -1131,6 +1154,9 @@ impl Viewer {
                 let mut levels = levels(self.panel, &self.app, view, status);
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
+                for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
+                    *picture = self.pictures.iter().find(|picture| picture.of == place.of).cloned();
+                }
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
@@ -1183,6 +1209,11 @@ impl Viewer {
     fn left_out(&self, drawn: &spatial::Drawn) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.view.cut() || drawn.cut)
     }
+}
+
+/// The pictures that the document of `client` names.
+fn named(client: &Client) -> Vec<PictureRef> {
+    client.documents().document().map(|document| PictureRef::all_in(&document.root)).unwrap_or_default()
 }
 
 /// What asks the app of `client` to close, if its document says that it has something to settle.
@@ -1280,8 +1311,8 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
-            view,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions,
+            ViewContext, view,
         },
     };
 
@@ -1785,6 +1816,62 @@ pub(crate) mod tests {
         fn acknowledged(&self) -> u64 {
             self.client.acknowledged()
         }
+    }
+
+    /// Shows a picture until its button is pressed.
+    struct Snapshot(Option<Picture>);
+
+    impl App for Snapshot {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().button("Put away", ());
+            s4_rui::View::new(match &self.0 {
+                Some(picture) => page.child(view::image("Beans", picture)),
+                None => page.text("Nothing here"),
+            })
+        }
+
+        fn update(&mut self, _put_away: (), _cx: &mut Cx<()>) {
+            self.0 = None;
+        }
+    }
+
+    /// A PNG of so many pixels, as far as anyone reads who does not show it.
+    fn png(width: u32, height: u32) -> Picture {
+        Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &[width, height].map(u32::to_be_bytes).concat()[..]].concat())
+            .unwrap()
+    }
+
+    /// A picture is handed over once its file came, and let go of as the document names it no more.
+    /// What came for one that is not named is not kept, nor what a view has no room for.
+    #[test]
+    fn a_view_keeps_the_pictures_its_document_names() {
+        let beans = png(300, 200);
+        let mut steps = Steps::connected(Snapshot(Some(beans.clone())));
+        steps.lay_out();
+        let handed = |steps: &Steps| {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            let [(place, picture)] = &shown.levels[0].pictures[..] else { panic!("{:?}", shown.levels[0].pictures) };
+            assert_eq!(place.of, beans.name());
+            picture.clone()
+        };
+        steps.settle();
+        let picture = Arc::downgrade(&handed(&steps).unwrap());
+        assert_eq!(picture.upgrade().unwrap().of, beans.name());
+        let mut keep = |of: PictureRef| steps.viewer.keep(&steps.client, of, File(Vec::new()));
+        assert!(!keep(beans.name()), "twice");
+        assert!(!keep(png(301, 200).name()), "not named");
+        assert!(!keep(PictureRef { width: 301, ..beans.name() }), "of another size than is named");
+        let large = png(4096, 1024);
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.name(), File(Vec::new())));
+        assert!(!steps.viewer.keep(&steps.client, beans.name(), File(Vec::new())), "no room");
+        steps.viewer.pictures.clear();
+        assert!(steps.viewer.keep(&steps.client, beans.name(), File(Vec::new())));
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+        steps.lay_out();
+        assert!(steps.viewer.pictures.is_empty() && picture.upgrade().is_none());
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view
