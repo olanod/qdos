@@ -7,7 +7,10 @@ use scenery::Textures;
 
 use super::{pictures::write, *};
 use crate::{
-    gpu::world::{Thing, World, tests::cube},
+    gpu::world::{
+        Thing, World,
+        tests::{RED, cube},
+    },
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -18,17 +21,14 @@ use crate::{
 const SIZE: [u32; 2] = [1280, 800];
 const FOV: f32 = 0.7034;
 
-/// The colour of the cube.
-const RED: [u8; 3] = [200, 30, 30];
-
 /// So far left the window shows half of the first panel, and what is beside it.
 const ASIDE: f32 = 0.4;
 
-/// The world with a cube in it, half a metre wide, that glows red: on the floor, and nearer than
-/// the first panel, whose left corner it is before.
+/// The world with a cube in it, half a metre wide, that glows red: half a metre over the floor,
+/// and nearer than the first panel, whose left corner it is before.
 fn with_a_cube(gpu: &Gpu) -> World {
     let (model, group) = cube(Material::Glows, Detail::High);
-    let pose = Pose { at: [-1.1, -0.7, -1.9], turn: [0.0, 0.0, 0.0, 1.0], scale: [0.5; 3] };
+    let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
     World::new(gpu, &Textures::compute(), &[Thing { model: &model, groups: &[&group], pose }]).unwrap()
 }
 
@@ -51,7 +51,7 @@ fn the_world_is_behind_all() {
     let (card, gpu) = open();
     let world = with_a_cube(&gpu);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
-    let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], [200, 30, 30])];
+    let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], RED)];
     let boxes = [&boxes[..]];
     let mut scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, None, &panels);
     scene.boxes.extend(boxes);

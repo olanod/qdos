@@ -33,7 +33,7 @@ pub struct Textures {
     pub clouds: Texture,
     /// What the light does to a surface by how it faces the eye: three balls side by side as the
     /// eye sees them, of satin, of metal, and of what shows its own colour. The colours are half
-    /// what the surface's own is multiplied by, and the alpha is what white is added.
+    /// what the surface's own is multiplied by, and the alpha is how much white is added.
     pub light: Texture,
 }
 
@@ -319,6 +319,20 @@ mod tests {
         assert!(goes_on(leaves(), &[0, 1]));
         assert!(goes_on(clouds(), &[0, 1]));
         assert!(goes_on(sky(), &[0]) && !goes_on(sky(), &[1]));
+    }
+
+    /// The balls are in the order said: metal shows a horizon at its middle, satin none, and the third
+    /// leaves a colour as it is. And what is beside a ball is as its edge.
+    #[test]
+    fn the_light_has_three_balls() {
+        let at = |ball: f32, x: f32, y: f32| light([(ball + 0.5 + 0.47 * x) / 3.0, 0.5 - 0.47 * y]);
+        let horizon = [0.0, 1.0].map(|ball| (at(ball, 0.0, 0.1)[0] - at(ball, 0.0, -0.1)[0]).abs());
+        assert!(horizon[0] < 0.05 && horizon[1] > 0.2, "{horizon:?}");
+        assert_eq!(at(2.0, -0.6, 0.6), [0.5, 0.5, 0.5, 0.0]);
+        for ball in [0.0, 1.0] {
+            let [edge, beside] = [1.0, 1.05].map(|out| at(ball, 0.8 * out, 0.6 * out));
+            assert!(edge.iter().zip(beside).all(|(a, b)| (a - b).abs() < 1e-3), "{edge:?} {beside:?}");
+        }
     }
 
     /// Each level is half as wide and high as the last, and what it shows is that one's mean.

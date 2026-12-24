@@ -19,8 +19,8 @@ var<immediate> world: World;
 @group(0) @binding(0) var first: texture_2d<f32>;
 @group(0) @binding(1) var second: texture_2d<f32>;
 @group(0) @binding(2) var repeated: sampler;
-// For things, whose one picture is the light's.
-@group(0) @binding(1) var smoothed: sampler;
+// The same, where there is but one picture before it: for things, the light's.
+@group(0) @binding(1) var repeated_after_one: sampler;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -83,15 +83,15 @@ fn fs_shade(shaded: Shaded) -> @location(0) vec4<f32> {
 struct Lit {
     @builtin(position) position: vec4<f32>,
     // What the light multiplies, and the haze before it.
-    @location(0) colour: vec3<f32>,
+    @location(0) color: vec3<f32>,
     @location(1) haze: vec3<f32>,
     // Where in the light's picture it is.
     @location(2) faces: vec2<f32>,
 }
 
-// The alpha of `colour` is which of the light's balls it is lit as.
+// The alpha of `color` is which of the light's balls it is lit as.
 @vertex
-fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) colour: vec4<f32>) -> Lit {
+fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec4<f32>) -> Lit {
     // Across and up on the ball, whose middle faces the eye.
     let to_eye = normalize(world.eye - at);
     let right = normalize(vec3(to_eye.z, 0.0, -to_eye.x));
@@ -105,14 +105,14 @@ fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @locatio
     let haze = hazed(at);
     return Lit(
         world.clip * vec4(at, 1.0),
-        2.0 * (1.0 - haze) * colour.rgb,
+        2.0 * (1.0 - haze) * color.rgb,
         haze * world.horizon,
-        vec2((round(255.0 * colour.a) + ball.x) / 3.0, ball.y),
+        vec2((round(255.0 * color.a) + ball.x) / 3.0, ball.y),
     );
 }
 
 @fragment
 fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
-    let light = textureSample(first, smoothed, lit.faces);
-    return vec4(lit.colour * light.rgb + light.a + lit.haze, 1.0);
+    let light = textureSample(first, repeated_after_one, lit.faces);
+    return vec4(lit.color * light.rgb + light.a + lit.haze, 1.0);
 }

@@ -172,7 +172,7 @@ it out, as the VMs have no GPU it draws with.
   [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
   lit by a small picture of the light, looked up by which way a corner faces the eye, and
   the floor has a soft shade under each. One that looks small is drawn in low detail. One
-  that takes the world past the `limits` of that crate is not drawn, and the log says so.
+  too many for what the A733's GPU has time for is not drawn, and the log says so.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -383,9 +383,10 @@ it out, as the VMs have no GPU it draws with.
   and the app's name only while there is another, or once it stopped. The glasses' shell has
   no panel at the side. Behind the panels is a world of a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say there is
-  none, or the desktop has no GPU and draws with the processor: then a plain colour is there. The world is drawn first and without depth, so that it hides nothing. Its four
-  pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
-  of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
+  none, or the desktop has no GPU and draws with the processor: then a plain colour is there.
+  The world is drawn first, and the depth of its things cleared after it, so that it hides
+  nothing. Its five pictures, 31 MB with their smaller levels, are computed as the window
+  opens, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,

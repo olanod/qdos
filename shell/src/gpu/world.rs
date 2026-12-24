@@ -4,7 +4,8 @@
 
 use std::{
     f32::consts::{FRAC_PI_2, TAU},
-    mem,
+    ffi::CStr,
+    iter, mem,
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -35,10 +36,14 @@ const DARK: [u8; 3] = [17, 44, 37];
 /// How dark the shade under a thing is that stands on the floor; and how high over it one is that
 /// has none.
 const SHADE: f32 = 0.6;
-const HIGH: f32 = 1.5;
+const ALOFT: f32 = 1.5;
 /// How large a thing `looks` at the least to be drawn in high detail: about where the glasses stop
 /// showing the difference.
 const SMALL: f32 = 0.17;
+/// The most things that a world draws, and the most corners and triangles of all of them together:
+/// 33,000 and 48,000 take the A733's GPU 2.3 ms a frame at the most, of the 4 it has left beside the
+/// panels and the rest of a world.
+const MOST: [usize; 3] = [32, 40_000, 50_000];
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -67,7 +72,7 @@ struct Corner {
     normal: [f32; 3],
     /// Its colour, as open to the light as it is, and as its alpha which of the light's balls it is
     /// lit as.
-    colour: [u8; 4],
+    color: [u8; 4],
 }
 
 impl Corner {
@@ -77,7 +82,7 @@ impl Corner {
         attributes: &[
             (vk::Format::R32G32B32_SFLOAT, mem::offset_of!(Corner, at)),
             (vk::Format::R32G32B32_SFLOAT, mem::offset_of!(Corner, normal)),
-            (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Corner, colour)),
+            (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Corner, color)),
         ],
     };
 }
@@ -106,7 +111,7 @@ impl Shade {
     /// That of a thing with those corners, round and a little wider than it.
     fn under(corners: &[Corner]) -> [Shade; 4] {
         let [[left, right], [bottom, _], [back, front]] = ends(corners);
-        let dark = SHADE * (1.0 - (bottom - FLOOR) / HIGH).clamp(0.0, 1.0);
+        let dark = SHADE * (1.0 - (bottom - FLOOR) / ALOFT).clamp(0.0, 1.0);
         [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|out| {
             let [x, z] = [(left, right, out[0]), (back, front, out[1])]
                 .map(|(from, to, out)| (from + to) / 2.0 + 0.6 * (to - from) * out);
@@ -169,19 +174,21 @@ pub struct Thing<'a> {
 }
 
 /// The world, ready to draw: its sky, its floor, the shade under its things, then these.
-pub struct World([Part; 4]);
+pub struct World([Layer; 4]);
 
 impl World {
-    /// The world with these pictures and things, uploaded. A thing that is not a whole model, or is
-    /// one too many for the `limits`, is not drawn, and the log says so.
+    /// The world with these pictures and things, uploaded. A thing is not drawn, and the log says so,
+    /// that is not a whole model, is too small or too large, reaches past the sky, has nothing to be
+    /// seen, or is one too many.
     pub fn new(gpu: &Gpu, textures: &Textures, things: &[Thing]) -> Result<World> {
         let Textures { tiles, leaves, sky, clouds, light } = textures;
-        // SAFETY: the GPU's own; no padding in either, both of floats, and of bytes in fours.
+        // SAFETY: the GPU's own; no padding in a `Vertex`, nor in a `Shade` or a `Corner` below: they
+        // are of floats, and of four bytes.
         let [sky_mesh, floor_mesh] = [dome(), floor()]
             .map(|(vertices, triangles)| unsafe { mesh(&gpu.device, &gpu.memory, &vertices, &triangles) });
-        let (mut shades, mut meshes, mut left) = (Vec::new(), Vec::new(), limits::WORLD);
+        let (mut shades, mut meshes, mut left) = (Vec::new(), Vec::new(), MOST);
         for (nth, thing) in things.iter().enumerate() {
-            match thing.placed(nth, &mut left) {
+            match thing.placed(&mut left) {
                 // SAFETY: as above.
                 Ok((corners, triangles)) => unsafe {
                     shades.push(mesh(&gpu.device, &gpu.memory, &Shade::under(&corners), &grid(1, 1))?);
@@ -190,18 +197,14 @@ impl World {
                 Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
             }
         }
-        let sky_draws = Draws { vertex: c"vs_sky", fragment: c"fs_sky", ..DRAWS };
-        let floor_draws = Draws { vertex: c"vs_floor", fragment: c"fs_floor", ..DRAWS };
-        let bindings = &[Shade::BINDING];
-        let shade_draws = Draws { vertex: c"vs_shade", fragment: c"fs_shade", bindings, blended: true, ..DRAWS };
-        let bindings = &[Corner::BINDING];
-        let thing_draws = Draws { vertex: c"vs_thing", fragment: c"fs_thing", bindings, closed: true, ..DRAWS };
+        let shade_draws = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
+        let thing_draws = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
         Ok(World([
-            Part::new(gpu, sky_draws, &[sky, clouds], vec![sky_mesh?])?,
-            Part::new(gpu, floor_draws, &[tiles, leaves], vec![floor_mesh?])?,
-            // Which has a picture only as each part has.
-            Part::new(gpu, shade_draws, &[light], shades)?,
-            Part::new(gpu, thing_draws, &[light], meshes)?,
+            Layer::new(gpu, draws(c"vs_sky", c"fs_sky"), &[sky, clouds], vec![sky_mesh?])?,
+            Layer::new(gpu, draws(c"vs_floor", c"fs_floor"), &[tiles, leaves], vec![floor_mesh?])?,
+            // Which has a picture only as each layer has.
+            Layer::new(gpu, shade_draws, &[light], shades)?,
+            Layer::new(gpu, thing_draws, &[light], meshes)?,
         ]))
     }
 
@@ -212,7 +215,7 @@ impl World {
     pub unsafe fn record(&self, gpu: &Gpu, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
         let (device, graphics) = (&gpu.device, vk::PipelineBindPoint::GRAPHICS);
         let told = told(eye, time);
-        for Part { pipeline, pictures, meshes } in &self.0 {
+        for Layer { pipeline, pictures, meshes } in &self.0 {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
                 device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
@@ -227,28 +230,23 @@ impl World {
     }
 }
 
-/// How a part of the world is drawn, but for its shaders: over what is, and not blended.
-const DRAWS: Draws<'static> = Draws {
-    shaders: SHADERS,
-    vertex: c"",
-    fragment: c"",
-    constants: size_of::<Told>(),
-    sets: &[],
-    bindings: &[Vertex::BINDING],
-    closed: false,
-    blended: false,
-};
+/// How a layer of the world is drawn by these shaders: over what is, not blended, and without depth.
+const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static> {
+    let constants = size_of::<Told>();
+    let bindings = &[Vertex::BINDING];
+    Draws { shaders: SHADERS, vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
+}
 
 /// What of the world is drawn alike.
-struct Part {
+struct Layer {
     pipeline: Pipeline,
     pictures: vk::DescriptorSet,
     meshes: Vec<Mesh>,
 }
 
-impl Part {
-    /// The part of these pictures and meshes, drawn as `draws` says.
-    fn new(gpu: &Gpu, draws: Draws, pictures: &[&Texture], meshes: Vec<Mesh>) -> Result<Part> {
+impl Layer {
+    /// The layer of these pictures and meshes, drawn as `draws` says.
+    fn new(gpu: &Gpu, draws: Draws, pictures: &[&Texture], meshes: Vec<Mesh>) -> Result<Layer> {
         // SAFETY: valid handles and structures, as in `Gpu::open`.
         unsafe {
             let uploaded = |Texture { size, levels }: &Texture| {
@@ -260,17 +258,20 @@ impl Part {
                 .max_lod(vk::LOD_CLAMP_NONE);
             let (layout, pictures) = descriptors(&gpu.device, &views, &sampler)?;
             let pipeline = pipeline(&gpu.device, gpu.render_pass, &Draws { sets: &[layout], ..draws })?;
-            Ok(Part { pipeline, pictures, meshes })
+            Ok(Layer { pipeline, pictures, meshes })
         }
     }
 }
 
 impl Thing<'_> {
-    /// Its corners in the world, and the triangles between them, as the `nth` thing, with so many
-    /// corners and triangles `left`: what it takes of these is gone. It is at rest, and in low
-    /// detail where it looks small, as far as it has both.
-    fn placed(&self, nth: usize, left: &mut [usize; 2]) -> Result<(Vec<Corner>, Vec<u16>)> {
+    /// Its corners in the world, and the triangles between them. With so many things, corners and
+    /// triangles `left`, what it takes of these is gone. It is at rest, and in low detail where it
+    /// looks small, as far as it has both.
+    fn placed(&self, left: &mut [usize; 3]) -> Result<(Vec<Corner>, Vec<u16>)> {
         self.model.check(self.groups)?;
+        if !self.pose.scale.iter().all(|scale| limits::SCALE.contains(scale)) {
+            return Err("it is too small or too large".into());
+        }
         let [high, low] = [Detail::High, Detail::Low].map(|detail| self.in_detail(detail));
         let small = high.0.is_empty() || !low.0.is_empty() && looks(&low.0) < SMALL;
         let (corners, triangles) = if small { low } else { high };
@@ -281,12 +282,11 @@ impl Thing<'_> {
         if triangles.is_empty() {
             return Err("nothing of it is to be seen".into());
         }
-        let takes = [corners.len(), triangles.len() / 3];
-        let rest = [0, 1].map(|n| left[n].checked_sub(takes[n]));
-        let ([Some(corners_left), Some(triangles_left)], true) = (rest, nth < limits::THINGS) else {
-            return Err("with it there would be too many things, corners or triangles".into());
-        };
-        *left = [corners_left, triangles_left];
+        let mut rest = *left;
+        for (rest, takes) in rest.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
+            *rest = rest.checked_sub(takes).ok_or("with it there would be too many things, corners or triangles")?;
+        }
+        *left = rest;
         Ok((corners, triangles))
     }
 
@@ -303,13 +303,13 @@ impl Thing<'_> {
                 Material::Metal => 1,
                 Material::Glows | Material::Screen(_) => 2,
             };
+            // From its own part's, through those it moves with, to the thing's.
+            let part = |n: u8| model.parts.get(usize::from(n));
+            let parts = iter::successors(part(placed.part), |of| of.parent.and_then(part));
+            let poses: Vec<_> = parts.map(|part| &part.rest).chain([pose]).collect();
             for corner in &group.corners {
-                let (mut at, mut normal, mut part) = (corner.at, corner.normal, Some(placed.part));
-                while let Some(models::Part { parent, rest, .. }) =
-                    part.and_then(|part| model.parts.get(usize::from(part)))
-                {
-                    (at, normal, part) = (moved(rest, at), faced(rest, normal), *parent);
-                }
+                let at = poses.iter().fold(corner.at, |at, pose| moved(pose, at));
+                let normal = poses.iter().fold(corner.normal, |normal, pose| faced(pose, normal));
                 let [r, g, b] = match placed.material {
                     Material::Satin | Material::Metal => {
                         corner.color.map(|c| (u16::from(c) * (128 + u16::from(corner.open) / 2) / 255) as u8)
@@ -317,7 +317,7 @@ impl Thing<'_> {
                     Material::Glows => corner.color,
                     Material::Screen(_) => DARK,
                 };
-                corners.push(Corner { at: moved(pose, at), normal: faced(pose, normal), colour: [r, g, b, ball] });
+                corners.push(Corner { at, normal, color: [r, g, b, ball] });
             }
         }
         (corners, triangles)
@@ -412,15 +412,16 @@ pub(super) mod tests {
     const LEAVES: f32 = 0.17;
     const CLOUDS: f32 = 3.0;
 
-    const REST: Pose = Pose { at: [0.0; 3], turn: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+    /// The colour of a `cube`.
+    pub const RED: [u8; 3] = [200, 30, 30];
 
     /// A red cube, 1 m wide, on a part that is 1 m above the model's own.
     pub fn cube(material: Material, detail: Detail) -> (Model, Group) {
         let (points, triangles) = &*CUBE;
-        let corner = |&Point { at, normal }| models::Corner { at, normal, color: [200, 30, 30], open: 255 };
+        let corner = |&Point { at, normal }| models::Corner { at, normal, color: RED, open: 255 };
         let triangles = triangles.chunks_exact(3).map(|corners| [corners[0], corners[1], corners[2]]).collect();
         let group = Group { corners: points.iter().map(corner).collect(), triangles };
-        let part = |parent, up| Part { parent, rest: Pose { at: [0.0, up, 0.0], ..REST }, role: None };
+        let part = |parent, up| Part { parent, rest: Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }, role: None };
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
         let groups = vec![Placed { group: [0; 32], part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
@@ -436,8 +437,8 @@ pub(super) mod tests {
         // The low one of a single triangle, so that it is told apart.
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
         let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32| {
-            let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..REST };
-            Thing { model, groups, pose }.placed(0, &mut [100; 2]).unwrap().1.len() / 3
+            let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
+            Thing { model, groups, pose }.placed(&mut [100; 3]).unwrap().1.len() / 3
         };
         assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0)), [12, 1]);
         assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0)), [12, 1]);
@@ -445,8 +446,8 @@ pub(super) mod tests {
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
-    /// takes its corners and triangles of what is left, and one that there is no room for, that
-    /// reaches past the sky, or of which nothing is to be seen, is refused and takes none.
+    /// takes itself, its corners and its triangles of what is left, and one that there is no room for, that
+    /// has no size, that reaches past the sky, or of which nothing is to be seen, is refused and takes none.
     #[test]
     fn a_thing_is_placed_or_refused() {
         let (model, group) = cube(Material::Metal, Detail::Low);
@@ -454,26 +455,32 @@ pub(super) mod tests {
         let turn = [0.0, 0.5f32.sqrt(), 0.0, 0.5f32.sqrt()];
         let pose = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
         let thing = Thing { model: &model, groups: &[&group], pose };
-        let mut left = [60, 30];
-        let (corners, triangles) = thing.placed(0, &mut left).unwrap();
-        assert_eq!((corners.len(), triangles.len(), left), (24, 36, [36, 18]));
+        let mut left = [3, 60, 30];
+        let (corners, triangles) = thing.placed(&mut left).unwrap();
+        assert_eq!((corners.len(), triangles.len(), left), (24, 36, [2, 36, 18]));
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
         for (corner, from) in corners.iter().zip(&group.corners) {
             let ([x, y, z], [i, j, k]) = (from.at, from.normal);
             assert!(near(corner.at, [3.0 + 2.0 * z, 2.0 + 2.0 * y, -5.0 - 2.0 * x]), "{:?}", corner.at);
-            assert!(near(corner.normal, [k, j, -i]) && corner.colour == [200, 30, 30, 1], "{:?}", corner.normal);
+            assert!(
+                near(corner.normal, [k, j, -i]) && corner.color[..3] == RED && corner.color[3] == 1,
+                "{:?}",
+                corner.normal
+            );
         }
-        let mut refused = |thing: &Thing, nth| {
-            assert!(thing.placed(nth, &mut left).is_err());
-            assert_eq!(left, [36, 18]);
+        let refused = |thing: &Thing, mut left| {
+            let before = left;
+            assert!(thing.placed(&mut left).is_err());
+            assert_eq!(left, before);
         };
-        refused(&thing, limits::THINGS);
-        refused(&Thing { pose: Pose { at: [0.0, 0.0, -SKY], ..pose }, ..thing }, 0);
-        refused(&Thing { groups: &[], ..thing }, 0);
+        for left in [[0, 36, 18], [2, 23, 18], [2, 36, 11]] {
+            refused(&thing, left);
+        }
+        refused(&Thing { pose: Pose { at: [0.0, 0.0, -SKY], ..pose }, ..thing }, left);
+        refused(&Thing { pose: Pose { scale: [2.0, 0.0, 2.0], ..pose }, ..thing }, left);
+        refused(&Thing { groups: &[], ..thing }, left);
         let nothing = Model { groups: vec![], ..model.clone() };
-        refused(&Thing { model: &nothing, groups: &[], pose }, 0);
-        thing.placed(1, &mut left).unwrap();
-        assert!(thing.placed(2, &mut left).is_err());
+        refused(&Thing { model: &nothing, groups: &[], pose }, left);
     }
 
     /// The shade under a thing on the floor is as dark as any, and there is none under a high one.
@@ -481,8 +488,9 @@ pub(super) mod tests {
     fn the_shade_is_under_its_thing() {
         let (model, group) = cube(Material::Satin, Detail::High);
         let shade = |up| {
-            let thing = Thing { model: &model, groups: &[&group], pose: Pose { at: [2.0, up, -6.0], ..REST } };
-            Shade::under(&thing.placed(0, &mut limits::WORLD.clone()).unwrap().0)
+            let thing =
+                Thing { model: &model, groups: &[&group], pose: Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY } };
+            Shade::under(&thing.placed(&mut MOST.clone()).unwrap().0)
         };
         // Its underside is half a metre above the model's origin.
         let on_floor = shade(FLOOR - 0.5);

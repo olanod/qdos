@@ -53,9 +53,9 @@ const LINEAR: u64 = 0;
 
 /// The atlas's format: one channel, a byte.
 const ATLAS_FORMAT: vk::Format = vk::Format::R8_UNORM;
-/// The depth buffers' format: floats, as the depth is 0 far away and 1 at the nearest, tell apart
-/// less than a hundredth of a millimetre at any distance here. 16 bits would tell 6 mm at 6 m,
-/// more than what is thin in the world is before what it lies on.
+/// The depth buffers' format: floats, which tell apart less than a hundredth of a millimetre at any
+/// distance here, as the depth is the nearest over the distance. 16 bits would tell 6 mm at 6 m: more
+/// than what is thin on a thing lies before it.
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// Where a target's vertex buffer has its quads' vertices: after its boxes.
 const VERTICES_AT: usize = size_of::<[Instance; MAX_BOXES]>();

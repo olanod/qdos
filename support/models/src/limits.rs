@@ -34,8 +34,3 @@ pub const NAME: usize = 32;
 pub const FAR: f32 = 20.0;
 /// How small and how large a part is scaled.
 pub const SCALE: RangeInclusive<f32> = 0.01..=100.0;
-/// The things in a world, and the corners and triangles of all of them together, as drawn: 33,000
-/// and 48,000 take the A733's GPU 2.3 ms a frame at the most, of the 4 it has left beside the
-/// panels and the rest of a world.
-pub const THINGS: usize = 32;
-pub const WORLD: [usize; 2] = [40_000, 50_000];
