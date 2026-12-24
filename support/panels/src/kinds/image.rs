@@ -117,24 +117,25 @@ mod tests {
         }
     }
 
-    /// Pictures leave what is beside them in the panel, and what still has no room is counted.
+    /// Pictures leave what is beside them in the panel, and a third of it to that if it needs as much;
+    /// and what still has no room is counted.
     #[test]
     fn a_picture_gives_way_only_where_nothing_else_does() {
-        let row = |pictures: &[[u32; 2]], text: &str| {
+        let row = |pictures: &[[u32; 2]], beside: Node<()>| {
             let row = pictures.iter().fold(view::row(), |row, &size| row.child(image(size)));
-            laid_out(&document(view::column().child(row.text(text.to_owned()))))
+            laid_out(&document(view::column().child(row.child(beside))))
         };
         let long = "Beans climb. ".repeat(20);
         let most = 60;
         for (pictures, text, wide, cut) in [
             (&[[320, 160]][..], &*long, 320.0..320.0, false),
             (&[[320, 160]; 3], "Beans", 190.0..WIDTH / 3.0, false),
-            (&[[600, 300]], &long, 500.0..600.0, false),
-            (&[[600, 300]; 10], &long, 40.0..WIDTH / 10.0, false),
+            (&[[600, 300]], &long, 2.0 * WIDTH / 3.0..2.0 * WIDTH / 3.0, false),
+            (&[[600, 300]; 8], &long, 2.0 * LINE..WIDTH / 8.0, false),
             (&[[32, 32], [600, 300]], &long, 32.0..32.0, false),
-            (&vec![[600, 300]; most], &long, 30.0..60.0, true),
+            (&vec![[600, 300]; most], &long, 2.0 * LINE..2.0 * LINE, true),
         ] {
-            let layout = row(pictures, text);
+            let layout = row(pictures, view::text(text));
             let ([from, to], picture, _) = placed(&layout);
             assert!(
                 (wide.start - 0.5..wide.end + 0.5).contains(&(to[0] - from[0])),
@@ -143,6 +144,11 @@ mod tests {
             assert!(near(picture[1][1] - picture[0][1], to[1] - from[1]), "{picture:?} in {from:?} to {to:?}");
             let past = layout.items.iter().any(|item| item.rect[1][0] > WIDTH + 1.0);
             assert_eq!((past, drawn(&layout, None).cut()), (cut, cut), "{} of {text}", pictures.len());
+        }
+        // What is in a scroll needs no room by itself.
+        for (pictures, cut) in [(&[[1280, 320]][..], false), (&[[1280, 320]; 2], true)] {
+            let scroll = view::column().child(view::scroll().text(long.clone()));
+            assert_eq!(drawn(&row(pictures, scroll.into()), None).cut(), cut, "{} of a scroll", pictures.len());
         }
         // Of a height alone it is no wider than the panel, where nothing tells it a width.
         let thin = view::row().child(view::row().child(image([4096, 1]).height_units(2.0)));

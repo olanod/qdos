@@ -223,10 +223,18 @@ impl Tree {
         self.add(Item { motion: Some(Motion::Turns), ..ring }, square(self.metrics.line), seat).map(drop)
     }
 
-    /// A volume, which keeps its size where there is no room.
+    /// A volume, no wider than there is room, and as high as it is to be.
     fn volume(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let style = Style { flex_shrink: 0.0, ..self.style(node.layout, at) };
-        self.add(Item::new(Some(node.id), What::Volume), style, at).map(drop)
+        let mut style = self.style(node.layout, at);
+        let mut own = 0.0;
+        if matches!(node.layout.width, Length::Units(_)) {
+            own = style.size.width.value();
+            (style.max_size.width, style.size.width) = (style.size.width, Dimension::auto());
+        }
+        if at.vertical {
+            style.flex_shrink = 0.0;
+        }
+        self.add(Item::new(Some(node.id), What::Volume(own)), style, at).map(drop)
     }
 
     /// A widget not drawn as itself: its kind, faint, then its text and what is in it. Any
