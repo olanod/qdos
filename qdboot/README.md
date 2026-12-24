@@ -50,8 +50,7 @@ partition, firmware blob, bootloader file, U-Boot environment). The container pr
 has no boot section and is packed as a directory.
 
 A file fetched by URL, over HTTPS, is pinned by its size and SHA-256 in the profile,
-which are all that vouches for it, and is cached by that hash. A download that breaks off
-goes on from there, in the next run too:
+which are all that vouches for it, and is cached by that hash:
 
 ```toml
 # A gzip tar whose files are all below one top directory, such as a kernel
@@ -71,6 +70,8 @@ size = 131072
 sha256 = "…"
 path = "lib/firmware/vendor/gpu.fw"
 ```
+
+A download that breaks off is kept, and goes on from there, in the next run too.
 
 The device tree is a file of the kernel package (`dtb`), or one beside the profile
 (`dtb_file`), taken as it is.

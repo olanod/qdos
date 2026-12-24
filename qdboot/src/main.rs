@@ -26,7 +26,7 @@ const USAGE: &str = "usage, from the repository's root:
                           unpack the board's Alpine packages into target/sysroot/<board>,
                           to link an app against their musl, and print its path
   qdboot fetch <list> <folder>
-                          put the files that the list pins, such as voice/models.toml,
+                          put the files that a list pins (voice/models.toml is one)
                           into the folder, unless they are there
   qdboot keygen <path>    write a bundle key pair: <path>.key and <path>.pub";
 
@@ -145,11 +145,9 @@ fn fetch(list: &Path, folder: &Path) -> Result<()> {
     }
     let text = fs::read_to_string(list).map_err(|e| eyre!("{}: {e}", list.display()))?;
     let List { files } = toml::from_str(&text).map_err(|e| eyre!("{}: {e}", list.display()))?;
-    let mirror = lock::Mirror::default();
+    let mirror = lock::Mirror::telling(&|line| println!("{line}"));
     for file in files {
-        let to = folder.join(&file.path.0);
-        println!("{}: {} KiB", to.display(), file.size.div_ceil(1024));
-        mirror.place(&file.url, file.size, &file.sha256, &to)?;
+        mirror.place(&file.url, file.size, &file.sha256, &folder.join(&file.path.0))?;
     }
     Ok(())
 }

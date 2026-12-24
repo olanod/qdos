@@ -264,6 +264,8 @@ pub struct Mirror<'a> {
     keys: &'a Keys<'a>,
     get: &'a Get<'a>,
     append: &'a Append<'a>,
+    /// Takes what happens to a file pinned by its hash, a line each.
+    say: &'a dyn Fn(String),
 }
 
 impl Default for Mirror<'static> {
@@ -274,11 +276,17 @@ impl Default for Mirror<'static> {
             keys: KEYS,
             get: &get,
             append: &|url, part, have, size| append(&pinned_agent(), url, part, have, size),
+            say: &|_| (),
         }
     }
 }
 
-impl Mirror<'_> {
+impl<'a> Mirror<'a> {
+    /// The same, which tells `say` what happens to a file pinned by its hash.
+    pub fn telling(say: &'a dyn Fn(String)) -> Self {
+        Mirror { say, ..Mirror::default() }
+    }
+
     /// The package `name` from one of `repos`, as `lock` pins it.
     pub fn package(&self, lock: &Lock, name: &Name, repos: &[Repo]) -> io::Result<Package> {
         let locked = lock
@@ -436,27 +444,34 @@ impl Mirror<'_> {
         }
         let part = path.with_extension("part");
         self.complete(url, &fs::File::options().create(true).append(true).open(&part)?, size)?;
-        let bytes = fs::read(&part)?;
-        if let Err(e) = sha256.check(&bytes) {
-            fs::remove_file(&part)?;
-            return Err(at(url)(e));
-        }
+        let bytes = check(fs::read(&part)?).or_else(|e| fs::remove_file(&part).and(Err(at(url)(e))))?;
         fs::rename(&part, &path)?;
         Ok(bytes)
     }
 
-    /// Downloads what `part` lacks of the `size` bytes at `url`, and tries again, up to
-    /// `PINNED_TRIES`, if a try brought some.
+    /// Downloads what `part` lacks of the `size` bytes at `url`, in `PINNED_TRIES` at most:
+    /// one that brings nothing is the last.
     fn complete(&self, url: &str, part: &fs::File, size: u64) -> io::Result<()> {
         let mut have = part.metadata()?.len();
+        match have {
+            0 => (self.say)(format!("{url}: downloading {}", mb(size))),
+            _ if have < size => (self.say)(format!("{url}: downloading the rest, {} of {} are here", mb(have), mb(size))),
+            _ => {}
+        }
         let mut tries = 0;
         while have < size {
             tries += 1;
             let tried = (self.append)(url, part, have, size);
             let now = part.metadata()?.len();
-            if now < size && (now <= have || tries == PINNED_TRIES) {
-                tried?;
-                return Err(io::Error::other(format!("{url}: {now} bytes came, not {size}")));
+            if now < size {
+                let why = tried.err().unwrap_or_else(|| at(url)("the server ended too early"));
+                let came = format!("{why}; {} of {} came", mb(now), mb(size));
+                if now == 0 {
+                    return Err(why);
+                } else if now == have || tries == PINNED_TRIES {
+                    return Err(io::Error::other(format!("{came} and are kept: the next run goes on from there")));
+                }
+                (self.say)(format!("{came}, trying again"));
             }
             have = now;
         }
@@ -467,34 +482,53 @@ impl Mirror<'_> {
     /// in the cache, if both are on one filesystem.
     pub fn place(&self, url: &Url, size: u64, sha256: &Sha256, to: &Path) -> io::Result<()> {
         if sha256.read(to).is_ok() {
+            (self.say)(format!("{}: already there", to.display()));
             return Ok(());
         }
-        fs::create_dir_all(to.parent().unwrap_or(to))?;
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
         self.download(url, size, sha256)?;
         let cached = self.cache.join("sha256").join(&**sha256);
         // What is there may be a link too, and a copy would write through it.
         let _ = fs::remove_file(to);
-        fs::hard_link(&cached, to).or_else(|_| fs::copy(&cached, to).map(drop))
+        fs::hard_link(&cached, to).or_else(|_| fs::copy(&cached, to).map(drop))?;
+        (self.say)(format!("{}: written", to.display()));
+        Ok(())
     }
 }
 
-/// Fetches a file pinned by its hash: over HTTPS alone, from wherever its URL redirects to
-/// (GitHub serves a release's files from another host).
+/// So many `bytes`, for people.
+fn mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1e6)
+}
+
+/// What a file pinned by its hash is fetched with: over HTTPS alone, from wherever its URL
+/// redirects to (GitHub serves a release's files from another host).
 fn pinned_agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder().https_only(true);
+    let config = ureq::Agent::config_builder().https_only(true).http_status_as_error(false);
     config.max_redirects(PINNED_REDIRECTS).timeout_global(Some(PINNED_TIMEOUT)).build().new_agent()
 }
 
 /// Appends to `part`, which has the first `have` bytes of the file at `url`, what follows
 /// them, up to `size` bytes in all. If the server sends the whole file instead, `part`
-/// begins again.
+/// begins again. Nothing is appended if the server says that the file has another size.
 fn append(agent: &ureq::Agent, url: &str, mut part: &fs::File, have: u64, size: u64) -> io::Result<()> {
     let response = agent.get(url).header("range", format!("bytes={have}-")).call().map_err(at(url))?;
+    // Such as `bytes 5-9/10`, or `bytes */10` for a part past the end.
     let range = response.headers().get("content-range").and_then(|range| range.to_str().ok());
-    let have = match response.status().as_u16() {
+    let status = response.status().as_u16();
+    let whole = match status {
+        200 => response.body().content_length(),
+        _ => range.and_then(|range| range.rsplit_once('/')?.1.parse().ok()),
+    };
+    if let Some(whole) = whole.filter(|&whole| whole != size) {
+        return Err(at(url)(format!("the file there has {whole} bytes, the pin says {size}")));
+    }
+    let have = match status {
         200 => part.set_len(0).map(|()| 0)?,
         206 if range.is_some_and(|range| range.starts_with(&format!("bytes {have}-"))) => have,
-        status => return Err(at(url)(format!("status {status}, not the bytes from {have} on"))),
+        _ => return Err(at(url)(format!("status {status}, not the bytes from {have} on"))),
     };
     io::copy(&mut response.into_body().into_reader().take(size - have), &mut part).map_err(at(url))?;
     Ok(())
@@ -578,7 +612,7 @@ pub mod testing {
             assert!(url.starts_with(PINNED), "{url}");
             part.write_all(&file(url)?)
         };
-        test(&Mirror { cache: cache.into(), keys: &keys, get: &get, append: &append })
+        test(&Mirror { cache: cache.into(), keys: &keys, get: &get, append: &append, say: &|_| () })
     }
 
     /// The lock of a board that names no package.
@@ -973,6 +1007,7 @@ mod tests {
     /// is there already needs neither the cache nor a server.
     #[test]
     fn a_pinned_file_is_placed() {
+        use std::os::unix::fs::MetadataExt;
         let (url, bytes) = (Url::try_from(format!("{PINNED}fw.bin")).unwrap(), b"firmware".to_vec());
         let pin = Sha256::try_from(sha256_hex(&bytes)).unwrap();
         let dir = scratch("place");
@@ -984,6 +1019,7 @@ mod tests {
         fs::write(&to, b"other").unwrap();
         place(Files::new()).unwrap();
         assert_eq!(fs::read(&to).unwrap(), bytes);
+        assert_eq!(fs::metadata(&to).unwrap().ino(), fs::metadata(cache.join("sha256").join(&*pin)).unwrap().ino());
         fs::remove_dir_all(&cache).unwrap();
         place(Files::new()).unwrap();
     }
@@ -991,18 +1027,22 @@ mod tests {
     const HELLO: &str = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
 
     /// `hello` downloaded into `cache` from a server on this machine that gives each of
-    /// `replies` to one request and then hangs up, and the ranges it was asked for.
-    fn from_server(cache: &Path, replies: &[&str]) -> (io::Result<Vec<u8>>, Vec<String>) {
+    /// `replies` to one request and then hangs up; the ranges it was asked for; and what was
+    /// said, less the URL.
+    fn from_server(cache: &Path, replies: &[&str]) -> (io::Result<Vec<u8>>, Vec<String>, Vec<String>) {
         use std::{
+            cell::RefCell,
             io::{BufRead, BufReader, Write},
             net::TcpListener,
             sync::mpsc,
         };
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/hello", server.local_addr().unwrap());
-        let agent = ureq::Agent::config_builder().build().new_agent();
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
         let append = |_: &str, part: &fs::File, have, size| append(&agent, &address, part, have, size);
-        let mirror = Mirror { cache: cache.into(), keys: KEYS, get: &|_, _| unreachable!(), append: &append };
+        let said = RefCell::new(Vec::new());
+        let say = |line: String| said.borrow_mut().push(line.split_once("/hello: ").unwrap().1.to_owned());
+        let mirror = Mirror { cache: cache.into(), keys: KEYS, get: &|_, _| unreachable!(), append: &append, say: &say };
         let url = Url::try_from(format!("{PINNED}hello")).unwrap();
         let pin = Sha256::try_from(sha256_hex(b"hello")).unwrap();
         let (asked, ranges) = mpsc::channel();
@@ -1016,7 +1056,8 @@ mod tests {
                 client.write_all(reply.as_bytes()).unwrap();
             }
         });
-        (mirror.download(&url, 5, &pin), ranges.try_iter().collect())
+        let hello = mirror.download(&url, 5, &pin);
+        (hello, ranges.try_iter().collect(), said.take())
     }
 
     /// A download that broke off goes on from where it did, through a redirect too, or
@@ -1032,9 +1073,12 @@ mod tests {
             (&[BROKEN, MOVED, REST], &["bytes=0-", "bytes=2-", "bytes=2-"]),
             (&[BROKEN, HELLO], &["bytes=0-", "bytes=2-"]),
         ] {
-            let (hello, asked) = from_server(&scratch("goes_on"), replies);
+            let (hello, asked, said) = from_server(&scratch("goes_on"), replies);
             assert_eq!(hello.unwrap(), b"hello");
             assert_eq!(asked, ranges);
+            assert_eq!(said[0], "downloading 0.0 MB");
+            assert!(said[1..].iter().all(|line| line.ends_with("; 0.0 MB of 0.0 MB came, trying again")), "{said:?}");
+            assert_eq!(said.len(), replies.iter().filter(|&&reply| reply != MOVED).count());
         }
     }
 
@@ -1048,13 +1092,16 @@ mod tests {
         let part = cache.join("sha256").join(sha256_hex(b"hello")).with_extension("part");
         fs::create_dir_all(part.parent().unwrap()).unwrap();
         fs::write(&part, b"he").unwrap();
-        for (reply, expected) in [(FAILED, "503"), (OTHER, "status 206, not the bytes from 2 on")] {
-            let err = error(from_server(&cache, &[reply]).0);
-            assert!(err.contains(expected), "{err}");
+        for (reply, expected) in [(FAILED, "status 503"), (OTHER, "status 206, not the bytes from 2 on")] {
+            let (hello, _, said) = from_server(&cache, &[reply]);
+            let err = error(hello);
+            assert!(err.contains(expected) && err.ends_with("came and are kept: the next run goes on from there"), "{err}");
+            assert_eq!(said, ["downloading the rest, 0.0 MB of 0.0 MB are here"]);
             assert_eq!(fs::read(&part).unwrap(), b"he");
         }
         fs::write(&part, b"hello").unwrap();
-        assert_eq!(from_server(&cache, &[]).0.unwrap(), b"hello");
+        let (hello, _, said) = from_server(&cache, &[]);
+        assert_eq!((hello.unwrap(), said), (b"hello".to_vec(), vec![]));
         assert!(!part.exists());
     }
 
@@ -1068,20 +1115,28 @@ mod tests {
         });
         let bytes = bytes.each_ref().map(String::as_str);
         let err = error(from_server(&cache, &bytes[..PINNED_TRIES]).0);
-        assert!(err.ends_with("4 bytes came, not 5"), "{err}");
+        assert!(err.contains("the server ended too early; "), "{err}");
         assert_eq!(from_server(&cache, &bytes[PINNED_TRIES..]).0.unwrap(), b"hello");
     }
 
-    /// No more is kept than the pin says, whatever the server sends.
+    /// No more is kept than the pin says, whatever the server sends; and nothing if it says
+    /// that the file has another size, whole, in part or past its end.
     #[test]
     fn a_download_has_the_size_of_its_pin() {
-        let dir = scratch("too_long");
-        for head in ["content-length: 9\r\n", ""] {
-            let reply = format!("HTTP/1.1 200 OK\r\n{head}\r\nhelloooo!");
-            assert_eq!(from_server(&dir.join(head.len().to_string()), &[&reply]).0.unwrap(), b"hello");
-        }
-        let err = error(from_server(&dir, &["HTTP/1.1 200 OK\r\n\r\nother and more"]).0);
+        const ENDLESS: &str = "HTTP/1.1 200 OK\r\n\r\n";
+        let hello = from_server(&scratch("size"), &[&format!("{ENDLESS}hello and more")]).0;
+        assert_eq!(hello.unwrap(), b"hello");
+        let cache = scratch("size");
+        let err = error(from_server(&cache, &[&format!("{ENDLESS}other and more")]).0);
         assert!(err.contains("SHA-256 is"), "{err}");
-        assert_eq!(fs::read_dir(dir.join("sha256")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(cache.join("sha256")).unwrap().count(), 0);
+        for (head, size) in [
+            ("200 OK\r\ncontent-length: 9", 9),
+            ("206 Partial Content\r\ncontent-length: 5\r\ncontent-range: bytes 0-4/9", 9),
+            ("416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3", 3),
+        ] {
+            let err = error(from_server(&cache, &[&format!("HTTP/1.1 {head}\r\n\r\nhelloooo!")]).0);
+            assert!(err.contains(&format!("the file there has {size} bytes, the pin says 5")), "{err}");
+        }
     }
 }
