@@ -36,9 +36,9 @@ const DARK: [u8; 3] = [17, 44, 37];
 /// has none.
 const SHADE: f32 = 0.6;
 const HIGH: f32 = 1.5;
-/// How large a thing `looks` at the least to be drawn in high detail. A little larger, and one sees
-/// its low detail in the glasses; much smaller, and the high one is a waste.
-const SMALL: f32 = 0.22;
+/// How large a thing `looks` at the least to be drawn in high detail: about where the glasses stop
+/// showing the difference.
+const SMALL: f32 = 0.17;
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -439,9 +439,9 @@ pub(super) mod tests {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..REST };
             Thing { model, groups, pose }.placed(0, &mut [100; 2]).unwrap().1.len() / 3
         };
-        assert_eq!([4.0, 5.0].map(|away| triangles(&both, &[&group, &low], away, 1.0)), [12, 1]);
-        assert_eq!([4.0, 5.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0)), [12, 1]);
-        assert_eq!(triangles(&high, &[&group], 5.0, 1.0), 12);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0)), [12, 1]);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0)), [12, 1]);
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0), 12);
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
