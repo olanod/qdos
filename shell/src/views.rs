@@ -139,7 +139,7 @@ use crate::{
     keymap::Keymap,
     pad::{Does, Pad},
     pills::Pills,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, aside, go, pixels, placed},
     things::Stands,
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
@@ -1820,18 +1820,24 @@ impl Viewer {
         Ok(())
     }
 
+    /// Where its panel stands in the ring. A window has one at the side stand as any other, and shifts
+    /// what it shows instead.
+    fn ring_place(&self) -> usize {
+        if self.at_side && !self.pointer { aside(self.panel) } else { self.panel }
+    }
+
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or the
     /// line in its place, if it was not drawn yet.
     fn hand_over(&mut self, ended: bool) {
         self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
-        let cut = self.left_out(&drawn);
+        let (cut, place) = (self.left_out(&drawn), self.ring_place());
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let app = Some(&*self.app).filter(|_| !self.at_side || self.named || ended);
                 let chrome = chrome(app, status, self.at_side.then_some(self.size));
-                let mut levels = levels(self.panel, self.size, view, &chrome);
+                let mut levels = levels(place, self.size, view, &chrome);
                 for (pill, shows, _) in levels.iter_mut().flat_map(|level| &mut level.pills) {
                     *shows = self.pills.shows(pill.scroll);
                 }
@@ -1844,10 +1850,10 @@ impl Viewer {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
-                levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
+                levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into(), at_side: self.at_side }
             }
-            None => Shown { at_side: self.at_side, ..waits(self.panel, self.size, &self.app, ended) },
+            None => Shown { at_side: self.at_side, ..waits(place, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
@@ -1884,7 +1890,7 @@ impl Viewer {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
         let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
         let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
-        self.volumes.draw(&shown, &scene::panel(self.panel, self.size))
+        self.volumes.draw(&shown, &scene::panel(self.ring_place(), self.size))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -2022,7 +2028,7 @@ pub(crate) mod tests {
         gpu::cube,
         pad::{self, tests::at},
         scene::{
-            Of, PAD, Scene, Went,
+            Of, PAD, SIDE, Scene, Went,
             tests::{on, placed},
         },
         voice::tests::Ear,
@@ -2463,7 +2469,7 @@ pub(crate) mod tests {
     #[test]
     fn a_view_at_the_side_names_its_app_beside_another() {
         let names = |shown: &[Option<Shown>; PANELS], status| {
-            let chrome = super::placed(0, ONE, &chrome(Some("peas"), status, Some(ONE)));
+            let chrome = super::placed(aside(0), ONE, &chrome(Some("peas"), status, Some(ONE)));
             levels_on(shown, 0).is_some_and(|levels| levels[0].ink.ends_with(&chrome))
         };
         for has_other in [false, true] {
@@ -2503,7 +2509,9 @@ pub(crate) mod tests {
         assert_eq!(steps.viewer.lays_out_at(), Some(then + ANSWERS));
         {
             let handed = lock(&steps.viewer.shared);
-            assert!(handed.shown.at_side && handed.shown.levels[0].ink == waits(0, ONE, "app", false).levels[0].ink);
+            assert!(
+                handed.shown.at_side && handed.shown.levels[0].ink == waits(aside(0), ONE, "app", false).levels[0].ink
+            );
         }
         steps.settle();
         assert_eq!(*told.0.lock().unwrap(), [ONE.columns, ONE.rows]);
@@ -2527,6 +2535,50 @@ pub(crate) mod tests {
             (0..100).for_each(|_| steps.settle());
         }
         assert_eq!(*told.0.lock().unwrap(), [OTHER.columns, OTHER.rows]);
+    }
+
+    /// The view of `app` at the side, laid out there, in a window or on the glasses.
+    fn at_side(app: impl App + Send, in_window: bool) -> Steps {
+        let mut steps = Steps::connecting(0, app, true);
+        (steps.viewer.side, steps.viewer.pointer) = (Some(SIDE), in_window);
+        steps.server = steps.server.at_side();
+        steps.settle();
+        steps.viewer.resize(&mut steps.client, Instant::now()).unwrap();
+        steps.settle();
+        steps.lay_out();
+        steps
+    }
+
+    /// On the glasses all of a view at the side stands there, its volumes and the keys too. A window has it
+    /// stand as any other.
+    #[test]
+    fn all_of_a_view_at_the_side_stands_there() {
+        for (in_window, place) in [(false, aside(0)), (true, 0)] {
+            let steps = at_side(Spinner::default(), in_window);
+            let [(_, [from, to])] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else {
+                panic!("no volume")
+            };
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            let [box_at] = &shown.boxes[..] else { panic!("not a box") };
+            let spatial::Panel { top_left, across, pixel, .. } = scene::panel(place, SIDE);
+            let at: f32 = [0, 2].iter().map(|&i| (box_at.model[3][i] - top_left[i]) * across[i]).sum();
+            assert!((from[0]..to[0]).contains(&(at / pixel)), "{in_window}: {}", at / pixel);
+
+            let mut steps = at_side(Joins::default(), in_window);
+            steps.press(0);
+            let levels = lock(&steps.viewer.shared).shown.levels.clone();
+            assert!(levels.len() == 2 && levels.iter().all(|level| (level.panel, level.size) == (place, SIDE)));
+        }
+    }
+
+    /// The view on the first panel of an app that asks for a name, at the side on the glasses or not, and
+    /// once the user picked the field or not, all risen to where it rests.
+    pub(crate) fn asks(aside: bool, picked: bool) -> Shown {
+        let mut steps = if aside { at_side(Joins::default(), false) } else { Steps::new(Joins::default()) };
+        if picked {
+            steps.press(0);
+        }
+        rested(&steps)
     }
 
     /// A key typed while a view is laid out for a panel of another size shows on the panel it was
@@ -6754,6 +6806,11 @@ pub(crate) mod tests {
         }
         let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0, VIEWPORT));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
+        rested(&steps)
+    }
+
+    /// What the view shows, all risen to where it rests.
+    fn rested(steps: &Steps) -> Shown {
         let mut shown = lock(&steps.viewer.shared).shown.clone();
         let at_rest = |level: &Level| {
             let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();

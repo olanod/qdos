@@ -366,17 +366,17 @@ impl Pad {
 }
 
 /// Where the middle of the keys rests by `field`: under it, or above it if there is no room, as
-/// near its middle as the panel, of this `size`, has it. That is so far that they never come over it,
-/// and that the look reaches all of them on the panel, which is of the usual size wherever they are.
+/// near its middle as the panel, of this `size`, has it, or in the middle of one narrower than they are.
+/// That is so far that they never come over it, and that the look reaches all of them on the panel.
 fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
     let [width, height] = pixels(size);
+    let inset = HALF[0].min(width / 2.0);
     let reach = Counter::reach(HALF)[1];
     let (off, highest) = (HALF[1] + reach, HALF[1] - reach);
     let lowest = height - highest;
     let under = bottom + off <= lowest;
     let y = if under { (bottom + CLEAR + off).min(lowest) } else { (top - CLEAR - off).max(highest) };
-    // Not `clamp`, which panics should a panel ever be narrower than they are: they begin at its left.
-    [((left + right) / 2.0).min(width - HALF[0]).max(HALF[0]), y]
+    [((left + right) / 2.0).clamp(inset, width - inset), y]
 }
 
 impl Page {
@@ -440,7 +440,7 @@ impl Page {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::scene::VIEWPORT;
+    use crate::scene::{SIDE, VIEWPORT};
 
     /// Where the user looks to have `point`, of the room for the keys, under the reticle.
     fn towards(pad: &Pad, point: [f32; 2]) -> Aim {
@@ -668,13 +668,15 @@ pub(crate) mod tests {
     /// them.
     #[test]
     fn the_keys_stand_by_the_field() {
-        let size = pixels(VIEWPORT);
-        for top in (0..=(size[1] - 62.0) as usize).map(|top| top as f32) {
-            let pad = pad(top);
-            assert!(!pad.covers(field(top)), "{top}");
-            for point in [[0.0; 2], SIZE] {
-                let gaze = towards(&pad, point).gaze;
-                assert!((0..2).all(|i| (0.0..size[i]).contains(&gaze[i])), "{top}: {gaze:?}");
+        for size in [VIEWPORT, SIDE] {
+            let sides = pixels(size);
+            for top in (0..=(sides[1] - 62.0) as usize).map(|top| top as f32) {
+                let pad = Pad::new(Keymap::default(), field(top), size, None);
+                assert!(!pad.covers(field(top)), "{top}");
+                for point in [[0.0; 2], SIZE] {
+                    let gaze = towards(&pad, point).gaze;
+                    assert!((0..2).all(|i| (0.0..sides[i]).contains(&gaze[i])), "{top}: {gaze:?}");
+                }
             }
         }
         let mut pad = pad(100.0);

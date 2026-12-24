@@ -47,8 +47,15 @@ const NEAR: f32 = 0.1;
 /// The panels in the ring around the viewer, the first ahead of where the head faced
 /// at the start and the next ones turning left, each as far, with its middle at the eye's height.
 /// One that asks for nothing has as many whole pixels as fit 1.2 m by 0.8 m.
+///
+/// By their places in the ring, these are the first `PANELS`, and then come those `aside` of each.
 pub const PANELS: usize = 8;
 const RADIUS: f32 = 2.5;
+/// How far right of a panel's middle that of one at the side is, as a part of the way to the next panel:
+/// 15°. The panel begins 8° right of what is straight ahead, for half a metre to be free there two
+/// metres away, and ends 22° right of it: with the head turned a little an eye, which sees 20° to each
+/// side, has all of both.
+const ASIDE: f32 = 1.0 / 3.0;
 const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
 /// where they show 47 pixels a degree.
@@ -62,6 +69,8 @@ const EYES: f32 = NECK.ipd / PIXEL;
 const BODY: f32 = 24.0;
 /// The size of a panel that asks for nothing.
 pub const VIEWPORT: Viewport = viewport(PANEL_PIXELS);
+/// The size of one at the side, on the glasses and of a wide window.
+pub const SIDE: Viewport = sized([600, 960]);
 
 /// The size of a panel of so many pixels, all of which is its app's view's, with as many `ch` across
 /// and lines down of body text as fit.
@@ -669,6 +678,12 @@ impl Shown {
         self.levels.first().map(|level| level.size)
     }
 
+    /// Where the user looks on its panel, as `gaze` has it.
+    pub fn gaze(&self, orientation: Quat, steady: Quat) -> Option<Aim> {
+        let level = self.levels.first()?;
+        gaze(orientation, steady, level.panel, level.size)
+    }
+
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels
     /// between the eyes.
     fn height(&self, aim: Aim) -> f32 {
@@ -769,8 +784,8 @@ impl Reticle {
     /// How far ahead of the eyes it is in `scene`, whose head has `panel` ahead, of those `shown`.
     pub fn at(&mut self, scene: &Scene, panel: usize, shown: &[Option<Shown>; PANELS]) -> f32 {
         let on = shown.get(panel).and_then(Option::as_ref).and_then(|shown| {
-            let aim = gaze(scene.orientation, scene.steady, panel, shown.size()?)?;
-            Some((panel, shown.height(aim) + HAIR))
+            let aim = shown.gaze(scene.orientation, scene.steady)?;
+            Some((shown.levels.first()?.panel, shown.height(aim) + HAIR))
         });
         if let Some((panel, height)) = on {
             // From the eye along the look, to the plane that is so high over the panel.
@@ -982,11 +997,15 @@ fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {
     placed.collect()
 }
 
-/// The panel the head faces, as `orientation` turns it, after `was`: the one
-/// whose middle is nearest in yaw to where the eyes look, but `was` until the
-/// look is `PAST` beyond its edge, or while the head is pitched more than
-/// `STEEP` up or down, as when looking at a keyboard, where yaw means little.
-pub fn ahead(orientation: Quat, was: usize) -> usize {
+/// The panel the head faces, as `orientation` turns it, after `was`, of those `shown`: the one that the
+/// eyes look on, at the side or not. Or if they look on none, the one whose middle, by its usual place, is
+/// nearest in yaw to that, but `was` until the look is `PAST` beyond its edge, or while the head is pitched
+/// more than `STEEP` up or down, as when looking at a keyboard, where yaw means little.
+pub fn ahead(orientation: Quat, was: usize, shown: &[Option<Shown>; PANELS]) -> usize {
+    let looked_on = |shown: &Option<Shown>| shown.as_ref()?.gaze(orientation, orientation);
+    if let Some(panel) = shown.iter().position(|shown| looked_on(shown).is_some()) {
+        return panel;
+    }
     let [x, _, z] = orientation.rotate([0.0, 0.0, -1.0]);
     if x.hypot(z) < STEEP.cos() {
         return was;
@@ -1038,9 +1057,16 @@ pub fn pixels(size: Viewport) -> [f32; 2] {
     [size.pixel_width as f32, size.pixel_height as f32]
 }
 
+/// The place in the ring of the panel at the side, in place of `panel`: to the right of where that stands,
+/// turned to the user too.
+pub(crate) fn aside(panel: usize) -> usize {
+    PANELS + panel
+}
+
 /// The way across `panel` to its right, a unit.
 fn across(panel: usize) -> [f32; 3] {
-    let (sin, cos) = (panel as f32 * TAU / PANELS as f32).sin_cos();
+    let turns = if panel < PANELS { panel as f32 } else { (panel - PANELS) as f32 - ASIDE };
+    let (sin, cos) = (turns * TAU / PANELS as f32).sin_cos();
     [cos, 0.0, -sin]
 }
 
@@ -1094,7 +1120,7 @@ pub(crate) mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_4;
 
-    use panels::SOLID;
+    use panels::{MARGIN, SOLID};
     use s4_conduit::s4_protocol::PictureRef;
 
     use crate::voice::tests::markers;
@@ -1181,10 +1207,11 @@ pub(crate) mod tests {
     const MONO: [u32; 2] = [1920, 1080];
     const STEREO: [u32; 2] = [3840, 1080];
 
+    static NOTHING: [Option<Shown>; PANELS] = [const { None }; PANELS];
+
     /// A scene of nothing, seen through the Air 2 Pro as `orientation` turns the
     /// head: by both eyes side by side on a screen of `STEREO`.
     fn looking(orientation: Quat) -> Scene<'static> {
-        static NOTHING: [Option<Shown>; PANELS] = [const { None }; PANELS];
         Scene::new(Duration::ZERO, orientation, FOV, Some(STEREO), &NOTHING)
     }
 
@@ -1472,7 +1499,7 @@ pub(crate) mod tests {
         };
         for (yaw, panel) in [(0.0, 0), (45.0, 1), (-45.0, 7), (-20.0, 0), (180.0, 4), (-170.0, 4)] {
             for (pitch, was) in [(0.0, 0), (30.0, 3), (-55.0, 6), (0.0, 4)] {
-                assert_eq!(ahead(turned(yaw, pitch), was), panel, "{yaw}° {pitch}° after {was}");
+                assert_eq!(ahead(turned(yaw, pitch), was, &NOTHING), panel, "{yaw}° {pitch}° after {was}");
             }
         }
         // 22.5° is the edge between the first two; -22.5° between the last and the
@@ -1480,10 +1507,63 @@ pub(crate) mod tests {
         let edges = [(26.0, 0, 0), (28.0, 0, 1), (19.0, 1, 1), (17.0, 1, 0), (-26.0, 0, 0), (-28.0, 0, 7)];
         let round = [(-19.0, 7, 7), (-17.0, 7, 0), (170.0, 4, 4), (-155.0, 4, 4), (-151.0, 4, 5), (151.0, 4, 3)];
         for (yaw, was, panel) in edges.into_iter().chain(round) {
-            assert_eq!(ahead(turned(yaw, 0.0), was), panel, "{yaw}° after {was}");
+            assert_eq!(ahead(turned(yaw, 0.0), was, &NOTHING), panel, "{yaw}° after {was}");
         }
         for pitch in [-65.0, 70.0] {
-            assert_eq!(ahead(turned(90.0, pitch), 0), 0, "{pitch}°");
+            assert_eq!(ahead(turned(90.0, pitch), 0, &NOTHING), 0, "{pitch}°");
+        }
+    }
+
+    /// The head turned so many degrees to the left.
+    fn left(degrees: f32) -> Quat {
+        Quat::from_rotation_vector([0.0, degrees.to_radians(), 0.0])
+    }
+
+    /// The panel at the side leaves free what `Host::at_side` says, two metres away, for either eye, and so
+    /// does the next one to the left, at its side too; and with the head turned 5° to it, each eye has a
+    /// thing there in sight, and all of the panel's surface. Who turns to its middle faces it as any other.
+    #[test]
+    fn a_panel_at_the_side_leaves_what_is_ahead_free() {
+        let [width, height] = pixels(SIDE);
+        let edges = [[-MARGIN; 2], [width + MARGIN, height + MARGIN]];
+        let [from, to] = edges.map(|at| super::on_panel(aside(0), SIDE, at));
+        let across = |eye: &Eye, at| shown(&eye.world, at).0[0];
+        let next = super::on_panel(aside(1), SIDE, edges[1]);
+        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+            let [left, right] = [-0.8, 0.25].map(|x| across(&eye, [x, 0.0, -2.0]));
+            assert!(across(&eye, next) < left && right < across(&eye, from));
+        }
+        for eye in looking(left(-5.0)).eyes(STEREO) {
+            for at in [[-0.25, 0.0, -2.0], from, to] {
+                let ([x, y, _], front) = shown(&eye.world, at);
+                assert!(front && x.abs() < 1.0 && y.abs() < 1.0, "{at:?}: {x} {y}");
+            }
+        }
+        for panel in 0..PANELS {
+            let look = left(45.0 * panel as f32 - 15.0);
+            let middle = super::gaze(look, look, aside(panel), SIDE).unwrap().gaze;
+            assert!(close(middle, [width / 2.0, height / 2.0]), "{panel}: {middle:?}");
+        }
+    }
+
+    /// Whichever panels are at the side, the one looked at is ahead, whatever was; and that is at most one,
+    /// so none is before another.
+    #[test]
+    fn a_panel_looked_at_is_ahead() {
+        for sides in 0..1 << PANELS {
+            let shown: [_; PANELS] = std::array::from_fn(|panel| {
+                let at_side = sides >> panel & 1 == 1;
+                let (place, size) = if at_side { (aside(panel), SIDE) } else { (panel, VIEWPORT) };
+                Some(Shown { levels: [Level::empty(place, size)].into(), at_side, ..Shown::default() })
+            });
+            for look in (-180..180).map(|degrees| left(degrees as f32)) {
+                let looked: Vec<_> =
+                    (0..PANELS).filter(|&n| shown[n].as_ref().unwrap().gaze(look, look).is_some()).collect();
+                assert!(looked.len() <= 1, "{looked:?}");
+                for panel in looked {
+                    assert!((0..PANELS).all(|was| ahead(look, was, &shown) == panel), "{sides:b}: {panel}");
+                }
+            }
         }
     }
 
@@ -1620,7 +1700,7 @@ pub(crate) mod tests {
         let (mut shown_on, mut worst) = (0, 0.0f32);
         for (orientation, panel) in round.chain(across) {
             let Eye { world, on_head, .. } = one(orientation);
-            let panel = panel.unwrap_or_else(|| ahead(orientation, 0));
+            let panel = panel.unwrap_or_else(|| ahead(orientation, 0, &NOTHING));
             let Some(point) = gaze(orientation, panel) else { continue };
             shown_on += 1;
             let ([x, y, _], front) = shown(&world, on_panel(panel, point));
@@ -1654,6 +1734,21 @@ pub(crate) mod tests {
         let level = Level { panel, surfaces, ..Level::default() };
         shown[panel] = Some(Shown { levels: [level].into(), ..Shown::default() });
         shown
+    }
+
+    /// On a panel at the side it is as far as on any other.
+    #[test]
+    fn the_reticle_is_on_a_panel_at_the_side() {
+        let far = |place, look| {
+            let level = Level { surfaces: vec![([[0.0; 2], pixels(SIDE)], 5.0)], ..Level::empty(place, SIDE) };
+            let mut shown = [const { None }; PANELS];
+            shown[1] = Some(Shown { levels: [level].into(), ..Shown::default() });
+            settled(&mut Reticle::default(), look, 1, &shown)
+        };
+        for degrees in [-6.0, 0.0, 6.0] {
+            let [there, at_side] = [far(1, left(45.0 + degrees)), far(aside(1), left(30.0 + degrees))];
+            assert!((there - at_side).abs() < 1e-4 && there < 0.95 * FAR, "{there} {at_side}");
+        }
     }
 
     /// How far ahead `reticle` is once it is where it goes.

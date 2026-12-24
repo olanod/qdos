@@ -13,17 +13,16 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::MARGIN;
-use qdos_shell::scene::{self, PANELS, VIEWPORT, pixels, sized};
+use qdos_shell::scene::{self, PANELS, SIDE, VIEWPORT, pixels, sized};
 use s4_conduit::s4_protocol::Viewport;
 
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
 /// it, where the name of its app is, and below.
 const AROUND: [f32; 2] = [32.0, 76.0];
-/// The size of the panel at the side of a wide window, and of that below in a high one.
-const SIDE: Viewport = sized([600, 960]);
+/// The size of the panel below in a high window.
 const BELOW: Viewport = sized([600, 700]);
-/// What is free around the surface of the first, of the window's height, and of the second, of its
-/// width; and how much of the height the second takes at most.
+/// What is free around the surface of a panel at the side, of the window's height, and of one below, of its
+/// width; and how much of the height the latter takes at most.
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
