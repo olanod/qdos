@@ -9,7 +9,8 @@
 //!
 //! One thread does all of it. It takes the longest over the text, 1.5 s for 20 s of sound on
 //! the board, while the sound waits in the driver's buffer; between two words of it the
-//! shell's next ask is looked for.
+//! shell's next ask is looked for. It is not while sound is heard, which takes 0.15 s for each
+//! second handed in at once: small pieces keep the shell waiting the least.
 //!
 //! What is left to whoever opens the microphone:
 //! - The 20 s and the pause are counted in samples. A microphone that gives none needs a
@@ -17,7 +18,6 @@
 //! - As the id that is listened to changes, what the driver still holds is of the time
 //!   before, and is dropped.
 //! - The driver's buffer holds what comes while words are written: 3 s of sound.
-//! - The microphone closes as the last text begins to be made, not once it is made.
 //!
 //! What tells that nobody speaks any more is a far smaller model (`finder`), of which `pause`
 //! makes the end of what is said.
