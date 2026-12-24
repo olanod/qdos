@@ -31,7 +31,7 @@ mod tests {
     use s4_protocol::CrossAlign;
     use s4_rui::{ButtonVariant, Node, Tone, view};
 
-    use crate::{Role, view::testing::*};
+    use crate::{Layout, Role, view::testing::*};
 
     /// A card's parts go down in it, whatever order they come in, clear of its edges, its
     /// header larger than the rest.
@@ -71,7 +71,7 @@ mod tests {
             Node::from(view::column().child(row()).child(row()))
         };
         let nested = two(&|| two(&|| view::button("Open", ()).into()));
-        let layout = laid_out(&document(view::column().align(CrossAlign::Center).child(card(nested))));
+        let layout = Layout::new(&document(view::column().align(CrossAlign::Center).child(card(nested))), SHELL);
         let view = drawn(&layout, None);
         assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()), "{:?}", view.targets());
     }
