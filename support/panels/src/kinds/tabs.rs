@@ -46,7 +46,7 @@ impl Tree {
                 // The × is as high as the tab, and at its end.
                 style.padding = taffy::Rect { left: style.padding.left, ..padding(0.0, 0.0) };
             }
-            let label = self.after(icon.and_then(icons::named), label, em, Role::Text, None);
+            let label = self.after(icon.and_then(icons::named), label, em, Role::Text);
             let tab = self.labelled(choice.beside(index, radius), label, style, strip)?;
             if closable {
                 let press = Press::new(node.id, Part::Close(index), Does::Choose("close"));

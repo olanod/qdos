@@ -32,7 +32,7 @@ use std::{mem, ops::Range};
 use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, Weight, glyph, height,
     kinds::OVER,
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
@@ -298,7 +298,7 @@ impl Pen {
                 self.surface(rect, &Surface::default(), ground, focused)
             }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
-            What::Text(text) => self.text(text, content),
+            What::Text(text) => self.text(text, content, ground),
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Picture(picture) => self.picture(picture, rect, ground, focused),
@@ -334,7 +334,7 @@ impl Pen {
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
         let at = at.map(|at| measure(&masked(text.get(..at).unwrap_or_default())) * size);
         let shown = masked(shown);
-        let shown = match cut(&shown, field.width) {
+        let shown = match Weight::Regular.cut(&shown, field.width) {
             Some(kept) if at.is_none() => [kept, CUT].concat(),
             _ => shown,
         };
@@ -371,7 +371,7 @@ impl Pen {
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
-            let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
+            let kept = rest.and_then(|rest| Weight::Regular.cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
             self.line(shown, look, 0.0, before, marks, [[left, y], [right, y + high]])?;
         }
@@ -483,7 +483,7 @@ impl Pen {
         self.over_ink = true;
         self.round(rect, radius, None, Role::Raised)?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
-        self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
+        self.text(alt, [[left, top + aside], [right, bottom - aside]], Role::Raised)?;
         self.pictured(of, instead, picture.within(rect), radius)
     }
 
@@ -544,9 +544,15 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `text`'s lines down `rect`, each as far over in it as it is aligned: only the lines
-    /// and glyphs in the clip are made, walked up to its right. None once the view is full.
-    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect) -> Option<()> {
+    /// Draws `text`'s lines down `rect`, on what is filled with `ground`, its icon before the first,
+    /// each as far over in it as it is aligned: only the lines and glyphs in the clip are made, walked
+    /// up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect, ground: Role) -> Option<()> {
+        // On what is chosen neither could be read.
+        let role = match text.role {
+            Role::Muted | Role::Accent if ground == Role::Chosen => Role::Text,
+            role => role,
+        };
         let from = |wide: f32| left + text.before * (right - left - wide).max(0.0);
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
@@ -558,14 +564,15 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let (color, lead) = (self.color(text.role), text.lead(line) * text.size);
-            let left = from(lead + measure(at) * text.size);
-            if let Some(icon) = text.icon.filter(|_| line == 0) {
+            let (color, icon) = (self.color(role), text.icon.filter(|_| line == 0));
+            let lead = icon.map_or(0.0, |_| text.lead() * text.size);
+            let left = from(lead + text.weight.measure(at) * text.size);
+            if let Some(icon) = icon {
                 let above = line_top + (line_height - text.size) / 2.0;
                 let rect = [[left, above], [left + text.size, above + text.size]];
-                self.ink(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color })?;
+                self.ink(Quad { rect, slant: [0.0; 2], uv: text.weight.uv(icon.uv()), color })?;
             }
-            let glyphs = quads(at, text.size, [left + lead, line_top], color);
+            let glyphs = text.weight.quads(at, text.size, [left + lead, line_top], color);
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }

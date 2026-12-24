@@ -1534,6 +1534,34 @@ mod tests {
         assert!(shown(0) > 5_000 && shown(1) == 0, "{} of the skin, {} within", shown(0), shown(1));
     }
 
+    /// The strokes of a strong text are heavier, by about half: eight stems light up as much more.
+    #[test]
+    #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+    fn a_strong_text_is_heavier() {
+        use s4_conduit::s4_rui::{TextVariant, View, view};
+        let (card, gpu) = open();
+        let (width, height) = (1280, 960);
+        let (mut target, pixel) = buffer(&card, &gpu, width, height);
+        let mut light = |text: s4_conduit::s4_rui::Node<()>| {
+            let root = Box::new(View::new(view::column().child(text)).into_protocol());
+            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+            let view = panels::Layout::new(&document, VIEWPORT).draw(&mut panels::Kept::default());
+            let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
+            let mut shown = Panels::default();
+            shown[0] = Some(Shown { levels, ..Shown::default() });
+            drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, &shown, &[]), None).unwrap());
+            (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(pixel(x, y)[1]))
+                .sum::<f64>()
+        };
+        let [none, regular, strong] =
+            [view::text(""), view::text("llllllll"), view::text("llllllll").variant(TextVariant::Strong)]
+                .map(&mut light);
+        let heavier = (strong - none) / (regular - none);
+        assert!((1.3..1.7).contains(&heavier), "{heavier}");
+    }
+
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
     /// corners, and with no view all round the reticle; a panel, grey, and its word, its d

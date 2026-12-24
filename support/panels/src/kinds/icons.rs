@@ -2,32 +2,28 @@
 
 use s4_protocol::{CrossAlign, WidgetInstance};
 
-use super::Props;
+use super::{Props, looks::varied};
 use crate::{
     Icon, Role,
     layout::{Text, Tree, What},
 };
 
 impl Tree {
-    /// What `node`, a text or a button, says, after its icon, if it has one. A button that is to
-    /// show its icon alone says nothing, unless it has none.
+    /// What `node`, a text or a button, says, after its icon, if it has one, as its variant has a
+    /// text of `size` and `role`. A button that is to show its icon alone says nothing, unless it
+    /// has none.
     pub(super) fn said(&mut self, node: &WidgetInstance, size: f32, role: Role, align: Option<CrossAlign>) -> What {
         let icon = of(node);
         let quiet = icon.is_some() && node.flag("icon-only") == Some(true);
         let says = node.text("text").or_else(|| node.text("label")).filter(|_| !quiet);
-        self.after(icon, says.unwrap_or_default(), size, role, align)
+        let (size, role, weight) = varied(node, size, role);
+        let text = self.bounded(says.unwrap_or_default());
+        What::Text(Text { icon, weight, ..Text::new(text, size, role, align) })
     }
 
     /// `text` after `icon`, if there is one.
-    pub(super) fn after(
-        &mut self,
-        icon: Option<Icon>,
-        text: &str,
-        size: f32,
-        role: Role,
-        align: Option<CrossAlign>,
-    ) -> What {
-        What::Text(Text { icon, ..Text::new(self.bounded(text), size, role, align) })
+    pub(super) fn after(&mut self, icon: Option<Icon>, text: &str, size: f32, role: Role) -> What {
+        What::Text(Text { icon, ..Text::new(self.bounded(text), size, role, None) })
     }
 }
 
@@ -89,10 +85,10 @@ mod tests {
     use s4_rui::{ListItem, MenuItem, TableCell, TableRow, Tabs, view};
 
     use super::named;
-    use crate::{Icon, Rect, Role, layout::Layout, measure, view::testing::*};
+    use crate::{Icon, Quad, Rect, Role, layout::Layout, measure, view::testing::*};
 
     /// The texts of `layout`, each with its icon.
-    fn said(layout: &Layout) -> Vec<(Option<Icon>, &str)> {
+    fn with_icons(layout: &Layout) -> Vec<(Option<Icon>, &str)> {
         layout.items.iter().filter_map(|item| item.what.text()).map(|text| (text.icon, text.text.as_str())).collect()
     }
 
@@ -133,11 +129,11 @@ mod tests {
         let mut root = s4_rui::View::new(page).into_protocol();
         let plain = laid_out(&committed(root.clone()));
         name(&mut root, "no-such-icon");
-        assert_eq!(said(&laid_out(&committed(root.clone()))), said(&plain));
+        assert_eq!(with_icons(&laid_out(&committed(root.clone()))), with_icons(&plain));
         name(&mut root, "bell");
         let bell = |text| (Some(Icon::Bell).filter(|_| !["Menu", "Column", "1"].contains(&text)), text);
         let named = laid_out(&committed(root));
-        assert_eq!(said(&named), texts(&plain).into_iter().map(bell).collect::<Vec<_>>());
+        assert_eq!(with_icons(&named), texts(&plain).into_iter().map(bell).collect::<Vec<_>>());
         // Each has the room for it.
         assert!(named.items.iter().filter_map(|item| item.what.text()).all(|text| text.lines.len() == 1));
     }
@@ -149,9 +145,9 @@ mod tests {
             let tabs: Tabs<()> = view::tabs(vec!["Beds", "Pots"], 0, view::text("Peas"), |_| ());
             laid_out(&document(tabs.icons(icons.iter().copied()).build()))
         };
-        assert_eq!(said(&tabs(&[])), [(None, "Beds"), (None, "Pots"), (None, "Peas")]);
+        assert_eq!(with_icons(&tabs(&[])), [(None, "Beds"), (None, "Pots"), (None, "Peas")]);
         let icons = [None, Some(Named::Map)];
-        assert_eq!(said(&tabs(&icons)), [(None, "Beds"), (Some(Icon::Map), "Pots"), (None, "Peas")]);
+        assert_eq!(with_icons(&tabs(&icons)), [(None, "Beds"), (Some(Icon::Map), "Pots"), (None, "Peas")]);
     }
 
     /// A button shows its icon alone, in a round one, if the app says so; but its label if there is no
@@ -165,10 +161,10 @@ mod tests {
             laid_out(&committed(root))
         };
         let layout = page("download");
-        assert_eq!(said(&layout), [(Some(Icon::Download), "")]);
+        assert_eq!(with_icons(&layout), [(Some(Icon::Download), "")]);
         let [[left, top], [right, bottom]] = around(&layout, "").rect;
         assert!(near(right - left, ROW) && near(bottom - top, ROW));
-        assert_eq!(said(&page("no-such-icon")), [(None, "Save")]);
+        assert_eq!(with_icons(&page("no-such-icon")), [(None, "Save")]);
     }
 
     /// An icon is drawn as its text is: in its role, as high as its size, beside the middle of its
@@ -190,8 +186,23 @@ mod tests {
             assert!([icon.color, first.color].iter().all(|&color| color == Role::Text.color()));
             let alone = crate::quads("P", EM, [EM * (1.0 + measure(" ")), 0.0], icon.color).next().unwrap();
             assert_eq!(first.rect, alone.rect);
+            let left = |quad: &Quad| quad.rect[0][0];
+            assert!(rest.iter().any(|quad| quad.rect[0][1] > LINE && left(quad) < left(first)), "{rest:?}");
             let right = |[_, [right, _]]: Rect| right <= wide as f32 * CH + 1.0;
             assert!(rest.iter().all(|quad| right(quad.rect)), "{rest:?}");
+        }
+    }
+
+    /// In a box forced too narrow for an icon and the first word, the word goes under the icon, whole if
+    /// a line of its own holds it.
+    #[test]
+    fn a_word_too_wide_beside_its_icon_goes_under_it() {
+        for (word, says) in [("Beans", vec!["", "Beans", "grow"]), ("Peppercorns", vec!["Pepp", "ercorns", "grow"])] {
+            let text = view::text(format!("{word} grow")).icon(Named::Stop).width_units(6.0);
+            let layout = laid_out(&document(view::column().child(text)));
+            let text = layout.items.iter().find_map(|item| item.what.text()).unwrap();
+            let lines: Vec<_> = (0..).map_while(|line| text.line(line)).collect();
+            assert_eq!(lines, says);
         }
     }
 
@@ -199,6 +210,6 @@ mod tests {
     /// as, and all that are left to whoever uses them, show as any other that is unknown.
     #[test]
     fn no_character_is_an_icon() {
-        assert!(('\u{E000}'..='\u{F8FF}').all(|sign| *crate::glyph(sign) == crate::font::REPLACEMENT));
+        assert!(('\u{E000}'..='\u{F8FF}').all(|c| *crate::glyph(c) == crate::font::REPLACEMENT));
     }
 }
