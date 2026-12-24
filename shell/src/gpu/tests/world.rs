@@ -145,7 +145,7 @@ fn the_marker_is_drawn_as_pictures() {
         ("quiet", Marker::Listens(Language::ENGLISH, 0)),
         ("loud", Marker::Listens(Language::SPANISH, 160)),
         ("writes", Marker::Writes),
-        ("says", Marker::Says("No speech model for this language")),
+        ("says", Marker::Says("Speaking goes into text fields, not passwords")),
     ];
     for (name, marker) in markers {
         let glasses = Scene::new(Duration::ZERO, turned(0.0), glasses::MODELS[0].fov, None, &panels);

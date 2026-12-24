@@ -570,7 +570,7 @@ pub(crate) mod tests {
             (Marker::Opens, true),
             (LISTENS, true),
             (Marker::Writes, false),
-            (Marker::Says("No speech model for this language"), false),
+            (Marker::Says("Speaking goes into text fields, not passwords"), false),
         ] {
             let ink = marker.ink();
             assert_eq!(ink.iter().any(|quad| quad.uv == Icon::Microphone.uv()), open, "{marker:?}");
