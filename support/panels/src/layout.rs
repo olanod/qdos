@@ -225,8 +225,9 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
+        // Under a pixel wide or high, by more than rounding takes off one.
+        let thin = |[[left, top], [right, bottom]]: Rect| (right - left).min(bottom - top) < 0.99;
         // Whether what is in an item has no room there.
-        let thin = |[[left, top], [right, bottom]]: Rect| (right - left).min(bottom - top) < 1.0;
         let squeezed = |&(i, item): &(usize, &Item)| match &item.what {
             What::Plot(plot) => plot.squeezed(item.content),
             What::Picture(picture) => thin(picture.within(item.rect)),

@@ -1,10 +1,10 @@
 //! `s4.image`: a picture, whole, in the middle of its box. One side that the app gives, or a parent
 //! that stretches it, gives the other by the picture's shape; with neither it is as wide as the
-//! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, and
-//! in a row it leaves room for what is beside it ([`layout`](crate::layout)); and then it is less high
-//! too. Its padding is dropped. Its corners are round as a plate's, and on a plate as a row's. Its alt
-//! is in its place until the picture is there, on a plain surface, if all of it has room; an image that
-//! names no picture is its alt, a text.
+//! picture has pixels. A side that the app gives is not stretched, and with one of 0 the image is an
+//! empty box. It is no wider than its parent, and in a row it leaves room for what is beside it
+//! ([`layout`](crate::layout)); and then it is less high too. Its padding is dropped. Its corners are
+//! round as a plate's, and on a plate as a row's. Its alt is in its place until the picture is there, on
+//! a plain surface, if all of it has room; an image that names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
 use taffy::Dimension;
@@ -184,7 +184,8 @@ mod tests {
         assert!(to[0] - from[0] <= WIDTH);
     }
 
-    /// What of its box around it has no room is not missing, as nothing shows there; what of the picture is.
+    /// What of its box around it has no room is not missing, as nothing shows there; what of the picture
+    /// is, and all of one that is left less than a pixel.
     #[test]
     fn a_picture_is_cut_where_it_shows() {
         for (lines, cut) in [(20.0, false), (22.0, true), (30.0, true)] {
@@ -209,10 +210,15 @@ mod tests {
         // Its box leaves it nothing; but not where the app itself gives it none.
         let boxed =
             |image: Node<()>| cut(view::column().child(view::row().child(image).build().width_units(0.0)).into());
-        let small = || image([320, 160]);
-        assert!(boxed(small()));
-        for none in [small().width_units(0.0), small().height_units(0.0), small().width_fraction(0.0)] {
+        let own = || image([320, 160]);
+        assert!(boxed(own()));
+        for none in [own().width_units(0.0), own().height_units(0.0), own().width_fraction(0.0)] {
             assert!(!cut(view::column().child(none).into()));
+        }
+        // One that is a pixel high is there, also where rounding takes a little of that.
+        for left in (1..20).map(|n| 0.37 * f64::from(n)) {
+            let row = view::row().child(view::column().width_units(left)).child(image([30, 3]).width_units(0.625));
+            assert!(!cut(view::column().child(row).into()), "{left}");
         }
     }
 
