@@ -209,8 +209,12 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
+        // Whether an item ends past the clip it is in, or the panel's side, to which none scrolls, by
+        // more than the pixel rounding may take.
         let past = |item: &&Item| {
+            if item.rect[1][0] > metrics.width + 1.0 {
+                return true;
+            }
             let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
             let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
                 return false;
@@ -472,6 +476,9 @@ pub(crate) struct Picture {
     pub alt: Text,
 }
 
+/// How narrow what is beside a picture may make it, in lines of its alt.
+const LEAST: f32 = 2.0;
+
 impl Picture {
     /// How large it is where so much is `known` of that, in the width `available`: no style's
     /// `aspect_ratio` says it, as taffy goes by none where it asks for the content's size.
@@ -479,7 +486,7 @@ impl Picture {
         let [own, high] = self.size;
         let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(match available {
             AvailableSpace::Definite(room) => own.min(room.max(0.0)),
-            AvailableSpace::MinContent => 0.0,
+            AvailableSpace::MinContent => own.min(LEAST * self.alt.line_height()),
             AvailableSpace::MaxContent => own,
         });
         Size { width, height: known.height.unwrap_or(width * high / own) }.map(|side| side.min(MAX_PIXELS))
@@ -732,7 +739,7 @@ pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
     in_scroll: bool,
-    vertical: bool,
+    pub vertical: bool,
     aligned: bool,
     pub group: Option<NodeId>,
     /// In ems of the body's.
@@ -946,9 +953,11 @@ impl Tree {
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in
     /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
-    /// more than the panel leaves it, however deep it is.
+    /// more than the panel leaves it, however deep it is. And what is beside a picture gives way
+    /// before the picture does.
     fn close(&mut self) {
         let mut scrolls = vec![false; self.items.len()];
+        let mut pictures = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
@@ -960,6 +969,17 @@ impl Tree {
             if let (Some(item), Some(holds)) = (self.items.get_mut(parent), scrolls.get_mut(parent)) {
                 item.end = item.end.max(end);
                 *holds |= scroll && !over;
+            }
+            if let (Some(Item { what: What::Picture(_), .. }), Some(holds)) =
+                (self.items.get(i), pictures.get_mut(parent))
+            {
+                *holds = true;
+            }
+        }
+        for (item, node) in self.items.iter().zip(&mut self.nodes) {
+            let beside = item.parent.and_then(|parent| pictures.get(parent)) == Some(&true);
+            if beside && !matches!(item.what, What::Picture(_)) {
+                node.style.flex_shrink *= 1e6;
             }
         }
     }
