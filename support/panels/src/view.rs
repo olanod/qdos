@@ -509,21 +509,27 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
 }
 
 /// How the items in an item are drawn: how far up they are moved, their clip, the room they have,
-/// past which nothing brings what is there, whether they are in a scroll, from where to where down the panel the pills of those around leave free,
-/// how high a pill in there is at most, what is behind them, the value they go by, if any,
-/// what one presses there, if anything, and whether they are on a plate.
+/// past which nothing brings what is there, from where to where down the panel the pills of those
+/// around leave free, how high a pill in there is at most, what is behind them, the value they go
+/// by, if any, what one presses there, if anything, and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
     room: Rect,
-    scrolled: bool,
     free: [f32; 2],
     pill: f32,
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
     plated: bool,
+}
+
+impl Inside {
+    /// The same within `rect`, which cuts what is in it.
+    fn cut_to(self, rect: Rect) -> Inside {
+        Inside { clip: intersect(self.clip, rect), room: intersect(self.room, rect), ..self }
+    }
 }
 
 /// How much was drawn before what is drawn whole or not at all, as something to press.
@@ -698,18 +704,7 @@ impl Drawing<'_> {
         let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
         let (_, ground) = self.layout.ground();
-        Inside {
-            up: 0.0,
-            clip,
-            room: clip,
-            scrolled: false,
-            free,
-            pill,
-            ground,
-            value: None,
-            target: None,
-            plated: false,
-        }
+        Inside { up: 0.0, clip, room: clip, free, pill, ground, value: None, target: None, plated: false }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.
@@ -722,7 +717,7 @@ impl Drawing<'_> {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
             let early = self.early.take_if(|&mut early| early == i).is_some();
-            let Inside { up, clip, room, scrolled, ground, .. } = within;
+            let Inside { up, clip, room, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
@@ -781,12 +776,12 @@ impl Drawing<'_> {
             self.view.targets.extend(target.map(|target| (target, shown)));
             let inside = match (what, item.node) {
                 (What::Volume, Some(node)) => {
-                    let whole = visible(rect).is_some_and(|rect| intersect(rect, clip) == rect);
-                    if !item.starved && whole && stand.root.is_none() {
+                    let whole = |clip| visible(rect).is_some_and(|rect| intersect(rect, clip) == rect);
+                    if !item.starved && whole(clip) && stand.root.is_none() {
                         self.view.volumes.push((node, rect));
-                    } else if !scrolled || visible(rect).is_none() || stand.root.is_some() {
-                        // Cut by the panel rather than scrolled, or empty; or on a level that
-                        // is in front, as a volume's boxes stand on the panel.
+                    } else if !whole(room) || stand.root.is_some() {
+                        // Cut where no scroll brings it, or empty; or on a level that is in
+                        // front, as a volume's boxes stand on the panel.
                         self.view.cut = true;
                     }
                     within
@@ -798,14 +793,12 @@ impl Drawing<'_> {
                     self.pen.level.scrolls.extend(visible(inside.clip).zip(item.node));
                     inside
                 }
-                (What::Clip, _) => Inside { clip: intersect(clip, rect), room: intersect(room, rect), ..within },
+                (What::Clip, _) => within.cut_to(rect),
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
                     plated: within.plated || surface.stands == Stands::Plate,
-                    clip: if holds { intersect(clip, rect) } else { clip },
-                    room: if holds { intersect(room, rect) } else { room },
                     ground: surface.fill.unwrap_or(ground),
-                    ..within
+                    ..if holds { within.cut_to(rect) } else { within }
                 },
                 _ => within,
             };
@@ -912,7 +905,8 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
 }
 
-/// Where the lines of `text` are, from the top left of its place, `content`, on: it may be less.
+/// Where the lines of `text` are in its place, `content`, if it is set at the start of that: one that
+/// is set in the middle or at the end is as wide, and further in.
 fn written(text: &Text, [[left, top], _]: Rect) -> Rect {
     [[left, top], [left + text.widest, top + text.lines.len() as f32 * text.line_height()]]
 }

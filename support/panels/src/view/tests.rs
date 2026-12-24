@@ -647,9 +647,12 @@ fn what_has_no_room_is_left_out() {
     assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
 }
 
-/// So is what goes on past a box: a text, past its own, which is as high as the row it is in, or
-/// past a card's of a set height, but not past an empty one's beside it; what is too wide for a scroll, though the panel has room; and what opens from inside a scroll and is
-/// too high for the panel, but not if it is only wider than the scroll.
+/// So is what goes on past a box, though the panel has room:
+/// - a text past its own box, as high as its row, or past a card of a set height, but not one under
+///   an empty box that is too wide;
+/// - what is too wide for a scroll;
+/// - what opens from inside a scroll and is too high for the panel, but not what is only wider than
+///   the scroll.
 #[test]
 fn what_goes_on_past_a_box_is_left_out() {
     let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();

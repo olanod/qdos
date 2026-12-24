@@ -92,7 +92,11 @@ fn pills_fit_their_scroll() {
 fn a_scroll_goes_on_only_for_what_shows() {
     let padded = |rows| view::scroll().child(more_lines(view::column(), rows).padding(1.0));
     assert_eq!(pills(&shown(padded(11)).2), []);
-    assert_eq!(pills(&shown(lines(11).child(view::row().build().height_units(2.0))).2), []);
+    let (mut layout, _, view) = shown(lines(11).child(view::row().build().height_units(2.0)));
+    assert_eq!(pills(&view), []);
+    let ring = Surface { border: Some(Role::Border), ..Surface::default() };
+    layout.items.last_mut().unwrap().what = What::Box(ring);
+    assert_eq!(pills(&layout.draw(&mut Kept::default())), [(Way::Down, true)], "empty, but with a border");
     // Its label is not past the edge, but what can be pressed is.
     let ghost = view::button("Undo", ()).variant(ButtonVariant::Ghost);
     assert_eq!(pills(&shown(lines(10).padding(0.25).child(ghost)).2), [(Way::Down, true)]);
@@ -116,15 +120,6 @@ fn a_scroll_with_less_in_it_goes_back_up() {
         let view = shorter.draw(&mut kept);
         assert!(near(scrolled(&shorter, &kept, node), at) && view.targets().len() == usize::from(at > 0.0), "{count}");
     }
-}
-
-/// A box is more to go on for if it has a fill or a border, or is pressed, and else only room.
-#[test]
-fn a_box_with_a_border_is_no_mere_room() {
-    let is_room = |surface| What::Box(surface).is_room();
-    let [fill, border] = [Some(Role::Panel), Some(Role::Border)];
-    assert!(is_room(Surface::default()));
-    assert!(!is_room(Surface { border, ..Surface::default() }) && !is_room(Surface { fill, ..Surface::default() }));
 }
 
 /// Of a list with a slice of its rows here, bars show where the others will be, and the list

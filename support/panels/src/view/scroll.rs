@@ -320,7 +320,6 @@ impl Layout {
             clip: intersect(around.clip, moved(scroll.rect, around.up)),
             // It brings all that is up and down in it, and nothing aside.
             room: [[left, f32::NEG_INFINITY], [right, f32::INFINITY]],
-            scrolled: true,
             free: [up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start)],
             pill: self.pill(scroll.rect).min(around.pill),
             ..around
