@@ -6,6 +6,7 @@ use std::{
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
+use models::Name;
 use qdos::conduits::TrySend;
 use s4_protocol::{
     ClientHello, DocumentStore, Event, EventContext, FlowAccept, FlowData, FlowId, FlowOffer, FlowSelection, Message,
@@ -70,6 +71,8 @@ pub enum Received {
     /// The file of a picture that the document named, or names, is here: its `bytes` are of the hash
     /// in its name, and not looked at otherwise.
     Picture { picture: PictureRef, bytes: Bytes },
+    /// A file of a thing in the app's world is here, as a picture's: its `bytes` are of this `name`.
+    File { name: Name, bytes: Bytes },
 }
 
 /// The bytes of a file, of which its `Debug` says only how many.
@@ -127,8 +130,8 @@ impl Client {
     /// A patch the document cannot take is answered with a Resync, or dropped if
     /// it comes before the first document.
     ///
-    /// It takes each picture that the document names, within the limits the crate's doc tells, and
-    /// gives its file once that is whole.
+    /// It takes each picture that the document names, and each file of the things in its world, within
+    /// the limits the crate's doc tells, and gives the file once that is whole.
     ///
     /// The shell accepts a pose flow for each volume, the first offered for it,
     /// with chunks of the most bytes the app offers, and refuses any other. Poses
@@ -213,9 +216,11 @@ impl Client {
     /// Whether to take the file of `offer`, as [`Client::try_recv`] says.
     fn takes(&mut self, offer: &ResourceOffer) -> bool {
         let document = self.link.state.documents().document();
-        let named = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
+        let pictures = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
+        let files: Vec<_> =
+            self.world().into_iter().flat_map(|world| world.things).flat_map(|thing| thing.files).collect();
         // S4 offers no file longer than the most credit that a flow may have.
-        self.blobs.offered(offer, &named, self.link.limits.max_flow_credit)
+        self.blobs.offered(offer, &pictures, &files, self.link.limits.max_flow_credit)
     }
 
     /// Answers `offer`, of a flow, as [`Client::try_recv`] says.
@@ -336,9 +341,9 @@ impl Client {
         self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
     }
 
-    /// Whether the app has a world behind the panels now: never, unless it may.
-    pub fn has_world(&self) -> bool {
-        self.documents().document().is_some_and(|document| world::is_in(&document.root))
+    /// What stands in the app's world, if it has one behind the panels now: never, unless it may.
+    pub fn world(&self) -> Option<world::World> {
+        self.documents().document().and_then(|document| world::of(&document.root))
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its

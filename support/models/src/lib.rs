@@ -48,7 +48,7 @@ pub mod limits;
 #[cfg(test)]
 mod tests;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::f32::consts::FRAC_PI_2;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -299,6 +299,19 @@ impl Model {
     pub fn write(&self) -> Result<Vec<u8>> {
         let bytes = encode(self)?;
         Model::read(&bytes).map(|_| bytes)
+    }
+
+    /// The model's file, then those of `groups`. Fails unless these are the ones that it names, in its
+    /// order, and all of it is within the limits.
+    pub fn files(&self, groups: &[&Group]) -> Result<Vec<Vec<u8>>> {
+        self.check(groups)?;
+        let mut files = vec![self.write()?];
+        for (placed, group) in self.groups.iter().zip(groups) {
+            let file = group.write()?;
+            ensure(placed.group == name(&file), "a group that the model doesn't name there")?;
+            files.push(file);
+        }
+        Ok(files)
     }
 
     /// Fails unless `groups`, those that the model names, in its order, are within its limits

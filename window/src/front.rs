@@ -15,6 +15,7 @@ use std::{
 
 use qdos_shell::{
     Result, clock,
+    gpu::Things,
     scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
     views::{Clipboard, Typed, Views, notice},
     voice::Marker,
@@ -35,8 +36,8 @@ pub struct Front {
     views: Views,
     /// What shows in place of the views, and on which panel.
     said: Option<(usize, Shown)>,
-    /// Whether a world is behind the panels though no app has one.
-    world: bool,
+    /// What stands in the world behind the panels while no app has one: nothing, if there is one then.
+    world: Option<Things>,
     look: Look,
     /// The panels that show anything, by their sizes.
     open: [Option<Viewport>; PANELS],
@@ -83,7 +84,7 @@ impl Front {
         Front {
             views,
             said: None,
-            world,
+            world: world.then(Things::default),
             look,
             open: [None; PANELS],
             pointer: None,
@@ -103,9 +104,9 @@ impl Front {
         self.views.connect(name, view, may_have_world);
     }
 
-    /// Whether a world is behind the panels: the shell's own always, or an app's.
-    fn has_world(&self) -> bool {
-        self.world || self.views.has_world()
+    /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
+    fn world(&self) -> Option<Things> {
+        self.views.world().or_else(|| self.world.clone())
     }
 
     /// Whether the user faces the app `name`: its view has the keys, and is not only passed by as
@@ -243,7 +244,7 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let is = (self.look, self.views.marker(now), self.has_world());
+        let is = (self.look, self.views.marker(now), self.world().is_some());
         let as_drawn = |drawn: &Drawn| {
             !drawn.moves && (drawn.look, drawn.marker, drawn.world) == is && drawn.seen.iter().zip(&seen).all(same)
         };
@@ -263,9 +264,9 @@ impl Front {
         (!self.pulls && (now < self.held || !self.look.rests())).then_some(self.held)
     }
 
-    /// Gives `draw` what the window shows now, and whether a world is behind it; it says whether that was
-    /// shown.
-    pub fn frame(&mut self, draw: impl FnOnce(&Scene, bool) -> Result<bool>) -> Result<()> {
+    /// Gives `draw` what the window shows now, and what stands in the world behind it, if there is one; it
+    /// says whether that was shown.
+    pub fn frame(&mut self, draw: impl FnOnce(&Scene, Option<&Things>) -> Result<bool>) -> Result<()> {
         let now = Instant::now();
         let turns = self.turns(now).is_some_and(|from| from <= now);
         if let Some(last) = self.turning.filter(|_| turns) {
@@ -278,9 +279,9 @@ impl Front {
         let marker = self.views.marker(now);
         let at = marker.map(|marker| (marker, self.look.marker()));
         let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
-        let (moves, world) = (scene.moves(), self.has_world());
-        let shown = draw(&scene, world)?;
-        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker, world });
+        let (moves, world) = (scene.moves(), self.world());
+        let shown = draw(&scene, world.as_ref())?;
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker, world: world.is_some() });
         Ok(())
     }
 
@@ -328,7 +329,7 @@ pub(crate) mod tests {
     use s4_conduit::{
         CLOSE, Host, Server,
         s4_rui::{self, App, Cx, ListItem, Subscriptions, ViewContext, view},
-        world,
+        world::world,
     };
 
     use panels::Key;
@@ -683,7 +684,7 @@ pub(crate) mod tests {
                 while let Some(at) = front.due(None) {
                     thread::sleep(at.saturating_duration_since(Instant::now()));
                     let shown = front.frame(|_, world| {
-                        drawn = world;
+                        drawn = world.is_some();
                         Ok(true)
                     });
                     shown.unwrap();

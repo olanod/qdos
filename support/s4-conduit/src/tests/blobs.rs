@@ -8,7 +8,7 @@ use s4_protocol::{
 use s4_rui::Picture;
 
 use super::*;
-use crate::{VIEW_PICTURES, VIEW_PIXELS};
+use crate::{VIEW_FILES, VIEW_PIXELS};
 
 /// A PNG's start, which says how large it is, and bytes up to `length`, as `seed` has them.
 fn file([width, height]: [u32; 2], length: usize, seed: u8) -> Vec<u8> {
@@ -61,7 +61,7 @@ impl App for Turns {
 
 /// Turns `server` and takes what `client` is sent until neither has anything more: the files that
 /// came.
-fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
+pub fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
     let (mut files, mut idle) = (Vec::new(), 0);
     while idle < 3 {
         turn(server);
@@ -74,9 +74,16 @@ fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
                 break;
             }
             idle = 0;
-            if let Some(Received::Picture { picture, bytes: Bytes(file) }) = client.try_recv().unwrap() {
-                assert_eq!(Picture::png(&file).unwrap().reference(), picture);
-                files.push(file);
+            match client.try_recv().unwrap() {
+                Some(Received::Picture { picture, bytes: Bytes(file) }) => {
+                    assert_eq!(Picture::png(&file).unwrap().reference(), picture);
+                    files.push(file);
+                }
+                Some(Received::File { name, bytes: Bytes(file) }) => {
+                    assert_eq!(models::name(&file), name);
+                    files.push(file);
+                }
+                _ => {}
             }
         }
     }
@@ -154,8 +161,8 @@ fn a_picture_that_is_soon_back_comes() {
 /// Past the pictures that the shell takes at once, one comes as another goes.
 #[test]
 fn a_picture_that_goes_gives_its_place_to_another() {
-    let most = usize::from(VIEW_PICTURES);
-    let all: Vec<_> = (0..).take(most + 2).map(|seed| file([64, 48], 90, seed)).collect();
+    let most = usize::from(VIEW_FILES);
+    let all: Vec<_> = (1..).take(most + 2).map(|width| file([width, 48], 90, 0)).collect();
     let picture = |file: &Vec<u8>| Picture::png(file).unwrap();
     let names = ["a bean", "a pea"].into_iter().chain(iter::repeat("a leek"));
     let (mut client, mut server) = connect(Album(names.zip(all.iter().map(picture)).collect()));

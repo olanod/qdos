@@ -2,9 +2,13 @@
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
 //! before its window is closed over one. It asks the user for a text file, and says how long
-//! that is. A switch asks for a world behind the panels, if the demo may have one.
+//! that is. A switch asks for a world behind the panels, if the demo may have one, with a globe in
+//! it that buttons move and turn.
+
+mod globe;
 
 use std::{
+    f32::consts::PI,
     f64::consts::TAU,
     os::fd::{FromRawFd, OwnedFd},
     sync::Arc,
@@ -17,13 +21,15 @@ use qdos::{
 };
 use s4_conduit::{
     CLOSE, Error, Files, Host,
+    models::Pose,
     s4_protocol::CrossAlign,
     s4_rui::{
-        App, Command, Cx, Effect, EffectOutput, Id, ListItem, Subscriptions, View, ViewContext,
+        App, BuildError, Command, Cx, Effect, EffectOutput, Id, ListItem, NodeBuilder, Subscriptions, View,
+        ViewContext,
         spatial::{self, Transform},
         view,
     },
-    world,
+    world::{Body, FLOOR, thing, world},
 };
 
 const ITEMS: [&str; 12] =
@@ -43,6 +49,11 @@ const STEPS: i8 = 4;
 const TICK: u32 = 16;
 const SPEED: f64 = 1.0;
 const AXIS: [f32; 3] = [0.36, 0.8, 0.48];
+/// How far a press moves the globe, in metres, and the most steps it goes either way; and how many
+/// presses turn it once round.
+const PUSH: f32 = 0.25;
+const PUSHES: i8 = 6;
+const TURNS: u8 = 12;
 
 struct Demo {
     count: i64,
@@ -54,8 +65,12 @@ struct Demo {
     at: i8,
     flowing: bool,
     start: Instant,
-    /// Whether it has a world.
+    /// Whether it has a world, and the globe in that: its files, where it is, in steps from beside the
+    /// panel, and how far it is turned.
     world: bool,
+    globe: Body,
+    pushed: i8,
+    turned: u8,
     /// What it asks for a file by, and what it says of the last.
     files: Files,
     file: String,
@@ -69,6 +84,8 @@ enum Msg {
     Flowing(bool),
     Turn,
     World(bool),
+    Push(i8),
+    TurnGlobe,
     Open,
     Opened(Result<Arc<Chosen>, NoFile>),
     Close,
@@ -82,6 +99,16 @@ fn volume_id() -> Id {
 
 fn cube_id() -> Id {
     volume_id().child("box")
+}
+
+impl Demo {
+    /// The world, and the globe in it, on the floor to the right.
+    fn outside(&self) -> Result<NodeBuilder<Msg>, BuildError> {
+        let (sin, cos) = (PI * f32::from(self.turned) / f32::from(TURNS)).sin_cos();
+        let at = [1.5 + PUSH * f32::from(self.pushed), FLOOR, -2.0];
+        let globe = thing(&self.globe, Pose { at, turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY })?;
+        Ok(world()?.child(globe))
+    }
 }
 
 impl App for Demo {
@@ -106,7 +133,13 @@ impl App for Demo {
             .text(format!("Selected: {selected}"))
             .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file))
             .child(view::switch("A world behind the panels", self.world, Msg::World));
-        let page = if self.world { page.child(world().expect("a valid kind")) } else { page };
+        let page = if self.world {
+            let globe = view::row().gap(1.0).align(CrossAlign::Center).text("The globe");
+            let globe = globe.button("‹", Msg::Push(-1)).button("›", Msg::Push(1)).button("Turn", Msg::TurnGlobe);
+            page.child(globe).child(self.outside().expect("valid kinds"))
+        } else {
+            page
+        };
         if self.count == 0 {
             return View::new(page);
         }
@@ -135,6 +168,8 @@ impl App for Demo {
             }
             Msg::Flowing(flowing) => self.flowing = flowing,
             Msg::World(world) => self.world = world,
+            Msg::Push(by) => self.pushed = (self.pushed + by).clamp(-PUSHES, PUSHES),
+            Msg::TurnGlobe => self.turned = (self.turned + 1) % TURNS,
             Msg::Open => {
                 let endings = Endings::new(["txt", "md"]).expect("valid endings");
                 cx.effect(self.files.choose(endings, Msg::Opened));
@@ -188,6 +223,19 @@ fn run() -> Result<(), Error> {
     let host = Host::new(system)?;
     let (files, file) = (host.files(), String::new());
     let start = Instant::now();
-    let demo = Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, world: false, files, file };
+    let demo = Demo {
+        count: 0,
+        asks: false,
+        selected: 0,
+        at: 0,
+        flowing: false,
+        start,
+        world: false,
+        globe: globe::globe().expect("a globe within the limits"),
+        pushed: 0,
+        turned: 0,
+        files,
+        file,
+    };
     host.serve("shell", demo)
 }

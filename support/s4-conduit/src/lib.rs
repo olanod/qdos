@@ -14,7 +14,7 @@
 //!
 //! An app may ask for its view to stand at the side of what else the shell shows
 //! ([`Host::at_side`]), in a panel of another size, if the shell has a place there. And its view may
-//! have a [`world`] behind the panels, if the shell lets this app have one.
+//! have a [`world`](world::world) behind the panels, if the shell lets this app have one.
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
@@ -30,8 +30,8 @@
 //! only what the document names, and of that
 //!
 //! - PNGs of at most `max_flow_credit` bytes ([`LIMITS`]), each side at most [`MAX_SIDE`] pixels;
-//! - at most [`VIEW_PICTURES`] at once: one more waits, and comes once the document names one of them
-//!   no longer;
+//! - at most [`VIEW_FILES`] at once, with those of its world: one more waits, and comes once the document
+//!   names one of them no longer;
 //! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
 //!   it, though another goes, and the app is not told: the shell's log says so;
 //! - at most 16 MiB of files that no frame had to draw yet, as of pictures scrolled out of sight: the
@@ -39,6 +39,10 @@
 //!
 //! Until a picture is there, and if it doesn't come, an image shows its alt, and an avatar its initials.
 //! The shell reads one at a time, of all apps in turn, so it may wait for another app's.
+//!
+//! The files of the things in a [`world`](world::world) come in the same way, after the pictures: each of
+//! at most `max_flow_credit` bytes, and at most [`WORLD_BYTES`] in all. One past them does not come for
+//! as long as the document names it, and the shell's log says so.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -67,21 +71,21 @@ use serde::{Deserialize, Serialize};
 
 pub use client::{Bytes, Client, Drawing, Received};
 pub use files::Files;
+pub use models;
 pub use s4_protocol;
 pub use s4_rui;
 pub use server::Server;
-pub use world::world;
 
 mod client;
 mod files;
 mod server;
 #[cfg(test)]
 mod tests;
-mod world;
+pub mod world;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app calls no facility. Its resources are the pictures the document names, and its flows
-/// those of the poses of at most 16 volumes, and of the bytes of one picture at a time.
+/// an app calls no facility. Its resources are the files the document names, and its flows
+/// those of the poses of at most 16 volumes, and of the bytes of one file at a time.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
     max_frame_bytes: LEN_CEILING as u32 - 3,
@@ -94,7 +98,7 @@ pub const LIMITS: Limits = Limits {
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
     max_pending_calls: 0,
-    max_open_resources: VIEW_PICTURES,
+    max_open_resources: VIEW_FILES,
     max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
     // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
     max_flow_chunk: 32 << 10,
@@ -132,8 +136,10 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
-/// The most pictures that the shell has for a view.
-pub const VIEW_PICTURES: u16 = 64;
+/// The most files that the shell has for a view, its pictures and those of its world.
+pub const VIEW_FILES: u16 = 256;
+/// The most bytes of all the files that the shell has for a view's world.
+pub const WORLD_BYTES: u64 = 32 << 20;
 /// The most pixels of a side of a picture that the shell takes.
 pub const MAX_SIDE: u32 = 4096;
 /// The most pixels of all the pictures that the shell has for a view, by the sizes that its document
@@ -177,7 +183,7 @@ const SIDE: &str = "qdos.side";
 pub struct Offers {
     /// A panel at the side of what else the shell shows.
     pub side: bool,
-    /// A [`world`] behind the panels.
+    /// A [`world`](world::world) behind the panels.
     pub world: bool,
 }
 
@@ -185,7 +191,7 @@ pub struct Offers {
 fn capabilities(offers: Offers) -> Capabilities {
     let mut speaks = extension();
     speaks.facilities.extend(kind(SIDE, 1).filter(|_| offers.side));
-    speaks.extensions.extend(world::kind().filter(|_| offers.world));
+    speaks.extensions.extend(world::kinds().filter(|_| offers.world));
     speaks
 }
 

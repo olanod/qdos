@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use models::{Detail, Group, Material, Model, Part, Placed, Pose};
 use qdos::{
     SystemEnd, ToUser, Update,
     conduits::{Datagram, TrySend},
@@ -22,6 +23,7 @@ use s4_protocol::{
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
+use crate::world::{Body, thing, without_floor};
 
 mod blobs;
 mod files;
@@ -253,15 +255,49 @@ impl App for Size {
     fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
 }
 
-/// Whether it has a world, which it shows and tells, and a button that changes that.
+/// Whether it has a world, which it shows and tells, without a floor and with a tree in it, and a button that
+/// changes that.
 struct Garden(bool);
+
+impl Garden {
+    /// A model of two groups, each of a triangle, one of them twice.
+    fn tree() -> (Model, [Group; 3]) {
+        let [leaf, trunk] = [0, 9].map(|green| {
+            let corner = |at| models::Corner { at, normal: [0.0, 0.0, 1.0], color: [0, green, 0], open: 255 };
+            Group {
+                corners: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(corner).into(),
+                triangles: vec![[0, 1, 2]],
+            }
+        });
+        let groups = [leaf.clone(), trunk, leaf];
+        let placed = groups.each_ref().map(|group| Placed {
+            group: models::name(&group.write().unwrap()),
+            part: 0,
+            material: Material::Satin,
+            detail: Detail::High,
+        });
+        let part = Part { parent: None, rest: Pose::IDENTITY, role: None };
+        (Model { parts: vec![part], groups: placed.into(), screens: vec![], clips: vec![] }, groups)
+    }
+
+    const POSE: Pose = Pose { at: [1.0, -1.2, -3.0], turn: [0.0, 1.0, 0.0, 0.0], scale: [0.5; 3] };
+}
 
 impl App for Garden {
     type Message = ();
 
     fn view(&self, _context: &ViewContext) -> View<()> {
         let page = view::column().text(format!("outside: {}", self.0)).button("go", ());
-        View::new(if self.0 { page.child(world().unwrap()) } else { page })
+        let (model, groups) = Garden::tree();
+        let tree = Body::new(&model, &groups.each_ref()).unwrap();
+        // The second is nowhere.
+        let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
+        let things = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
+        View::new(if self.0 {
+            page.child(things.into_iter().fold(without_floor().unwrap(), |world, thing| world.child(thing)))
+        } else {
+            page
+        })
     }
 
     fn update(&mut self, _go: (), _cx: &mut Cx<()>) {
@@ -562,7 +598,8 @@ fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
 }
 
 /// A world is there as an app's view says so and only if the app may have one: without it the view is as
-/// it would be, and the app knows no difference.
+/// it would be, and the app knows no difference. What stands in it is as the app has it, and each of its
+/// files comes once.
 #[test]
 fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
     for may in [true, false] {
@@ -571,12 +608,21 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
         let mut server = Server::new(view, Garden(false)).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.drawing().is_some());
-        assert!(!client.has_world());
+        assert!(client.world().is_none());
+        let (model, groups) = Garden::tree();
+        let files = model.files(&groups.each_ref()).unwrap();
         for outside in [true, false, true] {
             press(&mut client, "go");
             turn(&mut server);
             until(&mut client, |client| node(client, "text", &format!("outside: {outside}")).is_some());
-            assert_eq!(client.has_world(), may && outside);
+            assert_eq!(client.world().is_some(), may && outside);
+            if let Some(world::World { floor, things }) = client.world() {
+                assert!(!floor);
+                let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
+                assert_eq!(tree.files, files.iter().map(|file| models::name(file)).collect::<Vec<_>>());
+                assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
+                assert!(blobs::files(&mut client, &mut server) == files[..3]);
+            }
         }
     }
 }
@@ -584,7 +630,7 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
 /// An app that may have no world and says so all the same, in a document or a patch, is refused.
 #[test]
 fn a_world_that_the_app_may_not_have_is_refused() {
-    let kind = world::kind().unwrap();
+    let kind = world::kinds().next().unwrap();
     for patches in [true, false] {
         let (mut client, mut server) = connect(Counter::default());
         hello(&mut client, &mut server);
@@ -605,7 +651,7 @@ fn a_world_that_the_app_may_not_have_is_refused() {
             Message::Document(document)
         };
         assert!(client.link.receive(&s4_protocol::encode(&message, LIMITS).unwrap()).is_err());
-        assert!(!client.has_world());
+        assert!(client.world().is_none());
     }
 }
 
@@ -614,9 +660,9 @@ fn a_world_that_the_app_may_not_have_is_refused() {
 fn a_world_is_only_in_the_root() {
     let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
     let column = |inside| node(kind("s4.column", 1).unwrap(), vec![inside]);
-    let world = || node(world::kind().unwrap(), Vec::new());
-    assert!(world::is_in(&column(world())));
-    assert!(!world::is_in(&column(column(world()))) && !world::is_in(&world()));
+    let world = || node(world::kinds().next().unwrap(), Vec::new());
+    assert_eq!(world::of(&column(world())), Some(world::World { floor: true, things: vec![] }));
+    assert!(world::of(&column(column(world()))).is_none() && world::of(&world()).is_none());
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,

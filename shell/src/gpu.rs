@@ -26,6 +26,7 @@ use std::{
 use ash::{ext, khr, vk};
 use panels::Atlas;
 use rustix::time::ClockId;
+use scenery::HORIZON;
 use spatial::Matrix;
 
 use crate::{
@@ -38,7 +39,10 @@ pub mod window;
 mod world;
 
 pub use picture::Picture;
-pub use world::{Backdrop, Things, World};
+pub(crate) use world::GIVEN;
+#[cfg(test)]
+pub(crate) use world::tests::cube;
+pub use world::{Backdrop, Thing, Things, World};
 
 use picture::{PART, Reader, Used};
 
@@ -641,9 +645,10 @@ impl Gpu {
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
-            // The background, and before it the world, if any.
+            // The background, or the world: where that has nothing, below the sky, is haze.
             let begin_behind = |on: &Canvas| {
-                begin(on, scene.background);
+                let [r, g, b] = HORIZON;
+                begin(on, if world.is_some() { [r, g, b, 1.0] } else { scene.background });
                 if let Some(world) = world {
                     for eye in &eyes {
                         view(eye, on);

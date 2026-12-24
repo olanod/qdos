@@ -290,6 +290,17 @@ fn groups_make_up_their_model() {
     }
 }
 
+/// A model's files are its own and then its groups', as it names them, and no others.
+#[test]
+fn a_model_gives_its_files() {
+    let (sheet, group) = (sheet(), Group { triangles: vec![[0, 1, 2]], ..sheet() });
+    let named = |group: &Group| Placed { group: name(&group.write().unwrap()), part: 0, ..model().groups[0] };
+    let two = Model { groups: vec![named(&sheet), named(&group)], screens: vec![], ..model() };
+    let files = two.files(&[&sheet, &group]).unwrap();
+    assert_eq!(files, [two.write().unwrap(), sheet.write().unwrap(), group.write().unwrap()]);
+    assert!(two.files(&[&group, &sheet]).is_err() && two.files(&[&sheet]).is_err());
+}
+
 #[test]
 fn a_view_is_laid_over_its_screen() {
     let screen = &model().screens[0];

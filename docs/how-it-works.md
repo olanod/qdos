@@ -157,9 +157,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   says so, by a node of a kind of ours in its root
   ([world.rs](../support/s4-conduit/src/world.rs)); a view of any other app is as if it had
   not said it. The world is the shell's own, a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what is in one. In our
-  distro `shell` the demo has the grant, and a switch for it. A frame then has two images, drawn in one
-  go: the world at half the width and height, a quarter of the work, which the display
+  ([world.rs](../shell/src/gpu/world.rs)), and on it the things that the app names there:
+  each a model, whose files S4 sends as it sends pictures, and where it stands. An app may
+  leave out the floor, and with it the hills and the shades, and bring its own ground as a
+  thing, from under the feet to its horizon and beyond. A thing shows
+  once all its files are there ([things.rs](../shell/src/things.rs)). In our
+  distro `shell` the demo has the grant, a switch for the world, and a globe in it. A frame
+  then has two images, drawn in one go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
   a world all is nearly black, which glasses show as clear. Once an app
@@ -170,8 +174,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   with our module, and without it shows black where a test commit says that all is well.
   A thread makes the world, beside the frames, and these copy its pictures, 31 MB, to the GPU
   1 MB each, before those of apps: it shows some half a second after it is made. It and the
-  display's two buffers for it then stay until the shell ends.
-- **Things** can be in a world, though ours has none yet: models at rest in the format of
+  display's two buffers for it then stay until the shell ends. As its things change a thread
+  makes these alone, and the last ones show until then.
+- **The things** in a world are models at rest in the format of
   [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
   lit by a small picture of the light, looked up by which way a corner faces the eye, and
   the floor has a soft shade under each. One that looks small is drawn in low detail. All
@@ -181,9 +186,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
-  thing, the shades, that detail too, then thing by thing, the heaviest first. Floor and sky
-  stay. With room again it takes a step back every 5 s at the most, and waits longer each time
-  that it was too soon. The log has a line for each step, and says which thing is gone and why.
+  thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
+  under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay.
+  With room again it takes a step back every 5 s at the most, and waits longer each time that
+  it was too soon. The log says how far it gives way, which thing is gone, and why.
+- **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
+  ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the
+  shell's log slowly, and a full pipe would hold the panels up.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every

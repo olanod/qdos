@@ -127,7 +127,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_PICTURES, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -135,11 +135,12 @@ use speech::Language;
 
 use crate::{
     clock,
-    gpu::Picture,
+    gpu::{Picture, Things},
     keymap::Keymap,
     pad::{Does, Pad},
     pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
+    things::Stands,
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
 
@@ -214,7 +215,7 @@ enum Aimed {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
-/// its app has yet to settle something with the user, and whether it has a world behind the panels,
+/// its app has yet to settle something with the user, and what stands in its world, if it has one,
 /// both as it last said; and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
@@ -222,11 +223,15 @@ struct Shared {
     typing: AtomicBool,
     lost: AtomicBool,
     unsettled: AtomicBool,
-    has_world: AtomicBool,
+    world: Mutex<Option<Things>>,
     cpu: AtomicU64,
 }
 
 impl Shared {
+    fn world(&self) -> MutexGuard<'_, Option<Things>> {
+        self.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the next keys are for the view alone or for none, or may be by what waits for its
     /// thread.
     fn may_hold(&self) -> bool {
@@ -545,11 +550,11 @@ impl Views {
         self.views.iter_mut().flatten().filter(|view| view.app == app).for_each(|view| view.runs = false);
     }
 
-    /// Whether a world is to show now: while an app says so that may have one, and runs, and its view
-    /// goes on.
-    pub fn has_world(&self) -> bool {
-        let mut views = self.views.iter().flatten();
-        views.any(|view| view.shared.has_world.load(Ordering::Relaxed) && view.runs && !view.ended())
+    /// What stands in the world, if one is to show now: while an app says so that may have one, and runs,
+    /// and its view goes on.
+    pub fn world(&self) -> Option<Things> {
+        let mut views = self.views.iter().flatten().filter(|view| view.runs && !view.ended());
+        views.find_map(|view| view.shared.world().clone())
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -781,6 +786,8 @@ struct Viewer {
     pictures: Vec<Arc<Picture>>,
     /// Whether the log says that it has more of them than there is room for.
     overfull: bool,
+    /// What stands in its world.
+    stands: Stands,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -859,7 +866,7 @@ impl Viewer {
                 typing: AtomicBool::new(false),
                 lost: AtomicBool::new(false),
                 unsettled: AtomicBool::new(false),
-                has_world: AtomicBool::new(false),
+                world: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -868,6 +875,7 @@ impl Viewer {
             shown: None,
             pictures: Vec::new(),
             overfull: false,
+            stands: Stands::default(),
             kept: Kept::default(),
             lost: false,
             says_lost: false,
@@ -1012,12 +1020,16 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
-                    self.shared.has_world.store(client.has_world(), Ordering::Relaxed);
+                    let world = client.world();
+                    let files: BTreeSet<_> =
+                        world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
+                    let things = self.stands.named(world);
+                    self.shows_things(things);
                     let named = named(client);
                     // For the log. Each counts once.
                     let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
                     let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
-                    self.has_room(each.len(), pixels, 0);
+                    self.has_room(each.len() + files.len(), pixels, 0);
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
@@ -1031,6 +1043,10 @@ impl Viewer {
                     self.posed = true;
                 }
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
+                Some(Received::File { name, bytes }) => {
+                    let things = self.stands.came(name, &bytes);
+                    self.shows_things(things);
+                }
             }
         }
         if !self.changed {
@@ -1040,6 +1056,12 @@ impl Viewer {
             }
         }
         Ok(())
+    }
+
+    /// Gives the frames what stands in the world. What stood there is freed only once they can go on.
+    fn shows_things(&self, things: Option<Things>) {
+        let last = mem::replace(&mut *self.shared.world(), things);
+        drop(last);
     }
 
     /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
@@ -1055,11 +1077,12 @@ impl Viewer {
         }
     }
 
-    /// Whether it has room for so many `pictures`, of so many `pixels`, and so many bytes `unread`. If
-    /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
-    fn has_room(&mut self, pictures: usize, pixels: u64, unread: u64) -> bool {
+    /// Whether it has room for so many `files`, with pictures of so many `pixels`, and so many bytes
+    /// `unread`. If not, the log says so once: an app's author has nothing else to find by why one doesn't
+    /// show.
+    fn has_room(&mut self, files: usize, pixels: u64, unread: u64) -> bool {
         let over = [
-            (pictures as u64, VIEW_PICTURES.into(), "pictures"),
+            (files as u64, VIEW_FILES.into(), "files"),
             (pixels, VIEW_PIXELS, "pixels of pictures"),
             (unread, UNREAD, "bytes of pictures not read yet"),
         ];
@@ -1978,6 +2001,7 @@ pub(crate) mod tests {
     use std::ops::ControlFlow;
 
     use glasses::Quat;
+    use models::{Detail, Material};
     use panels::{DIP, Part, Way};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
@@ -1990,11 +2014,12 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
             ViewContext, view,
         },
-        world,
+        world::{Body, thing, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
     use crate::{
+        gpu::cube,
         pad::{self, tests::at},
         scene::{
             Of, PAD, Scene, Went,
@@ -2262,7 +2287,7 @@ pub(crate) mod tests {
         assert!(notes(&views.shown(), 1, "demo is starting…"));
     }
 
-    /// What an app says that has a world or not, as it was told last.
+    /// What an app says that has a world with a cube in it or not, as it was told last.
     struct Outside(mpsc::Receiver<bool>, bool);
 
     impl App for Outside {
@@ -2270,7 +2295,9 @@ pub(crate) mod tests {
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().text(if self.1 { "outside" } else { "inside" });
-            s4_rui::View::new(if self.1 { page.child(world().unwrap()) } else { page })
+            let (cube, group) = cube(Material::Satin, Detail::High);
+            let thing = thing(&Body::new(&cube, &[&group]).unwrap(), models::Pose::IDENTITY).unwrap();
+            s4_rui::View::new(if self.1 { page.child(world().unwrap().child(thing)) } else { page })
         }
 
         fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
@@ -2278,12 +2305,12 @@ pub(crate) mod tests {
         }
 
         fn subscriptions(&self) -> Subscriptions<()> {
-            Subscriptions::new().timer("look", 1, |_| ())
+            Subscriptions::new().timer("look", 5, |_| ())
         }
     }
 
     /// A world shows while an app that may have one says so, however often it changes that, and no
-    /// longer than its view and the app last, whatever the others do or say.
+    /// longer than its view and the app last, whatever the others do or say. What stands in it comes too.
     #[test]
     fn a_world_is_there_while_its_app_says_so() {
         let mut views = Views::default();
@@ -2297,22 +2324,23 @@ pub(crate) mod tests {
         let inside = page(&until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None)));
         tell_other.send(true).unwrap();
         until(&views, &mut [&mut other], |shown| page(shown) != inside);
-        assert!(!views.has_world());
+        assert!(views.world().is_none());
         for held in [true, false] {
             let (tell, mut demo) = outside(&mut views, "demo", true);
             views.app_ended("other");
-            assert!(!views.has_world());
+            assert!(views.world().is_none());
             for is in [true, false].repeat(5).into_iter().chain([true]) {
                 tell.send(is).unwrap();
-                until(&views, &mut [&mut demo, &mut other], |_| views.has_world() == is);
+                until(&views, &mut [&mut demo, &mut other], |_| views.world().is_some() == is);
             }
+            until(&views, &mut [&mut demo], |_| views.world().is_some_and(|things| things.floor && things.len() == 1));
             if held {
                 views.app_ended("demo");
-                assert!(!views.has_world());
+                assert!(views.world().is_none());
             }
             drop(demo);
             until(&views, &mut [], |_| views.views[1].as_ref().is_some_and(AppView::ended));
-            assert!(!views.has_world());
+            assert!(views.world().is_none());
         }
     }
 
@@ -2754,7 +2782,7 @@ pub(crate) mod tests {
     /// names more.
     #[test]
     fn a_view_has_room_for_so_many_pictures() {
-        let most = u32::from(VIEW_PICTURES);
+        let most = u32::from(VIEW_FILES);
         let app: Vec<_> = (1..=most + 1).map(|width| png(width, 1)).collect();
         assert!(!Steps::connected(Several(app[1..].to_vec())).viewer.overfull);
         let mut steps = Steps::connected(Several(app.clone()));
@@ -2794,7 +2822,7 @@ pub(crate) mod tests {
             let mut steps = Steps::connected(Misnamed(beans.clone()));
             let named = named(&steps.client);
             assert_eq!(named.iter().map(|of| of.width).collect::<Vec<_>>(), [1, size[0]]);
-            // Such a file comes only from an app that sends it by other means than S4's.
+            steps.viewer.pictures.clear();
             assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
             let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
             assert_eq!(pictures, if kept { vec![beans.reference()] } else { Vec::new() });

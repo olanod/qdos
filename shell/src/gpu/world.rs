@@ -7,20 +7,21 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
     ffi::CStr,
     iter, mem,
-    ops::Range,
+    ops::{Deref, Range},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ash::vk;
 use glasses::Quat;
 use models::{Detail, Group, Material, Model, Placed, Pose, limits};
-use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
+use s4_conduit::world::{FLOOR, REACH};
+use scenery::{HIGHEST, HILLS, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
 use super::{
@@ -30,15 +31,15 @@ use super::{
 };
 use crate::{
     Result,
+    rare::Rare,
     scene::Eye,
     watch::{self, Watch},
 };
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
 
-/// How high the floor is, below the eyes of someone who sits.
-const FLOOR: f32 = -0.95;
-/// How far away the floor ends, all but in haze there, and the sky is, in metres.
+/// How far away the floor ends, all but in haze there, and the sky is, in metres. What is further is over the
+/// sky all the same, as that is drawn first and has no depth.
 const FAR: f32 = 60.0;
 const SKY: f32 = 70.0;
 /// How long the leaves take to sway once, across and away, and how far, of their picture; and
@@ -73,8 +74,10 @@ const SMALL: f32 = 0.17;
 /// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
 /// it has 4 left beside the panels and the rest of a world.
 const MOST: [usize; 3] = [32, 40_000, 50_000];
-/// How many of the things that a world is given are looked at.
-const GIVEN: usize = 64;
+/// How many of the things that an app names in its world are looked at.
+pub(crate) const GIVEN: usize = 64;
+/// How many of a world's faults a line of the log has.
+const FAULTS: usize = 3;
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -176,12 +179,47 @@ struct Told {
     eye: [f32; 3],
     drift: f32,
     horizon: [f32; 3],
-    _pad: f32,
+    sky_to: f32,
     sway: [f32; 2],
 }
 
-/// The things of a world. Others are other `Things`, also if a single one has changed.
-pub type Things = Arc<[Thing]>;
+/// The things of a world, and whether the shell's floor is under them. Others are other `Things`, also if
+/// a single one has changed.
+#[derive(Clone)]
+pub struct Things {
+    pub floor: bool,
+    each: Arc<[Thing]>,
+    /// Why others are not among them, for the log.
+    pub refused: Arc<[String]>,
+}
+
+impl Things {
+    pub fn new(floor: bool, each: impl IntoIterator<Item = Thing>) -> Things {
+        Things { floor, each: each.into_iter().collect(), refused: Arc::default() }
+    }
+
+    /// Whether they are these, and not only like them; but none are as good as none.
+    pub fn are(&self, other: &Things) -> bool {
+        let none = self.is_empty() && other.is_empty();
+        let same = self.floor == other.floor && self.refused == other.refused;
+        same && (none || Arc::ptr_eq(&self.each, &other.each))
+    }
+}
+
+/// None, on the shell's floor: the shell's own world.
+impl Default for Things {
+    fn default() -> Self {
+        Things::new(true, [])
+    }
+}
+
+impl Deref for Things {
+    type Target = [Thing];
+
+    fn deref(&self) -> &[Thing] {
+        &self.each
+    }
+}
 
 /// The world behind the panels, and the next, as its things change: a thread makes each, as that takes a
 /// while. It is only a backdrop: if none can be made, that is said, and all goes on without.
@@ -200,40 +238,61 @@ pub struct Backdrop {
 enum Asked {
     /// To make a world of these things, and where it is to go.
     Make(Things, Sender<World>),
-    /// To free one that is done with: so many meshes at once would hold a frame up.
+    /// To free what is done with: so much at once would hold a frame up.
     Free(Box<dyn Send>),
+    /// To have the log say how far the world gives way; or nothing more of the last world, as that is gone.
+    Says(String),
+    Gone,
 }
 
 impl Backdrop {
-    /// Begins to make the first, without a thing, for `gpu`.
-    pub fn begin(gpu: &Gpu) -> Backdrop {
+    /// Begins to make the first, of these `things`, for `gpu`.
+    pub fn begin(gpu: &Gpu, things: &Things) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
         let ((ask, asked), (next, made)) = (mpsc::channel(), mpsc::channel());
-        let _ = ask.send(Asked::Make(Things::default(), next));
+        let _ = ask.send(Asked::Make(things.clone(), next));
         let makes = move || {
             // SAFETY: the GPU's own, which is valid for good.
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
             let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };
             let ground = Arc::new(ground);
-            while let Ok(first) = asked.recv() {
+            // Of what is not drawn at all, and of what is left out for the panels.
+            let mut log = [Rare::default(), Rare::default()];
+            loop {
+                let now = Instant::now();
+                log.iter_mut().filter_map(|line| line.due(now)).for_each(|line| eprintln!("{line}"));
+                let first = match log.iter().filter_map(|line| line.after(now)).min() {
+                    Some(after) => asked.recv_timeout(after),
+                    None => asked.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+                    return;
+                }
                 // Only the one asked for last is waited for.
                 let mut last = None;
-                for one in iter::once(first).chain(asked.try_iter()) {
+                for one in first.into_iter().chain(asked.try_iter()) {
                     match one {
                         Asked::Make(things, next) => last = Some((things, next)),
                         Asked::Free(done) => drop(done),
+                        Asked::Says(line) => log[1].says(Some(line)),
+                        Asked::Gone => {
+                            last = None;
+                            log.iter_mut().for_each(|line| line.says(None));
+                        }
                     }
                 }
                 if let Some((things, next)) = last {
+                    let (world, faults) = World::new(ground.clone(), &things);
+                    log[0].says(in_a_line(&faults));
                     // One that nobody waits for any more is dropped here.
-                    let _ = next.send(World::new(ground.clone(), &things));
+                    let _ = next.send(world);
                 }
             }
         };
         let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
         let thread = thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed);
         let maker = thread.ok().map(|thread| (ask, thread));
-        Backdrop { world: None, made: Some(made), maker, things: Things::default(), watch: Watch::new(0) }
+        Backdrop { world: None, made: Some(made), maker, things: things.clone(), watch: Watch::new(0) }
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it.
@@ -251,13 +310,15 @@ impl Backdrop {
         if let Some(world) = &self.world
             && let Some(took) = self.watch.frame(now, took)
         {
-            world.gives_way(self.watch.step(), took);
+            let line = world.gives_way(self.watch.step(), took);
+            line.into_iter().for_each(|line| self.asks(Asked::Says(line)));
         }
     }
 
     /// The world to show, if one is to be shown, which `things` are to be in. The frames copy it to the GPU,
     /// and show it once it is there. As others are to be in it, it is the last one until the next is made;
-    /// but if none is to be shown, the things go at once, so that the next doesn't begin with them.
+    /// but if none is to be shown, the things go at once, so that the next doesn't begin with them; nor
+    /// does it with a floor that it is not to have.
     pub fn world(&mut self, things: Option<&Things>) -> Option<&Arc<World>> {
         match self.made.as_ref().map(Receiver::try_recv) {
             Some(Ok(world)) => {
@@ -269,40 +330,51 @@ impl Backdrop {
             Some(Err(TryRecvError::Empty)) | None => {}
         }
         let world = self.world.as_ref()?;
+        let bare = |floor| World::new(world.ground.clone(), &Things::new(floor, [])).0;
+        let nothing = Things::new(self.things.floor, []);
         match things {
-            None if !self.things.is_empty() => {
-                let bare = World::new(world.ground.clone(), &[]);
-                self.things = Things::default();
-                // It may have come by now.
-                let made = self.made.take();
-                self.free(made);
+            None if !self.things.are(&nothing) => {
+                let bare = bare(self.things.floor);
+                // The next may have come by now.
+                let done = (mem::replace(&mut self.things, nothing), self.made.take());
+                self.asks(Asked::Free(Box::new(done)));
                 self.becomes(bare);
+                self.asks(Asked::Gone);
             }
-            Some(things) if self.made.is_none() && !Arc::ptr_eq(things, &self.things) => {
-                self.things = things.clone();
-                self.made = self.maker.as_ref().map(|(ask, _)| {
-                    let (next, made) = mpsc::channel();
-                    // Without the thread `made` says so.
-                    let _ = ask.send(Asked::Make(things.clone(), next));
-                    made
-                });
+            Some(things) if self.made.is_none() && !things.are(&self.things) => {
+                if self.things.is_empty() && things.floor != self.things.floor {
+                    let bare = bare(things.floor);
+                    self.becomes(bare);
+                }
+                let last = mem::replace(&mut self.things, things.clone());
+                self.asks(Asked::Free(Box::new(last)));
+                let (next, made) = mpsc::channel();
+                self.asks(Asked::Make(things.clone(), next));
+                // Without the thread it says so.
+                self.made = Some(made);
             }
             _ => {}
         }
         self.world.as_ref().filter(|_| things.is_some())
     }
 
+    /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
     fn becomes(&mut self, world: World) {
-        self.watch.changed(world.steps.len());
-        world.step.store(self.watch.step(), Ordering::Relaxed);
+        let (step, steps) = (self.watch.step(), world.steps.len());
+        if let Some(last) = step.min(steps).checked_sub(1) {
+            let what = &world.steps[last];
+            let line = format!("The world comes as it gives way by {} of {steps} steps. The last: {what}", last + 1);
+            self.asks(Asked::Says(line));
+        }
+        self.watch.changed(steps);
+        world.step.store(step, Ordering::Relaxed);
         let last = self.world.replace(Arc::new(world));
-        self.free(last);
+        self.asks(Asked::Free(Box::new(last)));
     }
 
-    /// Has the thread free what is done with. The last frames may still use it: then they are who frees it.
-    fn free(&self, done: impl Send + 'static) {
+    fn asks(&self, one: Asked) {
         if let Some((ask, _)) = &self.maker {
-            let _ = ask.send(Asked::Free(Box::new(done)));
+            let _ = ask.send(one);
         }
     }
 }
@@ -320,7 +392,10 @@ impl Drop for Backdrop {
 }
 
 /// A thing at rest in the world.
+#[derive(Clone)]
 pub struct Thing {
+    /// Which of its app's it is, for the log.
+    pub nth: usize,
     /// As `Model::read` accepted it: only then has each part its parent before it, so that the way up ends.
     pub model: Arc<Model>,
     /// Those that the model names, in its order, as `Group::read` gave them.
@@ -393,26 +468,30 @@ impl Ground {
         }
     }
 
-    /// The meshes of the `nth` thing's shade, and of the thing in high detail and in low, as far as it has
-    /// them, with so much `left` for things and for shades, of which it takes what is drawn at first.
+    /// The meshes of the thing's shade on the `floor`, if there is one, and of the thing in high detail and
+    /// in low, as far as it has them, with so much `left` for things and for shades, of which it takes what
+    /// is drawn at first. It is in high detail only if that leaves what the `others` take at the least. What is
+    /// about the viewer has no shade.
     fn meshes(
         &self,
-        nth: usize,
         thing: &Thing,
+        floor: bool,
+        faults: &mut Vec<String>,
         (left, unshaded): &mut ([usize; 3], f32),
+        others: [usize; 3],
     ) -> Result<(Weighs, [Option<Mesh>; 3])> {
-        let shapes = thing.placed(left)?;
+        let shapes = thing.placed(left, others)?;
         let corners = &shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.corners;
-        let under = Shade::under(corners);
+        let (under, about) = (Shade::under(corners), is_about(corners));
         let mut shade = None;
-        if under[0].dark > 0.0 {
+        if floor && !about && under[0].dark > 0.0 {
             shade = Shade::fitted(under, unshaded);
             if shade.is_none() {
-                eprintln!("thing {nth} of the world has no shade: there is too much of it already");
+                faults.push(format!("thing {} of the world has no shade: there is too much of it already", thing.nth));
             }
         }
         let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
-        let weighs = Weighs { nth, triangles, shaded: shade.is_some(), away: away(corners) };
+        let weighs = Weighs { nth: thing.nth, triangles, shaded: shade.is_some(), away: away(corners), about };
         let (device, memory) = (&self.device, &self.memory);
         // SAFETY: its device, which is valid; no padding in a `Shade` or a `Corner`: they are of floats, and
         // of four bytes.
@@ -429,6 +508,8 @@ impl Ground {
 /// frame uses it (`Used`).
 pub struct World {
     ground: Arc<Ground>,
+    /// Whether that's floor is drawn.
+    floor: bool,
     shades: Meshes,
     things: Meshes,
     /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
@@ -438,23 +519,22 @@ pub struct World {
 }
 
 impl World {
-    /// The world of these things, on this ground. A thing is not drawn, and the log says so, that is not a
-    /// whole model, is too small or too large, reaches past the sky, has nothing to be seen, or is one too
+    /// The world of these things, on this ground, and what of them is not drawn, and why: what is not a
+    /// whole model, is too small or too large, reaches too far, has nothing to be seen, or is one too
     /// many, or whose mesh can't be made.
-    fn new(ground: Arc<Ground>, things: &[Thing]) -> World {
-        if things.len() > GIVEN {
-            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
-        }
+    fn new(ground: Arc<Ground>, things: &Things) -> (World, Vec<String>) {
+        let (floor, mut faults) = (things.floor, things.refused.to_vec());
         let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
-        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
+        for (nth, thing) in things.iter().enumerate() {
             let mut less = left;
-            match ground.meshes(nth, thing, &mut less) {
+            let others = beside(thing, things[nth + 1..].iter(), left.0);
+            match ground.meshes(thing, floor, &mut faults, &mut less, others) {
                 Ok((weighs, meshes)) => {
                     left = less;
                     weights.push(weighs);
                     made.push(meshes);
                 }
-                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
+                Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
         }
         let (steps, drawn) = steps(&weights);
@@ -464,7 +544,7 @@ impl World {
             things.extend(high.map(|mesh| (highs, mesh)));
             things.extend(low.map(|mesh| (lows, mesh)));
         }
-        World { ground, shades, things, steps, step: AtomicUsize::new(0) }
+        (World { ground, floor, shades, things, steps, step: AtomicUsize::new(0) }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -489,18 +569,18 @@ impl World {
         lock(&self.ground.left).extract_if(.., Staging::submitted).collect()
     }
 
-    /// Gives way to the panels by so many of its `steps` from the next frame on, and says why: the last
-    /// frames `took` the GPU so long.
-    pub(super) fn gives_way(&self, step: usize, took: Duration) {
+    /// Gives way to the panels by so many of its `steps` from the next frame on: what the log is to say of
+    /// it, as the last frames `took` the GPU so long. None if nothing can be left out of it.
+    pub(super) fn gives_way(&self, step: usize, took: Duration) -> Option<String> {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
-        // None if nothing can be left out of it.
-        let Some(what) = self.steps.get(step.min(before)) else { return };
-        if step > before {
-            let bound = watch::BOUND.as_millis();
-            eprintln!("The world gives way, as frames take the GPU {took:.1} ms of {bound}: {what}");
+        let what = self.steps.get(step.min(before))?;
+        let (bound, steps) = (watch::BOUND.as_millis(), self.steps.len());
+        let frames = format!("frames take the GPU {took:.1} ms of {bound}");
+        Some(if step > before {
+            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
         } else {
-            eprintln!("The world has room again, as frames take the GPU {took:.1} ms. Until now: {what}");
-        }
+            format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
+        })
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set.
@@ -509,8 +589,13 @@ impl World {
     /// It is there, and `commands` are of its device, being recorded in its render pass.
     pub(super) unsafe fn record(&self, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
         let Ground { device, pipelines, sky, floor, pictures, .. } = &*self.ground;
-        let (told, step) = (told(eye, time), self.step.load(Ordering::Relaxed));
-        let layers = [vec![sky], vec![floor], drawn_at(step, &self.shades), drawn_at(step, &self.things)];
+        let (told, step) = (told(eye, time, self.floor), self.step.load(Ordering::Relaxed));
+        let layers = [
+            vec![sky],
+            Vec::from_iter(self.floor.then_some(floor)),
+            drawn_at(step, &self.shades),
+            drawn_at(step, &self.things),
+        ];
         for (&Pipeline { layout, handle }, meshes) in pipelines.iter().zip(layers) {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
@@ -548,6 +633,24 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
     Draws { shaders: SHADERS, vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
 }
 
+/// What the things after `thing` take at the least, as far as there is room for them beside it, with so
+/// much `left`.
+fn beside<'a>(thing: &Thing, after: impl Iterator<Item = &'a Thing>, left: [usize; 3]) -> [usize; 3] {
+    let least = thing.least();
+    after.map(Thing::least).fold([0; 3], |all, one| {
+        let with = [0, 1, 2].map(|n| all[n] + one[n]);
+        if (0..3).all(|n| least[n] + with[n] <= left[n]) { with } else { all }
+    })
+}
+
+/// The first of the `faults` in a line, and how many there are more.
+fn in_a_line(faults: &[String]) -> Option<String> {
+    let (first, more) = faults.split_at(faults.len().min(FAULTS));
+    let more = (!more.is_empty()).then(|| format!("and {} more faults", more.len()));
+    let line = first.iter().cloned().chain(more).collect::<Vec<_>>().join("; ");
+    (!line.is_empty()).then_some(line)
+}
+
 /// Each with the steps of its world that it is drawn at.
 type Meshes = Vec<(Range<usize>, Mesh)>;
 
@@ -569,28 +672,32 @@ struct Weighs {
     triangles: [Option<usize>; 2],
     shaded: bool,
     away: f32,
+    /// Whether the viewer is on, in or under it.
+    about: bool,
 }
 
 /// The steps by which a world of these things gives way, by what is seen least, and what each leaves out:
-/// high detail, but for the nearest thing's; the shades; that too; and then thing by thing, the one of
-/// the most triangles first. And at how many steps taken each thing's shade is drawn, and the thing in
-/// high detail and in low.
+/// high detail, but for that of the nearest thing which has both and isn't about the viewer; the shades;
+/// that too; and then thing by thing, the one of the most triangles first, but what is about the viewer
+/// after all others. And at how many steps taken each thing's shade is drawn, and the thing in high detail
+/// and in low.
 fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
-    let nearest = (0..things.len()).min_by(|&a, &b| things[a].away.total_cmp(&things[b].away));
+    let both = (0..things.len()).filter(|&n| things[n].triangles.iter().all(Option::is_some));
+    // A ground of both is not what one looks at, near as it is.
+    let nearest = both.clone().filter(|&n| !things[n].about);
+    let nearest = nearest.min_by(|&a, &b| things[a].away.total_cmp(&things[b].away));
     let mut says = Vec::new();
     // The number of the step that leaves `what` out, if there is any of it.
     let mut step = |any: bool, what: String| {
         says.extend(any.then_some(what));
         if any { says.len() } else { usize::MAX }
     };
-    let thins = |n: usize| things[n].triangles.iter().all(Option::is_some);
-    let others = (0..things.len()).any(|n| Some(n) != nearest && thins(n));
-    let others = step(others, "only the nearest thing is in high detail".into());
+    let others = step(both.count() > usize::from(nearest.is_some()), "only the nearest thing is in high detail".into());
     let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
-    let last = step(nearest.is_some_and(thins), "the nearest thing is in low detail too".into());
+    let last = step(nearest.is_some(), "the nearest thing is in low detail too".into());
     let least = |n: usize| things[n].triangles.iter().flatten().last().copied().unwrap_or_default();
     let mut by_weight: Vec<_> = (0..things.len()).collect();
-    by_weight.sort_by_key(|&n| Reverse(least(n)));
+    by_weight.sort_by_key(|&n| (things[n].about, Reverse(least(n))));
     let mut gone = vec![0; things.len()];
     for n in by_weight {
         gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, least(n)));
@@ -614,11 +721,35 @@ fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
 }
 
 impl Thing {
+    /// Whether it is this one: the same files, in the same place.
+    pub fn is(&self, other: &Thing) -> bool {
+        let same = |(one, other): (&Arc<Group>, &Arc<Group>)| Arc::ptr_eq(one, other);
+        (self.nth, self.pose) == (other.nth, other.pose)
+            && Arc::ptr_eq(&self.model, &other.model)
+            && self.groups.len() == other.groups.len()
+            && self.groups.iter().zip(&other.groups).all(same)
+    }
+
+    /// How many things, corners and triangles it takes in high detail and in low.
+    fn takes(&self) -> [[usize; 3]; 2] {
+        [Detail::High, Detail::Low].map(|detail| {
+            self.groups_in(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
+                [things, corners + group.corners.len(), triangles + group.triangles.len()]
+            })
+        })
+    }
+
+    /// The same in the least that it can be drawn in.
+    fn least(&self) -> [usize; 3] {
+        let [high, low] = self.takes();
+        if low[2] > 0 { low } else { high }
+    }
+
     /// Its shape in high detail and in low, as far as it has them: only in low where it looks small, or
-    /// there is no room for more. With so many things, corners and triangles `left`, what the first of
-    /// these takes is gone. It is at rest. What there is no room for is refused before any of its corners
-    /// is placed.
-    fn placed(&self, left: &mut [usize; 3]) -> Result<[Option<Shape>; 2]> {
+    /// there is no room for more beside what the `others` take, which come after it. With so many things,
+    /// corners and triangles `left`, what the first of these takes is gone. It is at rest. What there is no
+    /// room for is refused before any of its corners is placed.
+    fn placed(&self, left: &mut [usize; 3], others: [usize; 3]) -> Result<[Option<Shape>; 2]> {
         self.model.check(&self.groups.iter().map(|group| &**group).collect::<Vec<_>>())?;
         let Pose { at, turn, scale } = self.pose;
         if !at.iter().all(|c| c.is_finite()) || !turn.iter().map(|c| c * c).sum::<f32>().is_normal() {
@@ -627,16 +758,15 @@ impl Thing {
         if !scale.iter().all(|scale| limits::SCALE.contains(scale)) {
             return Err("it is too small or too large".into());
         }
-        let takes = [Detail::High, Detail::Low].map(|detail| {
-            self.groups_in(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
-                [things, corners + group.corners.len(), triangles + group.triangles.len()]
-            })
-        });
+        let takes = self.takes();
         if takes.iter().all(|[.., triangles]| *triangles == 0) {
             return Err("nothing of it is to be seen".into());
         }
-        let fits = |takes: [usize; 3]| takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left);
-        let [high, low] = takes.map(fits);
+        let fits =
+            |takes: [usize; 3], others: [usize; 3]| takes[2] > 0 && (0..3).all(|n| takes[n] + others[n] <= left[n]);
+        // One that has a single detail is drawn in that, whatever comes after it.
+        let low = fits(takes[1], [0; 3]);
+        let high = fits(takes[0], if low { others } else { [0; 3] });
         let low = low.then(|| self.in_detail(Detail::Low)).transpose()?;
         let small = low.as_ref().is_some_and(|low| looks(&low.corners) < SMALL);
         let high = (high && !small).then(|| self.in_detail(Detail::High)).transpose()?;
@@ -653,9 +783,9 @@ impl Thing {
         groups.filter(move |(placed, _)| placed.detail == detail)
     }
 
-    /// The corners and triangles that it has in this detail. It ends at the first corner past the sky.
+    /// The corners and triangles that it has in this detail. It ends at the first corner too far away.
     fn in_detail(&self, detail: Detail) -> Result<Shape> {
-        let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
+        let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < REACH * REACH;
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         for (placed, group) in self.groups_in(detail) {
             let first = corners.len() as u16;
@@ -679,7 +809,7 @@ impl Thing {
                 };
                 let at = place.at(corner.at);
                 if !within(at) {
-                    return Err("it reaches past the sky".into());
+                    return Err("it reaches too far".into());
                 }
                 corners.push(Corner { at, normal: place.faces(corner.normal), color: [r, g, b, ball] });
             }
@@ -747,11 +877,18 @@ fn away(corners: &[Corner]) -> f32 {
     ends(corners).map(|[low, high]| (low + high) / 2.0).iter().map(|c| c * c).sum::<f32>().sqrt()
 }
 
-/// How the world is at `time`, seen by `eye`.
-fn told(eye: &Eye, time: Duration) -> Told {
+/// Whether the viewer is on, in or under what has these corners.
+fn is_about(corners: &[Corner]) -> bool {
+    let [across, _, along] = ends(corners);
+    [across, along].iter().all(|&[from, to]| from <= 0.0 && to >= 0.0)
+}
+
+/// How the world is at `time`, seen by `eye`; without its `floor` the sky is clear down to the horizon.
+fn told(eye: &Eye, time: Duration, floor: bool) -> Told {
     let through = |period: Duration| time.div_duration_f64(period).fract() as f32;
+    let sky_to = if floor { 2.0 } else { (HIGHEST - HILLS) / (HIGHEST - LOWEST) };
     let sway = SWAYS.map(|period| SWAY * (TAU * through(period)).sin());
-    Told { clip: eye.world_behind, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, _pad: 0.0, sway }
+    Told { clip: eye.world_behind, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, sky_to, sway }
 }
 
 /// The floor: rings round the viewer, closer together near by, as the haze is reckoned at their
@@ -793,8 +930,8 @@ fn grid(across: usize, up: usize) -> Vec<u16> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use models::Part;
+pub(crate) mod tests {
+    use models::{Part, name};
 
     use super::*;
     use crate::scene::{CUBE, Point};
@@ -815,18 +952,18 @@ pub(super) mod tests {
         let group = Group { corners: points.iter().map(corner).collect(), triangles };
         let part = |parent, up| Part { parent, rest: Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }, role: None };
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
-        let groups = vec![Placed { group: [0; 32], part: 1, material, detail }];
+        let groups = vec![Placed { group: name(&group.write().unwrap()), part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
     }
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
         let groups = groups.iter().map(|&group| Arc::new(group.clone())).collect();
-        Thing { model: Arc::new(model.clone()), groups, pose }
+        Thing { nth: 0, model: Arc::new(model.clone()), groups, pose }
     }
 
     /// A thing that has both details is drawn in high while it looks large, by its size as by its
     /// distance, and can then thin out; it is in low from further on, or where there is no room for the
-    /// high. One with a single detail is drawn in that.
+    /// high, also beside what comes after it. One with a single detail is drawn in that.
     #[test]
     fn a_thing_that_looks_small_is_in_low_detail() {
         let (high, group) = cube(Material::Satin, Detail::High);
@@ -834,20 +971,51 @@ pub(super) mod tests {
         both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
         // The low one of a single triangle, so that it is told apart.
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
-        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize| {
+        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize, others: [usize; 3]| {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
-            let shapes = thing(model, groups, pose).placed(&mut [1, 100, room]).unwrap();
+            let shapes = thing(model, groups, pose).placed(&mut [2, 100, room], others).unwrap();
             shapes.map(|shape| shape.map_or(0, |shape| shape.triangles.len() / 3))
         };
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [[12, 1], [0, 1]]);
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12)), [[12, 1], [0, 1]]);
-        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11), [0, 1]);
-        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12), [12, 0]);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12, [0; 3])), [[12, 1], [0, 1]]);
+        assert_eq!(
+            [5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12, [0; 3])),
+            [[12, 1], [0, 1]]
+        );
+        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11, [0; 3]), [0, 1]);
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12, [0; 3]), [12, 0]);
+        // Room is left for one more, unless there is no other detail.
+        assert_eq!(
+            [12, 13].map(|room| triangles(&both, &[&group, &low], 5.0, 1.0, room, [1, 3, 1])),
+            [[0, 1], [12, 1]]
+        );
+        assert_eq!(triangles(&high, &[&group], 5.0, 1.0, 12, [1, 3, 1]), [12, 0]);
+    }
+
+    /// Things that there is no room for don't take the high detail of one that there is; the others do.
+    #[test]
+    fn room_is_left_for_what_fits() {
+        let (model, group) = cube(Material::Satin, Detail::High);
+        let [first, second] = [0.0, 1.0].map(|_| thing(&model, &[&group], Pose::IDENTITY));
+        let one = first.least();
+        let left = |things: usize| one.map(|of| things * of);
+        let after = || iter::repeat_n(&second, 40);
+        assert_eq!(beside(&first, after(), left(3)), left(2));
+        assert_eq!(beside(&first, after(), left(1)), [0; 3]);
+        assert_eq!(beside(&first, after().take(1), left(3)), one);
+    }
+
+    /// However many faults a world has, the log's line is short.
+    #[test]
+    fn faults_are_in_one_line() {
+        let faults = |n: usize| in_a_line(&vec!["a fault".to_owned(); n]);
+        assert!(faults(0).is_none());
+        assert_eq!(faults(2).unwrap(), "a fault; a fault");
+        assert_eq!(faults(65).unwrap(), "a fault; a fault; a fault; and 62 more faults");
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
     /// takes itself, its corners and its triangles of what is left, and one that there is no room for, that
-    /// has no size, that reaches past the sky, or of which nothing is to be seen, is refused and takes none.
+    /// has no size, that reaches too far, or of which nothing is to be seen, is refused and takes none.
     #[test]
     fn a_thing_is_placed_or_refused() {
         let (model, group) = cube(Material::Metal, Detail::Low);
@@ -856,7 +1024,7 @@ pub(super) mod tests {
         let pose = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
         let cube = thing(&model, &[&group], pose);
         let mut left = [3, 60, 30];
-        let [None, Some(Shape { corners, triangles })] = cube.placed(&mut left).unwrap() else { panic!() };
+        let [None, Some(Shape { corners, triangles })] = cube.placed(&mut left, [0; 3]).unwrap() else { panic!() };
         assert_eq!((corners.len(), triangles.len(), left), (24, 36, [2, 36, 18]));
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
         for (corner, from) in corners.iter().zip(&group.corners) {
@@ -870,14 +1038,14 @@ pub(super) mod tests {
         }
         let refused = |thing: &Thing, mut left| {
             let before = left;
-            assert!(thing.placed(&mut left).is_err());
+            assert!(thing.placed(&mut left, [0; 3]).is_err());
             assert_eq!(left, before);
         };
         for left in [[0, 36, 18], [2, 23, 18], [2, 36, 11]] {
             refused(&cube, left);
         }
         for pose in [
-            Pose { at: [0.0, 0.0, -SKY], ..pose },
+            Pose { at: [0.0, 0.0, -REACH], ..pose },
             Pose { scale: [2.0, 0.0, 2.0], ..pose },
             Pose { turn: [0.0; 4], ..pose },
             Pose { at: [0.0, f32::NAN, 0.0], ..pose },
@@ -889,23 +1057,32 @@ pub(super) mod tests {
         refused(&thing(&nothing, &[], pose), left);
     }
 
-    /// A world gives way by what is seen least, each step a thing's detail, its shade or itself; and by
-    /// no step that would leave nothing out.
+    /// A world gives way by what is seen least, each step a thing's detail, its shade or itself, that which
+    /// the viewer stands on the last; and by no step that would leave nothing out.
     #[test]
     fn a_world_gives_way_step_by_step() {
-        let weighs = |(nth, triangles, away)| Weighs { nth, triangles, shaded: nth != 4, away };
-        // The second given was refused; the nearest has the most triangles, but not in low detail.
+        let weighs = |(nth, triangles, away)| Weighs { nth, triangles, shaded: nth < 4, away, about: nth == 5 };
+        // The second given was refused; the nearest that has both details has the most triangles, but not in
+        // low; and the last is the ground.
         let things = [
             (0, [Some(900), Some(300)], 2.0),
             (2, [Some(800), Some(400)], 5.0),
             (3, [Some(700), None], 4.0),
             (4, [None, Some(20)], 9.0),
+            (5, [Some(8000), None], 1.0),
         ];
         let (says, drawn) = steps(&things.map(weighs));
-        let begins = ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4"];
-        assert!(says.len() == 7 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
+        let begins =
+            ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4", "thing 5"];
+        assert!(says.len() == 8 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
         // Of each: how many steps until its shade is gone, it is thinner, and gone.
-        assert_eq!(drawn, [[0..2, 0..3, 3..6], [0..2, 0..1, 1..5], [0..2, 0..4, 4..4], [0..2, 0..0, 0..7]]);
+        assert_eq!(
+            drawn,
+            [[0..2, 0..3, 3..6], [0..2, 0..1, 1..5], [0..2, 0..4, 4..4], [0..2, 0..0, 0..7], [0..2, 0..8, 8..8]]
+        );
+        // A ground of both details is thinned with the others, not in place of what is on it.
+        let drawn = steps(&[(5, [Some(900), Some(90)], 1.0), (0, [Some(800), Some(80)], 2.0)].map(weighs)).1;
+        assert_eq!([&drawn[0][1], &drawn[1][1]], [&(0..1), &(0..3)]);
         assert!(steps(&[]).0.is_empty());
         let (says, drawn) = steps(&[weighs((4, [Some(9), None], 1.0))]);
         assert_eq!((says.len(), drawn), (1, vec![[0..1, 0..1, 1..1]]));
@@ -933,7 +1110,7 @@ pub(super) mod tests {
         let (model, group) = cube(Material::Satin, Detail::High);
         let shade = |up| {
             let thing = thing(&model, &[&group], Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY });
-            Shade::under(&thing.placed(&mut MOST.clone()).unwrap()[0].as_ref().unwrap().corners)
+            Shade::under(&thing.placed(&mut MOST.clone(), [0; 3]).unwrap()[0].as_ref().unwrap().corners)
         };
         // Its underside is half a metre above the model's origin.
         let on_floor = shade(FLOOR - 0.5);
@@ -941,6 +1118,20 @@ pub(super) mod tests {
         assert!((middle[0] - 2.0).abs() < 1e-5 && middle[1] == FLOOR && (middle[2] + 6.0).abs() < 1e-5);
         assert!(on_floor.iter().all(|corner| (corner.dark - SHADE).abs() < 1e-5));
         assert!(shade(FLOOR + 2.0).iter().all(|corner| corner.dark == 0.0));
+    }
+
+    /// What is under the feet, over the head or all round is about the viewer, and what is beside is not.
+    #[test]
+    fn what_is_about_the_viewer() {
+        let corners = |at: [[f32; 3]; 2]| at.map(|at| Corner { at, normal: [0.0; 3], color: [0; 4] });
+        for (at, is) in [
+            ([[-9.0, -9.0, -40.0], [9.0, FLOOR, 2.0]], true),
+            ([[-1.0, 2.0, -1.0], [1.0, 3.0, 1.0]], true),
+            ([[-9.0, -9.0, -40.0], [9.0, FLOOR, -0.5]], false),
+            ([[0.5, -1.0, -1.0], [1.0, 1.0, 1.0]], false),
+        ] {
+            assert_eq!(is_about(&corners(at)), is, "{at:?}");
+        }
     }
 
     /// A shade covers more of a view the nearer it is, and never more than all of it.
@@ -990,7 +1181,7 @@ pub(super) mod tests {
         let eye = Eye { x: 0, width: 1, at: [0.0; 3], world, world_behind, on_head };
         for start in [Duration::ZERO, Duration::from_secs(30 * 24 * 3600)] {
             for nth in 0..200 {
-                let [now, next] = [nth, nth + 1].map(|nth| told(&eye, start + nth * Duration::from_millis(100)));
+                let [now, next] = [nth, nth + 1].map(|nth| told(&eye, start + nth * Duration::from_millis(100), true));
                 let sways = [0, 1].map(|way| (next.sway[way] - now.sway[way]).abs() / LEAVES);
                 assert!(sways.iter().all(|&by| by < 0.005) && sways != [0.0; 2], "{sways:?} m");
                 let drifts = (next.drift - now.drift).rem_euclid(1.0) / CLOUDS * 360.0;

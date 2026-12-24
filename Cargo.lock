@@ -3295,6 +3295,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 name = "s4-conduit"
 version = "0.1.0"
 dependencies = [
+ "models",
  "qdos",
  "rustix 1.1.4",
  "s4-protocol",
@@ -3305,7 +3306,7 @@ dependencies = [
 [[package]]
 name = "s4-protocol"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=8c462678cbec9e1619f6f973eb524708584724d2#8c462678cbec9e1619f6f973eb524708584724d2"
+source = "git+https://codeberg.org/Virto/s4?rev=92e112f55cd9d690e1c1b658dfa459bb3565d13a#92e112f55cd9d690e1c1b658dfa459bb3565d13a"
 dependencies = [
  "base64",
  "ciborium",
@@ -3317,7 +3318,7 @@ dependencies = [
 [[package]]
 name = "s4-rui"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=8c462678cbec9e1619f6f973eb524708584724d2#8c462678cbec9e1619f6f973eb524708584724d2"
+source = "git+https://codeberg.org/Virto/s4?rev=92e112f55cd9d690e1c1b658dfa459bb3565d13a#92e112f55cd9d690e1c1b658dfa459bb3565d13a"
 dependencies = [
  "s4-protocol",
  "sha2 0.10.9",

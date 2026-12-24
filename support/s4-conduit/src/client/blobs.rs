@@ -1,8 +1,10 @@
-//! The files an app sends the shell, as S4's blobs: the pictures that its document names. S4 has
+//! The files an app sends the shell, as S4's blobs: the pictures that its document names, and the
+//! files of the things in its world. S4 has
 //! checked each message before, and a file's bytes against its length and hash as its flow closes.
 
 use std::collections::BTreeMap;
 
+use models::Name;
 use s4_protocol::{Close, FlowCredit, FlowData, FlowId, FlowOffer, PictureRef, ResourceId, ResourceOffer, Value};
 
 use super::{Bytes, Received};
@@ -22,8 +24,24 @@ pub(super) struct Blobs {
 }
 
 struct Blob {
-    picture: PictureRef,
+    is: Is,
     length: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Picture(PictureRef),
+    /// Of a thing in the world.
+    File(Name),
+}
+
+impl Is {
+    fn name(self) -> Name {
+        match self {
+            Is::Picture(picture) => picture.digest,
+            Is::File(name) => name,
+        }
+    }
 }
 
 struct Coming {
@@ -36,23 +54,34 @@ struct Coming {
 }
 
 impl Blobs {
-    /// Whether to take what is offered: a picture of those `named`, a PNG of at most `longest`
-    /// bytes and [`MAX_SIDE`], that has room in the view's [`VIEW_PIXELS`].
+    /// Whether to take what is offered, of at most `longest` bytes: one of these
+    /// `pictures`, a PNG of at most [`MAX_SIDE`] that has room in the view's [`VIEW_PIXELS`]; or one of
+    /// these `files` of its world, which is not looked at.
     ///
     /// Of two offers of one file the last counts: the app's document named it no longer, and then again,
     /// before the app was told that the first is taken, which it then closes.
-    pub fn offered(&mut self, offer: &ResourceOffer, named: &[PictureRef], longest: u32) -> bool {
-        let Some(&picture) = named.iter().find(|named| offer.digest == Some(named.digest)) else { return false };
+    pub fn offered(&mut self, offer: &ResourceOffer, pictures: &[PictureRef], files: &[Name], longest: u32) -> bool {
+        let Some(name) = offer.digest else { return false };
+        let picture = pictures.iter().find(|picture| picture.digest == name).copied().map(Is::Picture);
+        let Some(is) = picture.or(files.contains(&name).then_some(Is::File(name))) else { return false };
         let Some(length) = offer.length.and_then(|length| u32::try_from(length).ok()) else { return false };
-        self.taken.retain(|_, blob| blob.picture.digest != picture.digest);
-        let pixels = |picture: PictureRef| u64::from(picture.width) * u64::from(picture.height);
-        let held = self.taken.values().map(|blob| pixels(blob.picture)).sum::<u64>();
-        let taken = offer.media_type == "image/png"
-            && length <= longest
-            && picture.width.max(picture.height) <= MAX_SIDE
-            && held + pixels(picture) <= VIEW_PIXELS;
+        self.taken.retain(|_, blob| blob.is.name() != name);
+        let fits = match is {
+            Is::Picture(picture) => {
+                let pixels = |is| match is {
+                    Is::Picture(of) => u64::from(of.width) * u64::from(of.height),
+                    Is::File(_) => 0,
+                };
+                let held = self.taken.values().map(|blob| pixels(blob.is)).sum::<u64>();
+                offer.media_type == "image/png"
+                    && picture.width.max(picture.height) <= MAX_SIDE
+                    && held + pixels(is) <= VIEW_PIXELS
+            }
+            Is::File(_) => true,
+        };
+        let taken = fits && length <= longest;
         if taken {
-            self.taken.insert(offer.resource, Blob { picture, length });
+            self.taken.insert(offer.resource, Blob { is, length });
         }
         taken
     }
@@ -94,8 +123,11 @@ impl Blobs {
         if close.code != 0 {
             self.taken.remove(&resource);
         }
-        let picture = self.taken.get(&resource)?.picture;
-        Some(Received::Picture { picture, bytes: Bytes(bytes) })
+        let bytes = Bytes(bytes);
+        Some(match self.taken.get(&resource)?.is {
+            Is::Picture(picture) => Received::Picture { picture, bytes },
+            Is::File(name) => Received::File { name, bytes },
+        })
     }
 
     /// Forgets the file `resource`, which the app closed.
