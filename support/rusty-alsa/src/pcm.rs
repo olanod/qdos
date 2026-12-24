@@ -2,12 +2,7 @@
 //! privileged process opened and passed on, which this sets up afresh, whatever it did
 //! before. From then on it does not block, and nor do its copies.
 
-use std::{
-    fmt,
-    ops::RangeInclusive,
-    slice,
-    time::{Duration, Instant},
-};
+use std::{fmt, ops::RangeInclusive, slice, time::Duration};
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -243,9 +238,8 @@ impl Stream {
 #[derive(Debug)]
 pub struct Player {
     stream: Stream,
-    /// The most a drain takes, and by when the one under way must have ended.
+    /// The most a drain takes.
     drains_in: Duration,
-    drained_by: Option<Instant>,
 }
 
 /// What a drain takes at most, beside what the stream holds: a device begins and ends in
@@ -267,8 +261,9 @@ impl Player {
         (sw.silence_threshold, sw.silence_size) = (stream.period, stream.period);
         sys::sw_params(&stream.file, &mut sw)?;
         sys::prepare(&stream.file)?;
+        // Of the buffer it got, which may be far shorter than the one asked for.
         let holds = Duration::from_secs(stream.buffer as u64).checked_div(config.rate).ok_or(Error::InvalidParam)?;
-        Ok(Player { stream, drains_in: holds + DRAINS, drained_by: None })
+        Ok(Player { stream, drains_in: holds + DRAINS })
     }
 
     /// The frames in a period.
@@ -313,14 +308,14 @@ impl Player {
         self.stream.wait(PollFlags::OUT, timeout)
     }
 
-    /// Plays all that was written, however little, and returns once it was heard: the
-    /// next write begins afresh. If that takes longer than `timeout`, which may be none,
-    /// it plays on, and this is [`Error::WouldBlock`]: drain again to wait on. A drain that
-    /// takes longer than all the stream holds never ends, as the player could not start: it
-    /// is stopped, and this is [`Error::Xrun`], as for [`Player::write_all`].
+    /// Plays all that was written, however little, and returns once it was heard; the next
+    /// write begins afresh. That takes no longer than what the stream's buffer holds and a
+    /// tenth of a second. If it has not ended by then, the player could not start: it is
+    /// stopped, which may take a second more, and this is [`Error::Xrun`], as for
+    /// [`Player::write_all`].
     ///
-    /// A USB device may not be sent the last millisecond.
-    pub fn drain(&mut self, timeout: Duration) -> Result<()> {
+    /// Over USB, the last millisecond of the sound may be missing.
+    pub fn drain(&mut self) -> Result<()> {
         // Of a file that does not block the kernel only begins it, and says so. A stream
         // that drains is never ready; one that is done, or failed, always is.
         match sys::drain(&self.stream.file) {
@@ -328,20 +323,12 @@ impl Player {
             Err(Errno::BADFD) => return Err(Error::Suspended),
             drained => drained?,
         }
-        if self.drained(timeout)? {
+        if self.wait(self.drains_in)? {
             self.recover()
         } else {
             self.stop()?;
             Err(Error::Xrun)
         }
-    }
-
-    /// Whether the drain under way ended within `timeout`; false if it never will.
-    fn drained(&mut self, timeout: Duration) -> Result<bool> {
-        let by = *self.drained_by.get_or_insert_with(|| Instant::now() + self.drains_in);
-        let left = by.saturating_duration_since(Instant::now());
-        let ended = self.wait(timeout.min(left))?;
-        if ended || timeout >= left { Ok(ended) } else { Err(Error::WouldBlock) }
     }
 
     /// Ends the sound at once. The next write begins afresh.
@@ -353,9 +340,7 @@ impl Player {
     /// After [`Error::Xrun`], it ran out, or [`Error::Suspended`]: the next write begins
     /// afresh.
     pub fn recover(&mut self) -> Result<()> {
-        sys::prepare(&self.stream.file)?;
-        self.drained_by = None;
-        Ok(())
+        Ok(sys::prepare(&self.stream.file)?)
     }
 }
 
@@ -413,25 +398,15 @@ mod tests {
     }
 
     fn player(stream: Stream) -> Player {
-        Player { stream, drains_in: Duration::from_millis(500), drained_by: None }
+        Player { stream, drains_in: Duration::ZERO }
     }
 
+    /// What the kernel refuses of a drain is told as it is, with no wait before it.
     #[test]
-    fn a_drain_that_never_ends_is_told_from_one_that_goes_on() {
-        // A pipe that is full is never ready, as a stream that drains.
-        let (_reader, writer) = std::io::pipe().unwrap();
-        fcntl_setfl(&writer, OFlags::NONBLOCK).unwrap();
-        while io::write(&writer, &[0; 4096]).is_ok() {}
-        let mut player = player(Stream { file: writer.into(), ..stream(1, Format::S16Le) });
-        assert_eq!(player.drained(Duration::ZERO), Err(Error::WouldBlock));
-        assert_eq!(player.drained(Duration::from_millis(5)), Err(Error::WouldBlock));
-        let from = Instant::now();
-        assert_eq!(player.drained(Duration::from_secs(60)), Ok(false));
-        assert!(from.elapsed() < Duration::from_secs(30));
-        assert_eq!(player.drained(Duration::ZERO), Ok(false));
-        // One that has ended is ready, however late it is asked.
-        player.stream = stream(1, Format::S16Le);
-        assert_eq!(player.drained(Duration::ZERO), Ok(true));
+    fn a_drain_that_the_kernel_refuses_is_told_as_it_is() {
+        // A wait this long would be `InvalidParam`.
+        let mut player = Player { drains_in: Duration::MAX, ..player(stream(1, Format::S16Le)) };
+        assert_eq!(player.drain(), Err(Error::Os(Errno::NOTTY)));
     }
 
     #[test]

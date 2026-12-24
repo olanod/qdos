@@ -1024,10 +1024,19 @@ mod tests {
     }
 
     /// A stream that stays is held on though a copy of it for the app fails, the first or
-    /// the one its datagram holds, and comes again once there is room for them.
+    /// the one its datagram holds, and comes again once there is room for them. The test
+    /// uses up its process's descriptors, so it runs itself in one of its own.
     #[tokio::test]
-    #[ignore = "it uses up its process's descriptors: the test below runs it in one of its own"]
-    async fn a_sound_stream_without_room_for_a_copy() {
+    async fn a_sound_stream_is_held_on_without_room_for_a_copy() {
+        const ALONE: &str = "QDOS_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "app::connection::tests::a_sound_stream_is_held_on_without_room_for_a_copy";
+            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+            let output = alone.args(["--exact", name]).env(ALONE, "1").output().unwrap();
+            let output = String::from_utf8_lossy(&output.stdout);
+            assert!(output.contains("1 passed"), "{output}");
+            return;
+        }
         let id = stream(8, Way::Microphone);
         let (open, opened) = pipes(&[]);
         let (mut connection, _peer) = pair(open, &[Grant::Microphone]);
@@ -1041,15 +1050,6 @@ mod tests {
         let mut all: Vec<_> = std::iter::from_fn(|| opened.lock().unwrap()[0].1.try_clone().ok()).collect();
         assert_eq!([sent(), all.pop().is_some() && sent(), all.pop().is_some() && sent()], [false, false, true]);
         assert_read_ends(&opened, &[true]);
-    }
-
-    #[test]
-    fn a_sound_stream_is_held_on_without_room_for_a_copy() {
-        let test = format!("{}::a_sound_stream_without_room_for_a_copy", module_path!().split_once("::").unwrap().1);
-        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
-        let output = alone.args(["--exact", &test, "--ignored"]).output().unwrap();
-        let output = String::from_utf8_lossy(&output.stdout);
-        assert!(output.contains("1 passed"), "{output}");
     }
 
     /// A busy sound stream does not open again, and nothing takes back the app's copy.

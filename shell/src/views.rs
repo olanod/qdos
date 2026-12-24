@@ -106,24 +106,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
     time::ClockId,
 };
-use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
-    s4_protocol::{NodeId, UiEvent},
-};
+use s4_conduit::{CLOSE, Client, Drawing, Error, Received, s4_protocol::UiEvent};
 use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
     keymap::Keymap,
     pad::Pad,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -626,37 +623,25 @@ struct Viewer {
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
     deaf: Option<Instant>,
-    /// When what is down was pressed: it stays so for `HELD`. And when the first of quick presses
-    /// was down so long, which the next layout waits for: those after it hold none off.
-    pressed: Option<Instant>,
-    up: Instant,
+    /// When what is down comes up: `HELD` after it was pressed.
+    comes_up: Option<Instant>,
+    /// Until when a press holds the next layout off: until it comes up. One before that holds it
+    /// off no longer, so that quick presses show what they do; the page of a key held on a slider,
+    /// which presses at each repeat, may still come as late as the next press lets it.
+    lays_out_from: Instant,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
     /// The view's volumes, and whether its chrome says content was left out, as
     /// last handed over.
     volumes: Volumes,
     cut: bool,
-    /// Whether the document changed since it was last laid out; whether poses came
-    /// since the volumes were last drawn, and when they may be drawn next.
+    /// Whether the document changed since it was last laid out, and when `RELAYOUT` lets it be
+    /// laid out next; whether poses came since the volumes were last drawn, and when they may be
+    /// drawn next.
     changed: bool,
+    next_layout: Instant,
     posed: bool,
     next_draw: Instant,
-}
-
-/// What has a place: the level of a node, what goes over in one, and what is to press.
-#[derive(Clone, Copy, PartialEq)]
-enum Of {
-    Level(NodeId),
-    Going(NodeId),
-    Press(Target),
-}
-
-/// How far in front of the panel a level is, how far from the left what goes over in a node,
-/// or how far out of its level what is to press; and how it came there.
-struct Place {
-    of: Of,
-    at: f32,
-    went: Went,
 }
 
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
@@ -694,12 +679,13 @@ impl Viewer {
             dwell: None,
             pad: None,
             deaf: None,
-            pressed: None,
-            up: Instant::now(),
+            comes_up: None,
+            lays_out_from: Instant::now(),
             places: Vec::new(),
             volumes: Volumes::default(),
             cut: false,
             changed: false,
+            next_layout: Instant::now(),
             posed: false,
             next_draw: Instant::now(),
         }
@@ -720,15 +706,11 @@ impl Viewer {
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
-        // When the document may be laid out next.
-        let mut next_layout = Instant::now();
         loop {
-            next_layout = next_layout.max(self.up);
-            let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
+            let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
-            let comes_up = self.pressed.map(|at| at + HELD);
-            let due = [layout, draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -747,10 +729,11 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             // Before the page that a press brings, for the spring to go on in that.
-            self.come_up(Instant::now());
-            if self.changed && Instant::now() >= next_layout {
+            let now = Instant::now();
+            self.come_up(now);
+            if self.lays_out_at().is_some_and(|at| now >= at) {
                 self.lay_out(&mut client, inputs)?;
-                next_layout = Instant::now() + RELAYOUT;
+                self.next_layout = Instant::now() + RELAYOUT;
             }
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
@@ -760,6 +743,12 @@ impl Viewer {
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
+    }
+
+    /// When the document is to be laid out again, if it changed: once `RELAYOUT` and a press both
+    /// let it.
+    fn lays_out_at(&self) -> Option<Instant> {
+        self.changed.then_some(self.next_layout.max(self.lays_out_from))
     }
 
     /// Takes what the app sent, up to `RECEIVES` changes of what is drawn: poses
@@ -946,6 +935,8 @@ impl Viewer {
             }
             asks
         })?;
+        // The key is down for `HELD`, which nothing waits for.
+        self.comes_up = Some(now + HELD);
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
     }
@@ -1014,9 +1005,12 @@ impl Viewer {
         // What was pressed before is let go.
         self.kept.release();
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
-        self.pressed = self.kept.pressed().map(|_| now);
-        if self.pressed.is_some() && now >= self.up {
-            self.up = now + HELD;
+        if self.kept.pressed().is_some() {
+            let up = now + HELD;
+            self.comes_up = Some(up);
+            if now >= self.lays_out_from {
+                self.lays_out_from = up;
+            }
         }
         self.lost = elsewhere && !self.kept.typing();
         self.taken();
@@ -1056,9 +1050,10 @@ impl Viewer {
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
-        if self.pressed.take_if(|at| now >= *at + HELD).is_some() {
+        if self.comes_up.take_if(|at| now >= *at).is_some() {
             self.kept.release();
-            if self.draw() {
+            let came_up = self.pad.as_mut().is_some_and(Pad::release);
+            if self.draw() || came_up {
                 self.hand_over(false);
             }
         }
@@ -1137,12 +1132,13 @@ impl Viewer {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let mut levels = levels(self.panel, &self.app, view, status);
-                self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
+                let now = clock(ClockId::Monotonic);
+                self.places = go(&mut levels, view.levels(), &self.places, now);
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
-                levels.extend(self.pad.as_ref().map(|pad| pad.level(self.panel)));
+                levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
@@ -1201,41 +1197,6 @@ fn close(client: &Client) -> Option<UiEvent> {
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Has what is elsewhere in `levels`, those of `view`, than in the `places` it had, go there
-/// from `now`, and a level that is new rise from the panel: the places now.
-fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
-    let mut there = Vec::new();
-    // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further to the right than `most`.
-    let mut came = |of, at, first, most: f32| {
-        let went = match places.iter().find(|was| was.of == of) {
-            Some(was) if was.at == at => was.went,
-            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
-            None => Went { from: first, since: now },
-        };
-        let went = Went { from: went.from.min(most), ..went };
-        there.push(Place { of, at, went });
-        went
-    };
-    for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
-        for (moving, goes) in &mut level.moving {
-            if let Motion::Goes(node) = moving.motion {
-                // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
-                // place is left of a box.
-                *goes = came(Of::Going(node), moving.left, 0.0, moving.right);
-            }
-        }
-        // What has the focus comes nearer from where it rests, and what is pressed goes down.
-        let rising = on.raised.iter().filter_map(|raised| {
-            let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
-            (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
-        });
-        level.rising = rising.collect();
-    }
-    there
 }
 
 /// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
@@ -1329,7 +1290,7 @@ pub(crate) mod tests {
 
     use crate::{
         pad::tests::at,
-        scene::{PAD, Scene, tests::on},
+        scene::{Of, PAD, Scene, Went, tests::on},
     };
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -2804,10 +2765,11 @@ pub(crate) mod tests {
             }
         }
 
-        /// The keys on the screen, as handed over: the last level, if it is theirs.
+        /// The keys on the screen, as handed over, but at rest: the last level, if it is theirs.
         fn pad(&self) -> Option<Level> {
-            let (last, pad) = (lock(&self.viewer.shared).shown.levels.last().cloned(), self.viewer.pad.as_ref()?);
-            last.filter(|last| *last == pad.level(0))
+            let last = lock(&self.viewer.shared).shown.levels.last().cloned()?;
+            let last = Level { rising: Vec::new(), ..last };
+            (last == self.viewer.pad.as_ref()?.at_rest(0)).then_some(last)
         }
     }
 
@@ -2836,6 +2798,41 @@ pub(crate) mod tests {
         assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
         steps.tap(&["Enter"]);
         assert!(steps.viewer.pad.is_none());
+    }
+
+    /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
+    /// nor does what the app shows of them.
+    #[test]
+    fn a_key_goes_down_and_comes_up() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(0);
+        let start = steps.past_deaf() + 10 * HELD;
+        let rising = |steps: &Steps| {
+            let shown = &lock(&steps.viewer.shared).shown;
+            let keys = shown.levels.last().unwrap().rising.iter();
+            keys.map(|(key, went)| (key.is_down(), went.from > 0.0)).collect::<Vec<_>>()
+        };
+        let h = at(steps.viewer.pad.as_ref().unwrap(), "h");
+        steps.viewer.input(&mut steps.client, [Input::Gaze(Some(h))], start).unwrap();
+        // It comes nearer for the ring, and goes down from there.
+        assert_eq!(rising(&steps), [(false, false)]);
+        steps.press_at(h, start);
+        assert_eq!(rising(&steps), [(true, true)]);
+        // At once after the first: that comes up as this goes down.
+        steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "a"), start + HELD / 4);
+        // How far the first had gone by then, and so which way it goes now, is the clock's to say.
+        let down = |steps: &Steps| rising(steps).into_iter().filter(|&(is_down, _)| is_down).collect::<Vec<_>>();
+        assert_eq!(down(&steps), [(true, true)]);
+        assert!(steps.viewer.lays_out_from <= start);
+        steps.settle();
+        steps.lay_out();
+        assert!(shows(&steps, "ha") && down(&steps) == [(true, true)]);
+        steps.viewer.come_up(start + HELD);
+        assert_eq!(down(&steps), [(true, true)]);
+        steps.viewer.come_up(start + HELD / 4 + HELD);
+        assert!(!rising(&steps).is_empty() && down(&steps).is_empty());
+        assert_eq!(joins.0.lock().unwrap().name, "ha");
     }
 
     /// A word that is pressed completes the one typed, with a space, which goes again at the end;
@@ -4028,7 +4025,7 @@ pub(crate) mod tests {
         let left = |on: usize| views[on].levels()[0].moving[0].left;
         let mut went = |on: usize, now| {
             let mut levels = levels(0, "app", &views[on], None);
-            places = go(&mut levels, &views[on], &places, Duration::from_millis(now));
+            places = go(&mut levels, views[on].levels(), &places, Duration::from_millis(now));
             levels[0].moving[0].1
         };
         let far = left(1) - left(0);
@@ -4042,9 +4039,9 @@ pub(crate) mod tests {
 
         // It doesn't come from where a level of the same node was.
         let dialog = laid_out(view::dialog().header(view::text("Heater")).on_dismiss(()).build());
-        let places = go(&mut levels(0, "app", &dialog, None), &dialog, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &dialog, None), dialog.levels(), &[], Duration::ZERO);
         let mut levels = levels(0, "app", &views[0], None);
-        go(&mut levels, &views[0], &places, Duration::from_secs(1));
+        go(&mut levels, views[0].levels(), &places, Duration::from_secs(1));
         assert_eq!(levels[0].moving[0].1.from, 0.0);
     }
 
@@ -4077,7 +4074,7 @@ pub(crate) mod tests {
             for (late, (on, wide)) in (0..).zip(drawn) {
                 let view = view(on, wide);
                 last = levels(0, "app", &view, None);
-                places = go(&mut last, &view, &places, late * Duration::from_millis(10));
+                places = go(&mut last, view.levels(), &places, late * Duration::from_millis(10));
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
@@ -4621,26 +4618,34 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
-        let places = go(&mut levels(0, "app", &view, None), &view, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &view, None), view.levels(), &[], Duration::ZERO);
         for &key in keys {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
-        go(&mut levels, &view, &places, Duration::ZERO);
+        go(&mut levels, view.levels(), &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
     }
 
     /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
-    /// pressed, as `orientation` turns the head, all risen to where it rests.
-    pub(crate) fn tapped(field: usize, labels: &[&str], orientation: glasses::Quat) -> Shown {
+    /// pressed, the last still `down` or not, as `orientation` turns the head, all risen to where
+    /// it rests.
+    pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
         let mut steps = Steps::new(Joins::default());
         steps.press(field);
         steps.tap(labels);
+        if !down {
+            steps.viewer.come_up(Instant::now() + HELD);
+        }
         let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         let mut shown = lock(&steps.viewer.shared).shown.clone();
-        shown.levels = shown.levels.iter().map(|level| Level { rose: Went::default(), ..level.clone() }).collect();
+        let at_rest = |level: &Level| {
+            let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();
+            Level { rose: Went::default(), rising, ..level.clone() }
+        };
+        shown.levels = shown.levels.iter().map(at_rest).collect();
         shown
     }
 
@@ -4658,7 +4663,7 @@ pub(crate) mod tests {
             }
             view = layout.draw(&mut kept);
             let (mut levels, now) = (levels(0, "app", &view, None), Duration::from_millis(now));
-            places = go(&mut levels, &view, &places, now);
+            places = go(&mut levels, view.levels(), &places, now);
             levels[0].rising.iter().map(|(raised, went)| (raised.out, went.away(now))).collect::<Vec<_>>()
         };
         let [(high, lift)] = after(Some(Key::Tab), 1000)[..] else { panic!() };
@@ -4696,7 +4701,7 @@ pub(crate) mod tests {
         let first = start + 20 * HELD;
         for quick in [first, first + HELD / 3, first + HELD / 2] {
             steps.viewer.input(&mut steps.client, [faced(Key::Enter)], quick).unwrap();
-            assert!(down(&steps) && steps.viewer.up == first + HELD);
+            assert!(down(&steps) && steps.viewer.lays_out_from == first + HELD);
         }
         steps.keys(&[Key::Tab]);
         assert!(!down(&steps));
@@ -4709,6 +4714,7 @@ pub(crate) mod tests {
         let (start, (target, _)) = (Instant::now(), steps.target(0));
         steps.viewer.input(&mut steps.client, [Key::Tab, Key::Enter].map(faced), start).unwrap();
         steps.settle();
+        assert_eq!(steps.viewer.lays_out_at(), Some(start + HELD));
         steps.viewer.come_up(start + HELD);
         let springs = |steps: &Steps| {
             let place = steps.viewer.places.iter().find(|place| place.of == Of::Press(target)).unwrap();
