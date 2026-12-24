@@ -1,6 +1,6 @@
 //! What the shell asks, and what it is answered.
 
-use std::{mem, time::Instant};
+use std::{mem, time::{Duration, Instant}};
 
 use conduits::{Error, TrySend};
 use speech::{FromVoice, Heard, LEVEL_EVERY, LISTEN_MAX, Language, Line, NoText, ToVoice, VoiceEnd, WORDS_EVERY};
@@ -27,6 +27,8 @@ struct Listen {
     /// Samples so far, and how many there have to be for the next words.
     heard: usize,
     words_at: usize,
+    /// How long the last words took to be written.
+    took: Duration,
     /// The power of the samples since the last level, and how many they are.
     level: (f32, usize),
 }
@@ -135,12 +137,13 @@ impl Conversation {
             };
             return self.end(Line::new(text).ok_or(NoText::NothingHeard));
         }
-        if listen.pause.spoke() && listen.heard >= listen.words_at {
+        // Words that would still be written as the pause is over would hold up the text.
+        if listen.pause.spoke() && listen.heard >= listen.words_at && !listen.pause.over_in(listen.took) {
             let from = Instant::now();
-            // Words that take longer than until the next ones are left out.
-            let words = model.words(|| stops() || from.elapsed() > WORDS_EVERY);
-            // At most a third of the time goes into them.
-            listen.words_at = listen.heard + samples(WORDS_EVERY.max(2 * from.elapsed()));
+            let words = model.words(&mut stops);
+            listen.took = from.elapsed();
+            // At most half of the time goes into them, so that the sound never falls behind.
+            listen.words_at = listen.heard + samples(WORDS_EVERY.max(2 * listen.took));
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, id, Heard::Words(words))?;
             }
@@ -171,7 +174,7 @@ impl Conversation {
 
 impl Listen {
     fn new(id: u32, language: Language) -> Self {
-        Self { id, language, pause: Pause::new(), heard: 0, words_at: 0, level: (0.0, 0) }
+        Self { id, language, pause: Pause::new(), heard: 0, words_at: 0, took: Duration::ZERO, level: (0.0, 0) }
     }
 
     /// How loud it was since the last level, if that is due: 0 is −60 dB or less, and 255

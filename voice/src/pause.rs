@@ -54,7 +54,12 @@ impl Pause {
     /// Whether the pause is over that ends it. A voice that begins again just before may
     /// be speech, and is waited for.
     pub fn over(&self) -> bool {
-        self.voice == 0 && self.quiet.is_some_and(|quiet| quiet >= samples(PAUSE))
+        self.over_in(Duration::ZERO)
+    }
+
+    /// Whether it is over after `time` more without a voice.
+    pub fn over_in(&self, time: Duration) -> bool {
+        self.voice == 0 && self.quiet.is_some_and(|quiet| quiet + samples(time) >= samples(PAUSE))
     }
 }
 
@@ -95,5 +100,9 @@ mod tests {
         let en = clip("en");
         let two = [&en[..], &silence(0.6), &en].concat();
         assert_eq!(over(&two), None);
+        let mut pause = Pause::new();
+        pause.heard(&two);
+        pause.heard(&silence(0.6));
+        assert!(!pause.over_in(PAUSE / 4) && pause.over_in(PAUSE));
     }
 }
