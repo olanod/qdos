@@ -24,7 +24,7 @@ fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: 
     let picture = Arc::new(Picture::new(png.reference(), Bytes(png.bytes().to_vec())).unwrap());
     let pictures = vec![(Pictured { of: png.reference(), instead: 0..1, size, radius }, Some(picture))];
     let solid = placed(0, &[quad(whole, panels::SOLID, ground)]);
-    let level = Level { solid, ink: placed(0, &ink), pictures, ..Level::default() };
+    let level = Level { solid, ink: placed(0, &ink), pictures, rounds: vec![2], ..Level::default() };
     let mut panels = Panels::default();
     panels[0] = Some(Shown { levels: [level].into(), boxes: Arc::default(), at_side: false });
     panels
@@ -79,18 +79,24 @@ fn a_picture_comes_a_part_a_frame() {
     assert!(corner.iter().all(|&corner| near(corner, ground)), "{corner:?}");
     // It is there at once for another target, and not read again.
     assert_eq!(comes(&card, &gpu, &panels).0, 1);
-    // One in two places comes as well, and what follows another place of it is drawn with that.
+    // One in two places comes as well, and both are one run, over the ink.
     let mut panels = page(&png, [400.0, 200.0], 30.0, ground);
     let one = panels[0].as_ref().unwrap().levels[0].clone();
     let (place, picture) = one.pictures[0].clone();
     let next = (Pictured { instead: 2..2, ..place }, picture.clone());
-    let two = Level { pictures: vec![one.pictures[0].clone(), next], ..one.clone() };
+    let two = Level { pictures: vec![one.pictures[0].clone(), next], rounds: Vec::new(), ..one.clone() };
     panels[0].as_mut().unwrap().levels = [two.clone()].into();
     assert!(comes(&card, &gpu, &panels).0 > 10);
-    let runs = |level| {
-        Scene { world: vec![std::slice::from_ref(level)], ..scene(Quat::IDENTITY, None, &panels, &[]) }.runs().len()
+    // So are those on several panels, but for one of another size, or where something goes over them.
+    let pictures = |levels: &[&Level]| {
+        let world = levels.iter().map(|level| std::slice::from_ref(*level)).collect();
+        let scene = Scene { world, reticle: None, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+        scene.runs().iter().map(|run| matches!(run.kind, Kind::Picture { .. })).collect::<Vec<_>>()
     };
-    assert_eq!(runs(&two), runs(&one));
+    let mut larger = one.clone();
+    larger.pictures[0].0.size = [800.0, 400.0];
+    assert_eq!(pictures(&[&two, &two]), [false, false, true]);
+    assert_eq!(pictures(&[&two, &larger, &one]), [false, false, true, true, false]);
     // With nothing in its place, as a photo of someone without initials, it leaves out nothing else.
     let bare =
         [Level { pictures: vec![(Pictured { instead: 1..1, ..one.pictures[0].0.clone() }, picture)], ..one.clone() }];

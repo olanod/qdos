@@ -272,6 +272,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
   freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
   panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
+  A frame draws a level's text and shapes first, of all panels, then each picture once, for all places
+  of one size together; only something that goes over a picture begins this anew
+  ([rounds.rs](../support/panels/src/view/rounds.rs)). By a run on the A7Z each such step costs its GPU
+  some 15 µs, and nothing bounds them yet: one picture in 400 sizes may take 6 ms of each frame.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's

@@ -25,6 +25,7 @@
 
 mod plot;
 mod raised;
+mod rounds;
 mod scroll;
 
 use std::{mem, ops::Range};
@@ -118,6 +119,9 @@ pub struct Level {
     pub raised: Vec<Raised>,
     /// The pictures in its ink, in the order they are in.
     pub pictures: Vec<Pictured>,
+    /// Where in its ink something goes over a picture before it: from one of these indexes to the
+    /// next, all other ink may be drawn before all pictures, whatever their order.
+    pub rounds: Vec<usize>,
     /// The pills of its scrolls, in the order they are in.
     pub pills: Vec<Pill>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
@@ -780,6 +784,7 @@ impl Drawing<'_> {
         }
         self.items(stand, placed);
         let mut level = mem::take(&mut self.pen.level);
+        level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
         if stand.under {
             self.view.volumes.clear();
