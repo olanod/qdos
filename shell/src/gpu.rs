@@ -1122,7 +1122,10 @@ mod tests {
 
     use spatial::{Cuboid, VIEW_BOXES};
 
-    use crate::scene::{Level, PANELS, Shown, VIEWPORT, placed, tests::cuboid};
+    use crate::scene::{
+        Level, PANELS, Shown, VIEWPORT,
+        tests::{cuboid, placed},
+    };
 
     mod pictures;
     mod world;
@@ -1299,7 +1302,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
         shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();

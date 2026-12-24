@@ -16,7 +16,7 @@ use s4_conduit::{
 
 use super::*;
 use crate::{
-    scene::panel,
+    scene::tests::panel,
     views::{
         Views,
         tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},

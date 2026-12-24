@@ -91,7 +91,7 @@ impl Front {
     /// Shows a line of `text` ahead, in place of the views, which are let go.
     pub fn say(&mut self, text: &str) {
         self.views = Views::default();
-        self.said = Some((self.look.panel, notice(self.look.panel, text)));
+        self.said = Some((self.look.panel, notice(self.look.panel, VIEWPORT, text)));
     }
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
