@@ -6,7 +6,7 @@
 use s4_protocol::{CrossAlign, WidgetInstance};
 use taffy::{AlignItems, JustifyContent};
 
-use super::{Props, looks::*};
+use super::looks::*;
 use crate::{
     Icon, Part, Role,
     layout::{At, Item, Surface, Tree, What},
@@ -35,7 +35,7 @@ impl Tree {
         }
         let inside = self.add(Item { press, ..Item::new(Some(node.id), link) }, style, at)?;
         let size = at.size * self.metrics.em;
-        let text = self.aligned(node.text("text").unwrap_or_default(), size, role, node.layout.align);
+        let text = self.said(node, size, role, node.layout.align);
         self.part(text, inside)?;
         self.icon(What::Icon(Icon::ChevronRight, role), size, inside)
     }

@@ -21,7 +21,8 @@ const INDENT: f32 = 2.0;
 
 impl Tree {
     pub(super) fn menu(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let rows = self.opener(node, node.text("label").unwrap_or_default(), None, at)?;
+        let label = self.text(node.text("label").unwrap_or_default(), self.metrics.em, Role::Text);
+        let rows = self.opener(node, label, None, at)?;
         self.menu_items(node, node, &mut 0, 0.0, rows)
     }
 
@@ -30,7 +31,7 @@ impl Tree {
     pub(super) fn opener(
         &mut self,
         node: &WidgetInstance,
-        label: &str,
+        label: What,
         value: Option<(&'static str, Option<f64>)>,
         at: At,
     ) -> Option<At> {
@@ -40,7 +41,6 @@ impl Tree {
             ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..BUTTON }))
         };
         let opener = self.add(opener, at.hug(self.control(node.layout, at)), at)?;
-        let label = self.text(label, em, Role::Text);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, opener)?;
         self.icon(What::Icon(Icon::ChevronDown, Role::Text), em, opener)?;
         let style = Style {
@@ -96,7 +96,7 @@ impl Tree {
         style.padding.left = LengthPercentage::length((BESIDE + indent) * ch);
         style.gap.width = LengthPercentage::length(BESIDE * ch);
         let row = self.add(Item { press, ..Item::new(Some(item.id), row) }, style, at)?;
-        let label = self.text(item.text("text").unwrap_or_default(), size, role);
+        let label = self.said(item, size, role, None);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, row)?;
         let Some(shortcut) = item.child_in("shortcut") else { return Some(()) };
         let keys = self.text(shortcut.text("text").unwrap_or_default(), SMALL * em, Role::Faint);

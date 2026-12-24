@@ -358,6 +358,9 @@ impl Metrics {
 /// Text set at a size, the em in pixels, and once laid out, its lines.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Text {
+    /// The icon before its first line, as high as its size. No character is one, so that a text
+    /// that an app or the user gives can't have it.
+    pub icon: Option<Icon>,
     pub text: String,
     pub size: f32,
     pub role: Role,
@@ -377,7 +380,17 @@ impl Text {
             Some(CrossAlign::Center) => 0.5,
             Some(CrossAlign::End) => 1.0,
         };
-        Text { text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
+        Text { icon: None, text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
+    }
+
+    /// Whether it is an icon alone, or one character.
+    pub fn is_sign(&self) -> bool {
+        self.text.chars().count() + usize::from(self.icon.is_some()) == 1
+    }
+
+    /// How far into its line `line` the text starts, in ems.
+    pub fn lead(&self, line: usize) -> f32 {
+        if line == 0 { lead(self.icon, &self.text) } else { 0.0 }
     }
 
     /// The height of one of its lines, in pixels.
@@ -395,13 +408,13 @@ impl Text {
     fn wrap(&mut self, width: f32) {
         let mut width = (width + SLACK) / self.size;
         if self.one_line {
-            if let Some(kept) = cut(&self.text, width) {
+            if let Some(kept) = cut(&self.text, width - self.lead(0)) {
                 self.text = [kept, CUT].concat();
             }
             width = f32::INFINITY;
         }
         let start = self.text.as_ptr().addr();
-        let lines = wrap(&self.text, width);
+        let lines = wrap(&self.text, width, self.lead(0));
         let (lines, widest) = lines.fold((Vec::new(), 0.0f32), |(mut lines, widest), line| {
             let from = line.text.as_ptr().addr().saturating_sub(start);
             lines.push(from..from.saturating_add(line.text.len()));
@@ -414,18 +427,23 @@ impl Text {
     pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
-            AvailableSpace::MinContent => widest_word(&self.text).min(LONG_WORD) * self.size,
+            AvailableSpace::MinContent => widest_word(&self.text, self.lead(0)).min(LONG_WORD) * self.size,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
         if self.one_line {
-            let whole = (measure(&self.text) * self.size).min(MAX_PIXELS);
+            let whole = ((self.lead(0) + measure(&self.text)) * self.size).min(MAX_PIXELS);
             return Size { width: whole.min(width), height: self.line_height() };
         }
-        let lines = wrap(&self.text, (width + SLACK) / self.size);
+        let lines = wrap(&self.text, (width + SLACK) / self.size, self.lead(0));
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
         Size { width, height }
     }
+}
+
+/// How wide `icon` is before `text`, in ems: itself, and a space if there is any text.
+pub(crate) fn lead(icon: Option<Icon>, text: &str) -> f32 {
+    icon.map_or(0.0, |_| if text.is_empty() { 1.0 } else { 1.0 + measure(" ") })
 }
 
 /// A rectangle with round corners behind what is in a box: what it is filled with,
@@ -538,7 +556,7 @@ impl Picture {
         let [[left, top], [right, bottom]] = self.within(rect);
         let [width, height] = [right - left - line, bottom - top - line];
         self.alt.wrap(width.max(0.0));
-        if widest_word(&self.alt.text) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
+        if widest_word(&self.alt.text, 0.0) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
             self.alt.lines.clear();
         }
     }

@@ -46,7 +46,7 @@ impl Tree {
                 let number = self.text(&(index + 1).to_string(), SMALL * em, text);
                 self.part(number, mark)?;
             }
-            let label = self.text(step.text("label").unwrap_or_default(), em, text);
+            let label = self.said(step, em, text, None);
             self.part(label, step_at)
         })
     }
