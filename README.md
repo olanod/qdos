@@ -41,7 +41,8 @@ resolver 3).
   link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `speech` (what the shell and the process that hears say to each other),
-  `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
+  `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers), `pulse` (a
+  desktop's microphone, from its sound server).
 
 ## Build & run
 

@@ -1,0 +1,13 @@
+[package]
+name = "pulse"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The microphone of a desktop, from its sound server"
+
+[dependencies]
+rustix = { workspace = true, features = ["event"] }
+
+[dev-dependencies]
+tempfile = "3"

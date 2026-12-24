@@ -90,6 +90,7 @@ test:
     cargo clippy -p panels -- -D warnings
     cargo clippy -p panels -F taffy/default -- -D warnings
     cargo clippy -p portal -- -D warnings
+    cargo clippy -p pulse -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
     cargo clippy -p speech -- -D warnings

@@ -22,6 +22,7 @@ members = [
   "support/glasses",
   "support/panels",
   "support/portal",
+  "support/pulse",
   "support/spatial",
   "support/scenery",
   "support/models",
