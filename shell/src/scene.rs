@@ -349,6 +349,7 @@ impl Level {
             rose: Went::default(),
             rising: Vec::new(),
             surfaces: Vec::new(),
+            pictures: Vec::new(),
             counter: None,
         }
     }
