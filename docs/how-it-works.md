@@ -323,7 +323,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pause, or with the same keys again, and the app is told once, of the whole text
   ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
   after 20 s of speech; and any other key, or a select, ends it with the words that show, but
-  Escape drops them. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
+  Escape drops them. The same keys while the text is still being written have the user speak on
+  once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
   have one to speak, where the system can hear and not in a password. While it listens that key
   shows how loud the user is, and ends it. One beside it changes the language, which stays so for
   all fields, and as they speak keeps their words and goes on in the other. Another takes the text

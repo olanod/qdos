@@ -1161,13 +1161,17 @@ impl Viewer {
     }
 
     /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does. If they do
-    /// in another language, what was heard stays, and it goes on in this one.
+    /// in another language, what was heard stays, and it goes on in this one. If the last text is still
+    /// written, they speak on after that, or not after all.
     fn speak(&mut self, language: Language, now: Instant) {
         self.voice.speak_in(language);
         // The last may be over by now.
         self.heard(now);
         if let Some(dictation) = self.speaks.as_ref().filter(|_| self.kept.listens()) {
-            if dictation.language == language || dictation.is_done() {
+            if dictation.is_done() {
+                dictation.go_on(language);
+                return self.wakes();
+            } else if dictation.language == language {
                 return dictation.finish();
             }
             self.keep_heard(now);
@@ -1185,12 +1189,15 @@ impl Viewer {
     }
 
     /// Shows by `now` what the user was heard to say where they speak, or puts it in there, once that is
-    /// all. Lets go of the dictation once they speak there no more, as after a key. With a document yet to
-    /// be laid out it waits, as the field may be another in that.
+    /// all, and has them speak on if they are to. Lets go of the dictation once they speak there no more, as
+    /// after a key. With a document yet to be laid out it waits, as the field may be another in that.
     fn heard(&mut self, now: Instant) {
         let Some(dictation) = self.speaks.as_ref().filter(|_| !self.changed) else { return };
+        let mut next = None;
         if self.kept.listens() {
-            match dictation.words() {
+            let words = dictation.words();
+            next = dictation.next().filter(|_| matches!(words, Some(Words::All(_) | Words::Nothing)));
+            match words {
                 None => {}
                 Some(Words::SoFar(words)) => _ = self.kept.hears(words.as_str()),
                 Some(Words::All(text)) => self.said(Some(text.as_str()), now),
@@ -1200,6 +1207,9 @@ impl Viewer {
         }
         if !self.kept.listens() {
             self.speaks = None;
+        }
+        if let Some(language) = next {
+            self.speak(language, now);
         }
         if self.draw() {
             self.hand_over(false);
@@ -3527,7 +3537,7 @@ pub(crate) mod tests {
 
     /// The user speaks in the language they chose last, by its key or a keyboard's, in whatever field. As
     /// they speak, what was heard stays, and it goes on in the other. Once they have said all, that is
-    /// still to come.
+    /// still to come, and they speak on after it only by the other key.
     #[test]
     fn the_language_is_the_one_chosen_last() {
         let joins = Joins::default();
@@ -3564,10 +3574,16 @@ pub(crate) mod tests {
         assert_eq!(joins.0.lock().unwrap().name, "Rosa Linden");
         steps.lay_out();
         assert!(has(&steps, "Hablar"));
-        let speak = Input::Speak { language: Language::ENGLISH, faced: true };
+        steps.tap(&["Hablar", "Hablar", "Hablar", "ES"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, Heard::Ended(Err(NoText::NothingHeard)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        steps.tap(&["Done"]);
+        let speak = Input::Speak { language: Language::SPANISH, faced: true };
         steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
         steps.press(0);
-        assert!(has(&steps, "EN"));
+        assert!(has(&steps, "ES"));
     }
 
     /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
@@ -4219,6 +4235,47 @@ pub(crate) mod tests {
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
         two.keys(0, &typing("m"));
         two.gets(0, "Water them", 0);
+    }
+
+    /// A press while the last sentence is being written has the user speak on once its text is in the field,
+    /// in the language of that press, and the marker says so at once. The next press takes that back.
+    #[test]
+    fn a_press_as_it_writes_is_for_what_is_said_next() {
+        let names = Names::new(|text| text);
+        let mut steps = Steps::new(names.clone());
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        let press = |steps: &mut Steps, language| {
+            let speak = Input::Speak { language, faced: true };
+            steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        };
+        let hears = |steps: &mut Steps, ear: &Ear, heard| {
+            ear.hears(heard);
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            steps.viewer.report(&mut steps.client).unwrap();
+        };
+        let marker = |steps: &Steps| steps.viewer.voice.marker(Instant::now());
+        steps.keys(&[Key::Tab]);
+        press(&mut steps, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Water").unwrap()));
+        hears(&mut steps, &ear, Heard::Closed);
+        let writes = marker(&steps);
+        press(&mut steps, Language::SPANISH);
+        assert_ne!(marker(&steps), writes);
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        steps.settle();
+        steps.lay_out();
+        assert_eq!(names.got().0, ["Water the peas."]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        assert_eq!(marker(&steps), Some(Marker::Opens));
+        hears(&mut steps, &ear, Heard::Closed);
+        press(&mut steps, Language::SPANISH);
+        press(&mut steps, Language::SPANISH);
+        assert_eq!(marker(&steps), writes);
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("And the beans.").unwrap())));
+        assert_eq!((marker(&steps), steps.viewer.speaks.is_none()), (None, true));
     }
 
     /// If the field asks for something else as the user speaks in it, what they say goes nowhere, and the

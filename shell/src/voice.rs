@@ -10,7 +10,8 @@
 //!
 //! A dictation ends in one of three ways:
 //! - with its text: the user pauses, or asks again as they speak ([`Dictation::finish`]), or has spoken
-//!   for as long as the process hears at once (`speech::LISTEN_MAX`);
+//!   for as long as the process hears at once (`speech::LISTEN_MAX`). As it is still written, they can
+//!   ask for the next one ([`Dictation::go_on`]), which begins after it;
 //! - with the words that show by then: the user goes on with another key or a select, or in another
 //!   language, another dictation begins, the marker goes out of sight, or the microphone or the process goes;
 //! - with nothing: nobody spoke, or the user pressed Escape, or the field or its view has gone.
@@ -90,6 +91,8 @@ struct State {
     /// The language that the user speaks in, if they chose one.
     language: Option<Language>,
     going: Option<Going>,
+    /// The user speaks on in this language once the text of the last is in the field.
+    next: Option<Language>,
     /// What came of it since that was last asked for.
     words: Option<Words>,
     /// Why there is no text, and until when the marker says it.
@@ -121,7 +124,7 @@ enum Microphone {
 
 /// How loud the user was the last times, for the key that ends that: a bar each, the latest at the
 /// right, by how many steps it is higher than the lowest. In a quiet room they rest, each at its own
-/// height. They lie flat, and have no colour, once the user has said all.
+/// height. They have no colour once the user has said all, and lie flat unless they are to go on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wave {
     highs: [u8; LAST],
@@ -175,8 +178,10 @@ pub enum Marker {
         level: u8,
         hint: bool,
     },
-    /// It is closed, and the text is still to come.
-    Writes,
+    /// It is closed, and the text is still to come; and `then` it opens again.
+    Writes {
+        then: bool,
+    },
     Says(Why),
 }
 
@@ -242,7 +247,8 @@ impl Voice {
         }
         let (microphone, levels) = (Microphone::Asked, [0; LAST]);
         let begun = Going { since: now, language, microphone, levels, worded: false, done: false, cancelled: false };
-        (state.id, state.going, state.words, state.why) = (id, Some(begun), None, None);
+        (state.id, state.going, state.next) = (id, Some(begun), None);
+        (state.words, state.why) = (None, None);
         Some(Dictation { language, voice: self.clone(), id })
     }
 
@@ -264,8 +270,10 @@ impl Voice {
                     let [.., level] = going.levels;
                     Some(Marker::Listens { language: going.language, level, hint })
                 }
-                Microphone::Closed => (!going.cancelled).then_some(Marker::Writes),
+                Microphone::Closed => (!going.cancelled).then_some(Marker::Writes { then: state.next.is_some() }),
             },
+            // Its text is there, and is about to be taken.
+            None if state.next.is_some() => Some(Marker::Writes { then: true }),
             None => state.why.filter(|&(_, until)| now < until).map(|(why, _)| Marker::Says(why)),
         }
     }
@@ -297,6 +305,19 @@ impl Dictation {
         }
     }
 
+    /// Has the user speak on in `language` once the text is in the field, or not after all if they were to.
+    pub fn go_on(&self, language: Language) {
+        let mut state = self.voice.lock();
+        if state.id == self.id {
+            state.next = Some(language).filter(|_| state.next != Some(language));
+        }
+    }
+
+    /// The language that they speak on in, if they do.
+    pub fn next(&self) -> Option<Language> {
+        self.voice.lock().next
+    }
+
     /// Whether the user has said all, though its text may be still to come.
     pub fn is_done(&self) -> bool {
         self.voice.lock().going(self.id).is_none_or(|going| going.done)
@@ -305,8 +326,9 @@ impl Dictation {
     /// How loud the user was the last times, for the key to speak.
     pub fn wave(&self) -> Wave {
         let mut state = self.voice.lock();
+        let goes_on = state.next.is_some();
         let Some(going) = state.going(self.id).filter(|going| !going.done) else {
-            return Wave { highs: [0; LAST], listens: false };
+            return Wave { highs: if goes_on { WAVE_RESTS } else { [0; LAST] }, listens: false };
         };
         let high = |level: u8| {
             let over = u16::from(level.clamp(QUIET, LOUD) - QUIET) * u16::from(WAVE_STEPS);
@@ -325,7 +347,7 @@ impl Drop for Dictation {
         if state.id != self.id {
             return;
         }
-        state.words = None;
+        (state.words, state.next) = (None, None);
         state.cancel();
     }
 }
@@ -359,7 +381,8 @@ impl Marker {
                 let hint = if hint { " · a pause ends it" } else { "" };
                 (format!("Listening · {}{hint}", tag(language)), true)
             }
-            Marker::Writes => ("Writing…".into(), false),
+            Marker::Writes { then: false } => ("Writing…".into(), false),
+            Marker::Writes { then: true } => ("Writing… then listening".into(), false),
             Marker::Says(why) => (why.text().into(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
@@ -394,6 +417,11 @@ impl Marker {
 }
 
 impl Wave {
+    /// Whether the user speaks, or is to go on.
+    pub fn goes_on(self) -> bool {
+        self.highs != [0; LAST]
+    }
+
     /// Its ink, in a panel's pixels, around this `middle`.
     pub fn ink(self, [x, y]: [f32; 2]) -> impl Iterator<Item = Quad> {
         let color = if self.listens { Role::Accent } else { Role::Muted }.color();
@@ -630,7 +658,8 @@ pub(crate) mod tests {
         let listens = languages
             .into_iter()
             .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 90, hint }));
-        [Marker::Opens, Marker::Writes].into_iter().chain(listens).chain(whys.map(Marker::Says))
+        let writes = [false, true].map(|then| Marker::Writes { then });
+        [Marker::Opens].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
     }
 
     const LISTENS: Marker = Marker::Listens { language: Language::ENGLISH, level: 90, hint: true };
@@ -648,7 +677,7 @@ pub(crate) mod tests {
         for words in ["Water the", "Water the peas"] {
             played.ear.hears(Heard::Words(line(words)));
             played.ear.hears(Heard::Closed);
-            played.shows(Some(Marker::Writes));
+            played.shows(Some(Marker::Writes { then: false }));
             assert_eq!(played.words(), Some(Words::SoFar(line(words))));
             assert_eq!(played.words(), None);
             // Were it to open again, that would show.
@@ -852,7 +881,7 @@ pub(crate) mod tests {
         assert_eq!(played.marker(), None);
         played.listens();
         played.ear.hears(Heard::Closed);
-        played.shows(Some(Marker::Writes));
+        played.shows(Some(Marker::Writes { then: false }));
         played.voice.seen(false);
         played.ear.hears(Heard::Ended(Ok(line("Water the peas."))));
         played.shows(None);
@@ -861,7 +890,7 @@ pub(crate) mod tests {
         played.voice.seen(true);
         played.listens();
         played.ear.hears(Heard::Closed);
-        played.shows(Some(Marker::Writes));
+        played.shows(Some(Marker::Writes { then: false }));
         played.voice.seen(false);
         played.ear.hears(Heard::Level(90));
         assert_eq!(played.ear.asked().unwrap(), ToVoice::Cancel { id: played.ear.id });

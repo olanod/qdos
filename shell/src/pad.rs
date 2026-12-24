@@ -249,7 +249,7 @@ impl Pad {
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
             Does::Turns(language) => {
                 voice.speak_in(language);
-                typed.extend(self.page.speaks.then_some(Typed::Speak(language)));
+                typed.extend(self.wave.filter(|wave| wave.goes_on()).map(|_| Typed::Speak(language)));
             }
             Does::Shift | Does::Signs => {}
         }
