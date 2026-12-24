@@ -20,6 +20,7 @@ mod encoder;
 mod engine;
 #[cfg(test)]
 mod fake;
+mod finder;
 mod maths;
 mod pause;
 mod weights;

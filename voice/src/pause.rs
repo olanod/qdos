@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use earshot::Detector;
-
-use crate::samples;
+use crate::{finder::{FRAME, Finder}, samples};
 
 /// The pause that ends it: long enough for the breaths and commas inside a sentence. Of
 /// 2000 English sentences read aloud (LibriSpeech), 1.0 % have a longer one within
@@ -15,11 +13,8 @@ pub const PAUSE: Duration = Duration::from_millis(1200);
 /// can pass for a voice for up to 0.18 s, such as that of a key being pressed.
 const SPEECH: usize = 12;
 
-/// Samples in a frame of the detector.
-const FRAME: usize = 256;
-
 pub struct Pause {
-    detector: Detector,
+    finder: Finder,
     /// Samples that do not fill a frame yet.
     rest: Vec<f32>,
     /// Frames in a row, up to now, with a voice.
@@ -30,14 +25,14 @@ pub struct Pause {
 
 impl Pause {
     pub fn new() -> Self {
-        Self { detector: Detector::default(), rest: Vec::new(), voice: 0, quiet: None }
+        Self { finder: Finder::new(), rest: Vec::new(), voice: 0, quiet: None }
     }
 
     pub fn heard(&mut self, sound: &[f32]) {
         self.rest.extend(sound);
         let (frames, rest) = self.rest.as_chunks::<FRAME>();
         for frame in frames {
-            self.voice = if self.detector.predict(*frame).is_voice() { self.voice + 1 } else { 0 };
+            self.voice = if self.finder.finds(frame) { self.voice + 1 } else { 0 };
             self.quiet = match self.quiet {
                 _ if self.voice >= SPEECH => Some(0),
                 quiet => quiet.map(|quiet| quiet + FRAME),
