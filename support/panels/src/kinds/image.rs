@@ -125,9 +125,9 @@ mod tests {
             (&[[320, 160]][..], &*long, 320.0..320.0, false),
             (&[[320, 160]; 3], "Beans", 190.0..WIDTH / 3.0, false),
             (&[[600, 300]], &long, 2.0 * WIDTH / 3.0..2.0 * WIDTH / 3.0, false),
-            (&[[600, 300]; 10], &long, 40.0..WIDTH / 10.0, false),
+            (&[[600, 300]; 8], &long, 2.0 * LINE..WIDTH / 8.0, false),
             (&[[32, 32], [600, 300]], &long, 32.0..32.0, false),
-            (&vec![[600, 300]; most], &long, 30.0..60.0, true),
+            (&vec![[600, 300]; most], &long, 2.0 * LINE..2.0 * LINE, true),
         ] {
             let layout = row(pictures, view::text(text));
             let ([from, to], picture, _) = placed(&layout);

@@ -22,7 +22,11 @@
 //! was left out.
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
-//! or a fraction, and which it keeps where there is no room: it does not shrink.
+//! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
+//! shows nothing: in a row, unless that wraps, it takes two thirds at most with anything beside it,
+//! and gives way once all of that has, till it is as wide as two lines are high. In a column
+//! that is in a row, it shares the room as the column does. It keeps its height; what is in
+//! it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
 //!
@@ -78,6 +82,13 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
+/// How narrow what is beside a volume or a picture may make it: as wide as so many lines are high. And
+/// how much of a row it takes at most, with anything beside it.
+const NARROWEST: f32 = 2.0;
+const MOST: f32 = 2.0 / 3.0;
+/// How many times as fast as a volume or a picture what is beside it gives way. That has no small
+/// `flex_shrink` itself, as where those of a row sum to less than 1 they give way only in part.
+const YIELDS: f32 = 1e6;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
 
@@ -170,6 +181,7 @@ impl Layout {
         };
         tree.node(&document.root, root);
         tree.close();
+        tree.share_rows();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
                 Size { width: Dimension::length(metrics.width), height: Dimension::length(metrics.height) };
@@ -489,19 +501,21 @@ pub(crate) struct Picture {
     pub alt: Text,
 }
 
-/// How narrow what is beside a picture may make it, in lines of its alt.
-const LEAST: f32 = 2.0;
+/// How wide what is `own` pixels wide by itself is in the width `available`, where a line is `line` high.
+fn fitted(own: f32, available: AvailableSpace, line: f32) -> f32 {
+    match available {
+        AvailableSpace::Definite(room) => own.min(room.max(0.0)),
+        AvailableSpace::MinContent => own.min(NARROWEST * line),
+        AvailableSpace::MaxContent => own,
+    }
+}
 
 impl Picture {
-    /// How large it is where so much is `known` of that, in the width `available`: no style's
-    /// `aspect_ratio` says it, as taffy goes by none where it asks for the content's size.
-    fn measure(&self, known: Size<Option<f32>>, available: AvailableSpace) -> Size<f32> {
+    /// How large it is where so much is `known` of that, and else `wide`: no style's `aspect_ratio`
+    /// says it, as taffy goes by none where it asks for the content's size.
+    fn measure(&self, known: Size<Option<f32>>, wide: f32) -> Size<f32> {
         let [own, high] = self.size;
-        let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(match available {
-            AvailableSpace::Definite(room) => own.min(room.max(0.0)),
-            AvailableSpace::MinContent => own.min(LEAST * self.alt.line_height()),
-            AvailableSpace::MaxContent => own,
-        });
+        let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(wide);
         Size { width, height: known.height.unwrap_or(width * high / own) }.map(|side| side.min(MAX_PIXELS))
     }
 
@@ -591,8 +605,9 @@ pub(crate) enum What {
     Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
-    /// A volume, whose boxes the shell draws in 3D.
-    Volume,
+    /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
+    /// is a part of its parent's width.
+    Volume(f32),
     Text(Text),
     Field(Field),
     /// An icon, as large as its square box.
@@ -613,7 +628,7 @@ impl What {
             What::Box(_)
             | What::Clip
             | What::Scroll
-            | What::Volume
+            | What::Volume(_)
             | What::Field(_)
             | What::Icon(..)
             | What::Plot(_)
@@ -966,11 +981,9 @@ impl Tree {
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in
     /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
-    /// more than the panel leaves it, however deep it is. And what is beside a picture gives way
-    /// before the picture does.
+    /// more than the panel leaves it, however deep it is.
     fn close(&mut self) {
         let mut scrolls = vec![false; self.items.len()];
-        let mut pictures = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
@@ -983,16 +996,31 @@ impl Tree {
                 item.end = item.end.max(end);
                 *holds |= scroll && !over;
             }
-            if let (Some(Item { what: What::Picture(_), .. }), Some(holds)) =
-                (self.items.get(i), pictures.get_mut(parent))
-            {
-                *holds = true;
+        }
+    }
+
+    /// Has a volume or a picture leave a part of its row to what is beside it there, which gives way
+    /// before it does. In a row that wraps, what has no room goes under the rest.
+    fn share_rows(&mut self) {
+        // How many are in each item, and whether one of them is such.
+        let mut insides = vec![(0, false); self.items.len()];
+        for item in self.items.iter().filter(|item| item.over.is_none()) {
+            if let Some((count, shares)) = item.parent.and_then(|parent| insides.get_mut(parent)) {
+                *count += 1;
+                *shares |= matches!(item.what, What::Volume(_) | What::Picture(_));
             }
         }
-        for (item, node) in self.items.iter().zip(&mut self.nodes) {
-            let beside = item.parent.and_then(|parent| pictures.get(parent)) == Some(&true);
-            if beside && !matches!(item.what, What::Picture(_)) {
-                node.style.flex_shrink *= 1e6;
+        for (node, inside) in self.nodes.iter().zip(&mut insides) {
+            let Style { flex_direction, flex_wrap, .. } = node.style;
+            inside.1 &= (flex_direction, flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap);
+        }
+        for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
+            match (item.parent.and_then(|parent| insides.get(parent)), &item.what) {
+                (Some((2.., true)), What::Volume(_) | What::Picture(_)) => {
+                    node.style.max_size.width = Dimension::percent(MOST)
+                }
+                (Some((2.., true)), _) => node.style.flex_shrink *= YIELDS,
+                _ => {}
             }
         }
     }
@@ -1074,13 +1102,20 @@ impl Tree {
         node.asked += 1;
         self.layouts_left = left.unwrap_or_default();
         self.work = Work { layouts: self.work.layouts + 1, measured };
+        let line = self.metrics.line;
         let leaf = |measure: &dyn Fn(Size<Option<f32>>, AvailableSpace) -> Size<f32>| {
             let measure = |known, available: Size<_>| measure(known, available.width);
             compute_leaf_layout(inputs, self.style_of(id), |_, _| 0.0, measure)
         };
         match self.what(id) {
             Some(What::Text(text)) => leaf(&|_, available| text.measure(available)),
-            Some(What::Picture(picture)) => leaf(&|known, available| picture.measure(known, available)),
+            Some(What::Picture(picture)) => {
+                leaf(&|known, available| picture.measure(known, fitted(picture.size[0], available, line)))
+            }
+            Some(&What::Volume(own)) => leaf(&|known, available| Size {
+                width: known.width.unwrap_or(fitted(own, available, line)),
+                height: known.height.unwrap_or_default(),
+            }),
             _ => compute_flexbox_layout(self, id, inputs),
         }
     }
