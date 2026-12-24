@@ -1,7 +1,9 @@
 //! Tells voices from other sound. The model and its weights are those of the crate
-//! `earshot` 2.0.0 (`finder.LICENSE`), which itself has `unsafe`, while a microphone picks
-//! up anything. The answers are the crate's: over 199 050 frames of speech and
-//! noise 5 were others, all near a tie, where the crate's own two ways differ in 13.
+//! `earshot` 2.0.0 (`finder.LICENSE`), whose file `src/predictor/weights.bin` is `finder.bin`,
+//! SHA-256 f9ffd251e93f31ec5570d234cb32a094035fb571bae81d382e52f286cfcb34fb.
+//! The crate itself has `unsafe`, while a microphone picks up anything. The answers are the
+//! crate's: over 199 050 frames of speech and noise 5 were others, all near a tie, where the
+//! crate's own two ways differ in 13.
 //!
 //! All but the bands is in whole numbers, as there: a weight counts 128ths, and what goes
 //! from layer to layer 32768ths.
@@ -22,6 +24,8 @@ const HIGHEST: f32 = 7600.0;
 /// Numbers for each place of the first layers, and in each memory.
 const WIDTH: usize = 16;
 const MEMORY: usize = 64;
+/// The model's numbers. A file of another length does not build.
+const WEIGHTS: &[u8; 19_322] = include_bytes!("finder.bin");
 /// The largest number from layer to layer.
 const MOST: i32 = 32767;
 
@@ -38,14 +42,15 @@ pub struct Finder {
     last: f32,
     sound: Vec<f32>,
     /// The bands of the last three frames.
-    heard: Vec<i32>,
+    frames: Vec<i32>,
     /// What the two layers with a memory hold, and how fast each pair in it can change.
     memories: [(Vec<i32>, Vec<i32>); 2],
 }
 
 impl Finder {
     pub fn new() -> Self {
-        let (mut wide, weights) = include_bytes!("finder.bin").split_at(2 * (2 * BANDS + 3 * MEMORY));
+        // First those of 16 bits, for the bands and the memories, then the layers' own.
+        let (mut wide, weights) = WEIGHTS.split_at(2 * (2 * BANDS + 3 * MEMORY));
         let mut take = |len| -> Vec<_> {
             let part = wide.split_off(..2 * len).unwrap_or_default();
             part.as_chunks().0.iter().map(|bytes| i32::from(i16::from_le_bytes(*bytes))).collect()
@@ -73,7 +78,7 @@ impl Finder {
             weights: weights.iter().map(|byte| i32::from(byte.cast_signed())).collect(),
             last: 0.0,
             sound: vec![0.0; SPAN],
-            heard: scale.iter().map(|[_, less]| -less).cycle().take(3 * BANDS).collect(),
+            frames: scale.iter().map(|[_, less]| -less).cycle().take(3 * BANDS).collect(),
             scale,
             memories,
         }
@@ -88,7 +93,7 @@ impl Finder {
         // Three frames and three bands at a time; then of three sums at a time the largest,
         // or for a weight below 0 the smallest.
         let kernel = take(3 * 3);
-        let near = |i| self.heard.chunks(BANDS).flat_map(move |frame| frame.iter().skip(i).take(3));
+        let near = |i| self.frames.chunks(BANDS).flat_map(move |frame| frame.iter().skip(i).take(3));
         let sums: Vec<_> = (0..BANDS - 2).map(|i| narrow(products(near(i), kernel))).collect();
         let (weights, plus) = (take(WIDTH), take(WIDTH));
         let layer = sums.windows(3).step_by(2).flat_map(|near| {
@@ -126,8 +131,8 @@ impl Finder {
         let faded: Vec<_> = self.sound.iter().zip(&self.circle).map(|(x, [cos, _])| x * (0.5 - 0.5 * cos)).collect();
         let waves = waves(&faded, 1, &self.circle);
         let power: Vec<_> = waves.iter().take(PITCHES).map(|[x, y]| x * x + y * y).collect();
-        self.heard.drain(..BANDS);
-        self.heard.extend(self.bands.chunks(PITCHES).zip(&self.scale).map(|(band, [factor, less])| {
+        self.frames.drain(..BANDS);
+        self.frames.extend(self.bands.chunks(PITCHES).zip(&self.scale).map(|(band, [factor, less])| {
             // The logarithm to base 2 in 65536ths, near enough: a float's exponent and digits.
             let log = ((dot(band, &power).to_bits() >> 7) as i32 - (127 << 16)).max(-40 << 16);
             let scaled = (i64::from(log) * i64::from(*factor) + (1 << 15)) >> 16;
