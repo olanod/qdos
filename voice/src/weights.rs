@@ -9,7 +9,10 @@ use std::{collections::HashMap, io};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{maths::{Attention, HEADS, Linear, Norm, Rows}, pinned::{Reader, wrong}};
+use crate::{
+    maths::{Attention, HEADS, Linear, Norm, Rows},
+    pinned::{Reader, wrong},
+};
 
 /// The longest header read: those of the models have 20 KB.
 const HEADER_MAX: u64 = 1 << 20;
@@ -64,7 +67,7 @@ impl Weights {
         Ok(Self(tensors))
     }
 
-    /// How many rows a tensor has.
+    /// A tensor's first side: its rows, or for one of a single row how wide that is.
     pub fn len(&self, name: &str) -> io::Result<usize> {
         let first = self.0.get(name).and_then(|(shape, _)| shape.first());
         first.copied().ok_or_else(|| wrong(format!("no tensor {name}")))

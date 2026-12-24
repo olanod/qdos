@@ -3,7 +3,11 @@
 //! way, as there are too many for a second copy, but nothing comes of them unless the hash
 //! is right at the end.
 
-use std::{fs::File, io::{self, Read}, path::Path};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
 
 use sha2::{Digest, Sha256};
 
@@ -19,15 +23,16 @@ pub struct Reader<'a> {
     file: File,
     hash: Sha256,
     pinned: &'a Pinned,
+    path: PathBuf,
 }
 
 impl Pinned {
     /// Opens the file, to be read from its beginning to its end.
     pub fn open(&self, path: &Path) -> io::Result<Reader<'_>> {
-        let file = File::open(path)?;
+        let file = File::open(path).map_err(|e| at(path, e))?;
         match file.metadata()?.len() == self.len as u64 {
-            true => Ok(Reader { file, hash: Sha256::new(), pinned: self }),
-            false => Err(wrong("a file of another length than the one meant")),
+            true => Ok(Reader { file, hash: Sha256::new(), pinned: self, path: path.into() }),
+            false => Err(at(path, wrong("of another length than the one meant"))),
         }
     }
 
@@ -58,9 +63,14 @@ impl Reader<'_> {
     pub fn finish(self) -> io::Result<()> {
         match hex(&self.hash.finalize()) == self.pinned.sha256 {
             true => Ok(()),
-            false => Err(wrong("not the file meant")),
+            false => Err(at(&self.path, wrong("not the file meant"))),
         }
     }
+}
+
+/// The error `e`, with the file it is of.
+fn at(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 pub fn wrong(what: impl Into<String>) -> io::Error {
