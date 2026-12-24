@@ -119,7 +119,7 @@ fn a_picture_that_goes_gives_its_place_to_another() {
 }
 
 /// The shell takes no picture of too many bytes, nor one that has no room among the others' pixels;
-/// the others come all the same.
+/// the others come all the same. It does not come once another goes.
 #[test]
 fn a_picture_over_the_limits_is_refused() {
     let half = [2048, (VIEW_PIXELS / 2 / 2048) as u32];
@@ -128,6 +128,8 @@ fn a_picture_over_the_limits_is_refused() {
     let pictures = [("heavy", &heavy[..]), ("one", &one), ("other", &other), ("small", &small)];
     let (mut client, mut server) = connect(Album::new(pictures));
     assert!(files(&mut client, &mut server) == [&one[..], &other]);
+    press(&mut client, "one");
+    assert!(files(&mut client, &mut server).is_empty());
 }
 
 /// A page passes a picture on its way: the answer to a press comes before the end of a large file.
@@ -142,10 +144,14 @@ fn a_page_does_not_wait_for_a_file() {
     }
     assert_eq!(came, [Received::Document], "the leek is on its way");
     press(&mut client, "a bean");
-    while came.len() < 3 {
+    for _ in 0..1000 {
         turn(&mut server);
         came.extend(take(&mut client));
+        if came.len() == 3 {
+            break;
+        }
     }
+    assert_eq!(came.len(), 3);
     assert_eq!(came[1], Received::Document);
     assert!(matches!(&came[2], Received::Picture { file: File(file), .. } if *file == leek));
 }
