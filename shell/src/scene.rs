@@ -861,7 +861,7 @@ fn look_on(orientation: Quat, look: [f32; 3], panel: usize, size: Viewport) -> O
 }
 
 /// How many pixels `size` is across and down.
-pub(crate) fn pixels(size: Viewport) -> [f32; 2] {
+pub fn pixels(size: Viewport) -> [f32; 2] {
     [size.pixel_width as f32, size.pixel_height as f32]
 }
 
