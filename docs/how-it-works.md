@@ -206,11 +206,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
   font's box, which any other character shows (it has no arrows and no check
   mark); and with them the icons, from strokes written there, each a character
-  of its own too, so that a text may start with the one its app names. A character is a
-  glyph, with no kerning or shaping. Text is measured and
-  wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
-  about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses.
+  too, so that a text or a label may start with one. An app gives S4's name for it
+  ([icons.rs](../support/panels/src/kinds/icons.rs)), and its label also to a button that
+  is to show the icon alone: that is the button's name, and shows if the icon is not known.
+  A character is a glyph, with no kerning or shaping. Text is measured and wrapped at
+  spaces in ems, and a line set as quads in a panel's pixels, each about one of
+  the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23 on the glasses.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
   `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
