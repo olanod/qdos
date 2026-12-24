@@ -37,12 +37,12 @@ use std::{
 
 use glasses::{Model, Quat};
 use qdos::{
-    CONNECTION_FD, Event, System, Update, display::Event as DisplayEvent, glasses::Event as GlassesEvent,
-    input::Event as InputEvent, system::Event as SystemEvent,
+    CONNECTION_FD, Event, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
+    glasses::Event as GlassesEvent, input::Event as InputEvent, system::Event as SystemEvent,
 };
 use qdos_shell::{
     Result, clock, failed,
-    gpu::{self, Gpu},
+    gpu::{self, Backdrop, Gpu},
     scene::{self, PANELS, Reticle, Scene, Shown},
     views::Views,
 };
@@ -186,6 +186,9 @@ fn run(connection: OwnedFd) -> Result<End> {
     // The panel the keys go to.
     let mut ahead = 0;
     let mut reticle = Reticle::default();
+    // The world behind the panels, from when an app is first to have one: the shell's own, as
+    // no app can say yet what one is.
+    let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
@@ -200,7 +203,9 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            display.show(&gpu, &frame)?;
+            let backdrop = views.has_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
+            let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
+            display.show(&gpu, &frame, world)?;
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
                 None => {
@@ -305,7 +310,13 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, socket, .. } => views.connect(&app, socket),
+                Update::Conduit { app, world, socket } => {
+                    views.connect(&app, socket);
+                    if world {
+                        views.allow_world(&app);
+                    }
+                }
+                Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),

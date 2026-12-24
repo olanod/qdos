@@ -1,9 +1,10 @@
 # `dev` with the shell on the display, turned as the glasses' motion sensor tracks the
 # head, for a board whose GPU it draws with: the A7Z. The demo app's view shows on a
-# panel, and the keyboards' keys go to the shell. The stand-in keeps power.
+# panel, and as it may show a world, the shell's is behind the panels; the keyboards' keys
+# go to the shell. The stand-in keeps power.
 [app.demo]
 package = "qdos-demo"
-grants = []
+grants = ["world"]
 conduits = ["shell"]
 # A demo: its failure does not roll an update back.
 optional = true

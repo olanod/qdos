@@ -27,12 +27,7 @@ fn turned(left: f32) -> Quat {
 /// What the window shows of `scene`, before the `world`, if any: the colour of each pixel.
 fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> impl Fn(u32, u32) -> [u8; 3] {
     let (mut target, pixel) = buffer(card, gpu, SIZE[0], SIZE[1]);
-    // SAFETY: as in `Gpu::draw`.
-    unsafe {
-        gpu.record(&mut target, scene, world, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT).unwrap();
-        gpu.submit(&target, &[]).unwrap();
-        wait(&gpu.device, target.drawn).unwrap();
-    }
+    drawn(gpu.draw(&mut target, scene, world.map(|world| Behind { world, canvas: None })).unwrap());
     pixel
 }
 
@@ -64,6 +59,47 @@ fn the_world_is_behind_all() {
         }
     }
     assert!(behind > 100_000 && same > 200_000 && edges < 5_000, "{behind} {same} {edges}");
+}
+
+/// Drawn apart, at half the size, and the frame laid over it as planes do, all is as in one
+/// frame, for both eyes: where the panels are solid; and where the world shows, a pixel of it is
+/// as four of the frame's are on the whole, and more so than of those beside them.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_world_apart_shows_as_in_one_frame() {
+    let (card, gpu) = open();
+    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let [width, height] = [2560, 720];
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
+    let scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, Some([width, height]), &panels);
+    let (dmabuf, frame, over) = dumb(&card, width, height);
+    let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(Behind { world: &world, canvas: None })).unwrap());
+    let pixels = |over: &dyn Fn(u32, u32) -> [u8; 4]| -> Vec<[u8; 4]> {
+        (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| over(x, y)).collect()
+    };
+    let whole = pixels(&over);
+    let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
+    let canvas = gpu.canvas(dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(Behind { world: &world, canvas: Some(&canvas) })).unwrap());
+    let over = pixels(&over);
+    let halves = || (1..height / 2 - 1).flat_map(|y| (1..width / 2 - 1).map(move |x| (x, y)));
+    let four = |x, y| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[i, j]| ((2 * y + j) * width + 2 * x + i) as usize);
+    let clear: Vec<_> = halves().filter(|&(x, y)| four(x, y).iter().all(|&at| over[at] == [0; 4])).collect();
+    // How far the world is from the frame's, so many pixels aside.
+    let off = |aside: [i32; 2]| -> f64 {
+        let off = clear.iter().map(|&(x, y)| {
+            let was = four(x, y).iter().map(|&at| f64::from(whole[at][1])).sum::<f64>() / 4.0;
+            (was - f64::from(behind(x.strict_add_signed(aside[0]), y.strict_add_signed(aside[1]))[1])).abs()
+        });
+        off.sum::<f64>() / clear.len() as f64
+    };
+    let there = off([0, 0]);
+    assert!(clear.len() > 200_000 && there < 1.5, "{} {there}", clear.len());
+    assert!([[1, 0], [-1, 0], [0, 1], [0, -1]].into_iter().all(|aside| off(aside) > there), "{there}");
+    let solid = || (0..over.len()).filter(|&at| over[at][3] == 255);
+    let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+    assert!(solid().count() > 200_000 && solid().all(|at| near(rgb(over[at]), rgb(whole[at]))));
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.
