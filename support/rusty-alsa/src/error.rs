@@ -63,7 +63,7 @@ impl fmt::Display for Error {
             Error::InvalidParam => "samples that are no whole frames, or a period or buffer the stream cannot have",
             Error::WrongType => "the samples are of another type than the stream's",
             Error::WrongWay => "the stream records, and does not play, or the other way round",
-            Error::WrongState => "the player drains, or the recorder was not started",
+            Error::WrongState => "the recorder was not started, or a copy of the player's file drains",
             Error::Xrun => "the player ran out of samples or could not start, or the recording was not read in time",
             Error::Suspended => "the machine slept, and the stream is to be started again",
             Error::WouldBlock => "the stream is not ready",

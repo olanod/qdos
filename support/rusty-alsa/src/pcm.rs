@@ -261,7 +261,9 @@ impl Player {
         (sw.silence_threshold, sw.silence_size) = (stream.period, stream.period);
         sys::sw_params(&stream.file, &mut sw)?;
         sys::prepare(&stream.file)?;
-        Ok(Player { stream, drains_in: config.buffer.saturating_add(DRAINS) })
+        // Of the buffer it got, which may be far shorter than the one asked for.
+        let holds = Duration::from_secs(stream.buffer as u64).checked_div(config.rate).ok_or(Error::InvalidParam)?;
+        Ok(Player { stream, drains_in: holds + DRAINS })
     }
 
     /// The frames in a period.
@@ -307,9 +309,9 @@ impl Player {
     }
 
     /// Plays all that was written, however little, and returns once it was heard, after
-    /// the [`Config`]'s buffer and a tenth of a second at the latest: the next write begins
-    /// afresh. If it does not end in that time, the player could not start: it is stopped,
-    /// which may take a second more, and this is [`Error::Xrun`], as for
+    /// all that the stream's buffer holds and a tenth of a second at the latest: the next
+    /// write begins afresh. If it does not end in that time, the player could not start: it
+    /// is stopped, which may take a second more, and this is [`Error::Xrun`], as for
     /// [`Player::write_all`].
     ///
     /// Over USB, the last millisecond of the sound may be missing.
@@ -397,6 +399,12 @@ mod tests {
 
     fn player(stream: Stream) -> Player {
         Player { stream, drains_in: Duration::ZERO }
+    }
+
+    #[test]
+    fn a_drain_that_cannot_begin_is_told_at_once() {
+        let mut player = Player { drains_in: Duration::MAX, ..player(stream(1, Format::S16Le)) };
+        assert_eq!(player.drain(), Err(Error::Os(Errno::NOTTY)));
     }
 
     #[test]
