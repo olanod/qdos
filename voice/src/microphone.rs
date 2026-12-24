@@ -79,7 +79,8 @@ impl Stream {
         let (Some(rate), true) = (rate, takes.formats.contains(&Format::S16Le)) else {
             return Err(io::Error::other(format!("not one for speech: it takes {takes}")));
         };
-        let config = Config { period: EVERY, buffer: HOLDS, ..Config::new(rate, *takes.channels.start(), Format::S16Le) };
+        let config = Config::new(rate, *takes.channels.start(), Format::S16Le);
+        let config = Config { period: EVERY, buffer: HOLDS, ..config };
         let mut recorder = Recorder::new(file, &config).map_err(io::Error::other)?;
         recorder.start().map_err(io::Error::other)?;
         let every = rate as usize / RATE;

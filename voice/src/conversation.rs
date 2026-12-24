@@ -632,8 +632,8 @@ mod tests {
         assert!(!test.listens());
         let mut room = test.room.borrow_mut();
         room.did(None);
-        let levels: Vec<_> =
-            room.did.iter().filter_map(|did| if let Did::Hears(1, Heard::Level(l)) = did { Some(*l) } else { None }).collect();
+        let level = |did: &Did| if let Did::Hears(1, Heard::Level(level)) = did { Some(*level) } else { None };
+        let levels: Vec<_> = room.did.iter().filter_map(level).collect();
         // Ten a second, in the quiet too.
         let seconds = 2 * said.len() / RATE;
         assert!((9 * seconds..=10 * seconds + 10).contains(&levels.len()), "{} levels", levels.len());
@@ -689,7 +689,8 @@ mod tests {
             test.listen(1);
             test.hear(&speech(1));
             if left {
-                test.room.borrow_mut().sound.extend([Ok(speech(1)[..AT_ONCE].to_vec()), Ok(speech(1)[AT_ONCE..].to_vec())]);
+                let (some, more) = (speech(1)[..AT_ONCE].to_vec(), speech(1)[AT_ONCE..].to_vec());
+                test.room.borrow_mut().sound.extend([Ok(some), Ok(more)]);
             }
             // Of one that ended before.
             test.asks(&[ToVoice::Finish { id: 0 }, ToVoice::Finish { id: 1 }, ToVoice::Finish { id: 1 }, next(1)]);
