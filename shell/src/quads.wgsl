@@ -6,7 +6,7 @@
 struct Told {
     // What takes the quads' space to clip space.
     clip: mat4x4<f32>,
-    // A picture's, in a panel's pixels, and the radius of its corners.
+    // Of a picture's place, in a panel's pixels, and the radius of its corners.
     size: vec2<f32>,
     radius: f32,
 }
@@ -52,11 +52,13 @@ fn fs_opaque(corner: Corner) -> @location(0) vec4<f32> {
     return corner.color;
 }
 
-// A picture, its corners round. Its colours are divided by its alpha, as the blending multiplies them
+// A picture, its corners round. It fills its place from the middle, and what of it is past that, as it
+// has another shape, is left out. Its colours are divided by its alpha, as the blending multiplies them
 // by that.
 @fragment
 fn fs_picture(corner: Corner) -> @location(0) vec4<f32> {
-    let texel = textureSample(texels, filtered, corner.uv);
+    let scale = told.size / vec2<f32>(textureDimensions(texels));
+    let texel = textureSample(texels, filtered, 0.5 + (corner.uv - 0.5) * scale / max(scale.x, scale.y));
     // How far outside its edge it is, which fades over a pixel.
     let beyond = (abs(corner.uv - 0.5) - 0.5) * told.size + told.radius;
     let outside = length(max(beyond, vec2(0.0))) + min(max(beyond.x, beyond.y), 0.0) - told.radius;

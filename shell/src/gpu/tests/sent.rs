@@ -101,6 +101,24 @@ fn a_picture_comes_a_part_a_frame() {
     assert!(scene.pictures().all(|(_, picture)| !picture.is_there()));
 }
 
+/// A picture in a place of another shape fills it from the middle, not squeezed, and its corners are the
+/// place's: here a disc's, as of a photo.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_picture_fills_a_place_of_another_shape() {
+    let (card, gpu) = open();
+    let ground = [90, 120, 60];
+    // Green in the square in its middle, red beside that.
+    let colour = |along: f32| if (along - 0.5).abs() < 1.0 / 6.0 { [0.0, 1.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
+    for png in [painted([600, 200], |[x, _]| colour(x)), painted([200, 600], |[_, y]| colour(y))] {
+        let (_, at) = comes(&card, &gpu, &page(&png, [200.0; 2], 100.0, ground));
+        let inside = [[0.03, 0.5], [0.97, 0.5], [0.5, 0.03], [0.5, 0.97], [0.5, 0.5]].map(&at);
+        assert!(inside.iter().all(|&pixel| near(pixel, [0, 255, 0])), "{inside:?}");
+        let corners = [[0.9, 0.1], [0.9, 0.9], [0.1, 0.9]].map(&at);
+        assert!(corners.iter().all(|&corner| near(corner, ground)), "{corners:?}");
+    }
+}
+
 /// The edge of what a picture shows is as soft as it says, on dark ground and on light, also of one shown
 /// far smaller than it is: it takes no colour of the pixels that are clear, and gets no rim.
 #[test]
