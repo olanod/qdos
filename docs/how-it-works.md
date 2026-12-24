@@ -331,9 +331,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
   so far show in the field, and at a pause the app is told of the whole sentence at once
   ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
-  types meanwhile goes in after what they said by then
-  ([views.rs](../shell/src/views.rs)). With the glasses alone, the keys on the panel have one to
-  speak, where the system can hear and not in a password. It shows how loud the user is, and mutes. One beside it changes the language,
+  types meanwhile goes in after what they said by then. A press that sends the text or leaves
+  the field, as Enter, Tab or a button, closes the microphone and waits until their last words
+  are in, but 3 s at most; Escape drops those ([views.rs](../shell/src/views.rs)). With the
+  glasses alone, the keys on the panel have one to speak, where the system can hear and not
+  in a password. It shows how loud the user is, and mutes. One beside it changes the language,
   which stays so for all fields. While they can't speak, as nothing hears any more, these keys
   keep their place and only have the marker say why. Another takes the text back while there
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the

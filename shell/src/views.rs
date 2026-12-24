@@ -70,11 +70,16 @@
 //!
 //! A field that the user picks listens (`Viewer::keep_listening`), and the keys are for it as if they
 //! typed there. Its view's thread holds the dictation (`voice`), shows the words so far, and puts in each
-//! sentence as one. Another key ends the sentence there, and what is said next goes after that key.
+//! sentence as one. Another key ends the sentence there, and what is said next goes after that key. A
+//! press that would take the user out of the field, or send it, waits (`Viewer::is_to_wait`): the
+//! microphone closes, and once the last text is in, or after `HOLDS`, the press does what it was for, if
+//! that is still there, and those behind it do so in order. The shell can't tell whether anything is still
+//! to come, so it asks each time what hears, which answers at once if not. Escape drops all of that.
 //!
 //! If the glasses' select began the typing and there is no keyboard, keys on the screen show
 //! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
-//! user looks at them, and one pressed goes the way of a key. The user can speak by them too.
+//! user looks at them, and one pressed goes the way of a key. The user can speak by them too; Done then
+//! waits for the last words.
 //!
 //! A window is not closed over what an app has yet to settle with the user, as a text that isn't
 //! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
@@ -100,7 +105,7 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     io, mem,
     os::fd::OwnedFd,
     sync::{
@@ -130,7 +135,7 @@ use crate::{
     clock,
     gpu::Picture,
     keymap::Keymap,
-    pad::Pad,
+    pad::{Does, Pad},
     pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
     voice::{Dictation, Marker, READS, Voice, Why, Words},
@@ -158,6 +163,9 @@ const GAZE_MOVES: f32 = 4.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then.
 const DEAF: Duration = Duration::from_millis(400);
+/// How long a press waits for what the user said before it, and how many inputs wait behind it.
+const HOLDS: Duration = Duration::from_secs(3);
+const HOLDS_MOST: usize = 32;
 /// How far a field goes beyond its line, up and down, in pixels.
 const FIELD: f32 = 16.0;
 /// How long what is pressed is down, on its way there and there, before it comes up: the glasses
@@ -193,6 +201,13 @@ const PLATE_RADIUS: f32 = 12.0;
 struct Handover {
     shown: Shown,
     ended: bool,
+}
+
+/// What a press is for, if it is for anything: a key of those on the screen, or a target of the view.
+#[derive(Debug, PartialEq)]
+enum Aimed {
+    Pad(Option<Does>),
+    View(Option<Target>),
 }
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
@@ -320,6 +335,13 @@ enum Input {
     Asked(usize),
     /// A panel at the side has this size now, and whether the app is named there.
     Side { size: Viewport, named: bool },
+}
+
+impl Input {
+    /// Whether it is something that the user presses, or its end.
+    fn is_press(self) -> bool {
+        matches!(self, Input::Key { .. } | Input::Speak { .. } | Input::Select { .. } | Input::StopTyping)
+    }
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -762,6 +784,10 @@ struct Viewer {
     /// What hears the user, and what they say in that field, while it listens.
     voice: Voice,
     speaks: Option<Dictation>,
+    /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
+    /// each with what it is for if it is to do nothing once that is another.
+    holds_until: Option<Instant>,
+    held: VecDeque<(Input, Option<Aimed>)>,
     /// The keys on the screen, while the user types with them.
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
@@ -835,6 +861,8 @@ impl Viewer {
             voice: Voice::default(),
             picked: None,
             speaks: None,
+            holds_until: None,
+            held: VecDeque::new(),
             pad: None,
             deaf: None,
             comes_up: None,
@@ -902,6 +930,9 @@ impl Viewer {
             // After the layout: `heard` waits while there is a document yet to be laid out, and an app that
             // changes by itself may have sent the next by the next turn. What was said would then never go in.
             self.heard(Instant::now());
+            if self.holds_until.is_some() {
+                self.input(&mut client, [], Instant::now())?;
+            }
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
@@ -997,7 +1028,9 @@ impl Viewer {
         self.kept.settle(client.documents());
         if listened && !self.kept.listens() {
             (self.picked, self.speaks) = (None, None);
-            self.voice.says(Why::FieldChanged, Instant::now());
+            let now = Instant::now();
+            self.drops_held(now);
+            self.voice.says(Why::FieldChanged, now);
         }
     }
 
@@ -1071,8 +1104,17 @@ impl Viewer {
         inputs: impl IntoIterator<Item = Input>,
         now: Instant,
     ) -> Result<(), &'static str> {
-        let mut drawn = false;
+        let mut drawn = self.lets_go(client, now)?;
         for input in inputs {
+            let holds = self.holds_until.is_some();
+            let ends = matches!(input, Input::Key { key: Key::Escape, faced, .. } if self.is_for_here(faced));
+            if holds && ends {
+                // With the words that were still to come.
+                self.drops_held(now);
+            } else if holds && input.is_press() || self.is_to_wait(&input) {
+                self.holds(input, now);
+                continue;
+            }
             drawn |= self.act(client, input, now)?;
         }
         self.keep_listening(now);
@@ -1185,6 +1227,95 @@ impl Viewer {
         Ok(drawn)
     }
 
+    /// Whether this `input` is to wait: it takes the user out of the field where they speak, or sends that, and
+    /// not all that they said is in it yet.
+    fn is_to_wait(&self, input: &Input) -> bool {
+        let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
+        let leaves = |key| self.shown.as_ref().is_some_and(|Laid { layout, .. }| layout.leaves(&self.kept, key));
+        unfinished
+            && match *input {
+                Input::Key { key, faced, .. } => self.is_for_here(faced) && leaves(key),
+                Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => false,
+                Input::Select { aim, at, .. } => match self.aimed(aim) {
+                    // Done, which keeps what was said.
+                    Aimed::Pad(Some(Does::Types(Key::Escape))) => true,
+                    Aimed::Pad(does) => matches!(does, Some(Does::Types(key)) if leaves(key)),
+                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.pills.takes(on, at)),
+                },
+                Input::StopTyping => true,
+                _ => false,
+            }
+    }
+
+    /// Has this `input` wait, the first until `HOLDS` after `now` at most. The microphone closes at once, and
+    /// only the last text is still to come. More than `HOLDS_MOST` presses are dropped.
+    fn holds(&mut self, input: Input, now: Instant) {
+        if self.held.len() >= HOLDS_MOST {
+            return self.drops(&input, now);
+        }
+        let aimed = match input {
+            Input::Select { aim, .. } => Some(self.aimed(aim)),
+            // The keys behind the first go where that leads.
+            Input::Key { .. } if self.held.is_empty() => Some(Aimed::View(self.kept.focus())),
+            _ => None,
+        };
+        self.held.push_back((input, aimed));
+        if self.holds_until.is_none() {
+            self.holds_until = Some(now + HOLDS);
+            self.speaks.iter().for_each(Dictation::finish);
+        }
+    }
+
+    /// Does what those that wait ask, once all that the user said is in the field; or if it isn't by `now`
+    /// for too long, with the words that show. One that would be for something else now does nothing, and
+    /// so do those behind it. Whether the view is drawn again.
+    fn lets_go(&mut self, client: &mut Client, now: Instant) -> Result<bool, &'static str> {
+        let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
+        if self.holds_until.is_none_or(|until| unfinished && now < until) {
+            return Ok(false);
+        }
+        self.holds_until = None;
+        let mut drawn = false;
+        while let Some((input, aimed)) = self.held.pop_front() {
+            let now_for = match input {
+                Input::Select { aim, .. } => self.aimed(aim),
+                _ => Aimed::View(self.kept.focus()),
+            };
+            if aimed.is_some_and(|aimed| aimed != now_for) {
+                self.drops(&input, now);
+                self.drops_held(now);
+            } else {
+                drawn |= self.act(client, input, now)?;
+            }
+        }
+        Ok(drawn)
+    }
+
+    /// What a press with this `aim` is for, as all shows now.
+    fn aimed(&self, aim: Aim) -> Aimed {
+        match self.pad.as_ref().filter(|pad| pad.holds(aim)) {
+            Some(pad) => Aimed::Pad(pad.does_at(aim)),
+            None => Aimed::View(self.shown.as_ref().and_then(|shown| shown.view.target(aim.gaze))),
+        }
+    }
+
+    /// Takes it that this `input` was for nothing; but where the user left, they type no more.
+    fn drops(&mut self, input: &Input, now: Instant) {
+        if matches!(input, Input::StopTyping) {
+            self.stop_typing(now);
+        } else {
+            self.taken();
+        }
+    }
+
+    /// Does so with those that wait by `now`.
+    fn drops_held(&mut self, now: Instant) {
+        self.holds_until = None;
+        for (input, _) in mem::take(&mut self.held) {
+            self.drops(&input, now);
+        }
+    }
+
     /// Takes it that the user types elsewhere from `now` on, and keeps the words that show. Whether the view
     /// is drawn again.
     fn stop_typing(&mut self, now: Instant) -> bool {
@@ -1244,7 +1375,7 @@ impl Viewer {
 
     /// Whether the field that the user picked is to listen.
     fn is_to_listen(&self) -> bool {
-        let picked = self.picked.is_some() && self.voice.picked_on(self.panel);
+        let picked = self.picked.is_some() && self.voice.picked_on(self.panel) && self.holds_until.is_none();
         picked && self.voice.may_listen() && self.takes_speech()
     }
 
@@ -3605,7 +3736,8 @@ pub(crate) mod tests {
             let select = Input::Select { aim, keymap: Some(Keymap::default()), at: now };
             self.viewer.shared.waiting.store(1, Ordering::Relaxed);
             self.viewer.input(&mut self.client, [select], now).unwrap();
-            assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0);
+            // Those that wait for what is said yet are not taken.
+            assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), self.viewer.held.len() as u64);
             self.viewer.report(&mut self.client).unwrap();
         }
 
@@ -3686,8 +3818,11 @@ pub(crate) mod tests {
         hears(&mut steps, &ear, Heard::Words(Line::new("Rosalind").unwrap()));
         assert!(shows(&steps, "Rosalind") && name().is_empty() && !has(&steps, "Undo"));
         steps.tap(&["Done"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, sentence("Rosalind"));
+        hears(&mut steps, &ear, Heard::Ended(Ok(())));
+        steps.keys(&[]);
         assert_eq!((name().as_str(), steps.viewer.pad.is_some()), ("Rosalind", false));
-        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
 
         steps.press(0);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
@@ -4404,6 +4539,37 @@ pub(crate) mod tests {
         (two, ear)
     }
 
+    /// The view of an app where the user speaks in the first field, and what hears them there.
+    struct Spoken {
+        steps: Steps,
+        ear: Ear,
+        woken: mpsc::Receiver<()>,
+    }
+
+    impl Spoken {
+        /// Once they were heard to say "Water the".
+        fn so_far(app: impl App + Send) -> Spoken {
+            let (steps, (wakes, woken)) = (Steps::new(app), mpsc::channel());
+            let ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+            let mut spoken = Spoken { steps, ear, woken };
+            spoken.steps.keys(&[Key::Tab]);
+            assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Listen { .. })));
+            spoken.hears(Heard::Level(90));
+            spoken.hears(Heard::Words(Line::new("Water the").unwrap()));
+            spoken
+        }
+
+        /// Has the view take what was `heard`, and what the app says to that.
+        fn hears(&mut self, heard: Heard) {
+            self.ear.hears(heard);
+            self.woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            self.steps.viewer.heard(Instant::now());
+            self.steps.keys(&[]);
+            self.steps.settle();
+            self.steps.lay_out();
+        }
+    }
+
     /// What the user says goes where they began, though they look at another view by then, and mute it there.
     /// The app gets each sentence at once, and nothing before; and it can be taken back.
     #[test]
@@ -4481,8 +4647,145 @@ pub(crate) mod tests {
         assert!(quiet.is_asked_nothing() && ear.is_asked_nothing());
     }
 
-    /// The last words go where they were said, though the window is behind. If the user had not muted it, the
-    /// field listens again as they come back to that.
+    /// A press that takes the user out of the field, or sends it, does so once all that they said by then is
+    /// in it, and what they type next goes where it leads.
+    #[test]
+    fn a_press_waits_for_the_last_words() {
+        type Does = fn(&mut Steps);
+        let presses: [(Does, &[&str], &[&str]); 4] = [
+            (|steps| steps.keys(&[Key::Enter]), &[], &["Water the peas. Now."]),
+            (|steps| steps.select(steps.target(1).1), &[], &["Water the peas. Now."]),
+            (|steps| steps.keys(&[Key::Tab, Key::Tab, Key::Char('m')]), &["m"], &[]),
+            (|steps| steps.viewer.input(&mut steps.client, [Input::StopTyping], Instant::now()).unwrap(), &[], &[]),
+        ];
+        for (does, then, submitted) in presses {
+            let names = Names::new(|text| text);
+            let mut spoken = Spoken::so_far(names.clone());
+            does(&mut spoken.steps);
+            assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Finish { .. })));
+            spoken.steps.settle();
+            assert_eq!(names.got(), (vec![], vec![]));
+            // Two are still to come if the last was being written as the user spoke on.
+            for text in ["Water the peas.", "Now."] {
+                assert_eq!(names.got().1, [""; 0]);
+                spoken.hears(Heard::Sentence(Some(Line::new(text).unwrap())));
+            }
+            spoken.hears(Heard::Ended(Ok(())));
+            let (typed, sent) = names.got();
+            assert_eq!(typed, [&["Water the peas.", "Water the peas. Now."], then].concat());
+            assert_eq!(sent, submitted);
+        }
+    }
+
+    /// It waits only so long for them, and then takes those that show; and Escape drops both.
+    #[test]
+    fn a_press_waits_for_the_last_words_only_so_long() {
+        let names = Names::new(|text| text);
+        let mut spoken = Spoken::so_far(names.clone());
+        let now = Instant::now();
+        let enter = |spoken: &mut Spoken, late| {
+            let Steps { viewer, client, .. } = &mut spoken.steps;
+            viewer
+                .input(client, [faced(Key::Enter)].into_iter().filter(|_| late == Duration::ZERO), now + late)
+                .unwrap();
+            viewer.report(client).unwrap();
+            spoken.steps.settle();
+        };
+        enter(&mut spoken, Duration::ZERO);
+        enter(&mut spoken, HOLDS / 2);
+        assert_eq!(names.got().1, [""; 0]);
+        enter(&mut spoken, HOLDS);
+        assert_eq!(names.got().1, ["Water the"]);
+
+        let names = Names::new(|text| text);
+        let mut spoken = Spoken::so_far(names.clone());
+        spoken.steps.keys(&[Key::Enter, Key::Escape]);
+        assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Finish { .. })));
+        assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Cancel { .. })));
+        spoken.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+        assert_eq!(names.got(), (vec![], vec![]));
+    }
+
+    /// A press beside everything leaves the field as it is, which listens on.
+    #[test]
+    fn a_press_beside_everything_waits_for_nothing() {
+        let mut spoken = Spoken::so_far(Names::new(|text| text));
+        let below = [1, spoken.steps.viewer.size.pixel_height as u16 - 1];
+        assert_eq!(spoken.steps.viewer.aimed(gaze_at(below)), Aimed::View(None));
+        spoken.steps.select(below);
+        assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Next { .. })));
+    }
+
+    /// Only so many keys wait behind it: the others do nothing.
+    #[test]
+    fn so_many_keys_wait_for_the_last_words() {
+        let names = Names::new(|text| text);
+        let mut spoken = Spoken::so_far(names.clone());
+        spoken.steps.keys(&[Key::Tab, Key::Tab]);
+        spoken.steps.keys(&typing(&"m".repeat(2 * HOLDS_MOST)));
+        spoken.hears(Heard::Ended(Ok(())));
+        // The app gets them a few at a time.
+        for _ in 0..HOLDS_MOST {
+            spoken.steps.settle();
+            spoken.steps.lay_out();
+        }
+        assert_eq!(names.got().0.last().unwrap(), &"m".repeat(HOLDS_MOST - 2));
+    }
+
+    /// If something else is there by the time that the last words are, the press that waited for them does
+    /// nothing; nor does it if the field asks for something else by then.
+    #[test]
+    fn a_press_that_waited_is_for_nothing_else() {
+        /// A form where a button comes in the place of the other once there is a text.
+        #[derive(Clone, Default)]
+        struct Notes(Arc<Mutex<(String, Vec<&'static str>)>>);
+
+        #[derive(Clone)]
+        enum Note {
+            Typed(String),
+            Pressed(&'static str),
+        }
+
+        impl App for Notes {
+            type Message = Note;
+
+            fn view(&self, _: &ViewContext) -> s4_rui::View<Note> {
+                let note = self.0.lock().unwrap().0.clone();
+                let button = |name| view::button(name, Note::Pressed(name)).with_id(Id::root(name));
+                let clear = (!note.is_empty()).then(|| button("Clear"));
+                let field = view::field(note, Note::Typed).with_id(Id::root("note"));
+                let column = clear.into_iter().fold(view::column().child(field), |column, clear| column.child(clear));
+                s4_rui::View::new(column.child(button("Send")))
+            }
+
+            fn update(&mut self, note: Note, _: &mut Cx<Note>) {
+                let (text, pressed) = &mut *self.0.lock().unwrap();
+                match note {
+                    Note::Typed(typed) => *text = typed,
+                    Note::Pressed(name) => pressed.push(name),
+                }
+            }
+        }
+
+        let notes = Notes::default();
+        let mut spoken = Spoken::so_far(notes.clone());
+        spoken.steps.select(spoken.steps.target(1).1);
+        spoken.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+        spoken.hears(Heard::Ended(Ok(())));
+        assert_eq!(*notes.0.lock().unwrap(), ("Water the peas.".into(), vec![]));
+
+        let names = Names { changes: true, ..Names::new(|_| String::new()) };
+        let mut spoken = Spoken::so_far(names.clone());
+        spoken.steps.select(spoken.steps.target(1).1);
+        spoken.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+        spoken.steps.keys(&[]);
+        spoken.steps.settle();
+        assert_eq!(names.got(), (vec!["Water the peas.".into()], vec![]));
+    }
+
+    /// The last words go where they were said, though the user picked a field elsewhere by then, which listens
+    /// after that; or though the window is behind. If they had not muted it, the field listens again as they
+    /// come back to that.
     #[test]
     fn a_field_listens_again_as_the_window_is_in_front() {
         let (mut two, mut ear) = heard_so_far("Water the");
@@ -4492,6 +4795,10 @@ pub(crate) mod tests {
             ear.hears(Heard::Ended(Ok(())));
             two.gets(0, "Water the peas.", 0);
         };
+        two.views.select(1, two.field, None);
+        ends(&mut two, &mut ear);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        let (mut two, mut ear) = heard_so_far("Water the");
         two.views.marker_seen(false);
         ends(&mut two, &mut ear);
         two.views.marker_seen(true);

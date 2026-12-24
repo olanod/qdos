@@ -340,6 +340,20 @@ mod tests {
         (layout, kept, node)
     }
 
+    /// Which keys send the text or leave the field, so that what is said is to be in it before. In one of
+    /// many lines Enter begins the next, and while the user types the arrows move the caret.
+    #[test]
+    fn some_keys_leave_a_field() {
+        use Key::{BackTab, Char, Down, Enter, Tab, Up};
+        for (page, sends) in [(field("Beans"), true), (field("Beans").multiline(), false)] {
+            let (layout, mut kept, _) = speaking(view::column().child(page));
+            let leaves = |kept: &Kept| [Tab, BackTab, Enter, Up, Down, Char('s')].map(|key| layout.leaves(kept, key));
+            assert_eq!(leaves(&kept), [true, true, sends, true, true, false]);
+            kept.hears("and");
+            assert_eq!(leaves(&kept), [true, true, sends, false, false, false]);
+        }
+    }
+
     /// Words heard so far show at the caret, quieter and underlined, each time in place of those
     /// before, and the app is told of none; a sentence that was said is then the text, all of it at once,
     /// with the caret after it, and the next goes after that.

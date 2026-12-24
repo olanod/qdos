@@ -201,6 +201,18 @@ impl Layout {
         Some((node, self.field(node)?))
     }
 
+    /// Whether `key` takes the user out of the field with the focus, or sends it: what they said there is to
+    /// be all in it before. Escape does too, but drops that.
+    pub fn leaves(&self, kept: &Kept, key: Key) -> bool {
+        let lines = || kept.focus().and_then(|on| self.field(on.node)).is_some_and(|field| field.holds == Holds::Lines);
+        match key {
+            Key::Tab | Key::BackTab => true,
+            Key::Enter => !lines(),
+            Key::Up | Key::Down => !kept.typing(),
+            _ => false,
+        }
+    }
+
     /// The text selected in the field with the focus, if there is any, which may be copied: none of
     /// a password.
     pub fn copied<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {

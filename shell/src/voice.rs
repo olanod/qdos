@@ -389,6 +389,14 @@ impl Dictation {
         again
     }
 
+    /// Whether something that the user said may be still to come: only the process that hears knows, which
+    /// ends at once if nothing is.
+    pub fn is_unfinished(&self) -> bool {
+        let state = self.voice.lock();
+        let opened = |going: &Going| going.microphone != Microphone::Asked;
+        state.id == self.id && (!state.words.is_empty() || state.going.as_ref().is_some_and(opened))
+    }
+
     /// Whether the user has said all, though its text may be still to come.
     pub fn is_done(&self) -> bool {
         self.voice.lock().going(self.id).is_none_or(|going| going.is_over())
@@ -921,7 +929,7 @@ pub(crate) mod tests {
         let mut last = played.dictation.take().unwrap();
         played.listens();
         played.ear.hears_level(&played.voice, 90);
-        assert!(!last.finish_again() && last.is_done());
+        assert!(!last.is_unfinished() && !last.finish_again() && last.is_done());
         assert_eq!(last.words(), [Words::Over { broke: true }]);
         last.next(Language::SPANISH);
         last.finish();

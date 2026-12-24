@@ -72,7 +72,7 @@ const HOLDS: f32 = 12.0;
 
 /// What pressing a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Does {
+pub enum Does {
     Types(Key),
     /// Types the rest of a word, and a space.
     Completes(&'static str),
@@ -224,6 +224,13 @@ impl Pad {
             self.view = self.layout.draw(&mut self.kept);
         }
         changed
+    }
+
+    /// What the key does that a user with this `aim` looks at, if any.
+    pub fn does_at(&self, aim: Aim) -> Option<Does> {
+        let on = self.nearest(aim)?;
+        let nth = self.view.targets().iter().position(|&(target, _)| target == on)?;
+        self.does.get(nth).copied()
     }
 
     /// Presses the key the user looks at, if any, which is down until it is let go: what that types. The
