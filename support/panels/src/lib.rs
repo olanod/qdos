@@ -22,6 +22,7 @@ pub use keys::Key;
 pub use layout::{GOES, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
+pub use typing::Said;
 pub use view::{Level, MARGIN, Moving, Raised, View};
 
 mod commands;
