@@ -431,15 +431,16 @@ fn an_event_with_no_room_is_not_sent() {
 fn an_app_is_told_a_new_size_of_its_view() {
     let (mut client, mut server) = connect(Size);
     let small = Viewport { columns: 20, rows: 30, ..VIEWPORT };
-    assert!(!client.resize(small).unwrap(), "no document to tell it of");
+    assert_eq!(client.resize(small).unwrap(), None, "no document to tell it of");
     hello(&mut client, &mut server);
     assert!(node(&client, "text", "40 by 12").is_some());
-    assert!(client.resize(small).unwrap());
+    assert_eq!(client.resize(small).unwrap(), Some(1));
     turn(&mut server);
     assert_eq!(patch(&mut client).input_ack, 1);
     assert!(node(&client, "text", "20 by 30").is_some());
 
-    let told = (0..).take_while(|_| client.resize(VIEWPORT).unwrap()).count();
+    let told = (0..10_000).take_while(|_| client.resize(VIEWPORT).unwrap().is_some()).count();
+    assert!(told < 10_000, "always room");
     for _ in 0..told {
         turn(&mut server);
         client.try_recv().unwrap();

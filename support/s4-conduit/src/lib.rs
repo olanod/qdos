@@ -420,8 +420,13 @@ impl Host {
         Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()?, at_side: false })
     }
 
-    /// Has the view stand at the side of what else the shell shows, in a panel of its own size, if
-    /// the shell has such a place, as [`Server::at_side`] says.
+    /// Asks for the view's panel to stand aside, so that what the app has behind it, as its world, is
+    /// free: at the side of a window, or below in a high one. A shell with no such place shows the
+    /// panel as any other, so the app does with both.
+    ///
+    /// The panel there has another size, which the shell tells only once it has the app's first view,
+    /// made for the usual one, and again when it changes: `App::view` goes by the columns and rows of
+    /// its `ViewContext` each time.
     pub fn at_side(self) -> Host {
         Host { at_side: true, ..self }
     }

@@ -106,9 +106,7 @@ impl Server {
         })
     }
 
-    /// Has the view stand at the side of what else the shell shows, if it has such a place: in
-    /// each session, as it begins. The app is told that panel's size once the shell has its first
-    /// document, which it makes for a panel that is not at the side.
+    /// As [`Host::at_side`](crate::Host::at_side), in each session from its beginning.
     pub fn at_side(self) -> Self {
         Server { at_side: true, ..self }
     }
