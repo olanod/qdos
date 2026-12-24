@@ -31,6 +31,8 @@ struct Listen {
     took: Duration,
     /// The power of the samples since the last level, and how many they are.
     level: (f32, usize),
+    /// It has heard its end, and only its text is still to come.
+    over: bool,
 }
 
 impl Conversation {
@@ -48,9 +50,9 @@ impl Conversation {
         &mut self.engine
     }
 
-    /// The id of the `Listen` that runs: while there is one the microphone is to be open.
+    /// The id of the `Listen` that hears: while there is one the microphone is to be open.
     pub fn listens(&self) -> Option<u32> {
-        self.listen.as_ref().map(|listen| listen.id)
+        self.listen.as_ref().filter(|listen| !listen.over).map(|listen| listen.id)
     }
 
     /// Does what the shell asked since the last call, and loads the model that it takes,
@@ -73,6 +75,13 @@ impl Conversation {
         self.unless_failed(done)
     }
 
+    /// Writes the text of a `Listen` that heard its end, if there is one, which can take
+    /// seconds: the microphone is to be closed before.
+    pub fn written(&mut self) -> Result<(), Error> {
+        let done = self.write();
+        self.unless_failed(done)
+    }
+
     fn answer(&mut self) -> Result<(), Error> {
         for _ in 0..ASKS {
             let ask = match self.next.take() {
@@ -84,7 +93,9 @@ impl Conversation {
                     self.end(Err(NoText::Cancelled))?;
                     self.listen = Some(Listen::new(id, language));
                 }
-                Some(ToVoice::Cancel { id }) if self.listens() == Some(id) => self.end(Err(NoText::Cancelled))?,
+                Some(ToVoice::Cancel { id }) if self.listen.as_ref().is_some_and(|listen| listen.id == id) => {
+                    self.end(Err(NoText::Cancelled))?;
+                }
                 // It ended already.
                 Some(ToVoice::Cancel { .. }) => {}
                 None => break,
@@ -101,7 +112,7 @@ impl Conversation {
     }
 
     fn hear(&mut self, sound: &[f32]) -> Result<(), Error> {
-        let Some(listen) = &mut self.listen else { return Ok(()) };
+        let Some(listen) = self.listen.as_mut().filter(|listen| !listen.over) else { return Ok(()) };
         // It was loaded as this one began.
         let Some(model) = self.engine.model() else { return self.end(Err(NoText::NoModel)) };
         let left = samples(LISTEN_MAX) - listen.heard;
@@ -112,44 +123,35 @@ impl Conversation {
         if let Some(level) = listen.level(sound) {
             send(&self.shell, listen.id, Heard::Level(level))?;
         }
-
-        // Whether the shell asks for something that ends this one.
-        let (id, shell, next) = (listen.id, &self.shell, &mut self.next);
-        let mut stops = || match received(shell) {
-            Ok(Some(ToVoice::Cancel { id: other })) if other != id => false,
-            Ok(ask) => {
-                *next = ask;
-                next.is_some()
-            }
-            // `answer` meets it again.
-            Err(_) => true,
-        };
-        let full = listen.heard == samples(LISTEN_MAX);
-        if full || listen.pause.over() {
-            if !listen.pause.spoke() {
-                return self.end(Err(NoText::NothingHeard));
-            }
-            let Some(text) = model.text(&mut stops) else { return self.answer() };
-            // The limit may have cut the last word, which is better left out than wrong.
-            let text = match text.trim_end().rsplit_once(' ') {
-                Some((whole, _)) if full && listen.pause.speaks() => whole,
-                _ => &text,
-            };
-            return self.end(Line::new(text).ok_or(NoText::NothingHeard));
-        }
+        listen.over = listen.heard == samples(LISTEN_MAX) || listen.pause.over();
         // Words that would still be written as the pause is over would hold up the text.
-        if listen.pause.spoke() && listen.heard >= listen.words_at && !listen.pause.over_in(listen.took) {
+        if !listen.over && listen.pause.spoke() && listen.heard >= listen.words_at && !listen.pause.over_in(listen.took) {
             let from = Instant::now();
-            let words = model.words(&mut stops);
+            let words = model.words(stops(&self.shell, listen.id, &mut self.next));
             listen.took = from.elapsed();
             // At most half of the time goes into them, so that the sound never falls behind.
             listen.words_at = listen.heard + samples(WORDS_EVERY.max(2 * listen.took));
             if let Some(words) = words.as_deref().and_then(Line::new) {
-                send(&self.shell, id, Heard::Words(words))?;
+                send(&self.shell, listen.id, Heard::Words(words))?;
             }
             return self.answer();
         }
         Ok(())
+    }
+
+    fn write(&mut self) -> Result<(), Error> {
+        let Some(listen) = self.listen.as_ref().filter(|listen| listen.over) else { return Ok(()) };
+        if !listen.pause.spoke() {
+            return self.end(Err(NoText::NothingHeard));
+        }
+        let Some(model) = self.engine.model() else { return self.end(Err(NoText::NoModel)) };
+        let Some(text) = model.text(stops(&self.shell, listen.id, &mut self.next)) else { return self.answer() };
+        // The limit may have cut the last word, which is better left out than wrong.
+        let text = match text.trim_end().rsplit_once(' ') {
+            Some((whole, _)) if listen.heard == samples(LISTEN_MAX) && listen.pause.speaks() => whole,
+            _ => &text,
+        };
+        self.end(Line::new(text).ok_or(NoText::NothingHeard))
     }
 
     /// Ends the `Listen` that runs, if any, with its last answer.
@@ -174,7 +176,7 @@ impl Conversation {
 
 impl Listen {
     fn new(id: u32, language: Language) -> Self {
-        Self { id, language, pause: Pause::new(), heard: 0, words_at: 0, took: Duration::ZERO, level: (0.0, 0) }
+        Self { id, language, pause: Pause::new(), heard: 0, words_at: 0, took: Duration::ZERO, level: (0.0, 0), over: false }
     }
 
     /// How loud it was since the last level, if that is due: 0 is −60 dB or less, and 255
@@ -188,6 +190,19 @@ impl Listen {
         let (power, heard) = mem::take(&mut self.level);
         // The cast keeps to 0..=255.
         Some((((power / heard as f32).log10() * 10.0 + 60.0) / 60.0 * 255.0) as u8)
+    }
+}
+
+/// Whether the shell asks for something that ends the `Listen` with that id, which is then `next`.
+fn stops(shell: &VoiceEnd, id: u32, next: &mut Option<ToVoice>) -> impl FnMut() -> bool {
+    move || match received(shell) {
+        Ok(Some(ToVoice::Cancel { id: other })) if other != id => false,
+        Ok(ask) => {
+            *next = ask;
+            next.is_some()
+        }
+        // `answer` meets it again.
+        Err(_) => true,
     }
 }
 
@@ -241,12 +256,11 @@ mod tests {
             self.conversation.asked().unwrap();
         }
 
-        /// Hears `sound` in pieces of 50 ms, for as long as it listens.
+        /// Hears `sound` in pieces of 50 ms, for as long as it listens, and writes the text.
         fn hear(&mut self, sound: &[f32]) {
             for piece in sound.chunks(RATE / 20) {
-                if self.conversation.listens().is_some() {
-                    self.conversation.heard(piece).unwrap();
-                }
+                self.conversation.heard(piece).unwrap();
+                self.conversation.written().unwrap();
             }
         }
 
