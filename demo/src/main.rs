@@ -88,10 +88,13 @@ impl App for Demo {
         let selected = ITEMS.get(self.selected as usize).unwrap_or(&"none");
         let cube = spatial::cuboid_at(cube_id(), [SIDE; 3], ORANGE);
         let volume = spatial::volume_at(volume_id(), EXTENT).cuboid(cube).fallback(view::text("A turning box"));
-        let moves = view::row().button("‹", Msg::Move(-1)).button("›", Msg::Move(1));
+        let moves = view::row().gap(1.0).button("‹", Msg::Move(-1)).button("›", Msg::Move(1));
         let page = view::column()
             .text("qdos demo")
-            .row(|row| row.button("−", Msg::Add(-1)).text(self.count.to_string()).button("+", Msg::Add(1)))
+            .row(|row| {
+                let row = row.gap(1.0).align(CrossAlign::Center);
+                row.button("−", Msg::Add(-1)).text(self.count.to_string()).button("+", Msg::Add(1))
+            })
             .row(|row| {
                 let list = view::list(items, Msg::Select).selected(self.selected).build();
                 row.child(list).column(|column| column.child(volume).child(moves))

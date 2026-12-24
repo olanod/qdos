@@ -211,7 +211,7 @@ mod tests {
         }
     }
 
-    /// What the crate makes of a frame amid speech, which another processor's floats may miss by one.
+    /// What the crate makes of a frame amid speech, give or take what another processor's floats do.
     #[test]
     fn it_hears_the_bands_that_the_crate_does() {
         let (mut finder, sound) = (Finder::new(), clip("en"));

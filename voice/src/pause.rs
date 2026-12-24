@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use speech::SILENCE_MAX;
+
 use crate::{
     finder::{FRAME, Finder},
     samples,
@@ -11,9 +13,6 @@ use crate::{
 /// 2000 English sentences read aloud (LibriSpeech), 1.0 % have a longer one within
 /// them, and of 900 Spanish ones (FLEURS) 3.7 %; for a pause of 0.8 s it is 7 and 8 %.
 pub const PAUSE: Duration = Duration::from_millis(1200);
-
-/// How long nobody speaks at first until it ends too: a stray press may have begun it.
-const NOBODY: Duration = Duration::from_secs(5);
 
 /// Frames of 16 ms with a voice in a row that are speech: 0.19 s, as a click or a bump
 /// can pass for a voice for up to 0.18 s, such as that of a key being pressed.
@@ -61,7 +60,7 @@ impl Pause {
     /// Whether the pause is over that ends it. A voice that begins again just before may
     /// be speech, and is waited for.
     pub fn over(&self) -> bool {
-        self.voice == 0 && self.quiet >= samples(if self.spoke { PAUSE } else { NOBODY })
+        self.voice == 0 && self.quiet >= samples(if self.spoke { PAUSE } else { SILENCE_MAX })
     }
 }
 

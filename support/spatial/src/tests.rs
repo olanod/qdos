@@ -243,6 +243,19 @@ fn a_volume_fills_its_rect_on_its_short_side() {
     assert!(Fit::new(&still, narrow, [1.0; 3]).is_some() && Fit::new(&panel, narrow, [1.0; 3]).is_none());
 }
 
+/// What is in a volume keeps its shape in a rect of any other: it is smaller, not squeezed.
+#[test]
+fn a_volume_is_not_squeezed_in_a_narrow_rect() {
+    let sides = [600.0, 100.0].map(|width| {
+        let rect = [[400.0, 230.0], [400.0 + width, 630.0]];
+        let (model, _) = Fit::new(&ring(0), rect, [2.0; 3]).unwrap().place([2.0; 3], &Transform::IDENTITY).unwrap();
+        let [x, y, z] = [0, 1, 2].map(|i| dot([0, 1, 2].map(|n| model[i][n]), [0, 1, 2].map(|n| model[i][n])).sqrt());
+        assert!((x / y - 1.0).abs() < 1e-3 && (x / z - 1.0).abs() < 1e-3, "{x} {y} {z}");
+        x
+    });
+    assert!(sides[1] < sides[0] / 3.0, "{sides:?}");
+}
+
 /// A volume's x goes right along its panel, its y up and its z toward the eye, and
 /// a quarter turn about z takes its x to its y.
 #[test]
