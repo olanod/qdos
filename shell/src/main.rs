@@ -72,8 +72,6 @@ const SETTLE: Duration = Duration::from_secs(3);
 const AWAY: Duration = Duration::from_secs(15);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
-/// The app that hears what the user says. A name is enough, as only the distro names apps.
-const VOICE: &str = "voice";
 /// How often the pace of the frames is logged.
 const PACE: Duration = Duration::from_secs(30);
 
@@ -316,7 +314,6 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, socket, .. } if &*app == VOICE => views.hear_by(socket),
                 Update::Conduit { app, world, socket } => {
                     views.connect(&app, socket);
                     if world {

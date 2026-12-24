@@ -1,6 +1,6 @@
 //! Dictation: the user speaks, and what they said becomes text. The process that hears (`voice`)
-//! listens when it is asked to, and says how loud it is, the words so far, and then the text
-//! (`speech`). There is one dictation at a time.
+//! listens when it is asked to, and says in the messages of `speech` how loud it is, the words so far,
+//! and then the text. There is one dictation at a time.
 //!
 //! While the microphone may be open, the shell shows its [`Marker`] over all else: from the ask on,
 //! until the process says that it is closed, or its conduit ends. It never goes by what the shell
@@ -12,7 +12,7 @@
 //! - with its text: the user pauses, or asks again as they speak ([`Dictation::finish`]), or has spoken
 //!   for as long as the process hears at once (`speech::LISTEN_MAX`);
 //! - with the words that show by then: the user goes on with another key or a select, another dictation
-//!   begins, or the microphone or the process goes;
+//!   begins, the marker goes out of sight, or the microphone or the process goes;
 //! - with nothing: nobody spoke, or the user pressed Escape, or the field or its view has gone.
 //!
 //! Nothing that is said goes to a log.
@@ -35,13 +35,15 @@ use crate::views::NOTICE;
 /// view that the user speaks in looks as often what came of it.
 pub(crate) const READS: Duration = speech::LEVEL_EVERY;
 const AT_ONCE: usize = 32;
-/// How long the marker says why there is no text, and how long at least how a dictation ends.
+/// How long the marker says why there is no text.
 const SAYS: Duration = Duration::from_secs(4);
+/// How long it says at least how a dictation ends.
 const HINTS: Duration = Duration::from_secs(2);
 /// The most quads the marker has: its surface over its edge, the picture, a line, and a bar over
 /// another.
 pub(crate) const MARKER_QUADS: usize = 64;
-/// How wide it is at most, in a panel's pixels, whatever it says.
+/// How wide it is at most, in a panel's pixels, whatever it says: a window has room for that beside a
+/// panel at the side.
 pub const MARKER_WIDTH: f32 = 612.0;
 /// In a panel's pixels: how large the marker's picture is, how long and thick its bar, what is
 /// between them and the text, how far its surface goes beyond those, aside and above, and how wide its
@@ -103,12 +105,12 @@ enum Microphone {
 pub(crate) enum Words {
     /// The words so far, instead of those before.
     SoFar(Line),
-    /// It is over, with this text,
+    /// It is over, with this text.
     All(Line),
-    /// or broke off, and what the user saw of their words is the text,
-    Stay,
-    /// or there was none in the end.
-    Go,
+    /// It is over, with the words that show by then.
+    Shown,
+    /// It is over, with nothing.
+    Nothing,
 }
 
 /// Why there is no text, or not all of it.
@@ -116,13 +118,18 @@ pub(crate) enum Words {
 pub enum Why {
     /// No process hears.
     NoVoice,
-    /// The user is in no field, or in one for a password.
+    /// No field has the focus.
     NoField,
+    /// One for a password has it.
     Password,
+    /// Nobody spoke, or no word was made out.
     NothingHeard,
+    /// No microphone opened, or the one that did is gone.
     NoMicrophone,
+    /// The process has no model for this language.
     NoModel(Language),
-    BrokeOff,
+    /// It ended before its time, once words were `heard` or before.
+    BrokeOff { heard: bool },
     /// The field where they spoke asks for something else now, or has gone.
     FieldChanged,
     /// The field took a part of it.
@@ -165,12 +172,12 @@ impl Voice {
         }
     }
 
-    /// Whether the user sees the marker. The microphone is open only if they do: as it goes from their
+    /// Whether the user sees the marker. The microphone is to be open only if they do: as it goes from their
     /// sight, the words that show stay, and none come after them.
     pub(crate) fn seen(&self, seen: bool) {
         let mut state = self.lock();
         state.unseen = !seen;
-        state.in_sight();
+        state.close_unseen();
     }
 
     /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so;
@@ -191,9 +198,10 @@ impl Voice {
         Some(Dictation { voice: self.clone(), id })
     }
 
-    /// Has the marker say from `now` why there is no text, or not all of it.
+    /// Has the marker say from `now` why there is no text, or not all of it, if the user sees it.
     pub(crate) fn says(&self, why: Why, now: Instant) {
-        self.lock().why = Some((why, now + SAYS));
+        let mut state = self.lock();
+        state.why = (!state.unseen).then_some((why, now + SAYS));
     }
 
     /// What to show at `now`, if anything.
@@ -202,8 +210,8 @@ impl Voice {
         match &state.going {
             Some(going) => match going.microphone {
                 Microphone::Asked => Some(Marker::Opens),
-                // Its end wakes nobody, but levels do.
                 Microphone::Open(level) => {
+                    // The hint's end wakes nobody, but the levels do.
                     let hint = !going.worded || now < going.since + HINTS;
                     Some(Marker::Listens { language: going.language, level, hint })
                 }
@@ -228,7 +236,7 @@ impl Dictation {
     /// What came of it since this was last called, if anything did. It broke off if another began.
     pub fn words(&self) -> Option<Words> {
         let mut state = self.voice.lock();
-        if state.id == self.id { state.words.take() } else { Some(Words::Stay) }
+        if state.id == self.id { state.words.take() } else { Some(Words::Shown) }
     }
 
     /// Ends it as a pause does: its text comes.
@@ -261,7 +269,8 @@ impl Why {
             Why::NoModel(Language::ENGLISH) => "Can't hear English on this system",
             Why::NoModel(Language::SPANISH) => "Can't hear Spanish on this system",
             Why::NoModel(_) => "Can't hear this language on this system",
-            Why::BrokeOff => "Listening stopped. Your words so far are kept.",
+            Why::BrokeOff { heard: true } => "Listening stopped, your words so far are kept",
+            Why::BrokeOff { heard: false } => "Listening stopped",
             Why::FieldChanged => "The field changed, nothing was written",
             Why::Full => "The field is full",
         }
@@ -273,23 +282,21 @@ impl Marker {
     /// in colour while the microphone may be open, to stand out from an app's under it.
     pub(crate) fn ink(self) -> Vec<Quad> {
         let (says, open) = match self {
-            Marker::Opens => ("One moment…", true),
-            Marker::Listens { language: Language::ENGLISH, hint: true, .. } => {
-                ("Listening · EN · a pause ends it", true)
+            Marker::Opens => ("One moment…".into(), true),
+            Marker::Listens { language, hint, .. } => {
+                let tag = match language {
+                    Language::ENGLISH => " · EN",
+                    Language::SPANISH => " · ES",
+                    _ => "",
+                };
+                (format!("Listening{tag}{}", if hint { " · a pause ends it" } else { "" }), true)
             }
-            Marker::Listens { language: Language::ENGLISH, .. } => ("Listening · EN", true),
-            Marker::Listens { language: Language::SPANISH, hint: true, .. } => {
-                ("Listening · ES · a pause ends it", true)
-            }
-            Marker::Listens { language: Language::SPANISH, .. } => ("Listening · ES", true),
-            Marker::Listens { hint: true, .. } => ("Listening · a pause ends it", true),
-            Marker::Listens { .. } => ("Listening", true),
-            Marker::Writes => ("Writing…", false),
-            Marker::Says(why) => (why.text(), false),
+            Marker::Writes => ("Writing…".into(), false),
+            Marker::Says(why) => (why.text().into(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
         let bar = if matches!(self, Marker::Listens { .. }) { GAP + BAR[0] } else { 0.0 };
-        let (said, high) = (panels::measure(says) * NOTICE, panels::LINE_HEIGHT * NOTICE);
+        let (said, high) = (panels::measure(&says) * NOTICE, panels::LINE_HEIGHT * NOTICE);
         let right = (picture + said + bar) / 2.0;
         let (left, top) = (-right, -high / 2.0);
         let edge = if open { Role::Accent } else { Role::Border };
@@ -303,7 +310,7 @@ impl Marker {
             ink.push(Quad { rect, slant: [0.0; 2], uv: Icon::Microphone.uv(), color: Role::Accent.color() });
         }
         let role = if open { Role::Text } else { Role::Muted };
-        ink.extend(panels::quads(says, NOTICE, [left + picture, top], role.color()));
+        ink.extend(panels::quads(&says, NOTICE, [left + picture, top], role.color()));
         if let Marker::Listens { level, .. } = self {
             let [long, thick] = BAR;
             let part = |long, role: Role| {
@@ -333,10 +340,10 @@ impl State {
     }
 
     /// Has the microphone closed, if it may be open where the marker is not seen.
-    fn in_sight(&mut self) {
+    fn close_unseen(&mut self) {
         let open = |going: &Going| !going.cancelled && going.microphone != Microphone::Closed;
         if self.unseen && self.going.as_ref().is_some_and(open) {
-            self.words = Some(Words::Stay);
+            self.words = Some(Words::Shown);
             self.cancel();
         }
     }
@@ -347,7 +354,7 @@ impl State {
         match heard {
             Heard::Level(level) => {
                 going.microphone = Microphone::Open(level);
-                self.in_sight();
+                self.close_unseen();
             }
             Heard::Closed => going.microphone = Microphone::Closed,
             Heard::Words(_) if going.cancelled => {}
@@ -362,10 +369,10 @@ impl State {
         let Some(going) = self.going.take().filter(|going| !going.cancelled) else { return };
         let (words, why) = match text {
             Ok(text) => return self.words = Some(Words::All(text)),
-            Err(NoText::NothingHeard) => (Words::Go, Why::NothingHeard),
-            Err(NoText::NoMicrophone) => (Words::Stay, Why::NoMicrophone),
-            Err(NoText::NoModel) => (Words::Stay, Why::NoModel(going.language)),
-            Err(NoText::Cancelled) => (Words::Stay, Why::BrokeOff),
+            Err(NoText::NothingHeard) => (Words::Nothing, Why::NothingHeard),
+            Err(NoText::NoMicrophone) => (Words::Shown, Why::NoMicrophone),
+            Err(NoText::NoModel) => (Words::Shown, Why::NoModel(going.language)),
+            Err(NoText::Cancelled) => (Words::Shown, Why::BrokeOff { heard: going.worded }),
         };
         (self.words, self.why) = (Some(words), Some((why, now + SAYS)));
     }
@@ -510,9 +517,18 @@ pub(crate) mod tests {
     /// All that the marker shows, but for how loud it is.
     pub(crate) fn markers() -> impl Iterator<Item = Marker> {
         let languages = [Language::ENGLISH, Language::SPANISH, (*b"de").try_into().unwrap()];
-        let whys = [Why::NoVoice, Why::NoField, Why::Password, Why::NothingHeard, Why::NoMicrophone];
-        let whys =
-            whys.into_iter().chain([Why::BrokeOff, Why::FieldChanged, Why::Full]).chain(languages.map(Why::NoModel));
+        let whys = [
+            Why::NoVoice,
+            Why::NoField,
+            Why::Password,
+            Why::NothingHeard,
+            Why::NoMicrophone,
+            Why::BrokeOff { heard: true },
+            Why::BrokeOff { heard: false },
+            Why::FieldChanged,
+            Why::Full,
+        ];
+        let whys = whys.into_iter().chain(languages.map(Why::NoModel));
         let listens = languages
             .into_iter()
             .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 90, hint }));
@@ -556,14 +572,12 @@ pub(crate) mod tests {
         // Its thread rests after this, so what comes then is read only once another is there.
         played.ear.hears(Heard::Level(90));
         played.shows(Some(LISTENS));
-        let last = Ear {
-            id: played.ear.id + 1,
-            end: std::mem::replace(&mut played.ear, Ear::new(&Voice::default(), || ())).end,
-        };
-        last.hears(Heard::Ended(Ok(line("Peas."))));
+        played.ear.id += 1;
+        played.ear.hears(Heard::Ended(Ok(line("Peas."))));
+        let last = played.ear.id;
         played.ear = Ear::new(&played.voice, || ());
         played.listens();
-        assert_eq!(played.ear.id, last.id);
+        assert_eq!(played.ear.id, last);
         thread::sleep(2 * READS);
         assert_eq!((played.words(), played.marker()), (None, Some(Marker::Opens)));
     }
@@ -612,8 +626,9 @@ pub(crate) mod tests {
     fn only_the_dictation_itself_ends_it() {
         let mut played = Played::new();
         played.listens();
-        let before = played.ear.id;
+        let (before, last) = (played.ear.id, played.dictation.take().unwrap());
         played.listens();
+        assert_eq!(last.words(), Some(Words::Shown), "it is over");
         send(&played.ear.end, &[0xff; 9], SendFlags::empty()).unwrap();
         for id in [before, played.ear.id + 1] {
             for heard in [Heard::Words(line("Beans")), Heard::Closed, Heard::Ended(Err(NoText::Cancelled))] {
@@ -631,10 +646,10 @@ pub(crate) mod tests {
     #[test]
     fn a_dictation_without_a_text_says_why() {
         for (end, why, words) in [
-            (Some(NoText::NothingHeard), Why::NothingHeard, Words::Go),
-            (Some(NoText::NoMicrophone), Why::NoMicrophone, Words::Stay),
-            (Some(NoText::NoModel), Why::NoModel(Language::ENGLISH), Words::Stay),
-            (None, Why::BrokeOff, Words::Stay),
+            (Some(NoText::NothingHeard), Why::NothingHeard, Words::Nothing),
+            (Some(NoText::NoMicrophone), Why::NoMicrophone, Words::Shown),
+            (Some(NoText::NoModel), Why::NoModel(Language::ENGLISH), Words::Shown),
+            (None, Why::BrokeOff { heard: true }, Words::Shown),
         ] {
             let mut played = Played::new();
             played.listens();
@@ -703,10 +718,16 @@ pub(crate) mod tests {
         played.shows(Some(LISTENS));
         played.voice.seen(false);
         assert_eq!(played.ear.asked().unwrap(), ToVoice::Cancel { id: played.ear.id });
-        assert_eq!(played.words(), Some(Words::Stay));
+        assert_eq!(played.words(), Some(Words::Shown));
         assert_eq!(played.marker(), Some(LISTENS), "until it is closed");
+        played.ear.hears(Heard::Words(line("Water the peas")));
+        played.ear.hears(Heard::Ended(Err(NoText::Cancelled)));
+        played.shows(None);
+        assert_eq!(played.words(), None, "what was not seen");
         assert!(played.voice.listen(Language::ENGLISH, Instant::now()).is_none());
+        played.voice.says(Why::NoField, Instant::now());
         played.voice.seen(true);
+        assert_eq!(played.marker(), None);
         played.listens();
         played.ear.hears(Heard::Closed);
         played.shows(Some(Marker::Writes));
@@ -731,7 +752,7 @@ pub(crate) mod tests {
         let mut played = Played::new();
         played.listens();
         let ear = Ear::new(&played.voice, || ());
-        played.shows(Some(Marker::Says(Why::BrokeOff)));
+        played.shows(Some(Marker::Says(Why::BrokeOff { heard: false })));
         assert!(matches!(played.ear.asked(), Err(Error::Closed)));
         played.ear = ear;
         played.listens();

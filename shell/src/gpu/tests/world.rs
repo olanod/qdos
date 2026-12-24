@@ -145,15 +145,15 @@ fn the_marker_is_drawn_as_pictures() {
         ("quiet", Marker::Listens { language: Language::ENGLISH, level: 0, hint: true }),
         ("loud", Marker::Listens { language: Language::SPANISH, level: 160, hint: false }),
         ("writes", Marker::Writes),
-        ("says", Marker::Says(Why::BrokeOff)),
+        ("says", Marker::Says(Why::BrokeOff { heard: true })),
     ];
     // About where a window of this size has it.
-    let up = 480.0;
+    let window_up = 480.0;
     for (name, marker) in markers {
         let glasses = Scene::new(Duration::ZERO, turned(0.0), glasses::MODELS[0].fov, None, &panels);
         let window = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &panels);
         for (form, scene, up, size, world) in
-            [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, up, SIZE, Some(&world))]
+            [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, window_up, SIZE, Some(&world))]
         {
             let scene = Scene { marker: Some((marker, [0.0, up])), ..scene };
             let (mut target, pixel) = buffer(&card, &gpu, size[0], size[1]);

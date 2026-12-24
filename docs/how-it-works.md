@@ -210,8 +210,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
   on the glasses.
-- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`) gets a
-  panel, the first ahead, and a new conduit replaces its view there; with no panel
+- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
+  `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
   ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
   view's S4 viewport, 83 `ch` by 28 lines, on a background that goes 24 pixels

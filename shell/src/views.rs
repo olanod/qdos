@@ -174,6 +174,8 @@ const CHROME: f32 = 24.0;
 const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
+/// The app that hears what the user says. A name is enough, as only the distro names apps.
+const VOICE: &str = "voice";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 pub(crate) const NOTICE: f32 = 28.0;
@@ -421,7 +423,7 @@ impl Views {
         self.side = Some(size);
     }
 
-    /// Whether the user sees the marker. The microphone is open only if they do.
+    /// Whether the user sees the marker. The microphone is to be open only if they do.
     pub fn marker_seen(&self, seen: bool) {
         self.voice.seen(seen);
     }
@@ -431,21 +433,19 @@ impl Views {
         self.voice.marker(now)
     }
 
-    /// When that goes by itself, if it does after `now`.
+    /// When the marker goes by itself, if it does after `now`.
     pub fn marker_due(&self, now: Instant) -> Option<Instant> {
         self.voice.due(now)
     }
 
-    /// Has the process at the other end of `socket` hear what the user says, in place of the last.
-    pub fn hear_by(&self, socket: OwnedFd) {
-        let wake = self.wake.clone();
-        self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
-    }
-
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
     /// else on the first panel free, or else on the first whose view ended; with
-    /// none of these, closes the conduit.
+    /// none of these, closes the conduit. Only `VOICE` has no view: it hears what the user says.
     pub fn connect(&mut self, app: &str, socket: OwnedFd) {
+        if app == VOICE {
+            let wake = self.wake.clone();
+            return self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
+        }
         let mine = |view: &Option<AppView>| view.as_ref().is_some_and(|view| view.app == app);
         let ended = |view: &Option<AppView>| view.as_ref().is_some_and(AppView::ended);
         let views = &self.views;
@@ -857,7 +857,6 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             let now = Instant::now();
-            self.heard(now);
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -865,6 +864,7 @@ impl Viewer {
                 self.lay_out(&mut client, inputs)?;
                 self.next_layout = Instant::now() + RELAYOUT;
             }
+            self.heard(Instant::now());
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
@@ -1122,16 +1122,17 @@ impl Viewer {
     }
 
     /// Shows by `now` what the user was heard to say where they speak, or puts it in there, once that is
-    /// all. Lets go of the dictation once they speak there no more, as after a key.
+    /// all. Lets go of the dictation once they speak there no more, as after a key. With a document yet to
+    /// be laid out it waits, as the field may be another in that.
     fn heard(&mut self, now: Instant) {
-        let Some(dictation) = &self.speaks else { return };
+        let Some(dictation) = self.speaks.as_ref().filter(|_| !self.changed) else { return };
         if self.kept.listens() {
             match dictation.words() {
                 None => return,
                 Some(Words::SoFar(words)) => _ = self.kept.hears(words.as_str()),
-                Some(Words::All(text)) => self.said(now, |layout, kept| layout.said(kept, text.as_str())),
-                Some(Words::Stay) => self.said(now, Layout::keep_heard),
-                Some(Words::Go) => self.said(now, |layout, kept| layout.said(kept, "")),
+                Some(Words::All(text)) => self.said(Some(text.as_str()), now),
+                Some(Words::Shown) => self.said(None, now),
+                Some(Words::Nothing) => self.said(Some(""), now),
             }
         }
         if !self.kept.listens() {
@@ -1142,10 +1143,15 @@ impl Viewer {
         }
     }
 
-    /// Has the field take what the user said by `now`, as `says` does; if that was cut, the marker tells.
-    fn said(&mut self, now: Instant, says: impl FnOnce(&Layout, &mut Kept) -> Said) {
+    /// Has the field take the `text` the user said by `now`, or with none the words that show; if that was
+    /// cut, the marker tells.
+    fn said(&mut self, text: Option<&str>, now: Instant) {
         let Some(Laid { layout, .. }) = &self.shown else { return };
-        if says(layout, &mut self.kept) == Said::Cut {
+        let said = match text {
+            Some(text) => layout.said(&mut self.kept, text),
+            None => layout.keep_heard(&mut self.kept),
+        };
+        if said == Said::Cut {
             self.voice.says(Why::Full, now);
         }
     }
@@ -1153,7 +1159,7 @@ impl Viewer {
     /// Puts in the words heard so far, if the user speaks, before what would take them away by `now`.
     fn keep_heard(&mut self, now: Instant) {
         if self.speaks.take().is_some() {
-            self.said(now, Layout::keep_heard);
+            self.said(None, now);
         }
     }
 
@@ -1557,7 +1563,7 @@ pub(crate) mod tests {
             view,
         },
     };
-    use speech::{Heard, Line, NoText, ToVoice};
+    use speech::{Heard, Line, ShellEnd, ToVoice};
 
     use crate::{
         pad::tests::at,
@@ -3837,7 +3843,7 @@ pub(crate) mod tests {
         let says = |two: &Two, why| assert_eq!(two.views.marker(Instant::now()), Some(Marker::Says(why)));
         drop(ear);
         two.gets(0, "Water the", 0);
-        says(&two, Why::BrokeOff);
+        says(&two, Why::BrokeOff { heard: true });
         two.views.speak(0, Language::ENGLISH);
         two.taken();
         says(&two, Why::NoVoice);
@@ -3849,7 +3855,7 @@ pub(crate) mod tests {
     }
 
     /// If the field asks for something else as the user speaks in it, what they say goes nowhere, and the
-    /// marker says so.
+    /// marker says so; even if all of it is there before that field shows.
     #[test]
     fn nothing_is_said_in_a_field_that_changed() {
         let names = Names { changes: true, ..Names::new(|_| String::new()) };
@@ -3861,15 +3867,28 @@ pub(crate) mod tests {
         let speak = Input::Speak { language: Language::ENGLISH, faced: true };
         steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
-        ear.hears(Heard::Words(Line::new("Ada").unwrap()));
         steps.settle();
-        steps.lay_out();
-        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
-        ear.hears(Heard::Ended(Err(NoText::Cancelled)));
-        while steps.viewer.voice.marker(Instant::now()) != Some(Marker::Says(Why::FieldChanged)) {
+        ear.hears(Heard::Ended(Ok(Line::new("Ada").unwrap())));
+        while steps.viewer.voice.marker(Instant::now()).is_some() {
             woken.recv_timeout(Duration::from_secs(10)).unwrap();
         }
+        steps.viewer.heard(Instant::now());
+        steps.lay_out();
+        assert_eq!(steps.viewer.voice.marker(Instant::now()), Some(Marker::Says(Why::FieldChanged)));
+        steps.viewer.heard(Instant::now());
+        steps.settle();
         assert_eq!(names.got().0, ["A"]);
+    }
+
+    /// The app named `voice` hears, and has no panel.
+    #[test]
+    fn what_hears_has_no_panel() {
+        let mut views = Views::default();
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        views.connect("voice", rustix::io::dup(&shell).unwrap());
+        assert!(views.views.iter().all(Option::is_none));
+        let _dictation = views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
+        assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Listen { .. }))));
     }
 
     /// The microphone is closed as the view goes that the user speaks in.

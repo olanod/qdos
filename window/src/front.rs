@@ -73,6 +73,8 @@ impl Front {
     pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
         let (mut views, look) = (Views::for_window(wake, clipboard), Look::new(size));
         views.have_side(look.side());
+        // Until the desktop says that it is in front.
+        views.marker_seen(false);
         Front {
             views,
             said: None,
@@ -631,13 +633,12 @@ pub(crate) mod tests {
         front.typed(Typed::Key { key, repeat: false });
     }
 
-    /// A window in front, with an app whose field has the focus, and the process that hears; and what
-    /// ends with them.
-    fn listens() -> (Front, Receiver<()>, Apps, VoiceEnd) {
+    /// A window that is not in front yet, with an app whose field has the focus, and the process that
+    /// hears; and what ends with them.
+    fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
         let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
         let (shell, ear) = ShellEnd::pair().unwrap();
-        front.views.hear_by(rustix::io::dup(&shell).unwrap());
-        front.focused(true);
+        front.connect("voice", rustix::io::dup(&shell).unwrap());
         click(&mut front, SIZE, 0, row(9.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(9));
         rest(&mut front, &woken);
@@ -649,7 +650,8 @@ pub(crate) mod tests {
     /// that is to be read, though the app shows nothing new.
     #[test]
     fn the_marker_comes_and_goes_in_a_window_at_rest() {
-        let (mut front, woken, _apps, ear) = listens();
+        let (mut front, woken, _apps, ear) = with_voice();
+        front.focused(true);
         front.typed(Typed::speak(false));
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
         let marker = |front: &mut Front| {
@@ -674,7 +676,17 @@ pub(crate) mod tests {
     /// The user is heard only in a window that is in front and in sight.
     #[test]
     fn a_window_left_hears_nothing() {
-        let (mut front, _woken, _apps, ear) = listens();
+        let (mut front, woken, _apps, ear) = with_voice();
+        let is_not_heard = |front: &mut Front| {
+            front.typed(Typed::speak(false));
+            rest(front, &woken);
+            assert!(matches!(ear.try_recv(), Ok(None)));
+        };
+        is_not_heard(&mut front);
+        front.hidden(true);
+        front.focused(true);
+        is_not_heard(&mut front);
+        front.hidden(false);
         let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
         for leave in leaves {
             front.typed(Typed::speak(false));
