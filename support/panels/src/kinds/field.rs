@@ -272,12 +272,13 @@ mod tests {
         let pastes = |layout: &Layout, kept: &mut Kept, text: &str| {
             layout.paste(&layout.draw(kept), kept, || Some(text.into()));
         };
+        let undoes = |layout: &Layout, kept: &mut Kept| layout.undoes(&layout.draw(kept), kept);
         let (layout, mut kept, node) = speaking(view::column().child(field("Beans")).child(field("")));
         let text = |kept: &Kept| kept.text(node, "Beans").to_owned();
         typed(&layout, &mut kept, &[Key::Undo]);
-        assert_eq!((text(&kept).as_str(), layout.undoes(&kept)), ("Beans", false));
+        assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Beans", false));
         pastes(&layout, &mut kept, " and peas");
-        assert!(layout.undoes(&kept));
+        assert!(undoes(&layout, &mut kept));
         assert!(layout.listen(&layout.draw(&mut kept), &mut kept) && layout.said(&mut kept, "in rows") == Said::Whole);
         assert_eq!(text(&kept), "Beans and peas in rows");
         typed(&layout, &mut kept, &[Key::Left, Key::Undo]);
@@ -290,9 +291,28 @@ mod tests {
         assert_eq!((text(&kept).as_str(), layout.copied(&kept)), ("Beans and peas", Some("Beans and peas")));
         pastes(&layout, &mut kept, "Squash");
         typed(&layout, &mut kept, &[Key::Char('!'), Key::Undo]);
-        assert_eq!((text(&kept).as_str(), layout.undoes(&kept)), ("Squash!", false));
+        assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Squash!", false));
         typed(&layout, &mut kept, &[Key::Backspace, Key::Tab, Key::Undo, Key::BackTab, Key::Undo]);
         assert_eq!(text(&kept), "Squash");
+    }
+
+    /// There is nothing to undo while the field doesn't show and the user doesn't type in it.
+    #[test]
+    fn what_is_out_of_sight_is_not_undone() {
+        let rows = (0..40).fold(view::column().child(field("")), |rows, _| rows.text("Beans"));
+        let (layout, mut kept) = typing(view::column().child(view::scroll().child(rows)));
+        layout.paste(&layout.draw(&mut kept), &mut kept, || Some("peas".into()));
+        let node = kept.focus().unwrap().node;
+        for (typing, undone) in [(true, true), (false, false)] {
+            kept.set_typing(typing);
+            layout.draw(&mut kept).scroll(&mut kept, [WIDTH / 2.0, LINE], 1000.0);
+            let view = layout.draw(&mut kept);
+            assert!(!view.shows(kept.focus().unwrap()));
+            assert_eq!(layout.undoes(&view, &kept), undone);
+            layout.key(&view, &mut kept, Key::Undo);
+            assert_eq!(kept.text(node, "").is_empty(), undone);
+            layout.paste(&view, &mut kept, || Some("peas".into()));
+        }
     }
 
     /// With nothing in it a paste leaves what is selected; and none is asked for with no field to

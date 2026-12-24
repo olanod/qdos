@@ -106,8 +106,8 @@ pub enum Key {
     Copy,
     Cut,
     Paste,
-    /// Its Ctrl+Z: takes back the last text that was pasted or said, as long as the field has what
-    /// that made of it: [`Layout::undoes`].
+    /// Its Ctrl+Z: takes back the last text that was pasted or said, while the field has just what
+    /// that made of it, or has it again: [`Layout::undoes`].
     Undo,
 }
 
@@ -250,10 +250,10 @@ impl Layout {
         }
     }
 
-    /// Whether [`Key::Undo`] would take anything back in the field with the focus.
-    pub fn undoes(&self, kept: &Kept) -> bool {
-        let field = kept.focus().and_then(|focus| Some((focus.node, self.field(focus.node)?)));
-        field.is_some_and(|(node, field)| kept.at_once(node, field).is_some())
+    /// Whether [`Key::Undo`] would take anything back in `view`. The words heard so far don't
+    /// count, though the key would take those back.
+    pub fn undoes(&self, view: &View, kept: &Kept) -> bool {
+        self.typed_in(view, kept).is_some_and(|(node, field)| kept.at_once(node, field).is_some())
     }
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
