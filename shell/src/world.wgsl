@@ -99,9 +99,27 @@ struct Lit {
     @location(2) faces: vec2<f32>,
 }
 
-// The alpha of `color` is which of the light's balls it is lit as.
+// A corner of a thing, in the frame of its part. The alpha of `color` is which of the light's balls it is lit as.
+struct Point {
+    @location(0) at: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+}
+
+// Where a part is in the world: its origin, and its axes from there.
+struct Place {
+    @location(3) origin: vec3<f32>,
+    @location(4) x: vec3<f32>,
+    @location(5) y: vec3<f32>,
+    @location(6) z: vec3<f32>,
+}
+
 @vertex
-fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec4<f32>) -> Lit {
+fn vs_thing(point: Point, place: Place) -> Lit {
+    let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
+    // What is flat on the part is so in the world, however unevenly its axes are scaled: as in `boxes.wgsl`.
+    let facing = mat3x3(cross(place.y, place.z), cross(place.z, place.x), cross(place.x, place.y));
+    let normal = normalize(facing * point.normal);
     // Across and up on the ball, whose middle faces the eye.
     let to_eye = normalize(world.eye - at);
     // Straight above or below the eye any way across will do.
@@ -117,9 +135,9 @@ fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @locatio
     let haze = hazed(at);
     return Lit(
         world.clip * vec4(at, 1.0),
-        2.0 * (1.0 - haze) * color.rgb,
+        2.0 * (1.0 - haze) * point.color.rgb,
         haze * world.horizon,
-        vec2((round(255.0 * color.a) + ball.x) / 3.0, ball.y),
+        vec2((round(255.0 * point.color.a) + ball.x) / 3.0, ball.y),
     );
 }
 

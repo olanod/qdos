@@ -176,13 +176,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   1 MB each, before those of apps: it shows some half a second after it is made. It and the
   display's two buffers for it then stay until the shell ends. As its things change a thread
   makes these alone, and the last ones show until then.
-- **The things** in a world are models at rest in the format of
+- **The things** in a world are models in the format of
   [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
   lit by a small picture of the light, looked up by which way a corner faces the eye, and
   the floor has a soft shade under each. One that looks small is drawn in low detail. All
-  of them together have so many corners and triangles at the most, and one past that is not
-  drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
+  of them together have so many corners, triangles and parts at the most, and one past that is
+  not drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
   the worst that it lets through takes the A733's GPU more than a frame has.
+- **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
+  one that is to follow it, and a number that it changes for the clip to play again; the shell keeps the time.
+  One clip goes over into the next in 0.3 s, and what repeats begins at another moment for each thing. No world
+  is made for it: the GPU has the corners of each part in the part's own frame, and each frame's buffer has where
+  the parts are, an instance for each. As its place or its body changes, and with that the world, a thing goes on
+  from where it is, by its node. What is reckoned of a thing, its detail and its shade, is as it rests, but how
+  far it reaches is by all its clips. In a window the next frame is due 30 ms after the last while something moves.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest

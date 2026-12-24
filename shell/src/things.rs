@@ -74,7 +74,8 @@ impl Stands {
     }
 
     /// The things to show: each as it is named once all its files are there, and until then as its node
-    /// showed last, where it is to be now. They are those given last, unless something differs.
+    /// showed last, where it is to be now, in its clip if it has that. They are those given last, unless
+    /// something differs but what they play.
     fn things(&mut self) -> Option<Things> {
         let World { floor, things } = self.named.as_ref()?;
         let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
@@ -88,7 +89,9 @@ impl Stands {
                 None => {
                     let last = self.shows.iter().find(|(shown, _)| shown.node == named.node);
                     let there = |((shown, last), pose): (&(Named, Thing), _)| {
-                        (shown.clone(), Thing { nth, pose, ..last.clone() })
+                        let has = named.plays.clip.as_ref().is_some_and(|clip| last.model.clip(clip).is_some());
+                        let plays = if has { &named.plays } else { &shown.plays };
+                        (Named { plays: plays.clone(), ..shown.clone() }, Thing { nth, pose, ..last.clone() })
                     };
                     shows.extend(last.zip(named.pose).map(there));
                 }
@@ -108,12 +111,17 @@ impl Stands {
             given.refused = refused.into();
             self.given = Some(given);
         }
-        self.given.clone()
+        let given = self.given.as_mut()?;
+        let plays: Vec<_> = self.shows.iter().map(|(named, _)| (named.node, named.plays.clone())).collect();
+        if *given.plays != plays {
+            given.plays = plays.into();
+        }
+        Some(given.clone())
     }
 
     /// The `nth` thing, if all its files are there, or why it will never be drawn.
-    fn whole(&self, nth: usize, Named { files, pose, .. }: &Named) -> Option<Result<Thing, &str>> {
-        let (Some((model, names)), Some(pose)) = (files.split_first(), *pose) else {
+    fn whole(&self, nth: usize, &Named { node, ref files, pose, .. }: &Named) -> Option<Result<Thing, &str>> {
+        let (Some((model, names)), Some(pose)) = (files.split_first(), pose) else {
             return Some(Err("the document has no files for it, or no pose"));
         };
         let model = match &self.files.get(model)?.0 {
@@ -130,14 +138,14 @@ impl Stands {
             File::Refused(why) => Some(Err(why.as_str())),
         };
         let groups = names.iter().map(group).collect::<Option<Result<_, _>>>()?;
-        Some(groups.map(|groups| Thing { nth, model, groups, pose }))
+        Some(groups.map(|groups| Thing { node, nth, model, groups, pose }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use models::{Detail, Material, Pose, name};
-    use s4_conduit::s4_protocol::NodeId;
+    use models::{Clip, Detail, Material, Pose, name};
+    use s4_conduit::{s4_protocol::NodeId, world::Plays};
 
     use super::*;
     use crate::gpu::cube;
@@ -151,7 +159,7 @@ mod tests {
     /// The thing of `node`, of these files, so far to the right.
     fn thing(node: NodeId, files: &[Vec<u8>], right: f32) -> Named {
         let pose = Some(Pose { at: [right, 0.0, -3.0], ..Pose::IDENTITY });
-        Named { node, files: files.iter().map(|file| name(file)).collect(), pose }
+        Named { node, files: files.iter().map(|file| name(file)).collect(), pose, plays: Plays::default() }
     }
 
     /// Of each thing that shows: which it is, its material, and how far to the right it is.
@@ -222,6 +230,34 @@ mod tests {
         assert!(!first.are(&stands.named(named(0.1)).unwrap()));
         let without = named(0.1).map(|world| World { floor: false, ..world });
         assert!(!stands.named(without).unwrap().floor);
+    }
+
+    /// They are the same things too as another clip is to play. While a thing waits for another body it goes on in
+    /// its last clip, unless its last body has the one that is named then.
+    #[test]
+    fn a_thing_plays_what_its_body_has() {
+        let (mut model, group) = cube(Material::Satin, Detail::High);
+        model.clips =
+            ["wave", "nod"].map(|name| Clip { name: name.into(), length: 1, repeats: false, tracks: vec![] }).into();
+        let old = model.files(&[&group]).unwrap();
+        let new = files(Material::Metal);
+        let named = |files: &[Vec<u8>], clip: &str| {
+            let plays = Plays { clip: Some(clip.into()), ..Plays::default() };
+            world(vec![Named { plays, ..thing(7, files, 0.0) }])
+        };
+        let clip = |things: &Things| (things.plays[0].0, things.plays[0].1.clip.clone().unwrap());
+        let mut stands = Stands::default();
+        stands.named(named(&old, "wave"));
+        old.iter().for_each(|file| _ = came(&mut stands, file));
+        let waves = stands.named(named(&old, "wave")).unwrap();
+        let nods = stands.named(named(&old, "nod")).unwrap();
+        assert!(clip(&waves) == (7, "wave".into()) && clip(&nods) == (7, "nod".into()) && nods.are(&waves));
+        for (names, plays) in [("wave", "wave"), ("bow", "wave"), ("nod", "nod")] {
+            assert_eq!(clip(&stands.named(named(&new, names)).unwrap()), (7, plays.into()));
+        }
+        stands.named(named(&new, "bow"));
+        new.iter().for_each(|file| _ = came(&mut stands, file));
+        assert_eq!(clip(stands.given.as_ref().unwrap()), (7, "bow".into()));
     }
 
     /// One whose files are not a model and the groups that it names is not drawn, and the others are.
