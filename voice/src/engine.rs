@@ -45,8 +45,8 @@ pub const MODELS: &[Model] = &[
     Model {
         language: Language::ENGLISH,
         folder: "moonshine-streaming-tiny",
-        // Of 62 words said alone it writes 50 right with 0.95 s before, and 36 with 1.25 s; and 56 either
-        // way if it gets the last 0.4 s.
+        // After more it loses words that are said alone: of 200 it writes 112 right with 1.2 s, and 169
+        // with only the last 0.4 s.
         quiet: Some(Duration::from_millis(700)),
         weights: Pinned {
             len: 176_237_308,
