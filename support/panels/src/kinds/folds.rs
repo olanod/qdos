@@ -14,7 +14,7 @@ use crate::{
 
 /// How wide a chevron is with its gap, in ems: how far in what a row holds is set.
 const CHEVRON: f32 = 1.0 + ICON_GAP;
-/// What is below what a section holds, in lines: more than there is between rows of buttons up to a
+/// What is below what a section holds, but for the last, in lines: more than there is between rows of buttons up to a
 /// `ch` apart, so that they read as one, clear of the next section.
 const BELOW: f32 = 0.75;
 
@@ -24,7 +24,6 @@ impl Tree {
         let inside = self.add(Item::new(Some(node.id), ROOM), self.style(node.layout, at), at)?;
         let mut held = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         held.padding.left = LengthPercentage::length(BESIDE * ch + CHEVRON * em);
-        held.padding.bottom = LengthPercentage::length(BELOW * line);
         node.children.iter().enumerate().try_for_each(|(index, section)| {
             if index > 0 {
                 self.line(None, inside)?;
@@ -35,7 +34,11 @@ impl Tree {
                 self.fold(summary, section_at)?;
             }
             let Some(content) = section.child_in("content") else { return Some(()) };
-            let held_at = self.group(held.clone(), section_at)?;
+            let mut held = held.clone();
+            if index + 1 < node.children.len() {
+                held.padding.bottom = LengthPercentage::length(BELOW * line);
+            }
+            let held_at = self.group(held, section_at)?;
             self.node(content, held_at)
         })
     }
@@ -128,6 +131,15 @@ mod tests {
         let [one, three, next] = ["One", "Three", "Next"].map(|label| around(&layout, label).rect);
         let (between, below) = (three[0][1] - one[1][1], next[0][1] - three[1][1]);
         assert!(between > 0.0 && below > 1.25 * between, "{between} {below}");
+    }
+
+    /// There is nothing below what the last section holds: a scroll would go on for it alone.
+    #[test]
+    fn the_last_section_ends_with_what_it_holds() {
+        let open = view::accordion().section("Color", true, view::button("Oak", ()).into(), ()).build();
+        let layout = laid_out(&document(view::column().child(open).button("Next", ())));
+        let [oak, next] = ["Oak", "Next"].map(|label| around(&layout, label).rect);
+        assert!(near(oak[1][1], next[0][1]), "{oak:?} {next:?}");
     }
 
     fn planets() -> Tree<&'static str> {
