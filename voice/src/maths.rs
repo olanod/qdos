@@ -8,7 +8,7 @@ use core::{
 };
 
 /// The parts each attention is split into.
-const HEADS: usize = 8;
+pub const HEADS: usize = 8;
 
 /// Numbers in rows of one width.
 #[derive(Clone, Default)]

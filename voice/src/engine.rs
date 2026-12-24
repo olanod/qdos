@@ -4,18 +4,15 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, Read},
-    os::unix::fs::FileExt,
+    io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use speech::Language;
 
-use crate::{RATE, decoder::Decoder, encoder::Encoder, samples, weights::Weights};
+use crate::{RATE, decoder::Decoder, encoder::Encoder, pinned::Pinned, samples, weights::Weights};
 
 /// How long a model stays in memory once nothing is heard any more.
 const REST: Duration = Duration::from_secs(120);
@@ -29,13 +26,6 @@ pub struct Model {
     pub folder: &'static str,
     pub weights: Pinned,
     pub tokenizer: Pinned,
-}
-
-/// What a file has to be, before anything in it is read.
-pub struct Pinned {
-    pub len: u64,
-    /// In small hexadecimal digits.
-    pub sha256: &'static str,
 }
 
 /// The models of <https://huggingface.co/moonshine-ai>, under the MIT licence.
@@ -68,30 +58,6 @@ pub const MODELS: &[Model] = &[
     },
 ];
 
-impl Pinned {
-    /// Opens the file, and fails unless it is the one meant.
-    fn open(&self, path: &Path) -> io::Result<File> {
-        let wrong = || io::Error::new(io::ErrorKind::InvalidData, format!("{} is not the file meant", path.display()));
-        let mut file = File::open(path)?;
-        if file.metadata()?.len() != self.len {
-            return Err(wrong());
-        }
-        let (mut hash, mut buf) = (Sha256::new(), vec![0; 1 << 20]);
-        loop {
-            let read = file.read(&mut buf)?;
-            match buf.get(..read) {
-                None | Some([]) => break,
-                Some(bytes) => hash.update(bytes),
-            }
-        }
-        if hex(&hash.finalize()) == self.sha256 { Ok(file) } else { Err(wrong()) }
-    }
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// The models there are, and the one in memory.
 pub struct Engine {
     folder: PathBuf,
@@ -112,10 +78,11 @@ impl Engine {
         Self { models: vec![model].leak(), ..Self::new(folder.into()) }
     }
 
-    /// The model for `language`, loaded unless it was the last one used.
+    /// The model for `language`, loaded unless it was the last one used, and with nothing
+    /// heard. While it hears, [`Engine::model`] is the same one.
     pub fn hears(&mut self, language: Language) -> io::Result<&mut Moonshine> {
         self.used = Instant::now();
-        let loaded = match self.loaded.take() {
+        let (language, mut model) = match self.loaded.take() {
             Some(loaded) if loaded.0 == language => loaded,
             // The other model's memory is free before this one takes its own.
             other => {
@@ -125,7 +92,14 @@ impl Engine {
                 (language, Moonshine::load(&self.folder.join(model.folder), model)?)
             }
         };
-        Ok(&mut self.loaded.insert(loaded).1)
+        model.reset();
+        Ok(&mut self.loaded.insert((language, model)).1)
+    }
+
+    /// The model in memory.
+    pub fn model(&mut self) -> Option<&mut Moonshine> {
+        self.used = Instant::now();
+        self.loaded.as_mut().map(|(_, model)| model)
     }
 
     /// Frees the model's memory if it had nothing to do for two minutes; else gives how
@@ -161,12 +135,10 @@ impl Moonshine {
         struct Pieces {
             vocab: HashMap<String, usize>,
         }
-        let mut json = vec![0; model.tokenizer.len as usize];
-        model.tokenizer.open(&folder.join("tokenizer.json"))?.read_exact_at(&mut json, 0)?;
-        let tokenizer: Tokenizer = serde_json::from_slice(&json)?;
+        let tokenizer: Tokenizer = serde_json::from_slice(&model.tokenizer.read(&folder.join("tokenizer.json"))?)?;
         let mut weights = Weights::read(model.weights.open(&folder.join("model.safetensors"))?)?;
         let (encoder, decoder) = (Encoder::load(&mut weights)?, Decoder::load(&mut weights)?);
-        weights.all_read()?;
+        weights.all_taken()?;
         Ok(Self {
             encoder,
             decoder,
@@ -260,18 +232,41 @@ mod tests {
         assert!(hears().is_ok());
     }
 
-    /// A file with one layer more is the right one by its hash, and still not this kind of model.
+    /// Files that are the right ones by their hash, but of another kind of model: any tensor
+    /// missing or of another size, or one layer more.
     #[test]
-    fn a_larger_model_is_refused() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut model = fake::model(folder.path(), &["▁hello"], false);
-        let mut tensors = fake::tensors(&[2; 4], || 0.0);
+    fn a_model_of_other_sizes_is_refused() {
+        let right = fake::tensors(&[2; 4], || 0.0);
+        let loads = |tensors: &fake::Tensors| {
+            let mut weights = fake::weights(tensors);
+            Encoder::load(&mut weights).and_then(|_| Decoder::load(&mut weights)).and_then(|_| weights.all_taken())
+        };
+        assert!(loads(&right).is_ok());
+        // The layers after the first are read as it is.
+        let first = right.iter().filter(|(name, _)| !name.contains("layers.") || name.contains("layers.0."));
+        for (name, (shape, numbers)) in first {
+            let mut other = right.clone();
+            other.remove(name);
+            // Without scores of its own a model takes the rows of its tokens for them, and a
+            // linear layer can be without constants.
+            if name != "proj_out.weight" && !name.ends_with("fc1.bias") && !name.ends_with("fc2.bias") {
+                assert!(loads(&other).is_err(), "without {name}");
+            }
+            // It can know any number of places.
+            for side in usize::from(name.contains("pos_emb"))..shape.len() {
+                let mut shape = shape.clone();
+                shape[side] /= 2;
+                let len = shape.iter().product();
+                other.insert(name.clone(), (shape, numbers[..len].to_vec()));
+                assert!(loads(&other).is_err(), "{name} with half of side {side}");
+            }
+        }
+        let smaller = right.clone().into_iter().filter(|(name, _)| !name.contains("layers.5."));
+        assert!(loads(&smaller.collect()).is_err());
+        let mut larger = right.clone();
         let layer = |name: &str| name.contains("layers.5.").then(|| name.replace("layers.5.", "layers.6."));
-        let more: Vec<_> = tensors.iter().filter_map(|(name, tensor)| Some((layer(name)?, tensor.clone()))).collect();
-        tensors.extend(more);
-        model.weights = fake::pinned(&folder.path().join("fake/model.safetensors"), &fake::safetensors(&tensors));
-        let error = Engine::with(folder.path(), model).hears(Language::ENGLISH).map(|_| ()).unwrap_err();
-        assert!(error.to_string().contains("layers.6."), "{error}");
+        larger.extend(right.iter().filter_map(|(name, tensor)| Some((layer(name)?, tensor.clone()))));
+        assert!(loads(&larger).unwrap_err().to_string().contains("layers.6."));
     }
 
     #[test]
@@ -285,6 +280,16 @@ mod tests {
         assert_eq!(model.words(|| false).as_deref(), Some(" El año."));
         assert_eq!(model.text(|| false).as_deref(), Some(" El año."));
         assert_eq!(model.words(|| false).as_deref(), Some(""), "it is forgotten");
+    }
+
+    #[test]
+    fn a_model_that_hears_anew_remembers_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
+        assert!(engine.model().is_none());
+        engine.hears(Language::ENGLISH).unwrap().push(&fake::silence(2.0));
+        assert_eq!(engine.model().unwrap().words(|| false).as_deref(), Some(" hello"));
+        assert_eq!(engine.hears(Language::ENGLISH).unwrap().words(|| false).as_deref(), Some(""));
     }
 
     /// A model that never ends its text is cut off, by the length of what it heard.

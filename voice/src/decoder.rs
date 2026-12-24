@@ -5,6 +5,7 @@ use std::io;
 
 use crate::{
     maths::{Attention, Linear, Norm, Rows, Seen, Turn, silu},
+    encoder::WIDER,
     weights::Weights,
 };
 
@@ -30,16 +31,16 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &mut Weights, i: usize) -> io::Result<Self> {
+    fn load(weights: &mut Weights, width: usize, i: usize) -> io::Result<Self> {
         let name = |part| format!("model.decoder.layers.{i}.{part}");
         Ok(Self {
-            own: weights.attention(&name("self_attn"))?,
-            own_norm: weights.norm(&name("input_layernorm.weight"), 0.0)?,
-            cross: weights.attention(&name("encoder_attn"))?,
-            cross_norm: weights.norm(&name("post_attention_layernorm.weight"), 0.0)?,
-            wide: weights.linear(&name("mlp.fc1"))?,
-            narrow: weights.linear(&name("mlp.fc2"))?,
-            linear_norm: weights.norm(&name("final_layernorm.weight"), 0.0)?,
+            own: weights.attention(&name("self_attn"), width)?,
+            own_norm: weights.norm(&name("input_layernorm.weight"), width, 0.0)?,
+            cross: weights.attention(&name("encoder_attn"), width)?,
+            cross_norm: weights.norm(&name("post_attention_layernorm.weight"), width, 0.0)?,
+            wide: weights.linear(&name("mlp.fc1"), 2 * WIDER * width, width)?,
+            narrow: weights.linear(&name("mlp.fc2"), width, WIDER * width)?,
+            linear_norm: weights.norm(&name("final_layernorm.weight"), width, 0.0)?,
             said: Seen::default(),
             heard: Seen::default(),
         })
@@ -80,13 +81,16 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn load(weights: &mut Weights) -> io::Result<Self> {
+        let (tokens, width) = ("model.decoder.embed_tokens.weight", weights.len("model.decoder.norm.weight")?);
+        let places = "model.decoder.pos_emb.weight";
+        let (many, long) = (weights.len(tokens)?, weights.len(places)?);
         let linear = |weights| Linear::new(weights, None);
         Ok(Self {
-            tokens: linear(weights.rows("model.decoder.embed_tokens.weight")?),
-            scores: weights.maybe("proj_out.weight")?.map(linear),
-            positions: weights.rows("model.decoder.pos_emb.weight")?,
-            layers: (0..LAYERS).map(|i| Layer::load(weights, i)).collect::<io::Result<_>>()?,
-            norm: weights.norm("model.decoder.norm.weight", 0.0)?,
+            tokens: linear(weights.rows(tokens, &[many, width])?),
+            scores: weights.maybe("proj_out.weight", &[many, width])?.map(linear),
+            positions: weights.rows(places, &[long, width])?,
+            layers: (0..LAYERS).map(|i| Layer::load(weights, width, i)).collect::<io::Result<_>>()?,
+            norm: weights.norm("model.decoder.norm.weight", width, 0.0)?,
             frames: 0,
         })
     }

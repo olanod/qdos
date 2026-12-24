@@ -25,6 +25,7 @@ mod engine;
 #[cfg(test)]
 mod fake;
 mod maths;
+mod pinned;
 mod weights;
 
 use std::time::Duration;
