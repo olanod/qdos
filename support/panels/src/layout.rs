@@ -82,10 +82,10 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
-/// How narrow what is beside a volume may make it: as wide as so many lines are high. And how
-/// much of the panel's width it takes at most, with anything beside it: not of its row, which may be
-/// only as wide as what is in it.
+/// How narrow what is beside a volume may make it: as wide as so many lines are high.
 const NARROWEST: f32 = 2.0;
+/// How much of the panel's width a volume takes at most with anything beside it: not of its row, which
+/// may be only as wide as what is in it.
 const MOST: f32 = 2.0 / 3.0;
 /// How many times as fast as a volume what is beside it gives way. The volume itself has no small
 /// `flex_shrink` for that, as where those of a row sum to less than 1 it gives way only in part.
@@ -550,7 +550,7 @@ pub(crate) enum What {
     Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
-    /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
+    /// A volume, whose boxes the shell draws in 3D: how wide it asks to be, or 0 if that
     /// is a part of its parent's width.
     Volume(f32),
     Text(Text),
@@ -941,8 +941,9 @@ impl Tree {
         }
     }
 
-    /// Has a volume leave a part of its row to what is beside it there, which gives way before the
-    /// volume does. A row that wraps is left alone: what has no room there goes under the rest.
+    /// Keeps a volume to two thirds of the panel's width where anything is beside it in a row, and has
+    /// that give way before the volume does. A row that wraps is left alone: what has no room there goes
+    /// under the rest.
     fn share_rows(&mut self) {
         // How many are in each item, and whether a volume is.
         let mut insides = vec![(0, false); self.items.len()];
@@ -1050,6 +1051,8 @@ impl Tree {
         {
             let width = |available| match available {
                 AvailableSpace::Definite(room) => own.min(room),
+                // One that is a part of its parent has no width of its own, and gives way no further.
+                AvailableSpace::MinContent if own == 0.0 => NARROWEST * self.metrics.line,
                 AvailableSpace::MinContent => own.min(NARROWEST * self.metrics.line),
                 AvailableSpace::MaxContent => own,
             };

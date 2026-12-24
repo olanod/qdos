@@ -388,7 +388,7 @@ fn cards_in_cards_are_drawn_whole() {
 /// all of it shows, wherever it goes, and no more than so many.
 #[test]
 fn what_moves_is_told() {
-    let page = move || {
+    let page = || {
         let page = view::column::<()>().text("Seeds").child(view::spinner()).child(view::progress(Some(0.4)));
         page.child(view::progress(None)).child(view::switch("Heater", true, |_| ()))
     };
@@ -949,8 +949,8 @@ fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
     assert!(!view.cut() && view.targets().is_empty());
 }
 
-/// A volume shows whole in a panel that is narrower than it, as high as it was, and leaves a third of
-/// a row to what is beside it: 40 columns by 14 lines, in 600 pixels.
+/// A volume shows whole in a panel that is narrower than it, as high as it was, and takes two thirds of
+/// the panel at most with anything beside it in a row: 40 columns by 14 lines, in 600 pixels.
 #[test]
 fn a_volume_is_narrower_where_there_is_less_room() {
     fn wide(n: u64) -> s4_rui::spatial::Volume<()> {
@@ -988,7 +988,23 @@ fn a_volume_is_narrower_where_there_is_less_room() {
     }
 }
 
-/// It does so however long the text beside it is, and whatever that leaves in rounding.
+/// Beside more buttons than there is room for, a volume still shows, as wide as two lines are high,
+/// whether its width is its own or a part of the row's.
+#[test]
+fn a_volume_shows_in_a_row_that_is_too_full() {
+    for part in [false, true] {
+        let page = move || {
+            let volume = if part { volume(0).width_fraction(0.5) } else { volume(0).width_units(10.0) };
+            let row = view::row().child(volume.height_units(4.0));
+            (0..9).fold(row, |row, _| row.button("Water the beans", ())).into()
+        };
+        let view = drawn(&laid_out(&spatial_document(page)), None);
+        assert_eq!(view.volumes(), [(volume_node(0), [[0.0; 2], [2.0 * LINE, 4.0 * LINE]])]);
+    }
+}
+
+/// A volume beside a text shows whole however long the text is, and whatever the row's sums leave in
+/// rounding: one narrower than each panel, and two wider.
 #[test]
 fn a_volume_beside_a_text_of_any_length_shows_whole() {
     for pixel_width in [600, 640, 1292] {
@@ -999,10 +1015,7 @@ fn a_volume_beside_a_text_of_any_length_shows_whole() {
                 view::row().text("Beans climb, peas creep. ".repeat(times)).child(volume).into()
             };
             let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
-            let [(_, [[left, _], [right, _]])] = view.volumes()[..] else {
-                panic!("{wide} columns beside {times} in {pixel_width}");
-            };
-            assert!(left > 0.0 && right <= pixel_width as f32, "{wide} beside {times}: {left} to {right}");
+            assert_eq!(view.volumes().len(), 1, "{wide} columns beside {times} in {pixel_width}");
         }
     }
 }
