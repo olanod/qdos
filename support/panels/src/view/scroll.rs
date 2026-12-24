@@ -42,7 +42,7 @@ use std::{collections::BTreeSet, mem};
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, Pill, ROUNDING, View, contains, inset, intersect, moved, raised, shifted, visible};
+use super::{Before, Inside, Pen, Pill, ROUNDING, View, contains, inset, intersect, raised, shifted, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -203,7 +203,7 @@ impl Layout {
                 let [above, below] = [Way::Up, Way::Down].map(|way| if has(way) { self.pill(inner) } else { 0.0 });
                 let [[[left, top], [right, bottom]], alone] = rects.map(|rect| inner.along(rect));
                 rects = [[[left, top - above], [right, bottom + below]], alone];
-                rects = rects.map(|rect| inner.along(intersect(moved(rect, up), clip)));
+                rects = rects.map(|rect| inner.along(intersect(shifted(rect, [0.0, up]), clip)));
             }
             at = parent;
         }

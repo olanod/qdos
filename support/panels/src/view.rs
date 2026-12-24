@@ -1086,11 +1086,6 @@ fn shifted([[left, top], [right, bottom]]: Rect, [x, y]: [f32; 2]) -> Rect {
     [[left - x, top - y], [right - x, bottom - y]]
 }
 
-/// `rect` moved up by `up`.
-fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
-    [[left, top - up], [right, bottom - up]]
-}
-
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
