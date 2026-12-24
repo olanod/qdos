@@ -2,7 +2,7 @@
 //! The card is any disk that can be taken out of this PC, or a file in its place.
 
 use crate::image::{DISK_SIZE, MODELS_SIZE, SECTOR, TABLE_END, gpt::last_usable};
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Report, Result, eyre};
 use gpt::Partition;
 use std::{
     fs::File,
@@ -29,18 +29,44 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
             let disk = chosen(disks, to)?;
             fits(&disk, size)?;
             let card = udisks.open(&disk.name, disk.size).map_err(|e| eyre!("{e}"))?;
+            // Opening it can wait for a password.
+            if !udisks.disks().map_err(|e| eyre!("{e}"))?.contains(&disk) {
+                return Err(changed(&disk));
+            }
             (disk, card)
         }
     };
-    fits(&disk, size)?;
-    let keep = kept(&mut image, &mut card)?.filter(|_| !empty);
-    print!("{}", told(&disk, keep.is_some()));
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer)?;
+    replace(&mut image, &disk, &mut card, empty, |question| {
+        print!("{question}");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().lock().read_line(&mut answer)?;
+        Ok(answer)
+    })
+}
+
+/// Writes `image` to `card`, which is `disk`, once the answer to the question that `ask` is
+/// given agrees. False if it doesn't.
+fn replace(
+    image: &mut (impl Read + Seek),
+    disk: &Disk,
+    card: &mut (impl Read + Write + Seek),
+    empty: bool,
+    ask: impl FnOnce(&str) -> io::Result<String>,
+) -> Result<bool> {
+    fits(disk, image.seek(SeekFrom::End(0))?)?;
+    let asked_of = front(card)?;
+    let keep = kept(image, card)?.filter(|_| !empty);
+    let answer = ask(&told(disk, keep.is_some()))?;
     if !agreed(&answer, &disk.name, keep.is_some()) {
         println!("Nothing was written.");
         return Ok(false);
+    }
+    // Another card may be in the reader by now, which an open disk doesn't tell. What was
+    // read of the first is forgotten by a flush.
+    card.flush()?;
+    if front(card)? != asked_of {
+        return Err(changed(disk));
     }
 
     let mut shown = 0;
@@ -52,7 +78,7 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
             let _ = io::stdout().flush();
         }
     };
-    let written = write(&mut image, &mut card, keep.clone(), &mut progress);
+    let written = write(image, card, keep.clone(), &mut progress);
     println!();
     let written = written.map_err(|e| {
         let data = if keep.is_some() { " Its `data` is as it was." } else { "" };
@@ -60,6 +86,16 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
     })?;
     println!("{} holds the image: {} differed and were written, and all was read back.", disk.name, bytes(written));
     Ok(true)
+}
+
+fn changed(disk: &Disk) -> Report {
+    eyre!("{} isn't the card any more that was asked about: nothing was written", disk.name)
+}
+
+/// The size of `card` and its table, whose GUIDs are random: only a card with the same image
+/// has the same.
+fn front(card: &mut (impl Read + Seek)) -> io::Result<(u64, Vec<u8>)> {
+    Ok((card.seek(SeekFrom::End(0))?, read(card, &(0..TABLE_END))?))
 }
 
 /// The file at `path` as a card.
@@ -250,7 +286,7 @@ fn read(disk: &mut (impl Read + Seek), part: &Range<u64>) -> io::Result<Vec<u8>>
 mod tests {
     use super::*;
     use crate::image::gpt::{BASIC_DATA, LINUX, Partition as New, write as write_table};
-    use std::io::Cursor;
+    use std::{cell::RefCell, io::Cursor};
 
     const MIB: u64 = 1 << 20;
     /// Of an image without models, and with them.
@@ -434,6 +470,55 @@ mod tests {
         }
         for (answer, kept) in [("", true), ("\n", true), ("n\n", true), ("", false), ("y\n", false), ("sdc\n", false)] {
             assert!(!agreed(answer, "sdb", kept), "{answer:?}");
+        }
+    }
+
+    /// What is in a reader, which can change while its disk is open.
+    struct Reader<'a>(&'a RefCell<Cursor<Vec<u8>>>);
+
+    impl Read for Reader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.borrow_mut().read(buf)
+        }
+    }
+
+    impl Seek for Reader<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.borrow_mut().seek(to)
+        }
+    }
+
+    impl Write for Reader<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A card put in while the question waits is not written, be it one of ours or as empty as
+    /// the first but larger; the card that was asked about is.
+    #[test]
+    fn only_the_card_that_was_asked_about_is_written() {
+        let (ours, theirs, new) = (card(&image(SIZES[0], 1)), card(&image(SIZES[0], 2)), image(SIZES[1], 3));
+        let blank = |size: u64| vec![0; size as usize];
+        for (first, then, answer) in [(&ours, &theirs, "y\n"), (&blank(9 * MIB), &blank(10 * MIB), "sdb\n")] {
+            let disk = Disk { name: "sdb".into(), size: first.len() as u64, ..Disk::default() };
+            let reader = RefCell::new(Cursor::new(first.clone()));
+            let write = |then: &Vec<u8>| {
+                replace(&mut Cursor::new(&new), &disk, &mut Reader(&reader), false, |_| {
+                    *reader.borrow_mut() = Cursor::new(then.clone());
+                    Ok(answer.into())
+                })
+            };
+            let refused = write(then).unwrap_err().to_string();
+            assert_eq!(refused, "sdb isn't the card any more that was asked about: nothing was written");
+            assert!(reader.borrow().get_ref() == then, "it was written");
+            *reader.borrow_mut() = Cursor::new(first.clone());
+            assert!(write(first).unwrap());
+            assert!(reader.borrow().get_ref()[..MIB as usize] == new[..MIB as usize]);
         }
     }
 

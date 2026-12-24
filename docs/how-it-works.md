@@ -482,7 +482,8 @@ table, so one of the two is always whole; the first block of `boot` wiped, witho
 U-Boot finds nothing to start; the rest; that block. Any other card, or one to be emptied,
 loses its table first and gets the image's last. The table's copy is at the end of the
 image, not of the card, and counts only behind a first sector that is still a GPT's: a card
-that a camera partitioned since is not taken for ours.
+that a camera partitioned since is not taken for ours. After the answer the size and the table
+are read once more, so that no other card put into the reader meanwhile is written.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
