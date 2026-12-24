@@ -606,7 +606,7 @@ impl Layout {
         drawing.view
     }
 
-    /// The surface that all is on, and what it is filled with.
+    /// The surface that all is on, and what that is filled with: the ground of what is on it.
     fn ground(&self) -> (&'static Surface, Role) {
         if self.height > 0.0 { (&PANEL_OVER, Role::Surface) } else { (&PANEL, Role::Panel) }
     }
@@ -693,17 +693,8 @@ impl Drawing<'_> {
         let clip = self.layout.panel;
         let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
-        Inside {
-            up: 0.0,
-            clip,
-            scrolled: false,
-            free,
-            pill,
-            ground: self.layout.ground().1,
-            value: None,
-            target: None,
-            plated: false,
-        }
+        let (_, ground) = self.layout.ground();
+        Inside { up: 0.0, clip, scrolled: false, free, pill, ground, value: None, target: None, plated: false }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.

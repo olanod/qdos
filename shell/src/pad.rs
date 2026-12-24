@@ -33,8 +33,7 @@ use s4_conduit::{
 use crate::{
     clock,
     keymap::{Keymap, shifted},
-    scene::{Aim, Counter, Level, PAD, VIEWPORT, Went},
-    views::{Place, go},
+    scene::{Aim, Counter, Level, PAD, Place, VIEWPORT, Went, go},
     words,
 };
 
@@ -194,7 +193,8 @@ impl Pad {
         let Some(on) = self.kept.focus() else { return Vec::new() };
         let nth = self.view.targets().iter().position(|&(target, _)| target == on);
         let Some(&does) = nth.and_then(|nth| self.does.get(nth)) else { return Vec::new() };
-        self.kept.press(on);
+        // It goes down as an app's button does; what that asks of an app is for none.
+        self.layout.select(&self.view, &mut self.kept, Some(on));
         let mut keys = Vec::new();
         match does {
             Does::Types(key) => {
@@ -232,11 +232,16 @@ impl Pad {
     /// What they look like, on `panel`; those that are not as far out as they were go there from
     /// `now`.
     pub fn level(&mut self, panel: usize, now: Duration) -> Level {
+        let mut level = self.at_rest(panel);
+        self.places = go(slice::from_mut(&mut level), slice::from_ref(&self.drawn()), &self.places, now);
+        level
+    }
+
+    /// The same, with each key where it stands once it is there.
+    pub fn at_rest(&self, panel: usize) -> Level {
         let drawn = self.drawn();
         let rose = Went { from: -drawn.height, since: self.since };
-        let mut level = Level { rose, counter: Some(self.counter()), ..Level::new(panel, &drawn) };
-        self.places = go(slice::from_mut(&mut level), slice::from_ref(&drawn), &self.places, now);
-        level
+        Level { rose, counter: Some(self.counter()), ..Level::new(panel, &drawn) }
     }
 
     /// The level they are drawn on, where it rests on the panel.
@@ -433,6 +438,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// What was pressed is what is down on the page that brings, where it was: with words over the
+    /// keys, with capitals, or with the signs. A word that is pressed goes with the others.
+    #[test]
+    fn a_key_is_down_on_the_page_it_brings() {
+        for (label, typed, down) in [
+            ("t", "t", Some(Does::Types(Key::Char('t')))),
+            ("Shift", "", Some(Does::Shift)),
+            ("123", "", Some(Does::Signs)),
+            ("the", "the ", None),
+        ] {
+            let mut pad = pad(100.0);
+            if label == "the" {
+                pad.keep_up(&View::default(), Some(field(100.0)), Some("t"));
+            }
+            let (page, was) = (pad.page.clone(), at(&pad, label));
+            pad.press(was);
+            pad.keep_up(&View::default(), Some(field(100.0)), Some(typed));
+            assert!(pad.page != page);
+            let is_down: Vec<_> = pad.view.levels()[0].raised.iter().filter(|key| key.is_down()).collect();
+            let does = |key: &&panels::Raised| {
+                let nth = pad.view.targets().iter().position(|&(target, _)| Some(target) == key.target);
+                pad.does[nth.unwrap()]
+            };
+            assert_eq!(is_down.iter().map(does).collect::<Vec<_>>(), Vec::from_iter(down), "{label}");
+            assert!(down.is_none() || pad.nearest(was) == is_down[0].target, "{label}");
+        }
+    }
+
     /// The space after a word goes again at the end, if it is still there, right before the caret.
     #[test]
     fn a_space_that_has_gone_takes_no_letter_with_it() {
@@ -495,7 +528,7 @@ pub(crate) mod tests {
             let mut pad = pad(100.0);
             pad.show(Page { on, ..Page::default() });
             pad.look(Some(at(&pad, "g")));
-            let surfaces = pad.level(0, Duration::ZERO).surfaces;
+            let surfaces = pad.at_rest(0).surfaces;
             let heights: Vec<_> = surfaces.iter().map(|&(_, height)| height).collect();
             let most = heights.iter().copied().fold(0.0, f32::max);
             assert!((heights[0] - is).abs() < 1e-4 && most <= 9.5, "{on}: {heights:?}");

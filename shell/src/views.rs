@@ -106,24 +106,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
     time::ClockId,
 };
-use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
-    s4_protocol::{NodeId, UiEvent},
-};
+use s4_conduit::{CLOSE, Client, Drawing, Error, Received, s4_protocol::UiEvent};
 use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
     keymap::Keymap,
     pad::Pad,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -621,22 +618,6 @@ struct Viewer {
     next_draw: Instant,
 }
 
-/// What has a place: the level of a node, what goes over in one, and what is to press.
-#[derive(Clone, Copy, PartialEq)]
-enum Of {
-    Level(NodeId),
-    Going(NodeId),
-    Press(Target),
-}
-
-/// How far in front of the panel a level is, how far from the left what goes over in a node,
-/// or how far out of its level what is to press; and how it came there.
-pub(crate) struct Place {
-    of: Of,
-    at: f32,
-    went: Went,
-}
-
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
 /// of it.
 struct Laid {
@@ -924,7 +905,7 @@ impl Viewer {
             }
             asks
         })?;
-        // The key is down so long, which nothing waits for.
+        // The key is down for `HELD`, which nothing waits for.
         self.pressed = Some(now);
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
@@ -1187,41 +1168,6 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Has what is elsewhere in `levels`, those `drawn`, than in the `places` it had, go there from
-/// `now`, and a level that is new rise from the panel: the places now.
-pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place], now: Duration) -> Vec<Place> {
-    let mut there = Vec::new();
-    // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further to the right than `most`.
-    let mut came = |of, at, first, most: f32| {
-        let went = match places.iter().find(|was| was.of == of) {
-            Some(was) if was.at == at => was.went,
-            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
-            None => Went { from: first, since: now },
-        };
-        let went = Went { from: went.from.min(most), ..went };
-        there.push(Place { of, at, went });
-        went
-    };
-    for (level, on) in levels.iter_mut().zip(drawn) {
-        level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
-        for (moving, goes) in &mut level.moving {
-            if let Motion::Goes(node) = moving.motion {
-                // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
-                // place is left of a box.
-                *goes = came(Of::Going(node), moving.left, 0.0, moving.right);
-            }
-        }
-        // What has the focus comes nearer from where it rests, and what is pressed goes down.
-        let rising = on.raised.iter().filter_map(|raised| {
-            let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
-            (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
-        });
-        level.rising = rising.collect();
-    }
-    there
-}
-
 /// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
 /// chrome above it, saying `status`.
 fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
@@ -1313,7 +1259,7 @@ pub(crate) mod tests {
 
     use crate::{
         pad::tests::at,
-        scene::{PAD, Scene, tests::on},
+        scene::{Of, PAD, Scene, Went, tests::on},
     };
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -2766,13 +2712,11 @@ pub(crate) mod tests {
             }
         }
 
-        /// The keys on the screen, as handed over, each where it goes: the last level, if it is
-        /// theirs.
-        fn pad(&mut self) -> Option<Level> {
-            let there = |level| Level { rising: Vec::new(), ..level };
-            let last = lock(&self.viewer.shared).shown.levels.last().cloned().map(there);
-            let pad = there(self.viewer.pad.as_mut()?.level(0, clock(ClockId::Monotonic)));
-            last.filter(|last| *last == pad)
+        /// The keys on the screen, as handed over, but at rest: the last level, if it is theirs.
+        fn pad(&self) -> Option<Level> {
+            let last = lock(&self.viewer.shared).shown.levels.last().cloned()?;
+            let last = Level { rising: Vec::new(), ..last };
+            (last == self.viewer.pad.as_ref()?.at_rest(0)).then_some(last)
         }
     }
 
@@ -2834,7 +2778,8 @@ pub(crate) mod tests {
         steps.viewer.come_up(start + HELD);
         assert!(rising(&steps).contains(&(true, true)));
         steps.viewer.come_up(start + HELD / 4 + HELD);
-        assert!(rising(&steps).iter().all(|&key| key == (false, false)));
+        let up = rising(&steps);
+        assert!(!up.is_empty() && up.iter().all(|&key| key == (false, false)));
         assert_eq!(joins.0.lock().unwrap().name, "ha");
     }
 
@@ -4644,11 +4589,11 @@ pub(crate) mod tests {
         let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         let mut shown = lock(&steps.viewer.shared).shown.clone();
-        let there = |level: &Level| {
+        let at_rest = |level: &Level| {
             let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();
             Level { rose: Went::default(), rising, ..level.clone() }
         };
-        shown.levels = shown.levels.iter().map(there).collect();
+        shown.levels = shown.levels.iter().map(at_rest).collect();
         shown
     }
 

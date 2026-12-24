@@ -29,9 +29,10 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::{
-    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Uv,
+    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Target,
+    Uv,
 };
-use s4_conduit::s4_protocol::Viewport;
+use s4_conduit::s4_protocol::{NodeId, Viewport};
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
 /// The nearest that is drawn, in metres. Nothing is too far.
@@ -174,6 +175,57 @@ impl Went {
         let to_go = self.to_go(time);
         self.from * to_go * to_go * ((SPRING + 1.0) * to_go - SPRING)
     }
+}
+
+/// What has a place: the level of a node, what goes over in one, and what is to press.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Of {
+    Level(NodeId),
+    Going(NodeId),
+    Press(Target),
+}
+
+/// How far in front of the panel a level is, how far from the left what goes over in a node,
+/// or how far out of its level what is to press; and how it came there.
+pub(crate) struct Place {
+    pub of: Of,
+    pub at: f32,
+    pub went: Went,
+}
+
+/// Has what is elsewhere in `levels`, those `drawn`, than in the `places` it had, go there from
+/// `now`, and a level that is new rise from the panel: the places now.
+pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place], now: Duration) -> Vec<Place> {
+    let mut there = Vec::new();
+    // How what is `at` a place came there: if it is new, from as far away as `first`; and from
+    // no further to the right than `most`.
+    let mut came = |of, at, first, most: f32| {
+        let went = match places.iter().find(|was| was.of == of) {
+            Some(was) if was.at == at => was.went,
+            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
+            None => Went { from: first, since: now },
+        };
+        let went = Went { from: went.from.min(most), ..went };
+        there.push(Place { of, at, went });
+        went
+    };
+    for (level, on) in levels.iter_mut().zip(drawn) {
+        level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
+        for (moving, goes) in &mut level.moving {
+            if let Motion::Goes(node) = moving.motion {
+                // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
+                // place is left of a box.
+                *goes = came(Of::Going(node), moving.left, 0.0, moving.right);
+            }
+        }
+        // What has the focus comes nearer from where it rests, and what is pressed goes down.
+        let rising = on.raised.iter().filter_map(|raised| {
+            let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
+            (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
+        });
+        level.rising = rising.collect();
+    }
+    there
 }
 
 /// Where the user looks on a panel, and where they would without the head's tremble, which
