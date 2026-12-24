@@ -64,11 +64,11 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Document, UiEvent, Value};
+    use s4_protocol::{Document, NodeId, UiEvent, Value};
     use s4_rui::{Command, Field, Node, view};
 
     use super::*;
-    use crate::{Color, Kept, Key, Layout, Quad, Rect, Target, View, Way, view::testing::*};
+    use crate::{Color, Kept, Key, Layout, Quad, Rect, Said, Target, View, Way, view::testing::*};
 
     fn field(value: &str) -> Field<()> {
         view::field(value, |_| ())
@@ -265,6 +265,56 @@ mod tests {
         }
     }
 
+    /// The last text that was pasted or said is taken back at once, and what it was in place of is
+    /// selected again; but not while the field has another text than it made, nor in another field.
+    #[test]
+    fn what_came_at_once_is_undone_at_once() {
+        let pastes = |layout: &Layout, kept: &mut Kept, text: &str| {
+            layout.paste(&layout.draw(kept), kept, || Some(text.into()));
+        };
+        let undoes = |layout: &Layout, kept: &mut Kept| layout.undoes(&layout.draw(kept), kept);
+        let (layout, mut kept, node) = speaking(view::column().child(field("Beans")).child(field("")));
+        let text = |kept: &Kept| kept.text(node, "Beans").to_owned();
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Beans", false));
+        pastes(&layout, &mut kept, " and peas");
+        assert!(undoes(&layout, &mut kept));
+        assert!(layout.listen(&layout.draw(&mut kept), &mut kept) && layout.said(&mut kept, "in rows") == Said::Whole);
+        assert_eq!(text(&kept), "Beans and peas in rows");
+        typed(&layout, &mut kept, &[Key::Left, Key::Undo]);
+        assert_eq!(text(&kept), "Beans and peas");
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!(text(&kept), "Beans and peas", "only the last");
+        typed(&layout, &mut kept, &[Key::All]);
+        pastes(&layout, &mut kept, "Squash");
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!((text(&kept).as_str(), layout.copied(&kept)), ("Beans and peas", Some("Beans and peas")));
+        pastes(&layout, &mut kept, "Squash");
+        typed(&layout, &mut kept, &[Key::Char('!'), Key::Undo]);
+        assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Squash!", false));
+        typed(&layout, &mut kept, &[Key::Backspace, Key::Tab, Key::Undo, Key::BackTab, Key::Undo]);
+        assert_eq!(text(&kept), "Squash");
+    }
+
+    /// There is nothing to undo while the field doesn't show and the user doesn't type in it.
+    #[test]
+    fn what_is_out_of_sight_is_not_undone() {
+        let rows = (0..40).fold(view::column().child(field("")), |rows, _| rows.text("Beans"));
+        let (layout, mut kept) = typing(view::column().child(view::scroll().child(rows)));
+        layout.paste(&layout.draw(&mut kept), &mut kept, || Some("peas".into()));
+        let node = kept.focus().unwrap().node;
+        for (typing, undone) in [(true, true), (false, false)] {
+            kept.set_typing(typing);
+            layout.draw(&mut kept).scroll(&mut kept, [WIDTH / 2.0, LINE], 1000.0);
+            let view = layout.draw(&mut kept);
+            assert!(!view.shows(kept.focus().unwrap()));
+            assert_eq!(layout.undoes(&view, &kept), undone);
+            layout.key(&view, &mut kept, Key::Undo);
+            assert_eq!(kept.text(node, "").is_empty(), undone);
+            layout.paste(&view, &mut kept, || Some("peas".into()));
+        }
+    }
+
     /// With nothing in it a paste leaves what is selected; and none is asked for with no field to
     /// take it.
     #[test]
@@ -277,6 +327,179 @@ mod tests {
         }
         let view = typed(&layout, &mut kept, &[Key::Tab]);
         layout.paste(&view, &mut kept, || panic!("a button takes no text"));
+    }
+
+    /// The first field of `root` as the user speaks in it: its layout, what is kept of it, and its
+    /// node.
+    fn speaking(root: impl Into<Node<()>>) -> (Layout, Kept, NodeId) {
+        let (layout, mut kept, view) = shown(root);
+        kept.focus_on(Some(view.targets()[0].0));
+        assert!(layout.listen(&view, &mut kept) && kept.typing());
+        let node = kept.focus().unwrap().node;
+        (layout, kept, node)
+    }
+
+    /// Words heard so far show at the caret, quieter and underlined, each time in place of those
+    /// before, and the app is told of none; what was said is then the text, all of it at once, with
+    /// the caret after it.
+    #[test]
+    fn words_heard_become_the_text_once_said() {
+        for page in [field("Beans"), field("Beans").multiline()] {
+            let (layout, mut kept, node) = speaking(view::column().child(page));
+            // How many letters are text, how many are quieter and how many lines are under them, and
+            // how far along the caret is.
+            let shows = |kept: &mut Kept| {
+                let view = layout.draw(kept);
+                let along = caret(&view).unwrap()[0][0] - rects(&layout)[0][0][0];
+                let under = level(&view).solid.iter().filter(|quad| quad.color == Role::Muted.color()).count();
+                let letters = [Role::Text, Role::Muted].map(|role| glyphs(&view, role).len());
+                (letters, under, (along / EM).round())
+            };
+            let along = |text| crate::measure(text).round();
+            assert_eq!(shows(&mut kept), ([5, 0], 0, along("Beans")));
+            for (words, count, text) in
+                [("and be", 5, "Beans and be"), ("and peas", 7, "Beans and peas"), ("", 0, "Beans")]
+            {
+                assert!(kept.hears(words));
+                assert_eq!(shows(&mut kept), ([5, count], usize::from(count > 0), along(text)), "{words}");
+            }
+            kept.hears("and");
+            let told = matches!(kept.report(), Some(UiEvent::Input { .. }));
+            assert_eq!((kept.text(node, "Beans"), told), ("Beans", false));
+            assert_eq!(layout.said(&mut kept, "and peas."), Said::Whole);
+            assert_eq!(shows(&mut kept), ([13, 0], 0, along("Beans and peas.")));
+            assert_eq!(kept.report(), Some(UiEvent::Input { node, value: "Beans and peas.".into() }));
+            assert!(!kept.hears("more") && layout.said(&mut kept, "more") == Said::Nowhere && kept.typing());
+            assert_eq!(kept.text(node, ""), "Beans and peas.");
+        }
+    }
+
+    /// Words heard in a textarea wrap with its text: each line of them is underlined from its first
+    /// to its last, and no other is.
+    #[test]
+    fn words_heard_wrap() {
+        let (layout, mut kept, _) = speaking(view::column().child(field("Beans").multiline()));
+        let [[left, top], [right, _]] = rects(&layout)[0];
+        kept.hears(&"and peas ".repeat(9));
+        let view = layout.draw(&mut kept);
+        let under: Vec<_> = level(&view).solid.iter().filter(|quad| quad.color == Role::Muted.color()).collect();
+        let [first, .., last] = &under[..] else { panic!("{under:?}") };
+        assert!(first.rect[0][0] > left + crate::measure("Beans") * EM && near(last.rect[0][0], left));
+        for (nth, quad) in under.iter().enumerate() {
+            let line = top + nth as f32 * LINE;
+            assert!(line < quad.rect[0][1] && quad.rect[1][1] < line + LINE && quad.rect[1][0] <= right + 1.0);
+        }
+        assert_eq!((glyphs(&view, Role::Text).len(), glyphs(&view, Role::Muted).len()), (5, 9 * 7));
+    }
+
+    /// Of more than a field has room for, the shell is told that not all of it went in.
+    #[test]
+    fn a_full_field_takes_what_fits() {
+        let full = "x".repeat(MAX_TYPED - 5);
+        let page = document(view::column().child(field(&full)));
+        for (said, went, text) in
+            [("Sow", Said::Whole, " Sow"), ("Sow beans", Said::Cut, " Sow"), ("Beans", Said::Cut, "")]
+        {
+            let (layout, mut kept) = (Layout::new(&page, SHELL), Kept::default());
+            let view = layout.draw(&mut kept);
+            kept.focus_on(Some(view.targets()[0].0));
+            assert!(layout.listen(&view, &mut kept));
+            assert_eq!(layout.said(&mut kept, said), went, "{said}");
+            assert!(kept.text(page.root.children[0].id, &full).strip_prefix(&full) == Some(text), "{said}");
+        }
+    }
+
+    /// Of words without an end no more are kept than a field takes, up to a character's end.
+    #[test]
+    fn no_more_words_are_kept_than_a_field_takes() {
+        let (_, mut kept, _) = speaking(view::column().child(field("")));
+        for (words, len) in
+            [("é".repeat(MAX_TYPED), MAX_TYPED), ("x".to_owned() + &"é".repeat(MAX_TYPED), MAX_TYPED - 1)]
+        {
+            assert!(kept.hears(&words));
+            assert_eq!(kept.typing.heard.as_ref().map(|heard| heard.value.len()), Some(len));
+        }
+    }
+
+    /// Escape takes the words heard away, and the user types on; before any other key, a paste or a
+    /// select they are the text, as if typed. With none heard yet a key does what it does.
+    #[test]
+    fn a_key_keeps_the_words_heard() {
+        let page = || view::column().child(field("Beans")).button("Sow", ());
+        for (key, words, text, types) in [
+            (Key::Escape, "and", "Beans", true),
+            (Key::Escape, "", "Beans", true),
+            (Key::Char('!'), "and", "Beans and!", true),
+            (Key::Char('!'), "", "Beans!", true),
+            (Key::Backspace, "and", "Beans an", true),
+            (Key::Tab, "and", "Beans and", false),
+        ] {
+            let (layout, mut kept, node) = speaking(page());
+            kept.hears(words);
+            typed(&layout, &mut kept, &[key]);
+            assert_eq!((kept.text(node, "Beans"), kept.typing()), (text, types), "{key:?} {words}");
+            assert!(!kept.listens() && layout.said(&mut kept, "peas") == Said::Nowhere, "{key:?}");
+        }
+        let (layout, mut kept, node) = speaking(page());
+        kept.hears("and");
+        layout.paste(&layout.draw(&mut kept), &mut kept, || Some(" peas".into()));
+        assert_eq!(kept.text(node, ""), "Beans and peas");
+        let (layout, mut kept, node) = speaking(page());
+        kept.hears("and");
+        let view = layout.draw(&mut kept);
+        layout.select(&view, &mut kept, Some(view.targets()[1].0));
+        assert_eq!((kept.text(node, ""), kept.typing()), ("Beans and", false));
+    }
+
+    /// The user speaks in no password, and in nothing that is not a field. What they say goes only
+    /// where they began: not to a field that took its place.
+    #[test]
+    fn speech_goes_only_where_it_began() {
+        for page in [view::column().child(field("").password()), view::column().button("Sow", ())] {
+            let (layout, mut kept, view) = shown(page);
+            kept.focus_on(Some(view.targets()[0].0));
+            assert!(!layout.listen(&view, &mut kept) && !kept.hears("peas"));
+            assert!(layout.said(&mut kept, "peas") == Said::Nowhere && !kept.typing());
+        }
+        let page = document(view::column().child(field("")).child(field("")));
+        for (stays, revision) in [(true, 1), (false, 2)] {
+            let (layout, mut kept) = (laid_out(&page), Kept::default());
+            let view = layout.draw(&mut kept);
+            kept.focus_on(Some(view.targets()[0].0));
+            assert!(layout.listen(&view, &mut kept));
+            kept.settle(&stored(&page, revision, 0));
+            let went = if stays { Said::Whole } else { Said::Nowhere };
+            assert_eq!((kept.hears("peas"), layout.said(&mut kept, "peas")), (stays, went));
+        }
+        let (layout, mut kept, node) = speaking(view::column().child(field("")).child(field("")));
+        let view = layout.draw(&mut kept);
+        kept.focus_on(Some(view.targets()[1].0));
+        assert!(!kept.hears("peas") && layout.said(&mut kept, "peas") == Said::Nowhere);
+        assert_eq!(kept.text(node, ""), "");
+    }
+
+    /// Nor does it go in a field that became a password's, whether what is kept was settled or not,
+    /// by what was said or by a key.
+    #[test]
+    fn a_password_takes_nothing_that_was_heard() {
+        let page = document(view::column().child(field("")));
+        let mut secret = document(view::column().child(field("").password()));
+        secret.root.children[0].id = page.root.children[0].id;
+        let (page, secret, node) = (laid_out(&page), laid_out(&secret), page.root.children[0].id);
+        for key in [None, Some(Key::Left), Some(Key::Escape)] {
+            let mut kept = Kept::default();
+            let view = page.draw(&mut kept);
+            kept.focus_on(Some(view.targets()[0].0));
+            assert!(page.listen(&view, &mut kept) && kept.hears("peas"));
+            let view = secret.draw(&mut kept);
+            assert!(glyphs(&view, Role::Muted).is_empty());
+            match key {
+                Some(key) => assert_eq!(secret.key(&view, &mut kept, key), None),
+                None => assert_eq!(secret.said(&mut kept, "peas"), Said::Nowhere),
+            }
+            assert!(!kept.listens() && kept.text(node, "").is_empty(), "{key:?}");
+            assert!(!matches!(kept.report(), Some(UiEvent::Input { .. })), "{key:?}");
+        }
     }
 
     /// All of a text that is selected shows so, on each of its lines, and may be copied, but for

@@ -2695,6 +2695,7 @@ name = "qdos-shell"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "conduits",
  "glasses",
  "libloading",
  "naga",
@@ -2708,6 +2709,7 @@ dependencies = [
  "s4-conduit",
  "scenery",
  "spatial",
+ "speech",
 ]
 
 [[package]]
@@ -2804,6 +2806,7 @@ dependencies = [
  "qdos-shell",
  "rustix 1.1.4",
  "s4-conduit",
+ "speech",
  "winit",
 ]
 

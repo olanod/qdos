@@ -20,9 +20,12 @@
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again. In one of several lines Enter begins a line, and while the user types there
 //!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
+//! - **Words heard so far** in a field, while the user speaks there, are kept as if typed by any
+//!   key, before it does what it does; only Escape takes them away, and does no more then.
 //! - **A desktop's Ctrl+A** selects all of the text in such a field: the next that is typed takes
 //!   its place. Ctrl+C and Ctrl+X copy it, but not a password, and Ctrl+V puts a text at the
-//!   caret, as one that is typed at once.
+//!   caret, as one that is typed at once. Ctrl+Z takes back the last text that came at once,
+//!   pasted or said, as long as the field has what it made of it.
 //! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
 //!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
 //!   there is.
@@ -53,9 +56,11 @@ use s4_protocol::{NodeId, UiEvent};
 
 use crate::{
     Kept, Layout, Part, Target, View, Way,
-    layout::{Field, Item, first},
+    kept::Given,
+    layout::{Field, Holds, Item, first},
     over::Over,
     press::{Does, Press},
+    typing::Said,
 };
 
 /// How far an arrow scrolls, in lines: about a row.
@@ -101,6 +106,9 @@ pub enum Key {
     Copy,
     Cut,
     Paste,
+    /// Its Ctrl+Z: takes back the last text that was pasted or said, while the field has just what
+    /// that made of it, or has it again: [`Layout::undoes`].
+    Undo,
 }
 
 impl Key {
@@ -120,6 +128,10 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app, once it has all that
     /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        if key == Key::Escape && self.said(kept, "") != Said::Nowhere {
+            return None;
+        }
+        self.keep_heard(kept);
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
         match (self.typed_in(view, kept), key) {
@@ -156,7 +168,9 @@ impl Layout {
                 return None;
             }
             Key::Escape => return self.dismissed(kept)?.event(None),
-            Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste => return None,
+            Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste | Key::Undo => {
+                return None;
+            }
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
             Key::Left => (self.walk(view, kept, Way::Up), None),
@@ -195,6 +209,7 @@ impl Layout {
     /// Puts the `text`, if there is any, in the field with the focus, at once, as if typed there.
     /// It is asked for only if one would take it.
     pub fn paste(&self, view: &View, kept: &mut Kept, text: impl FnOnce() -> Option<String>) {
+        self.keep_heard(kept);
         if let Some((node, field)) = self.typed_in(view, kept)
             && let Some(text) = text()
         {
@@ -202,10 +217,55 @@ impl Layout {
         }
     }
 
+    /// Whether the user can speak in the field with the focus: not if there is none that shows or is
+    /// typed in, nor in one for a password.
+    pub fn takes_speech(&self, view: &View, kept: &Kept) -> bool {
+        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
+    }
+
+    /// Takes it that the user speaks from now in the field with the focus, and so types there, if they
+    /// can ([`Layout::takes_speech`]): whether they do.
+    pub fn listen(&self, view: &View, kept: &mut Kept) -> bool {
+        let takes = self.takes_speech(view, kept);
+        if takes {
+            kept.typing.heard = Some(Given::new(String::new(), self.version));
+            (kept.typing.on, kept.moved) = (true, true);
+        }
+        takes
+    }
+
+    /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
+    /// with nothing said, only takes those away. The user speaks no more then. A key but Escape, a
+    /// paste or a select in this view says the words heard so far itself, before it does anything;
+    /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
+    pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
+        let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
+        // It may have become a password's since, or none.
+        let field = node.and_then(|node| self.field(node)).filter(|field| field.holds != Holds::Secret);
+        let Some((node, field)) = node.zip(field) else {
+            kept.typing.heard = None;
+            return Said::Nowhere;
+        };
+        kept.said(node, field, self.version, said)
+    }
+
+    /// Says the words heard so far, if the user speaks, who then speaks no more.
+    pub fn keep_heard(&self, kept: &mut Kept) -> Said {
+        let words = kept.typing.heard.as_ref().map(|heard| heard.value.clone());
+        words.map_or(Said::Nowhere, |words| self.said(kept, &words))
+    }
+
+    /// Whether [`Key::Undo`] would take anything back in `view`. The words heard so far don't
+    /// count, though the key would take those back.
+    pub fn undoes(&self, view: &View, kept: &Kept) -> bool {
+        self.typed_in(view, kept).is_some_and(|(node, field)| kept.at_once(node, field).is_some())
+    }
+
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
     /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
     /// only closes it. What to send the app, as by a key.
     pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
+        self.keep_heard(kept);
         if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
             kept.close();
             return None;

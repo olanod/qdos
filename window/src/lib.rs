@@ -195,8 +195,8 @@ impl Shell {
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                keys.into_iter().for_each(|key| front.key(key, event.repeat));
+                let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
+                typed.into_iter().for_each(|typed| front.typed(typed));
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),
