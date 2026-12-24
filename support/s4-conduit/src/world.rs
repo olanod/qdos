@@ -1,9 +1,14 @@
 //! What an app says of the world behind the panels: that there is to be one, and what stands in it. S4
 //! has no words for a world yet, so these are qdos's own. They are named here alone.
 
-use models::{Group, Model, Name, Pose};
+use models::{Group, Model, Name, Pose, limits};
 use s4_protocol::{FILES_PROPERTY, FiniteF64, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
 use s4_rui::{BuildError, File, NodeBuilder, extension};
+
+use crate::LIMITS;
+
+/// S4 sends no larger file, and the shell would never hear of it. A group's is smaller.
+const _: () = assert!(limits::MODEL_BYTES <= LIMITS.max_flow_credit as usize);
 
 const WORLD: &str = "qdos.world";
 const THING: &str = "qdos.thing";
@@ -72,7 +77,8 @@ pub struct Named {
     pub node: NodeId,
     /// Its model's file, then those of the model's groups, in its order: as the app says.
     pub files: Vec<Name>,
-    pub pose: Pose,
+    /// Where it stands, if the app says a place.
+    pub pose: Option<Pose>,
 }
 
 /// Its kinds, for both sides to say that they speak them.
@@ -80,8 +86,8 @@ pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
     [WORLD, THING].into_iter().filter_map(|name| crate::kind(name, MAJOR))
 }
 
-/// The things in the world of the view whose `root` this is, if it has one. One that the document says
-/// too little of has no files.
+/// The things in the world of the view whose `root` this is, if it has one. One of which the
+/// document names no files has none.
 pub(crate) fn of(root: &WidgetInstance) -> Option<Vec<Named>> {
     let is = |node: &&WidgetInstance, kind| node.kind.as_str() == kind && node.kind.major() == MAJOR;
     let world = root.children.iter().find(|child| is(child, WORLD))?;
@@ -89,12 +95,11 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<Vec<Named>> {
 }
 
 fn named(node: &WidgetInstance) -> Named {
-    let pose = pose(node);
     let files = match node.props.get(FILES_PROPERTY) {
-        Some(Value::Array(files)) if pose.is_some() => files.iter().map(name).collect(),
+        Some(Value::Array(files)) => files.iter().map(name).collect(),
         _ => None,
     };
-    Named { node: node.id, files: files.unwrap_or_default(), pose: pose.unwrap_or(Pose::IDENTITY) }
+    Named { node: node.id, files: files.unwrap_or_default(), pose: pose(node) }
 }
 
 fn name(file: &Value) -> Option<Name> {

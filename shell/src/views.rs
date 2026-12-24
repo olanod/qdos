@@ -961,12 +961,14 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
-                    *self.shared.world() = self.stands.named(client.world());
+                    let world = client.world();
+                    let files: BTreeSet<_> = world.iter().flatten().flat_map(|thing| &thing.files).copied().collect();
+                    *self.shared.world() = self.stands.named(world);
                     let named = named(client);
                     // For the log. Each counts once.
                     let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
                     let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
-                    self.has_room(each.len(), pixels, 0);
+                    self.has_room(each.len() + files.len(), pixels, 0);
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
@@ -1003,11 +1005,11 @@ impl Viewer {
         }
     }
 
-    /// Whether it has room for so many `pictures`, of so many `pixels`, and so many bytes `unread`. If
+    /// Whether it has room for so many `files`, with pictures of so many `pixels`, and so many bytes `unread`. If
     /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
-    fn has_room(&mut self, pictures: usize, pixels: u64, unread: u64) -> bool {
+    fn has_room(&mut self, files: usize, pixels: u64, unread: u64) -> bool {
         let over = [
-            (pictures as u64, VIEW_FILES.into(), "pictures"),
+            (files as u64, VIEW_FILES.into(), "files"),
             (pixels, VIEW_PIXELS, "pixels of pictures"),
             (unread, UNREAD, "bytes of pictures not read yet"),
         ];

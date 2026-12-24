@@ -6,9 +6,9 @@ use core::ops::RangeInclusive;
 use crate::TICKS;
 
 /// The bytes of a [`Model`](crate::Model)'s file, nearly all of them its clips' keys; and of a
-/// [`Group`](crate::Group)'s, which has room for the most corners and triangles. A model with
-/// all its groups is then under 4 MB.
-pub const MODEL_BYTES: usize = 2 << 20;
+/// [`Group`](crate::Group)'s, which has room for the most corners and triangles. S4 sends no file
+/// of more than 1 MiB. A model with all its groups is then under 3 MB.
+pub const MODEL_BYTES: usize = 1 << 20;
 pub const GROUP_BYTES: usize = 640 << 10;
 /// A model's parts, and how many of them are in a row from one without a parent.
 pub const PARTS: usize = 32;

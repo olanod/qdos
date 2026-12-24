@@ -36,8 +36,8 @@ pub struct Front {
     views: Views,
     /// What shows in place of the views, and on which panel.
     said: Option<(usize, Shown)>,
-    /// Whether a world is behind the panels though no app has one.
-    world: bool,
+    /// What stands in the world behind the panels while no app has one: nothing, if there is one then.
+    world: Option<Things>,
     look: Look,
     /// The panels that show anything, by their sizes.
     open: [Option<Viewport>; PANELS],
@@ -84,7 +84,7 @@ impl Front {
         Front {
             views,
             said: None,
-            world,
+            world: world.then(Things::default),
             look,
             open: [None; PANELS],
             pointer: None,
@@ -106,7 +106,7 @@ impl Front {
 
     /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
     fn world(&self) -> Option<Things> {
-        self.views.world().or_else(|| self.world.then(Things::default))
+        self.views.world().or_else(|| self.world.clone())
     }
 
     /// Whether the user faces the app `name`: its view has the keys, and is not only passed by as

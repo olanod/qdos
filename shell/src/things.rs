@@ -68,7 +68,9 @@ impl Stands {
                 Some(Err(e)) => refused.push(format!("thing {nth} of the world is not drawn: {e}")),
                 None => {
                     let last = self.shows.iter().find(|(node, _)| *node == named.node);
-                    shows.extend(last.map(|(node, last)| (*node, Thing { nth, pose: named.pose, ..last.clone() })));
+                    shows.extend(
+                        last.zip(named.pose).map(|((node, last), pose)| (*node, Thing { nth, pose, ..last.clone() })),
+                    );
                 }
             }
         }
@@ -85,7 +87,7 @@ impl Stands {
 
     /// The `nth` thing, if all its files are there, or why it will never be drawn.
     fn whole(&self, nth: usize, Named { files, pose, .. }: &Named) -> Option<Result<Thing, &str>> {
-        let Some((model, names)) = files.split_first() else {
+        let (Some((model, names)), Some(pose)) = (files.split_first(), *pose) else {
             return Some(Err("the document has no files for it, or no pose"));
         };
         let model = match &self.files.get(model)?.0 {
@@ -102,7 +104,7 @@ impl Stands {
             File::Refused(why) => Some(Err(why.as_str())),
         };
         let groups = names.iter().map(group).collect::<Option<Result<_, _>>>()?;
-        Some(groups.map(|groups| Thing { nth, model, groups, pose: *pose }))
+        Some(groups.map(|groups| Thing { nth, model, groups, pose }))
     }
 }
 
@@ -121,7 +123,7 @@ mod tests {
 
     /// The thing of `node`, of these files, so far to the right.
     fn thing(node: NodeId, files: &[Vec<u8>], right: f32) -> Named {
-        let pose = Pose { at: [right, 0.0, -3.0], ..Pose::IDENTITY };
+        let pose = Some(Pose { at: [right, 0.0, -3.0], ..Pose::IDENTITY });
         Named { node, files: files.iter().map(|file| name(file)).collect(), pose }
     }
 
@@ -152,6 +154,22 @@ mod tests {
         // One that was on its way as the world went.
         assert!(stands.came(name(&metal[1]), &Bytes(metal[1].clone())).is_none());
         assert!(shows(stands.named(Some(vec![thing(7, &metal, 2.0)]))).is_empty(), "nothing is kept of a world gone");
+    }
+
+    /// One that is nowhere for a while keeps its files, which no app sends again, and comes back as it is
+    /// somewhere.
+    #[test]
+    fn a_thing_that_is_nowhere_comes_back() {
+        let satin = files(Material::Satin);
+        let somewhere = thing(7, &satin, 1.0);
+        let nowhere = Named { pose: None, ..somewhere.clone() };
+        for begins in [&somewhere, &nowhere] {
+            let mut stands = Stands::default();
+            stands.named(Some(vec![begins.clone()]));
+            satin.iter().for_each(|file| _ = came(&mut stands, file));
+            assert!(shows(stands.named(Some(vec![nowhere.clone()]))).is_empty() && stands.refused.len() == 1);
+            assert_eq!(shows(stands.named(Some(vec![somewhere.clone()]))), [(0, Material::Satin, 1.0)]);
+        }
     }
 
     /// They are the same things, for which no other world is made, unless something differs.

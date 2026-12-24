@@ -618,7 +618,7 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
             if let Some(things) = client.world() {
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
                 assert_eq!(tree.files, files.iter().map(|file| models::name(file)).collect::<Vec<_>>());
-                assert!(tree.pose == Garden::POSE && nowhere.files.is_empty());
+                assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
                 assert!(blobs::files(&mut client, &mut server) == files[..3]);
             }
         }
