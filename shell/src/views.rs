@@ -5067,6 +5067,22 @@ pub(crate) mod tests {
         two.gets(0, "Water them", 0);
     }
 
+    /// Where there is no model at all the marker says so, and nothing is asked again as the user types on,
+    /// until they pick a field anew.
+    #[test]
+    fn what_is_not_set_up_is_asked_once() {
+        let mut spoken = Spoken::silent(Names::new(|text| text));
+        spoken.hears(Heard::Ended(Err(Stopped::NotSetUp)));
+        assert_eq!(spoken.steps.viewer.voice.marker(Instant::now()), Some(Marker::Says(Why::NoVoice)));
+        spoken.steps.keys(&typing("Ada"));
+        spoken.steps.settle();
+        spoken.steps.lay_out();
+        assert!(spoken.ear.is_asked_nothing());
+        spoken.steps.viewer.speak(Language::ENGLISH, Instant::now());
+        assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Listen { .. })));
+        assert!(spoken.ear.is_asked_nothing());
+    }
+
     /// A press while the last sentence is being written has the field listen again once its text is there, in
     /// the language of that press, and the marker says so at once. The next press takes that back. While it has
     /// yet to close the microphone, each press asks for that again.

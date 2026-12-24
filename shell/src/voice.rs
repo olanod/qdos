@@ -170,7 +170,7 @@ pub(crate) enum Words {
 /// Why nothing hears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
-    /// No process hears.
+    /// No process hears, or it has no model at all.
     NoVoice,
     /// No field has the focus.
     NoField,
@@ -581,6 +581,7 @@ impl State {
             Err(Stopped::NoMicrophone) => Some(Why::NoMicrophone),
             Err(Stopped::Behind) => Some(Why::Behind),
             Err(Stopped::NoModel) => Some(Why::NoModel(going.language)),
+            Err(Stopped::NotSetUp) => Some(Why::NoVoice),
         };
         self.words.push(Words::Over { broke: why.is_some() });
         self.why = why.map(|why| (why, now + SAYS));
@@ -974,6 +975,7 @@ pub(crate) mod tests {
         for (end, why) in [
             (Some(Err(Stopped::NoMicrophone)), Why::NoMicrophone),
             (Some(Err(Stopped::NoModel)), Why::NoModel(Language::ENGLISH)),
+            (Some(Err(Stopped::NotSetUp)), Why::NoVoice),
             (Some(Err(Stopped::Behind)), Why::Behind),
             (Some(Ok(())), Why::BrokeOff),
             (None, Why::BrokeOff),

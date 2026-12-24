@@ -475,12 +475,15 @@ external binary.
 | 2, 3 | `state1`, `state2` | raw: one 4 KiB copy of the boot state each |
 | 4, 5 | `slot-a`, `slot-b` | FAT32: `Image`, `initrd`, `dtb`, `cmdline` |
 | 6 | `data` | btrfs labelled `qdos`, mounted at `/qdos` |
+| 7 | `models` | FAT32, mounted read-only at `/models`: the models of a distro that names some, such as those that hear, and their licences |
 
 `boot` is 64 MiB, the slots 256 MiB each, and `data` the rest of a 1 GiB image; on the
-A7Z the partitions start at 16 MiB. Both slots get the same bytes. No partition
-is an EFI System Partition, and the state copies have a type GUID of their own, so
-U-Boot writes to neither of its own accord. qdboot writes the partition table once,
-and nothing on the device rewrites it.
+A7Z the partitions start at 16 MiB. `models` is there only if the distro names models:
+it follows `data`, which has the same place without it, and the image is 1.5 GiB. An update
+leaves it as it is, and each model lies in a folder named after it and its revision. Both
+slots get the same bytes. No partition is an EFI System Partition, and the state copies
+have a type GUID of their own, so U-Boot writes to neither of its own accord. qdboot
+writes the partition table once, and nothing on the device rewrites it.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
@@ -522,7 +525,9 @@ faster.
    "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
    appears: the partition named `data` whose GUID, read from its disk's GPT within
    5 s, is the last `qd.root`. A candidate that fails gets four tries, 2, 4 and 6 s
-   apart. Once a root is mounted, no disk's GPT is read for one.
+   apart. Once a root is mounted, no disk's GPT is read for one. The partition `models` of
+   the root's disk goes to `/models`, for every app to read; without it the system goes on,
+   and dictation says that it isn't set up.
 
 The development loop (`just run`, `just smoke`) boots the kernel directly with only
 `qd.root` (`out/direct.cmdline`), so there is no slot to commit.

@@ -6,6 +6,7 @@
 //! | 2, 3 | `state1`, `state2` | the two copies of the boot state |
 //! | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `cmdline` and maybe `dtb` |
 //! | 6 | `data` | btrfs labelled `qdos`, empty: the root, which `qd.root` names by partition UUID |
+//! | 7 | `models` | FAT32 holding the models of a distro that has some |
 //!
 //! The output is a single `.img` file that can be flashed to an SD card or booted in
 //! QEMU. No external tools needed.
@@ -15,6 +16,7 @@ mod gpt;
 pub mod kernel;
 pub mod uboot_env;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -27,11 +29,14 @@ const SECTOR: u64 = 512;
 const MIB: u64 = 1 << 20;
 /// The protective MBR, the GPT header and its entries take the first 34 sectors.
 const TABLE_END: u64 = 34 * SECTOR;
+/// Of an image without models. With them it is larger by the partition they are in, and all else
+/// lies where it does without: a card can get them and keep its `data`.
 const DISK_SIZE: u64 = 1 << 30;
+const MODELS_SIZE: u64 = 512 * MIB;
 const SLOT_SIZE: u64 = 256 * MIB;
-/// The partitions before `data`, which takes the rest, in table order. Their sizes are
-/// whole MiB, so all stay aligned when the first is. A state copy is one 4 KiB blob in
-/// a partition of that alignment.
+/// The partitions before `data`, which takes the rest of [`DISK_SIZE`], in table order.
+/// Their sizes are whole MiB, so all stay aligned when the first is. A state copy is one
+/// 4 KiB blob in a partition of that alignment.
 const PARTITIONS: [(&str, [u8; 16], u64); 5] = [
     ("boot", BASIC_DATA, 64 * MIB),
     ("state1", BOOT_STATE, MIB),
@@ -64,11 +69,7 @@ pub struct SlotImage(Fat32Writer);
 
 impl SlotImage {
     pub fn new(files: &[(&str, &[u8])]) -> io::Result<Self> {
-        let mut fat = Fat32Writer::new(SLOT_SIZE)?;
-        for (name, data) in files {
-            fat.add_file(name, data)?;
-        }
-        Ok(Self(fat))
+        volume(SLOT_SIZE, files.iter().copied()).map(Self)
     }
 
     /// The slot's bytes up to its last used block, which is what an update carries: in
@@ -90,19 +91,33 @@ impl SlotImage {
     }
 }
 
+/// A FAT32 filesystem of `size` bytes that holds `files`, each by its path.
+fn volume<P: AsRef<str>, D: Into<Vec<u8>>>(
+    size: u64,
+    files: impl IntoIterator<Item = (P, D)>,
+) -> io::Result<Fat32Writer> {
+    let mut fat = Fat32Writer::new(size)?;
+    for (path, data) in files {
+        fat.add_file(path.as_ref(), data.into())?;
+    }
+    Ok(fat)
+}
+
 /// Writes a new image at `path`: the partition table, `firmware` (bytes and their
 /// offset) before the first partition, `boot` (names and bytes) in the boot partition,
-/// the factory state, `slot` in both slots and an empty `data`. Returns the partition
-/// UUID of `data`.
+/// the factory state, `slot` in both slots, `models` (paths and bytes), if there are any, in a
+/// partition of their own, and an empty `data`. Returns the partition UUID of `data`.
 pub fn create(
     path: &Path,
     first_partition: u64,
     slot: &SlotImage,
     firmware: Option<(Vec<u8>, u64)>,
-    boot: &[(&str, Vec<u8>)],
+    boot: Vec<(&str, Vec<u8>)>,
+    models: BTreeMap<String, Vec<u8>>,
 ) -> io::Result<String> {
     let at = offsets(first_partition);
     let last = gpt::last_usable(DISK_SIZE);
+    let disk_size = if models.is_empty() { DISK_SIZE } else { DISK_SIZE + MODELS_SIZE };
     if at[BOOT] < TABLE_END || at[DATA] / SECTOR >= last {
         return Err(io::Error::other(format!(
             "partitions from sector {first_partition} do not fit between the partition tables"
@@ -125,22 +140,26 @@ pub fn create(
         .map(|(&(name, kind, _), at)| Partition { name, kind, first: at[0] / SECTOR, last: at[1] / SECTOR - 1 })
         .collect();
     partitions.push(Partition { name: "data", kind: LINUX, first: at[DATA] / SECTOR, last });
+    if !models.is_empty() {
+        let (first, last) = (DISK_SIZE / SECTOR, gpt::last_usable(disk_size));
+        partitions.push(Partition { name: "models", kind: BASIC_DATA, first, last });
+    }
 
     let file = File::create(path)?;
-    file.set_len(DISK_SIZE)?;
+    file.set_len(disk_size)?;
     let mut f = BufWriter::with_capacity(MIB as usize, file);
-    let guids = gpt::write(&mut f, DISK_SIZE, &partitions)?;
+    let guids = gpt::write(&mut f, disk_size, &partitions)?;
 
     if let Some((data, offset)) = firmware {
         f.seek(SeekFrom::Start(offset))?;
         f.write_all(&data)?;
     }
 
-    let mut fat = Fat32Writer::new(PARTITIONS[BOOT].2)?;
-    for (name, data) in boot {
-        fat.add_file(name, data)?;
+    volume(PARTITIONS[BOOT].2, boot)?.write(&mut f, at[BOOT])?;
+    if !models.is_empty() {
+        // The table's copy takes the end of the disk.
+        volume(MODELS_SIZE - MIB, models)?.write(&mut f, DISK_SIZE)?;
     }
-    fat.write(&mut f, at[BOOT])?;
 
     // As any writer finding no state would write it: committed A, nothing pending, in
     // the first copy. The second stays blank, which the script reads as invalid.
@@ -255,13 +274,14 @@ mod tests {
         let u_boot = vec![0x55; 1_496_221];
         for (first_partition, offset, len) in [(2048, 131072, u_boot.len()), (32768, 8192, 16), (32768, 0, 1), (32768, (16 << 20) - 1, 2)] {
             let _ = std::fs::remove_file(&path);
-            let err = create(&path, first_partition, &slot, Some((u_boot[..len].to_vec(), offset)), &[]).unwrap_err();
+            let firmware = Some((u_boot[..len].to_vec(), offset));
+            let err = create(&path, first_partition, &slot, firmware, vec![], BTreeMap::new()).unwrap_err();
             assert!(err.to_string().contains("does not fit between the partition table"), "{err}");
             assert!(!path.exists(), "written before the refusal");
         }
         let env: Vec<u8> = (0..0x10000u32).map(|i| (i % 253) as u8 | 0x80).collect();
         let files = [("boot.scr", boot_scr(None)), ("uboot.env", env)];
-        create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), &files).unwrap();
+        create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), files.to_vec(), BTreeMap::new()).unwrap();
         let mut f = File::open(&path).unwrap();
         let mut read = |at: u64, len: u64| {
             let mut bytes = vec![0; len as usize];
@@ -280,10 +300,49 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// Models get a partition of their own, by which the image is larger. All else is as it is
+    /// without them.
     #[test]
-    fn partitions_are_aligned() {
-        let at = offsets(2048);
-        assert!(at.iter().all(|a| a % MIB == 0), "{at:?}");
-        assert_eq!(at[DATA], (1 + 64 + 2 + 512) * MIB);
+    fn models_have_a_partition_of_their_own() {
+        assert!(offsets(2048).iter().all(|at| at % MIB == 0));
+        let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
+        let path = std::env::current_exe().unwrap().with_file_name("models.img");
+        let table = |models: &[(&str, &[u8])]| {
+            let models = models.iter().map(|&(path, data)| (path.to_owned(), data.to_vec())).collect();
+            create(&path, 2048, &slot, None, vec![], models).unwrap();
+            let mut f = File::open(&path).unwrap();
+            let mut read = |at: u64, len: usize| {
+                let mut bytes = vec![0; len];
+                f.seek(SeekFrom::Start(at)).unwrap();
+                io::Read::read_exact(&mut f, &mut bytes).unwrap();
+                bytes
+            };
+            let lba = |entry: &[u8], at: usize| u64::from_le_bytes(entry[at..at + 8].try_into().unwrap());
+            let entries = read(2 * SECTOR, 7 * 128);
+            let entries = entries.chunks(128).filter(|entry| entry[..16] != [0; 16]);
+            let entries: Vec<_> = entries
+                .map(|entry| {
+                    let name: String = entry[56..].iter().filter(|&&b| b != 0).map(|&b| b as char).collect();
+                    (name, lba(entry, 32) * SECTOR / MIB, lba(entry, 40) * SECTOR / MIB)
+                })
+                .collect();
+            let start = read(entries.last().unwrap().1 * MIB, 6 * MIB as usize);
+            (entries, std::fs::metadata(&path).unwrap().len() / MIB, start)
+        };
+        let (without, size, _) = table(&[]);
+        let names = ["boot", "state1", "state2", "slot-a", "slot-b", "data"];
+        let firsts = [1, 65, 66, 67, 323, 579];
+        let first = |entries: &[(String, u64, u64)]| entries.iter().map(|e| (e.0.clone(), e.1)).collect::<Vec<_>>();
+        assert_eq!(first(&without), names.iter().map(|n| n.to_string()).zip(firsts).collect::<Vec<_>>());
+        assert_eq!((without[DATA].2, size), (1023, 1024));
+
+        let (with, size, start) = table(&[("a.LICENSE", b"the licence"), ("small/weights", b"the weights")]);
+        assert_eq!(with[..=DATA], without);
+        assert_eq!((&with[DATA + 1..], size), (&[("models".into(), 1024, 1535)][..], 1536));
+        assert_eq!(&start[82..87], b"FAT32");
+        for data in [&b"the licence"[..], b"the weights"] {
+            assert!(start.windows(data.len()).any(|w| w == data));
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

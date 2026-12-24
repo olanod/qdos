@@ -173,13 +173,15 @@ sysrq key seconds="10":
 
 # U-Boot reads the card back into RAM at 0x80000000 and prints its CRC-32, which must
 # be the image's. Power the board on within ten minutes.
-# Write `image`, exactly 1 GiB, to the A7Z's card through U-Boot's fastboot and check it.
+# Write `image`, of 1 GiB, or 1.5 GiB with models, to the A7Z's card through U-Boot's fastboot and check it.
 card image="out/qdos-a7z.img":
-    if (ls {{ image }} | get 0.size) != 1GiB { error make { msg: "{{ image }} is not 1 GiB" } }
+    if (ls {{ image }} | get 0.size) not-in [1GiB 1.5GiB] { error make { msg: "{{ image }} is neither 1 nor 1.5 GiB" } }
     {{ bench }} console --uboot --send "fastboot usb 0" --for 600
     fastboot flash 0:0 {{ image }}
     {{ bench }} console --ctrl-c --until "=>" --for 10
-    let card = ({{ bench }} console --send "mmc dev 0; mmc read 0x80000000 0 0x200000; crc32 0x80000000 0x40000000" \
+    let bytes = (ls {{ image }} | get 0.size | into int); \
+    let hex = {|n| $n | format number | get lowerhex }; \
+    let card = ({{ bench }} console --send $"mmc dev 0; mmc read 0x80000000 0 (do $hex ($bytes // 512)); crc32 0x80000000 (do $hex $bytes)" \
         --until "==> [0-9a-f]{8}" --for 300 | tee { print } | parse -r "==> (?<crc>[0-9a-f]{8})" | last | get crc); \
     let image = ({{ bench }} crc32 {{ image }} | str trim); \
     if $card != $image { error make { msg: $"the card's CRC-32 is ($card), the image's ($image)" } }; \

@@ -28,7 +28,8 @@ const REST: Duration = Duration::from_secs(120);
 /// The sound is worked on in pieces of this length: shorter ones cost more in all.
 const PIECE: Duration = Duration::from_millis(320);
 
-/// A language's model: the files `model.safetensors` and `tokenizer.json` in `folder`.
+/// A language's model: the files `model.safetensors` and `tokenizer.json` in `folder`, which is
+/// named after the model and its revision, so that another can lie beside it.
 pub struct Model {
     pub language: Language,
     pub folder: &'static str,
@@ -45,7 +46,7 @@ pub struct Model {
 pub const MODELS: &[Model] = &[
     Model {
         language: Language::ENGLISH,
-        folder: "moonshine-streaming-tiny",
+        folder: "moonshine-streaming-tiny-f8e9dfd8",
         // For words that are said alone: of 200 with half a second of quiet before them it writes 168
         // right with this limit, and 154 with one of 1 s.
         quiet_max: Some(Duration::from_millis(700)),
@@ -60,7 +61,7 @@ pub const MODELS: &[Model] = &[
     },
     Model {
         language: Language::SPANISH,
-        folder: "moonshine-streaming-tiny-es",
+        folder: "moonshine-streaming-tiny-es-215dc49e",
         quiet_max: None,
         weights: Pinned {
             len: 108_079_716,
@@ -159,6 +160,11 @@ impl Engine {
     /// The entry for `language`, if there is one.
     pub fn entry(&self, language: Language) -> Option<&'static Model> {
         self.models.iter().find(|model| model.language == language)
+    }
+
+    /// Whether a model is there, for any language.
+    pub fn has_any(&self) -> bool {
+        self.models.iter().any(|model| self.folder.join(model.folder).is_dir())
     }
 
     /// The model asked for last, or `None` while it still loads, unless this is to `wait`
@@ -407,6 +413,7 @@ mod tests {
         }
         #[derive(serde::Deserialize)]
         struct Listed {
+            url: String,
             path: String,
             size: usize,
             sha256: String,
@@ -418,6 +425,10 @@ mod tests {
                 .map(|(name, pinned)| (format!("{}/{name}", model.folder), pinned.len, pinned.sha256))
         });
         assert_eq!(listed, files.collect::<Vec<_>>());
+        for Listed { url, path, .. } in &list.file {
+            let revision = path.split('/').next().unwrap().rsplit('-').next().unwrap();
+            assert!(url.contains(&format!("/resolve/{revision}")), "{path} is not from {url}");
+        }
     }
 
     /// The real models, which `just hears` fetches.

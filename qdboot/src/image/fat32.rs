@@ -105,13 +105,14 @@ impl Fat32Writer {
 
     /// Add a file at the given path. Path components are separated by `/`.
     /// Parent directories are created automatically. Fails when the partition is full.
-    pub fn add_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+    pub fn add_file(&mut self, path: &str, data: Vec<u8>) -> io::Result<()> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.ensure_dir(dir)?, name),
             None => (0, path),
         };
+        let size = data.len() as u32;
         let cluster = self.allocate_data(data)?;
-        self.add_entry(dir, name, false, cluster, data.len() as u32)
+        self.add_entry(dir, name, false, cluster, size)
     }
 
     /// Ensure a directory path exists. Returns the index of the deepest dir.
@@ -164,7 +165,7 @@ impl Fat32Writer {
     }
 
     /// Allocate clusters for file data and store it. Returns first cluster.
-    fn allocate_data(&mut self, data: &[u8]) -> io::Result<u32> {
+    fn allocate_data(&mut self, data: Vec<u8>) -> io::Result<u32> {
         if data.is_empty() {
             return Ok(0);
         }
@@ -176,7 +177,7 @@ impl Fat32Writer {
         }
         self.fat[*clusters.last().unwrap() as usize] = FAT_EOC;
         let first = clusters[0];
-        self.files.push((clusters, data.to_vec()));
+        self.files.push((clusters, data));
         Ok(first)
     }
 
@@ -453,8 +454,8 @@ mod tests {
         assert!(Fat32Writer::new(0).is_err());
         assert!(Fat32Writer::new(32 << 20).is_err());
         let mut fat = Fat32Writer::new(33 << 20).unwrap();
-        fat.add_file("fits", &vec![0; 16 << 20]).unwrap();
-        let full = fat.add_file("dir/too-much", &vec![0; 17 << 20]).unwrap_err();
+        fat.add_file("fits", vec![0; 16 << 20]).unwrap();
+        let full = fat.add_file("dir/too-much", vec![0; 17 << 20]).unwrap_err();
         assert_eq!(full.to_string(), "the files do not fit the 33 MiB FAT32 partition");
     }
 
@@ -470,12 +471,12 @@ mod tests {
 
             let mut fat = Fat32Writer::new(size).unwrap();
             let kernel: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-            fat.add_file("vmlinuz-virt", &kernel).unwrap();
-            fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
-            fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n").unwrap();
+            fat.add_file("vmlinuz-virt", kernel).unwrap();
+            fat.add_file("initrd.cpio", vec![0x43; 8192]).unwrap();
+            fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n".into()).unwrap();
             // More entries than a 512-byte directory cluster holds, with colliding short names.
             for n in 0..40 {
-                fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]).unwrap();
+                fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), vec![n; 100]).unwrap();
             }
             let mut out = io::BufWriter::new(file);
             fat.write(&mut out, 0).unwrap();

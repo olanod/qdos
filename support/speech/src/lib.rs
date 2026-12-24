@@ -100,6 +100,8 @@ pub enum Stopped {
     Behind,
     /// There is no model for the language, or its files are not the right ones.
     NoModel,
+    /// There is no model at all, or none of the revisions that are looked for.
+    NotSetUp,
 }
 
 /// A language, by its two letters in ISO 639-1. Any two letters are one here: which
@@ -221,6 +223,7 @@ mod tests {
             Heard::Ended(Err(Stopped::NoMicrophone)),
             Heard::Ended(Err(Stopped::Behind)),
             Heard::Ended(Err(Stopped::NoModel)),
+            Heard::Ended(Err(Stopped::NotSetUp)),
         ];
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
