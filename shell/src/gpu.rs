@@ -80,7 +80,7 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
-    /// That of the depth buffers.
+    /// The depth buffers' format.
     depth_format: vk::Format,
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.

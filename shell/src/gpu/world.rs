@@ -278,27 +278,34 @@ impl Thing<'_> {
     /// its corners is placed.
     fn placed(&self, left: &mut [usize; 3]) -> Result<(Vec<Corner>, Vec<u16>)> {
         self.model.check(self.groups)?;
-        if !self.pose.scale.iter().all(|scale| limits::SCALE.contains(scale)) {
+        let Pose { at, turn, scale } = self.pose;
+        if !at.iter().all(|c| c.is_finite()) || !turn.iter().map(|c| c * c).sum::<f32>().is_normal() {
+            return Err("it is nowhere, or faces nowhere".into());
+        }
+        if !scale.iter().all(|scale| limits::SCALE.contains(scale)) {
             return Err("it is too small or too large".into());
         }
-        let fits = |detail| {
-            let takes = self.in_detail(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
+        let takes = [Detail::High, Detail::Low].map(|detail| {
+            self.groups_in(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
                 [things, corners + group.corners.len(), triangles + group.triangles.len()]
-            });
-            takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left)
-        };
-        let (corners, triangles) = match [Detail::High, Detail::Low].map(fits) {
-            [false, false] => return Err("nothing of it is to be seen, or there is no room for it".into()),
-            [true, false] => self.corners(Detail::High),
-            [false, true] => self.corners(Detail::Low),
+            })
+        });
+        if takes.iter().all(|[.., triangles]| *triangles == 0) {
+            return Err("nothing of it is to be seen".into());
+        }
+        let fits = |takes: [usize; 3]| takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left);
+        let (corners, triangles) = match takes.map(fits) {
+            [false, false] => return Err("there is no room for it".into()),
+            [true, false] => self.in_detail(Detail::High),
+            [false, true] => self.in_detail(Detail::Low),
             [true, true] => {
-                let low = self.corners(Detail::Low);
-                if looks(&low.0) < SMALL { low } else { self.corners(Detail::High) }
+                let low = self.in_detail(Detail::Low);
+                if looks(&low.0) < SMALL { low } else { self.in_detail(Detail::High) }
             }
         };
         let within = |corner: &Corner| corner.at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
         if !corners.iter().all(within) {
-            return Err("it reaches past the sky, or is nowhere".into());
+            return Err("it reaches past the sky".into());
         }
         for (left, takes) in left.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
             *left -= takes;
@@ -307,15 +314,15 @@ impl Thing<'_> {
     }
 
     /// The groups that it has in this detail, and how its model places each.
-    fn in_detail(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
+    fn groups_in(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
         let groups = self.model.groups.iter().zip(self.groups.iter().copied());
         groups.filter(move |(placed, _)| placed.detail == detail)
     }
 
     /// The corners and triangles that it has in this detail.
-    fn corners(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
+    fn in_detail(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
-        for (placed, group) in self.in_detail(detail) {
+        for (placed, group) in self.groups_in(detail) {
             let first = corners.len() as u16;
             triangles.extend(group.triangles.iter().flatten().map(|corner| first + corner));
             let ball = match placed.material {
@@ -523,9 +530,27 @@ pub(super) mod tests {
         }
         refused(&Thing { pose: Pose { at: [0.0, 0.0, -SKY], ..pose }, ..thing }, left);
         refused(&Thing { pose: Pose { scale: [2.0, 0.0, 2.0], ..pose }, ..thing }, left);
+        refused(&Thing { pose: Pose { turn: [0.0; 4], ..pose }, ..thing }, left);
+        refused(&Thing { pose: Pose { at: [0.0, f32::NAN, 0.0], ..pose }, ..thing }, left);
         refused(&Thing { groups: &[], ..thing }, left);
         let nothing = Model { groups: vec![], ..model.clone() };
         refused(&Thing { model: &nothing, groups: &[], pose }, left);
+    }
+
+    /// However unevenly poses scale what is in them, a surface faces straight away from itself.
+    #[test]
+    fn a_surface_faces_away_from_itself() {
+        let poses = [([0.1, 0.4, -0.2, 0.9], [3.0, 0.5, 1.0]), ([0.6, 0.0, 0.3, 0.7], [0.2, 1.0, 5.0])]
+            .map(|(turn, scale)| Pose { at: [1.0, 2.0, 3.0], turn, scale });
+        let place = Place::of(poses.iter());
+        let facing = place.faces([0.6, 0.0, 0.8]);
+        let product = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        for on_it in [[0.8, 0.0, -0.6], [0.0, 1.0, 0.0]] {
+            assert!(product(along(&place.axes, on_it), facing).abs() < 1e-5);
+        }
+        assert!(
+            (product(facing, facing) - 1.0).abs() < 1e-5 && product(along(&place.axes, [0.6, 0.0, 0.8]), facing) > 0.0
+        );
     }
 
     /// The shade under a thing on the floor is as dark as any, and there is none under a high one.
