@@ -231,6 +231,17 @@ impl Backdrop {
     }
 }
 
+/// The shell and its window keep it until they end. They then wait for the thread, up to as long as the
+/// making takes, as the driver must not still be at work for it while the process ends.
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            // Its panic is said by itself.
+            let _ = made.join();
+        }
+    }
+}
+
 /// A thing at rest in the world.
 pub struct Thing<'a> {
     pub model: &'a Model,

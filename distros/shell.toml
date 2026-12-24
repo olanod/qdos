@@ -34,6 +34,8 @@ conduits = ["shell"]
 optional = true
 # It finds the pauses with a model under the MIT licence.
 licences = ["voice/src/finder.LICENSE"]
+# What it hears with, a partition of its own in the image.
+models = "voice/models.toml"
 
 [app.test]
 package = "qdos-user-test"

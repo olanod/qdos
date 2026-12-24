@@ -1068,8 +1068,9 @@ mod tests {
         for _ in 0..200 {
             let _ = fs::remove_file(&to);
             thread::scope(|scope| {
-                let runs = [scope.spawn(place), scope.spawn(place)];
-                runs.map(|run| run.join().unwrap().unwrap());
+                for run in [scope.spawn(place), scope.spawn(place)] {
+                    run.join().unwrap().unwrap();
+                }
             });
             assert_eq!(fs::read(cache.join("sha256").join(&*pin)).unwrap(), b"hello");
         }

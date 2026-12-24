@@ -1,19 +1,24 @@
 //! `s4.field`: a line to type in, as dark as the panel within its border, where a button is
 //! raised and rounder; its text at its start, or a quieter placeholder while it has none. The
 //! app is sent the whole text as an input when it changes, and Enter as an activation. A
-//! password shows a dot for each character; a number and a search are as any text. A
-//! textarea has several lines, and Enter begins another. It is at least [`ROWS`] lines high,
-//! and higher if the app says so, however much is in it, so that no key asks for a layout.
+//! password shows a dot for each character. A textarea has several lines, and Enter begins another.
+//! It is at least [`ROWS`] lines high, and higher if the app says so, however much is in it, so that
+//! no key asks for a layout.
+//!
+//! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are while the
+//! user types there. S4 has no word for how far it may go, and any text may still be typed, for the
+//! app to check. A search has a magnifier, and a × that clears it. After a press on one of these the
+//! user doesn't type, as they picked no field.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
-    Part, Role,
+    Icon, Part, Role,
     layout::{At, Field, Holds, Item, Metrics, Surface, Tree, What},
     press::{Does, Press},
-    typing::MAX_TYPED,
+    typing::{MAX_TYPED, TYPED},
 };
 
 /// How far in its box its text is, in `ch`.
@@ -23,42 +28,80 @@ const ROWS: f32 = 3.0;
 
 impl Tree {
     pub(super) fn field(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let holds = match node.text("type") {
-            Some("password") => Holds::Secret,
-            Some("textarea") => Holds::Lines,
-            _ => Holds::Line,
+        let (holds, icon, edits): (_, _, &[_]) = match node.text("type") {
+            Some("password") => (Holds::Secret, None, &[]),
+            Some("textarea") => (Holds::Lines, None, &[]),
+            Some("number") => (Holds::Number, None, &[(Part::Less, Icon::Minus), (Part::More, Icon::Plus)]),
+            Some("search") => (Holds::Line, Some(Icon::Search), &[(Part::Clear, Icon::Cross)]),
+            _ => (Holds::Line, None, &[]),
         };
-        let Metrics { ch, line, em, .. } = self.metrics;
+        let line = self.metrics.line;
         let text = node.text("value").unwrap_or_default();
         let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
         // One cut, or too long, is not typed in: the app would be sent it without its end.
         if value != text || text.len() > MAX_TYPED {
             self.disable(node);
         }
-        let disabled = self.is_disabled(node);
+        let mut style = self.control(node.layout, at);
+        if holds == Holds::Lines {
+            style.align_items = Some(AlignItems::STRETCH);
+            style.min_size.height = Dimension::length((CONTROL_LINES - 1.0 + ROWS) * line);
+        }
+        let role = if self.is_disabled(node) { Role::Faint } else { Role::Text };
+        let field = Field { value, placeholder, size: self.metrics.em, role, holds, width: 0.0 };
+        self.typed_in(Press::new(node.id, Part::Whole, Does::Activate), icon, field, edits, style, at)
+    }
+
+    /// Adds a box, set by `style`, with an `icon`, if any, `field`, which `press` is for, and the
+    /// parts that `edits` it, each by its icon.
+    pub(super) fn typed_in(
+        &mut self,
+        press: Press,
+        icon: Option<Icon>,
+        field: Field,
+        edits: &[(Part, Icon)],
+        mut style: Style,
+        at: At,
+    ) -> Option<()> {
+        let Metrics { ch, line, em, .. } = self.metrics;
+        let (node, disabled) = (press.target.node, field.role == Role::Faint);
         let surface = Surface {
             fill: Some(if disabled { Role::Surface } else { Role::Panel }),
             border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
             radius: ROW_RADIUS * line,
             ..Surface::default()
         };
-        let mut style = self.control(node.layout, at);
-        if holds == Holds::Lines {
-            style.align_items = Some(AlignItems::STRETCH);
-            style.min_size.height = Dimension::length((CONTROL_LINES - 1.0 + ROWS) * line);
-        }
         let inset = LengthPercentage::length(INSET * ch);
         (style.padding.left, style.padding.right) = (inset, inset);
-        let row = Item {
-            press: Some(Press::new(node.id, Part::Whole, Does::Activate)),
-            ..Item::new(Some(node.id), What::Box(surface))
-        };
+        if !edits.is_empty() {
+            // They are as high as it is, and at its end.
+            style.padding = taffy::Rect { left: inset, ..padding(0.0, 0.0) };
+        }
+        let value = Some((TYPED, Some(field.value.len() as f64)));
+        let row = Item { press: Some(press), value, ..Item::new(Some(node), What::Box(surface)) };
         let inside = self.add(row, style, at)?;
+        if let Some(icon) = icon {
+            self.icon(What::Icon(icon, Role::Muted), em, inside)?;
+        }
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        let role = if disabled { Role::Faint } else { Role::Text };
-        let field = What::Field(Field { value, placeholder, size: em, role, holds, width: 0.0 });
-        self.add(Item::new(Some(node.id), field), style, inside).map(drop)
+        self.add(Item::new(Some(node), What::Field(field)), style, inside)?;
+        let radius = CONTROL_RADIUS * line;
+        edits.iter().try_for_each(|&(part, icon)| {
+            let press = Press { group: at.group.unwrap_or(node), ..Press::new(node, part, Does::Edit) };
+            let button = Item {
+                press: (!disabled).then_some(press),
+                ..Item::new(None, What::Box(Surface { radius, ..Surface::default() }))
+            };
+            let [icon, faint] = [Role::Text, Role::Faint].map(|role| What::Icon(icon, role));
+            let icon = match part {
+                _ if disabled => Item::new(None, faint),
+                // There is nothing to clear.
+                Part::Clear => Item::turned(icon, faint, 0.0..=0.0),
+                _ => Item::new(None, icon),
+            };
+            self.icon_control(button, icon, inside)
+        })
     }
 }
 
@@ -279,6 +322,7 @@ mod tests {
         assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Beans", false));
         pastes(&layout, &mut kept, " and peas");
         assert!(undoes(&layout, &mut kept));
+        kept.parted();
         assert!(layout.listen(&layout.draw(&mut kept), &mut kept) && layout.said(&mut kept, "in rows") == Said::Whole);
         assert_eq!(text(&kept), "Beans and peas in rows");
         typed(&layout, &mut kept, &[Key::Left, Key::Undo]);
@@ -334,14 +378,28 @@ mod tests {
     fn speaking(root: impl Into<Node<()>>) -> (Layout, Kept, NodeId) {
         let (layout, mut kept, view) = shown(root);
         kept.focus_on(Some(view.targets()[0].0));
-        assert!(layout.listen(&view, &mut kept) && kept.typing());
+        assert!(layout.listen(&view, &mut kept) && !kept.typing());
         let node = kept.focus().unwrap().node;
         (layout, kept, node)
     }
 
+    /// Which keys send the text or leave the field, so that what is said is to be in it before. In one of
+    /// many lines Enter begins the next, and while the user types the arrows move the caret.
+    #[test]
+    fn some_keys_leave_a_field() {
+        use Key::{BackTab, Char, Down, Enter, Tab, Up};
+        for (page, sends) in [(field("Beans"), true), (field("Beans").multiline(), false)] {
+            let (layout, mut kept, _) = speaking(view::column().child(page));
+            let leaves = |kept: &Kept| [Tab, BackTab, Enter, Up, Down, Char('s')].map(|key| layout.leaves(kept, key));
+            assert_eq!(leaves(&kept), [true, true, sends, true, true, false]);
+            kept.hears("and");
+            assert_eq!(leaves(&kept), [true, true, sends, false, false, false]);
+        }
+    }
+
     /// Words heard so far show at the caret, quieter and underlined, each time in place of those
-    /// before, and the app is told of none; what was said is then the text, all of it at once, with
-    /// the caret after it.
+    /// before, and the app is told of none; a sentence that was said is then the text, all of it at once,
+    /// with the caret after it, and the next goes after that.
     #[test]
     fn words_heard_become_the_text_once_said() {
         for page in [field("Beans"), field("Beans").multiline()] {
@@ -356,7 +414,6 @@ mod tests {
                 (letters, under, (along / EM).round())
             };
             let along = |text| crate::measure(text).round();
-            assert_eq!(shows(&mut kept), ([5, 0], 0, along("Beans")));
             for (words, count, text) in
                 [("and be", 5, "Beans and be"), ("and peas", 7, "Beans and peas"), ("", 0, "Beans")]
             {
@@ -369,8 +426,8 @@ mod tests {
             assert_eq!(layout.said(&mut kept, "and peas."), Said::Whole);
             assert_eq!(shows(&mut kept), ([13, 0], 0, along("Beans and peas.")));
             assert_eq!(kept.report(), Some(UiEvent::Input { node, value: "Beans and peas.".into() }));
-            assert!(!kept.hears("more") && layout.said(&mut kept, "more") == Said::Nowhere && kept.typing());
-            assert_eq!(kept.text(node, ""), "Beans and peas.");
+            assert!(kept.hears("Sow") && layout.said(&mut kept, "Sow them.") == Said::Whole && kept.typing());
+            assert_eq!(kept.text(node, ""), "Beans and peas. Sow them.");
         }
     }
 
@@ -421,14 +478,15 @@ mod tests {
         }
     }
 
-    /// Escape takes the words heard away, and the user types on; before any other key, a paste or a
-    /// select they are the text, as if typed. With none heard yet a key does what it does.
+    /// Escape takes the words heard away, and ends the typing; before any other key, a paste or a
+    /// select they are the text, as if typed. With none heard yet a key does what it does. The user speaks
+    /// on unless they leave the field.
     #[test]
     fn a_key_keeps_the_words_heard() {
         let page = || view::column().child(field("Beans")).button("Sow", ());
         for (key, words, text, types) in [
-            (Key::Escape, "and", "Beans", true),
-            (Key::Escape, "", "Beans", true),
+            (Key::Escape, "and", "Beans", false),
+            (Key::Escape, "", "Beans", false),
             (Key::Char('!'), "and", "Beans and!", true),
             (Key::Char('!'), "", "Beans!", true),
             (Key::Backspace, "and", "Beans an", true),
@@ -438,7 +496,7 @@ mod tests {
             kept.hears(words);
             typed(&layout, &mut kept, &[key]);
             assert_eq!((kept.text(node, "Beans"), kept.typing()), (text, types), "{key:?} {words}");
-            assert!(!kept.listens() && layout.said(&mut kept, "peas") == Said::Nowhere, "{key:?}");
+            assert_eq!(kept.listens(), types, "{key:?}");
         }
         let (layout, mut kept, node) = speaking(page());
         kept.hears("and");
@@ -451,11 +509,43 @@ mod tests {
         assert_eq!((kept.text(node, ""), kept.typing()), ("Beans and", false));
     }
 
-    /// The user speaks in no password, and in nothing that is not a field. What they say goes only
+    /// What was said before a key goes before it, in place of the words that showed then, unless the user
+    /// changed those; and what was said after it at the caret.
+    #[test]
+    fn what_is_typed_and_said_goes_in_as_it_came() {
+        use Key::{All, Backspace, Char, Delete, Left, Undo};
+        let on = |heard: &str, keys: &[Key], said: &[&str], text: &str| {
+            let (layout, mut kept, node) = speaking(view::column().child(field("Sow")));
+            kept.hears(heard);
+            typed(&layout, &mut kept, keys);
+            assert!(kept.parts() && !kept.parts());
+            // Of what was said before the key.
+            assert!(kept.hears("more"));
+            for said in said {
+                layout.said(&mut kept, said);
+            }
+            kept.parted();
+            assert!(kept.hears("now") && layout.said(&mut kept, "now") == Said::Whole);
+            assert_eq!(kept.text(node, ""), text, "{heard} {keys:?}");
+        };
+        on("", &[Char('!')], &[], "Sow! now");
+        on("", &[Char('!')], &["beans"], "Sow beans! now");
+        on("bean", &[Char('!')], &["beans", "and peas."], "Sow beans and peas.! now");
+        on("bean", &[Char('!'), Char('!')], &[""], "Sow bean!! now");
+        on("beans", &[Backspace], &["beans."], "Sow bean now");
+        on("beans", &[Undo], &["beans."], "Sow now");
+        on("beans", &[All, Delete], &["beans."], "now");
+        on("", &[Backspace], &["beans."], "So beans. now");
+        // The caret stays where they put it.
+        on("beans", &[Left, Left], &["beans."], "Sow bea now ns.");
+    }
+
+    /// The user speaks in no password, in no number, and in nothing that is not a field. What they say goes only
     /// where they began: not to a field that took its place.
     #[test]
     fn speech_goes_only_where_it_began() {
-        for page in [view::column().child(field("").password()), view::column().button("Sow", ())] {
+        let fields = [field("").password(), field("").number()].map(|field| view::column().child(field));
+        for page in fields.into_iter().chain([view::column().button("Sow", ())]) {
             let (layout, mut kept, view) = shown(page);
             kept.focus_on(Some(view.targets()[0].0));
             assert!(!layout.listen(&view, &mut kept) && !kept.hears("peas"));
@@ -478,24 +568,28 @@ mod tests {
         assert_eq!(kept.text(node, ""), "");
     }
 
-    /// Nor does it go in a field that became a password's, whether what is kept was settled or not,
-    /// by what was said or by a key.
+    /// Nor does it go in a field that became a password's or a number's, whether what is kept was settled or
+    /// not, by what was said or by a key.
     #[test]
-    fn a_password_takes_nothing_that_was_heard() {
+    fn a_password_or_a_number_takes_nothing_that_was_heard() {
         let page = document(view::column().child(field("")));
-        let mut secret = document(view::column().child(field("").password()));
-        secret.root.children[0].id = page.root.children[0].id;
-        let (page, secret, node) = (laid_out(&page), laid_out(&secret), page.root.children[0].id);
-        for key in [None, Some(Key::Left), Some(Key::Escape)] {
+        let became = [field("").password(), field("").number()].map(|field| {
+            let mut became = document(view::column().child(field));
+            became.root.children[0].id = page.root.children[0].id;
+            laid_out(&became)
+        });
+        let (page, node) = (laid_out(&page), page.root.children[0].id);
+        let keys = [None, Some(Key::Left), Some(Key::Escape)];
+        for (became, key) in became.iter().flat_map(|became| keys.map(|key| (became, key))) {
             let mut kept = Kept::default();
             let view = page.draw(&mut kept);
             kept.focus_on(Some(view.targets()[0].0));
             assert!(page.listen(&view, &mut kept) && kept.hears("peas"));
-            let view = secret.draw(&mut kept);
+            let view = became.draw(&mut kept);
             assert!(glyphs(&view, Role::Muted).is_empty());
             match key {
-                Some(key) => assert_eq!(secret.key(&view, &mut kept, key), None),
-                None => assert_eq!(secret.said(&mut kept, "peas"), Said::Nowhere),
+                Some(key) => assert_eq!(became.key(&view, &mut kept, key), None),
+                None => assert_eq!(became.said(&mut kept, "peas"), Said::Nowhere),
             }
             assert!(!kept.listens() && kept.text(node, "").is_empty(), "{key:?}");
             assert!(!matches!(kept.report(), Some(UiEvent::Input { .. })), "{key:?}");
@@ -683,6 +777,80 @@ mod tests {
         assert_eq!(kept.report(), Some(UiEvent::Input { node: target.node, value: "x".into() }));
         [Key::PageDown; 3].into_iter().for_each(|key| drop(sends(&layout, &mut kept, key, 1)));
         assert_eq!((sends(&layout, &mut kept, Key::Enter, 1), kept.typing()), (None, false), "out of sight");
+    }
+
+    /// The parts of a number take it one down or up from what was typed, with its decimals, and so do ↓
+    /// and ↑ once the user types there, and not before; what is no number stays. The app is sent the text.
+    #[test]
+    fn a_number_goes_up_and_down() {
+        for (text, up, down) in [
+            ("4", "5", "3"),
+            ("", "1", "-1"),
+            ("-1", "0", "-2"),
+            ("0.50", "1.50", "-0.50"),
+            ("99999999999999", "100000000000000", "99999999999998"),
+            ("a few", "a few", "a few"),
+            ("inf", "inf", "inf"),
+            ("1e9", "1e9", "1e9"),
+            ("1,000", "1,000", "1,000"),
+        ] {
+            for (part, key, after) in [(Part::More, Key::Up, up), (Part::Less, Key::Down, down)] {
+                let new = || Used::new(move || view::column().child(view::field(text, |text| text).number()));
+                let mut app = new();
+                let field = app.view().targets()[0].0;
+                let sent = Some(after.to_string()).filter(|after| after != text);
+                assert_eq!(app.select(Some(Target { part, ..field })), sent, "{text:?}");
+                assert!(app.kept.focus() == Some(Target { part, ..field }) && !app.kept.typing());
+                let mut app = new();
+                app.kept.focus_on(Some(field));
+                assert_eq!(app.key(key), None);
+                assert_eq!(app.select(Some(field)), None);
+                assert_eq!(app.key(key), sent, "{text:?}");
+                assert!(app.kept.focus() == Some(field) && app.kept.typing());
+            }
+        }
+    }
+
+    /// The × of a search clears it, and is faint while there is nothing to clear; but it stays a target,
+    /// and the user doesn't type then.
+    #[test]
+    fn a_search_is_cleared() {
+        let mut app = Used::new(|| view::column().child(view::search("Peas", |text| text)));
+        let cross = |app: &mut Used<String>| {
+            let ink = level(&app.view()).ink.clone();
+            ink.iter().find(|quad| quad.uv == Icon::Cross.uv()).unwrap().color
+        };
+        let field = app.view().targets()[0].0;
+        let clear = Target { part: Part::Clear, ..field };
+        assert_eq!(cross(&mut app), Role::Text.color());
+        app.kept.focus_on(Some(field));
+        assert_eq!(app.key(Key::Char('s')), Some("Peass".into()));
+        assert_eq!(app.select(Some(clear)), Some(String::new()));
+        assert!(app.kept.focus() == Some(clear) && !app.kept.typing());
+        assert_eq!(cross(&mut app), Role::Faint.color());
+        assert_eq!(app.select(Some(clear)), None);
+    }
+
+    /// Tab goes to the field, and the app's word that it has the focus too; one that is disabled has no
+    /// other target either.
+    #[test]
+    fn the_parts_of_a_field_come_after_it() {
+        for kind in ["number", "search"] {
+            let page = |disabled: bool| {
+                let field = field("4").disabled(disabled);
+                let mut root = s4_rui::View::new(view::column().child(field)).into_protocol();
+                root.children[0].props.insert("type".into(), Value::Text(kind.into()));
+                assert_document_readable(&committed(root.clone()));
+                laid_out(&committed(root))
+            };
+            let (layout, mut kept) = (page(false), Kept::default());
+            typed(&layout, &mut kept, &[Key::Tab]);
+            assert_eq!(kept.focus().unwrap().part, Part::Whole);
+            // Nor is it any higher for them.
+            let [[_, top], [_, bottom]] = layout.draw(&mut kept).targets()[0].1.unwrap();
+            assert!(near(bottom - top, ROW), "{kind}");
+            assert!(drawn(&page(true), None).targets().is_empty());
+        }
     }
 
     /// Its surface is the panel's own, with a border: danger's while its form says that it is
