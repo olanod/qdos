@@ -12,7 +12,7 @@ use taffy::Dimension;
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Picture, Text, Tree, What},
+    layout::{At, Item, Picture, Surface, Text, Tree, What},
 };
 
 impl Tree {
@@ -22,10 +22,16 @@ impl Tree {
             let alt = self.text(alt, at.size * self.metrics.em, at.role);
             return self.add(Item::new(Some(node.id), alt), self.style(node.layout, at), at).map(drop);
         };
+        let mut style = at.unstretched(self.style(LayoutSpec { padding: Insets::default(), ..node.layout }, at));
+        // One that the app gives no room shows nothing, and is not missing.
+        let none = |side| matches!(side, Length::Units(size) | Length::Fraction(size) if size.get() == 0.0);
+        if none(node.layout.width) || none(node.layout.height) {
+            let room = What::Box(Surface::NONE);
+            return self.add(Item::new(Some(node.id), room), style, at).map(drop);
+        }
         let alt = Text::new(self.bounded(alt), SMALL * self.metrics.em, Role::Muted, Some(CrossAlign::Center));
         let [width, height] = [of.width, of.height].map(|side| side as f32);
         let mut wide = width;
-        let mut style = at.unstretched(self.style(LayoutSpec { padding: Insets::default(), ..node.layout }, at));
         // As one with both sides given would else be as wide as that.
         style.max_size.width = Dimension::percent(1.0);
         // Of one side alone, it is a picture that has as many pixels, so that it is smaller where its
@@ -200,6 +206,14 @@ mod tests {
         let card =
             |high| cut(view::column().child(view::card().body(image([320, 160])).build().height_units(high)).into());
         assert!(card(4.0) && !card(9.0));
+        // Its box leaves it nothing; but not where the app itself gives it none.
+        let boxed =
+            |image: Node<()>| cut(view::column().child(view::row().child(image).build().width_units(0.0)).into());
+        let small = || image([320, 160]);
+        assert!(boxed(small()));
+        for none in [small().width_units(0.0), small().height_units(0.0), small().width_fraction(0.0)] {
+            assert!(!cut(view::column().child(none).into()));
+        }
     }
 
     /// Its alt is in the middle of its place, whole, or not at all if it has no room there.

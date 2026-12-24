@@ -226,12 +226,11 @@ impl Layout {
         }
         let starved = items.iter().filter(|item| item.starved).count();
         // Whether what is in an item has no room there.
+        let thin = |[[left, top], [right, bottom]]: Rect| (right - left).min(bottom - top) < 1.0;
         let squeezed = |&(i, item): &(usize, &Item)| match &item.what {
             What::Plot(plot) => plot.squeezed(item.content),
-            What::Scroll => {
-                let [[left, top], [right, bottom]] = item.rect;
-                item.end > i + 1 && (right - left).min(bottom - top) < 1.0
-            }
+            What::Picture(picture) => thin(picture.within(item.rect)),
+            What::Scroll => item.end > i + 1 && thin(item.rect),
             _ => false,
         };
         let cut = cut + items.iter().enumerate().filter(squeezed).count();
