@@ -25,6 +25,22 @@ fn columns_stack_and_rows_go_across() {
     assert_eq!(around(&layout, "+").rect[0], [count[1][0], LINE]);
 }
 
+/// The rows of one that wraps are as far apart as what is in them, wherever the row is; what is in
+/// a column is as many lines apart.
+#[test]
+fn a_row_that_wraps_reads_as_one() {
+    let buttons = || (0..4).fold(view::row().wrap().gap(1.5), |row, n| row.button(format!("Choice {n}"), ()));
+    for page in [view::column().child(buttons()).into(), view::app_shell(buttons()).build()] {
+        let layout = laid_out(&document(page));
+        let [first, second, _, last] = [0, 1, 2, 3].map(|n| around(&layout, &format!("Choice {n}")).rect);
+        assert_eq!((second[0][1], last[0][0]), (first[0][1], first[0][0]));
+        assert!(near(second[0][0] - first[1][0], 24.0) && near(last[0][1] - first[1][1], 24.0), "{first:?} {last:?}");
+    }
+    let layout = laid_out(&document(view::column().gap(1.5).button("One", ()).button("Two", ())));
+    let [one, two] = ["One", "Two"].map(|label| around(&layout, label).rect);
+    assert!(near(two[0][1] - one[1][1], 1.5 * LINE));
+}
+
 /// Any other widget is a column of its kind, faint, its text, and what is in it.
 #[test]
 fn other_widgets_fall_back_to_a_column() {
