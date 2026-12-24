@@ -132,10 +132,10 @@ impl Recorder {
     /// Reads into `samples` what was recorded since the last call, without a wait, and gives how
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
-    /// the server sent what it should not, or a fifth of a second of sound or more is
-    /// missing, as it is once more came between two reads than the server keeps, which is 3 s at most;
-    /// it is then only to be dropped. So it is to be read far more often, with sound or without: a longer
-    /// silence of the server can't be told from a loss.
+    /// the server sent what it should not, and as [`ErrorKind::Other`], and only then, if a fifth of a
+    /// second of sound or more is missing; it is then only to be dropped. Some is once more came between
+    /// two reads than the server keeps, which is 3 s at most. So it is to be read far more often, with
+    /// sound or without: a longer silence of the server can't be told from a loss.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
         let all = room.len();
@@ -403,7 +403,8 @@ mod tests {
                 assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
             }
             thread::sleep(COMES);
-            assert_eq!(recorder.read(&mut [0; 4]).is_ok(), comes);
+            let fails = recorder.read(&mut [0; 4]).err().map(|error| error.kind());
+            assert_eq!(fails, (!comes).then_some(ErrorKind::Other));
         }
     }
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 use rusty_alsa::{Config, Error, Format, Recorder};
-use speech::NoText;
+use speech::Stopped;
 
 use crate::{AT_ONCE, RATE, maths::dot};
 
@@ -23,7 +23,7 @@ const EVERY: Duration = Duration::from_millis(50);
 pub trait Microphone: AsFd {
     /// What it heard since the last call, [`RATE`] samples a second from −1 to 1, or the
     /// first [`AT_ONCE`] of it. Fails, and says why in the log, if it has gone or some of that is lost.
-    fn read(&mut self) -> Result<Vec<f32>, NoText>;
+    fn read(&mut self) -> Result<Vec<f32>, Stopped>;
 }
 
 /// Opens the one that the user chose for their desktop, of its sound server.
@@ -34,7 +34,7 @@ pub fn of_desktop() -> io::Result<Box<dyn Microphone>> {
 pub struct Desktop(pub pulse::Recorder);
 
 impl Microphone for Desktop {
-    fn read(&mut self) -> Result<Vec<f32>, NoText> {
+    fn read(&mut self) -> Result<Vec<f32>, Stopped> {
         let mut room = [0; AT_ONCE];
         let read = self.0.read(&mut room);
         let read = read.map_err(|error| fails(&error, error.kind() == io::ErrorKind::Other))?;
@@ -49,9 +49,9 @@ impl AsFd for Desktop {
 }
 
 /// Says in the log why a microphone fails, which `lost` some sound or has gone.
-fn fails(error: &dyn fmt::Display, lost: bool) -> NoText {
+fn fails(error: &dyn fmt::Display, lost: bool) -> Stopped {
     eprintln!("the microphone: {error}");
-    if lost { NoText::Behind } else { NoText::NoMicrophone }
+    if lost { Stopped::Behind } else { Stopped::NoMicrophone }
 }
 
 /// A sample as a part of the loudest there can be.
@@ -90,7 +90,7 @@ impl Stream {
 }
 
 impl Microphone for Stream {
-    fn read(&mut self) -> Result<Vec<f32>, NoText> {
+    fn read(&mut self) -> Result<Vec<f32>, Stopped> {
         let read = match self.recorder.read(&mut self.room) {
             Err(Error::WouldBlock) => 0,
             read => read.map_err(|error| fails(&error, matches!(error, Error::Xrun)))?,

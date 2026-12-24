@@ -114,14 +114,21 @@ impl Engine {
         slow
     }
 
+    /// Whether the load that was begun has ended, well or not.
+    #[cfg(test)]
+    pub fn is_through(&self) -> bool {
+        self.loading.as_ref().is_none_or(|(_, load)| load.is_finished())
+    }
+
     /// As if two minutes had passed.
     #[cfg(test)]
     pub fn unused(&mut self) {
         self.used -= REST;
     }
 
-    /// Begins to load the model for `language`, unless it was the last one asked for. The
-    /// model then has heard nothing. Fails if there is none, or its files are not there.
+    /// Begins to load the model for `language`, unless it was the last one asked for, and counts
+    /// as its use, for [`rest`](Self::rest). The model then has heard nothing. Fails if there is
+    /// none, or its files are not there.
     pub fn load(&mut self, language: Language) -> io::Result<()> {
         self.used = Instant::now();
         // One that failed is begun again, if nobody waited for it any more.

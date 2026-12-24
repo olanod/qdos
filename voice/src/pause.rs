@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use speech::SENTENCE_MAX;
-
 use crate::{
     finder::{FRAME, Finder},
     samples,
@@ -26,7 +24,9 @@ const GAPS: [(Duration, Duration); 3] = [
     // And there it ends anywhere.
     (LONGEST, Duration::ZERO),
 ];
-const LONGEST: Duration = SENTENCE_MAX.saturating_sub(QUIET);
+/// The longest that one goes on after its first voice. The longer it is, the longer its text takes:
+/// 2.3 s on the board for one of 18 s in English.
+pub const LONGEST: Duration = Duration::from_secs(18);
 /// The most quiet before a sentence that belongs to it.
 pub const QUIET: Duration = Duration::from_secs(2);
 
@@ -40,10 +40,11 @@ pub struct Pause {
     rest: Vec<f32>,
     /// Frames in a row, up to now, with a voice.
     voice: usize,
-    /// The samples since the last such frame, since the last speech, and since the first of the
-    /// sentence, if anyone spoke.
+    /// The samples since the last such frame.
     gap: usize,
+    /// Those since the last speech.
     quiet: usize,
+    /// Those since the first speech of the sentence, if anyone spoke.
     spoke: Option<usize>,
 }
 

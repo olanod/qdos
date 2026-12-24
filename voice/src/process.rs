@@ -141,7 +141,7 @@ mod tests {
         sound::StreamId,
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
-    use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
+    use speech::{Heard, Language, Stopped, ShellEnd, ToVoice};
     use std::{
         fs::File,
         io::{Read, Write},
@@ -205,11 +205,11 @@ mod tests {
     }
 
     impl Microphone for Stand {
-        fn read(&mut self) -> Result<Vec<f32>, NoText> {
+        fn read(&mut self) -> Result<Vec<f32>, Stopped> {
             match recv(&self.0, &mut [0], RecvFlags::DONTWAIT) {
                 Ok(_) => Ok(self.1.drain(..AT_ONCE).collect()),
                 Err(Errno::AGAIN) => Ok(Vec::new()),
-                Err(_) => Err(NoText::NoMicrophone),
+                Err(_) => Err(Stopped::NoMicrophone),
             }
         }
     }
@@ -251,7 +251,7 @@ mod tests {
             system.send(&ToUser::Update(update)).unwrap();
             assert!(matches!(hears(&notes), Err(conduits::Error::Closed)));
             shell.send(&listen(id)).unwrap();
-            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(NoText::NoModel))));
+            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(Stopped::NoModel))));
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         assert!(process.join().unwrap().is_ok());
@@ -282,7 +282,7 @@ mod tests {
         process.streams.pop();
         shell.send(&listen(2)).unwrap();
         process.go_on().unwrap();
-        assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::NoMicrophone)));
+        assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(Stopped::NoMicrophone)));
     }
 
     /// What a desktop's sound server sends: words, or the sound of a stream.
@@ -354,7 +354,7 @@ mod tests {
             conversation.go_on(open).unwrap();
             let mut stream = stream.join().unwrap();
             conversation.go_on(open).unwrap();
-            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::Cancelled)));
+            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(Stopped::Cancelled)));
             // It is closed already.
             stream.set_nonblocking(true).unwrap();
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
