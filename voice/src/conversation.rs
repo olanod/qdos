@@ -327,7 +327,10 @@ fn send(shell: &VoiceEnd, id: u32, heard: Heard) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine::Model, fake};
+    use crate::{
+        engine::{MODELS, Model},
+        fake,
+    };
     use speech::ShellEnd;
     use std::{cell::RefCell, collections::VecDeque, fs, fs::File, path::Path, rc::Rc, thread};
     use tempfile::TempDir;
@@ -784,24 +787,27 @@ mod tests {
         assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
     }
 
-    /// After more quiet than its model stands, with a click in it or not, only the last of it is
-    /// heard with the first words; after less, or with a model that stands any, all is.
+    /// After more quiet than the English model stands, with a click in it or not, only the last of it
+    /// is heard with the first words; after less, or by the Spanish one, which stands any, all is.
     #[test]
     fn long_quiet_before_the_first_words_is_not_heard() {
         let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
-        let long = fake::silence(4.0);
-        let short = fake::silence(0.5);
-        for (before, most, whole) in
-            [(&long, Some(1), false), (&click, Some(1), false), (&short, Some(1), true), (&long, None, true)]
+        let (long, none) = (fake::silence(4.0), Vec::new());
+        let (en, es) = (Language::ENGLISH, Language::SPANISH);
+        for (language, before, whole) in
+            [(en, &long, false), (en, &click, false), (en, &none, true), (es, &long, true), (es, &click, true)]
         {
             let (shell, voice) = ShellEnd::pair().unwrap();
             let folder = tempfile::tempdir().unwrap();
-            let model = fake::model(folder.path(), &["▁on"], false);
-            let model = Model { quiet_max: most.map(Duration::from_secs), ..model };
-            let mut test = Test::of(shell, Conversation::with(voice, Engine::with(folder.path(), model)), folder);
+            // As the real ones are, but for their files.
+            let models = MODELS.iter().map(|&Model { language, quiet_max, .. }| {
+                Model { language, quiet_max, ..fake::model(folder.path(), &["▁on"], false) }
+            });
+            let engine = Engine::of(folder.path(), models.collect());
+            let mut test = Test::of(shell, Conversation::with(voice, engine), folder);
             // While it loads, what it will hear waits.
             test.conversation.engine.slow(Duration::from_secs(60));
-            test.ask(1);
+            test.asks(&[ToVoice::Listen { id: 1, language }]);
             let sound = [&before[..], &fake::clip("en")].concat();
             let mut pieces = sound.chunks(RATE / 20);
             let mut heard = 0;
