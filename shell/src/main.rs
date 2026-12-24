@@ -43,7 +43,7 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
-    scene::{self, Aim, PANELS, Reticle, Scene, Shown},
+    scene::{self, Aim, PANELS, Reticle, Scene, Shown, VIEWPORT},
     views::Views,
 };
 use rustix::{
@@ -203,7 +203,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let backdrop = views.wants_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
+            let wanted = views.wants_world() && display.shows_worlds(&gpu);
+            let backdrop = wanted.then(|| backdrop.get_or_insert_with(Backdrop::begin));
             let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
             display.show(&gpu, &frame, world)?;
             match &mut pace {
@@ -536,9 +537,9 @@ fn steady(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.steady()
 }
 
-/// Where the head looks on `panel`, if it is tracked and does.
+/// Where the head looks on `panel`, if it is tracked and does: each is of one size on the glasses.
 fn gaze(glasses: Option<&Glasses>, panel: usize) -> Option<Aim> {
-    scene::gaze(tracked(glasses)?, steady(glasses)?, panel)
+    scene::gaze(tracked(glasses)?, steady(glasses)?, panel, VIEWPORT)
 }
 
 /// Where the head faces as `orientation` turns it, in degrees: how far it turned

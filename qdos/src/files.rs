@@ -137,7 +137,9 @@ mod tests {
         for good in ["peas.txt", "...", "אפונה.txt", ".notes", "Größe 2\\3 *", &long] {
             assert_eq!(decode::<Name>(&encode(&good.to_string()).unwrap()).as_deref(), Ok(good));
         }
-        for bad in ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", "a\u{202e}b", "a\u{e0061}b", &format!("{long}a")] {
+        for bad in
+            ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", "a\u{202e}b", "a\u{e0061}b", &format!("{long}a")]
+        {
             assert!(decode::<Name>(&encode(&bad.to_string()).unwrap()).is_err(), "{bad:?}");
         }
     }
