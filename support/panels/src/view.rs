@@ -56,15 +56,15 @@ const PANELS_OF_PILLS: f32 = 0.25;
 /// rather than without what comes last in it. Half of its quads may, too.
 const PANELS_SHADED: f32 = 0.5;
 
-/// The panel's own surface, and how far beyond the panel it goes, so that a view that
-/// leaves no room around its text has it clear of the edge and of the round corners;
-/// how wide borders are, and the focus's ring and the gap in it; all in pixels. The
-/// ring is within its target's box, whose own surface is drawn smaller for it, so that
+/// How far beyond the panel its own surface goes, in pixels, so that a view that leaves no room
+/// around its text has it clear of the edge and of the round corners.
+pub const MARGIN: f32 = 24.0;
+/// The panel's own surface; how wide borders are, and the focus's ring and the gap in it; all in
+/// pixels. The ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 /// The same of one that is over another: that of what opens over the rest.
 const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
-const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
@@ -187,8 +187,9 @@ impl View {
         self.caret
     }
 
-    /// Whether anything was left out: a text cut, an item starved in the layout, or
-    /// what was past the bounds of what is drawn. The chrome may say so.
+    /// Whether anything was left out: a text cut, an item starved in the layout, what was past
+    /// the bounds of what is drawn, or what is past the panel's edge and no scroll brings. The chrome
+    /// may say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
@@ -715,6 +716,11 @@ impl Drawing<'_> {
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             // A disc is pressed where it shows.
             let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
+            // More than rounding may take past the panel's edge, which only a scroll, up and down, brings.
+            let [[left, top], [right, bottom]] = inset(layout.panel, -1.0);
+            let aside = rect[0][0] < left || rect[1][0] > right;
+            let past = aside || !scrolled && (rect[0][1] < top || rect[1][1] > bottom);
+            self.view.cut |= past && !item.is_room();
             let inner = i < pressed_end;
             // What is in one that goes around others may show with some of them.
             if target.is_some_and(|target| target.part != Part::Around) && !inner {

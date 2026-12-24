@@ -135,6 +135,6 @@ mod tests {
             [button(), button().selected(true), button().disabled(true)]
         });
         let rows = states.collect::<Vec<_>>();
-        assert_readable(rows.into_iter().fold(view::row(), |row, button| row.child(button)));
+        assert_readable(rows.into_iter().fold(view::row().wrap(), |row, button| row.child(button)));
     }
 }

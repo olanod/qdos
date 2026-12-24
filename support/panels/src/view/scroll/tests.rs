@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ListItem, MenuItem, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -84,6 +84,25 @@ fn pills_fit_their_scroll() {
     let (_, _, view) = shown(view::column().child(lines(12).height_units(2.0)));
     let (_, Some([[_, top], [_, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
     assert!(top > 4.0 / 3.0 * LINE && bottom < 2.0 * LINE, "{top} {bottom}");
+}
+
+/// A scroll goes on only for what shows or is pressed, and then to the end of the padding below
+/// that; its pill goes once only empty space is left.
+#[test]
+fn a_scroll_goes_on_only_for_what_shows() {
+    let padded = |rows| view::scroll().child(more_lines(view::column(), rows).padding(1.0));
+    assert_eq!(pills(&shown(padded(11)).2), []);
+    assert_eq!(pills(&shown(lines(11).child(view::row().build().height_units(2.0))).2), []);
+    // Its label is not past the edge, but what can be pressed is.
+    let ghost = view::button("Undo", ()).variant(ButtonVariant::Ghost);
+    assert_eq!(pills(&shown(lines(10).padding(0.25).child(ghost)).2), [(Way::Down, true)]);
+    for (rows, turned, at) in [(12, 1.0, 1.0), (12, 9.0, 2.0), (30, 90.0, 20.0)] {
+        let (layout, mut kept, view) = shown(padded(rows));
+        assert_eq!(pills(&view), [(Way::Down, true)]);
+        view.scroll(&mut kept, [WIDTH / 2.0, LINE], (turned * LINE).into());
+        assert_eq!(pills(&layout.draw(&mut kept)), [(Way::Up, true)]);
+        assert!(near(scrolled(&layout, &kept, layout.items[0].node.unwrap()), at), "{rows} {turned}");
+    }
 }
 
 /// Of a list with a slice of its rows here, bars show where the others will be, and the list

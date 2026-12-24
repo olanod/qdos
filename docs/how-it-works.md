@@ -160,13 +160,14 @@ it out, as the VMs have no GPU it draws with.
   go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  such an app all is nearly black, which glasses show as clear, and the frame is on the
-  primary plane alone. A display shows no world, and the log says why, if it has no second
-  plane or refuses the two, by a test commit or as the world comes, as a world drawn at the
-  frame's full size is too much for the A733's GPU; or if its primary plane has no property
-  `SCALING_FILTER`: the A733's scales only with our module, and without it shows black where
-  a test commit says that all is well. Once made, the world's pictures, 31 MB, and the
-  display's two buffers for it stay until the shell ends.
+  such an app all is nearly black, which glasses show as clear. Once an app
+  asks for a world the planes are parted, and they stay so. A display shows no world, and
+  the log says why, if it has no second plane or refuses the two, by a test commit or as
+  the world comes, as a world drawn at the frame's full size is too much for the A733's
+  GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's scales only
+  with our module, and without it shows black where a test commit says that all is well.
+  Once made, the world's pictures, 31 MB, and the display's two buffers for it stay until
+  the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -370,10 +371,14 @@ it out, as the VMs have no GPU it draws with.
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
-  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
-  there is none, or the desktop has no GPU and draws with the processor: then a plain colour
-  is there. The world is drawn first and without depth, so that it hides nothing. Its four
+  into a field nor out of one: that takes a click or a key. An app that asks for it by
+  `Host::at_side` has its panel at the right of the window, or below once that is higher
+  than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The app is
+  told that panel's size as it changes. The other panels show only as the ring is turned,
+  and the app's name only while there is another, or once it stopped. The glasses' shell has
+  no panel at the side. Behind the panels is a world of a floor and a sky
+  ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say there is
+  none, or the desktop has no GPU and draws with the processor: then a plain colour is there. The world is drawn first and without depth, so that it hides nothing. Its four
   pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
   of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten

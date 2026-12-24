@@ -685,6 +685,11 @@ impl Item {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
     }
 
+    /// Whether it is only room for others, with nothing to see of its own.
+    pub fn is_room(&self) -> bool {
+        matches!(self.what, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
+    }
+
     /// The target it is, if any.
     pub fn target(&self) -> Option<Target> {
         self.press.as_ref().map(|press| press.target)

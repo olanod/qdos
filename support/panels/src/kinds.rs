@@ -15,14 +15,14 @@
 //! it has one, and what is in it.
 
 use s4_protocol::{CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
-use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
+use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
     Icon, Role,
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-use looks::{ABOVE, BESIDE, HEADING, ROW_RADIUS, SMALL, padding, shown_as, square};
+use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, gap, padding, shown_as, square};
 pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
@@ -157,6 +157,14 @@ impl Tree {
             style.gap.height = style.gap.width;
         }
         style
+    }
+
+    /// `layout`'s style for a row of controls that wraps: they are as far apart, both ways, as the
+    /// focus's ring around one needs, and a gap that the app gives is dropped.
+    fn apart(&self, layout: LayoutSpec, at: At) -> Style {
+        let apart = APART * self.metrics.ch;
+        let row = Style { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, ..self.style(layout, at) };
+        Style { gap: gap(apart, apart), ..row }
     }
 
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
