@@ -648,8 +648,8 @@ fn what_has_no_room_is_left_out() {
 }
 
 /// So is what goes on past a box: a text, past its own, which is as high as the row it is in; what
-/// is too wide for a scroll, though the panel has room; and what opens from inside a scroll, for
-/// which the panel is too low.
+/// is too wide for a scroll, though the panel has room; and what opens from inside a scroll and is
+/// too high for the panel, but not if it is only wider than the scroll.
 #[test]
 fn what_goes_on_past_a_box_is_left_out() {
     let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
@@ -661,8 +661,9 @@ fn what_goes_on_past_a_box_is_left_out() {
     };
     assert!(cut(scroll(5)) && !cut(scroll(2)));
     let opened = |count| {
-        let popover = view::popover(view::button("Beds", ())).content(more_lines(view::column(), count));
-        view::scroll().child(popover.on_dismiss(()).build()).child(more_lines(view::column(), 20))
+        let content = more_lines(view::column().width_units(24.0), count);
+        let popover = view::popover(view::button("Beds", ())).content(content).on_dismiss(());
+        view::row().child(more_lines(view::scroll().child(popover.build()), 20).build().width_units(20.0))
     };
     assert!(cut(opened(13)) && !cut(opened(5)));
 }
