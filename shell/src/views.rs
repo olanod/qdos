@@ -3775,6 +3775,25 @@ pub(crate) mod tests {
         on(|two| two.keys(0, &[Key::Escape]), "");
     }
 
+    /// If the process that hears ends as the user speaks, what was heard stays, once. Until it is
+    /// started again a dictation begins nowhere, and then it does.
+    #[test]
+    fn the_words_outlast_what_heard_them() {
+        let (mut two, ear) = heard_so_far("Water the");
+        let says = |two: &Two, why| assert_eq!(two.views.voice.marker(Instant::now()), Some(Marker::Says(why)));
+        drop(ear);
+        two.gets(0, "Water the", 0);
+        says(&two, "The listening stopped");
+        two.views.speak(0, Language::ENGLISH);
+        two.taken();
+        says(&two, "This system can't listen");
+        let mut ear = Ear::new(&two.views.voice, || ());
+        two.views.speak(0, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        two.keys(0, &typing("m"));
+        two.gets(0, "Water them", 0);
+    }
+
     /// The microphone is closed as the view goes that the user speaks in.
     #[test]
     fn a_view_that_ends_is_not_spoken_in() {
