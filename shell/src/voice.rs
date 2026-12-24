@@ -35,8 +35,11 @@ use crate::views::NOTICE;
 /// view that the user speaks in looks as often what came of it.
 pub(crate) const READS: Duration = speech::LEVEL_EVERY;
 const AT_ONCE: usize = 32;
-/// How often it was as loud as that, the last times, shows on the key to speak.
-const BARS: usize = 7;
+/// How many of the last levels show on the key to speak, and how loud is quiet there, and as loud as
+/// it shows.
+const LAST: usize = 7;
+const QUIET: u8 = 64;
+const LOUD: u8 = 200;
 /// How long the marker says why there is no text.
 const SAYS: Duration = Duration::from_secs(4);
 /// How long it says at least how a dictation ends.
@@ -55,12 +58,14 @@ const BAR: [f32; 2] = [96.0, 8.0];
 const GAP: f32 = 12.0;
 const EDGE: [f32; 2] = [20.0, 2.0];
 const LINE: f32 = 2.0;
-/// In the same: how thick a bar of the wave is, how far from one to the next, and how high it is at
-/// most. It is higher by so many at a time, so that a quiet room leaves it still.
-const THICK: f32 = 6.0;
-const NEXT: f32 = 10.0;
-const HIGH: f32 = 42.0;
-const STEP: f32 = 4.0;
+/// In the same, of the wave on the key to speak: how thick a bar is, how far from one to the next, by
+/// how much one is higher than another, and by how many times that it is over its thickness at most. At
+/// rest they are higher by so many.
+const WAVE_THICK: f32 = 6.0;
+const WAVE_NEXT: f32 = 10.0;
+const WAVE_STEP: f32 = 4.0;
+const WAVE_STEPS: u8 = 9;
+const WAVE_RESTS: [u8; LAST] = [0, 1, 2, 1, 3, 1, 0];
 
 /// What hears the user speak. Each clone is the same; with the last of them, the process that hears
 /// sees its conduit end, and closes the microphone.
@@ -97,7 +102,7 @@ struct Going {
     language: Language,
     microphone: Microphone,
     /// How loud it was the last times, the latest at the end.
-    levels: [u8; BARS],
+    levels: [u8; LAST],
     /// Words were heard.
     worded: bool,
     /// The user has said all.
@@ -115,10 +120,11 @@ enum Microphone {
 }
 
 /// How loud the user was the last times, for the key that ends that: a bar each, the latest at the
-/// right. They are still, and have no colour, once the user has said all.
+/// right, by how many steps it is higher than the lowest. In a quiet room they rest, each at its own
+/// height. They lie flat, and have no colour, once the user has said all.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wave {
-    highs: [f32; BARS],
+    highs: [u8; LAST],
     listens: bool,
 }
 
@@ -174,13 +180,9 @@ pub enum Marker {
     Says(Why),
 }
 
-/// The `language`, in as few letters as say it.
-pub(crate) fn tag(language: Language) -> &'static str {
-    match language {
-        Language::ENGLISH => "EN",
-        Language::SPANISH => "ES",
-        _ => "?",
-    }
+/// The two letters of the `language`.
+pub(crate) fn tag(language: Language) -> String {
+    format!("{language:?}").to_uppercase()
 }
 
 impl Voice {
@@ -222,7 +224,7 @@ impl Voice {
     }
 
     /// Has them speak in this one from the next dictation on, in any field.
-    pub(crate) fn speaks_in(&self, language: Language) {
+    pub(crate) fn speak_in(&self, language: Language) {
         self.lock().language = Some(language);
     }
 
@@ -238,7 +240,7 @@ impl Voice {
             state.why = Some((Why::NoVoice, now + SAYS));
             return None;
         }
-        let (microphone, levels) = (Microphone::Asked, [0; BARS]);
+        let (microphone, levels) = (Microphone::Asked, [0; LAST]);
         let begun = Going { since: now, language, microphone, levels, worded: false, done: false, cancelled: false };
         (state.id, state.going, state.words, state.why) = (id, Some(begun), None, None);
         Some(Dictation { language, voice: self.clone(), id })
@@ -300,11 +302,18 @@ impl Dictation {
         self.voice.lock().going(self.id).is_none_or(|going| going.done)
     }
 
+    /// How loud the user was the last times, for the key to speak.
     pub fn wave(&self) -> Wave {
         let mut state = self.voice.lock();
-        let going = state.going(self.id).filter(|going| !going.done);
-        let high = |level| ((HIGH - THICK) * f32::from(level) / 255.0 / STEP).round() * STEP + THICK;
-        Wave { listens: going.is_some(), highs: going.map_or([0; BARS], |going| going.levels).map(high) }
+        let Some(going) = state.going(self.id).filter(|going| !going.done) else {
+            return Wave { highs: [0; LAST], listens: false };
+        };
+        let high = |level: u8| {
+            let over = u16::from(level.clamp(QUIET, LOUD) - QUIET) * u16::from(WAVE_STEPS);
+            (over / u16::from(LOUD - QUIET)) as u8
+        };
+        let highs = std::array::from_fn(|n| high(going.levels[n]).max(WAVE_RESTS[n]));
+        Wave { highs, listens: true }
     }
 }
 
@@ -388,10 +397,10 @@ impl Wave {
     /// Its ink, in a panel's pixels, around this `middle`.
     pub fn ink(self, [x, y]: [f32; 2]) -> impl Iterator<Item = Quad> {
         let color = if self.listens { Role::Accent } else { Role::Muted }.color();
-        let left = x - (NEXT * (BARS - 1) as f32 + THICK) / 2.0;
+        let left = x - (WAVE_NEXT * (LAST - 1) as f32 + WAVE_THICK) / 2.0;
         self.highs.into_iter().enumerate().flat_map(move |(n, high)| {
-            let from = left + NEXT * n as f32;
-            panels::plate([[from, y - high / 2.0], [from + THICK, y + high / 2.0]], THICK / 2.0, color)
+            let (from, half) = (left + WAVE_NEXT * n as f32, (WAVE_THICK + WAVE_STEP * f32::from(high)) / 2.0);
+            panels::plate([[from, y - half], [from + WAVE_THICK, y + half]], WAVE_THICK / 2.0, color)
         })
     }
 }
@@ -431,7 +440,7 @@ impl State {
             Heard::Level(level) => {
                 going.microphone = Microphone::Open;
                 going.levels.rotate_left(1);
-                going.levels[BARS - 1] = level;
+                going.levels[LAST - 1] = level;
                 self.close_unseen();
             }
             Heard::Closed => (going.microphone, going.done) = (Microphone::Closed, true),
@@ -597,7 +606,7 @@ pub(crate) mod tests {
         let voice = Voice::default();
         let ear = Ear::new(&voice, || ());
         let dictation = voice.listen(Language::ENGLISH, Instant::now()).unwrap();
-        for _ in 0..BARS {
+        for _ in 0..LAST {
             voice.lock().takes(FromVoice { id: ear.id + 1, heard: Heard::Level(level) }, Instant::now());
         }
         dictation.wave()
@@ -653,8 +662,8 @@ pub(crate) mod tests {
         assert_eq!(played.words(), Some(Words::All(line("Water the peas."))));
     }
 
-    /// The wave goes by how loud the user was, the latest last. A room's noise leaves it still, and so does
-    /// what comes once the user has said all.
+    /// The wave goes by how loud the user was, the latest last. A quiet room leaves it still, and so does
+    /// what comes once the user has said all, when it is flat.
     #[test]
     fn the_wave_goes_by_the_voice() {
         let mut played = Played::new();
@@ -665,9 +674,13 @@ pub(crate) mod tests {
             played.shows(Some(Marker::Listens { language: Language::ENGLISH, level, hint: true }));
             wave(played)
         };
-        let [quiet, loud] = [40, 200].map(|level| hears(&played, level).highs);
-        assert!(loud[BARS - 1] > quiet[BARS - 1] && loud[BARS - 2] == quiet[BARS - 1], "{quiet:?} {loud:?}");
-        assert_eq!([60, 58, 62, 59, 61, 60, 58].map(|level| hears(&played, level))[6], hears(&played, 61));
+        let rests = wave(&played);
+        for level in [60, 41, 62, 0, 61] {
+            assert_eq!(hears(&played, level), rests);
+        }
+        let [_, loud, louder, quiet] = [100, 130, 180, 40].map(|level| hears(&played, level).highs);
+        assert!(loud[LAST - 1] < louder[LAST - 1] && loud[LAST - 1] == louder[LAST - 2], "{loud:?} {louder:?}");
+        assert_eq!((quiet[LAST - 1], quiet[LAST - 2]), (rests.highs[LAST - 1], louder[LAST - 1]));
         played.dictation.as_ref().unwrap().finish();
         let done = wave(&played);
         assert!(!done.listens && done == hears(&played, 200));

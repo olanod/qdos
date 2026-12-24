@@ -300,8 +300,8 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
-    /// The user speaks from now on, in this language, or is done, if they do already; and whether the
-    /// view is the one ahead.
+    /// The user speaks from now on, in this language, or is done, if they do in it already; and whether
+    /// the view is the one ahead.
     Speak { language: Language, faced: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
     /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
@@ -524,7 +524,7 @@ impl Views {
         self.press(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
     }
 
-    /// Has the user speak from now on where a key would go, in this `language`; or if they do there
+    /// Has the user speak from now on where a key would go, in this `language`; or if they do so there
     /// already, ends that as a pause does.
     fn speak(&mut self, ahead: usize, language: Language) {
         self.press(ahead, false, false, |faced| Input::Speak { language, faced });
@@ -1163,7 +1163,7 @@ impl Viewer {
     /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does. If they do
     /// in another language, what was heard stays, and it goes on in this one.
     fn speak(&mut self, language: Language, now: Instant) {
-        self.voice.speaks_in(language);
+        self.voice.speak_in(language);
         // The last may be over by now.
         self.heard(now);
         if let Some(dictation) = self.speaks.as_ref().filter(|_| self.kept.listens()) {
@@ -1243,10 +1243,7 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let typed = pad.press(aim);
-        if let Some(language) = pad.language() {
-            self.voice.speaks_in(language);
-        }
+        let typed = pad.press(aim, &self.voice);
         for typed in &typed {
             match *typed {
                 Typed::Speak(language) => self.speak(language, now),
@@ -1290,7 +1287,7 @@ impl Viewer {
 
     /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
     /// takes them away once the user types no more, or the field has gone, by surprise: a press on
-    /// its way to a key is not for what was under it. Whether they look otherwise by then.
+    /// its way to a key is not for what was under it. Whether what is on them changed.
     fn keep_pad(&mut self) -> bool {
         if self.typed_in().is_none() {
             if self.pad.take().is_some() && self.kept.typing() {
@@ -3515,6 +3512,7 @@ pub(crate) mod tests {
             !Arc::ptr_eq(&before, &lock(&steps.viewer.shared).shown.levels)
         };
         assert!(moves(200) && moves(120));
+        // Once all of the last are as loud.
         assert_eq!([120; 20].map(&mut moves)[10..], [false; 10]);
         steps.tap(&["Speak"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
@@ -5614,7 +5612,7 @@ pub(crate) mod tests {
         steps.press(field);
         steps.tap(labels);
         if let [.., last] = *levels {
-            while !matches!(ear.asked(), Ok(ToVoice::Listen { .. })) {}
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
             levels.iter().for_each(|&level| ear.hears(Heard::Level(level)));
             let loud = |marker| matches!(marker, Some(Marker::Listens { level, .. }) if level == last);
             while !loud(steps.viewer.voice.marker(Instant::now())) {
