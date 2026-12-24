@@ -187,7 +187,7 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-right", 0, &typed, &[], false, [-4.6, -1.0]),
         ("keys-signs", 0, &["o", "123"], &[], false, [1.0, 0.0]),
         ("keys-hears-quiet", 0, &["Speak"], &[45, 60, 50, 45, 55, 50, 48], false, [2.0, -1.5]),
-        ("keys-hears-loud", 0, &["Speak"], &[120, 190, 235, 160, 90, 180, 215], false, [2.0, -1.5]),
+        ("keys-hears-loud", 0, &["Speak"], &[120, 190, 235, 160, 90, 180, 215], false, [2.6, -3.0]),
         ("keys-hears-spanish", 0, &["EN", "Hablar"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
         ("keys-password", 1, &["b"], &[], false, [0.0, -1.5]),
         ("keys-over-dialog", 1, &["b", "e"], &[], false, [0.0, -1.5]),

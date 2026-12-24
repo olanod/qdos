@@ -518,7 +518,8 @@ pub(crate) mod tests {
     fn the_wave_is_on_its_key() {
         let mut pad = pad(100.0);
         let mut heard = |wave| {
-            pad.keep_up(&View::default(), Some(field(100.0)), None, false, Some(Language::ENGLISH), wave);
+            // With as many keys as there are.
+            pad.keep_up(&View::default(), Some(field(100.0)), Some("g"), true, Some(Language::ENGLISH), wave);
             (pad.drawn(), pad.view.targets().to_vec())
         };
         let wave = |level| Some(voice::tests::wave(level));
