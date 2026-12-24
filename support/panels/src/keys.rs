@@ -36,7 +36,7 @@
 //! or else its first. While it is open, a press on what is in it does what that does and
 //! closes it; one anywhere else only closes it, whatever is there; and the gaze that rests
 //! elsewhere leaves the focus in it. Escape closes it too, and so do a key that moves the
-//! focus out of it, and a dialog that comes over it.
+//! focus out of it, and a dialog that comes over it; but not before the user is done typing in it.
 //!
 //! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
 //! for those typed in a field that it came over: they go on there until the user is done, by

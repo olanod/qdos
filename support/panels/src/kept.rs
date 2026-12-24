@@ -378,7 +378,10 @@ impl Kept {
         let changes = self.over_all != over_all;
         if changes {
             self.over_all = over_all;
-            self.close();
+            // One that the user types in, to search it, closes once they are done.
+            if !self.typing.on {
+                self.close();
+            }
         }
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
