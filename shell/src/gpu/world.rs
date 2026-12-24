@@ -11,6 +11,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -186,24 +187,41 @@ pub type Things = Arc<[Thing]>;
 /// while. It is only a backdrop: if none can be made, that is said, and all goes on without.
 pub struct Backdrop {
     world: Option<Arc<World>>,
-    /// The next, if it can be made.
-    made: Option<JoinHandle<Option<World>>>,
+    /// Where the next comes, if one is asked for.
+    made: Option<Receiver<World>>,
+    /// The thread, and where it is asked for a world of things. It ends once nothing can ask it.
+    maker: Option<(Sender<Asked>, JoinHandle<()>)>,
     /// What is in the world made last, or in the next.
     things: Things,
     watch: Watch,
 }
 
+/// The things of a world to make, and where it is to go.
+type Asked = (Things, Sender<World>);
+
 impl Backdrop {
     /// Begins to make the first, without a thing, for `gpu`.
     pub fn begin(gpu: &Gpu) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
-        let made = made(move || {
+        let ((ask, asked), (first, made)) = (mpsc::channel::<Asked>(), mpsc::channel());
+        let makes = move || {
             // SAFETY: the GPU's own, which is valid for good.
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
-            let ground = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")).ok()?;
-            Some(World::new(Arc::new(ground), &[]))
-        });
-        Backdrop { world: None, made, things: Things::default(), watch: Watch::new(0) }
+            let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };
+            let ground = Arc::new(ground);
+            let (mut things, mut next) = (Things::default(), first);
+            loop {
+                // One that nobody waits for any more is dropped here, and holds no frame up.
+                let _ = next.send(World::new(ground.clone(), &things));
+                // Only the one asked for last is waited for.
+                let Ok(one) = asked.recv() else { return };
+                (things, next) = asked.try_iter().last().unwrap_or(one);
+            }
+        };
+        let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
+        let thread = thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed);
+        let maker = thread.ok().map(|thread| (ask, thread));
+        Backdrop { world: None, made: Some(made), maker, things: Things::default(), watch: Watch::new(0) }
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it.
@@ -229,22 +247,30 @@ impl Backdrop {
     /// and show it once it is there. As others are to be in it, it is the last one until the next is made;
     /// but if none is to be shown, the things go at once, so that the next doesn't begin with them.
     pub fn world(&mut self, things: Option<&Things>) -> Option<&Arc<World>> {
-        // Its panic is said by itself.
-        if let Some(made) = self.made.take_if(|made| made.is_finished())
-            && let Ok(Some(world)) = made.join()
-        {
-            self.becomes(world);
+        match self.made.as_ref().map(Receiver::try_recv) {
+            Some(Ok(world)) => {
+                self.made = None;
+                self.becomes(world);
+            }
+            // It can't be made: the log says why.
+            Some(Err(TryRecvError::Disconnected)) => self.made = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
         }
-        let ground = self.world.as_ref()?.ground.clone();
+        let world = self.world.as_ref()?;
         match things {
             None if !self.things.is_empty() => {
+                let bare = World::new(world.ground.clone(), &[]);
                 (self.made, self.things) = (None, Things::default());
-                self.becomes(World::new(ground, &[]));
+                self.becomes(bare);
             }
             Some(things) if self.made.is_none() && !Arc::ptr_eq(things, &self.things) => {
                 self.things = things.clone();
-                let things = things.clone();
-                self.made = made(move || Some(World::new(ground, &things)));
+                self.made = self.maker.as_ref().map(|(ask, _)| {
+                    let (next, made) = mpsc::channel();
+                    // Without the thread `made` says so.
+                    let _ = ask.send((things.clone(), next));
+                    made
+                });
             }
             _ => {}
         }
@@ -258,21 +284,16 @@ impl Backdrop {
     }
 }
 
-/// The shell and its window keep it until they end. They then wait for the thread, up to as long as the
-/// making takes, as the driver must not still be at work for it while the process ends.
+/// The shell and its window keep it until they end. They then wait for the thread, up to as long as it
+/// makes what it was asked for, as the driver must not still be at work for it while the process ends.
 impl Drop for Backdrop {
     fn drop(&mut self) {
-        if let Some(made) = self.made.take() {
+        if let Some((ask, thread)) = self.maker.take() {
+            drop(ask);
             // Its panic is said by itself.
-            let _ = made.join();
+            let _ = thread.join();
         }
     }
-}
-
-/// A thread that `makes` a world, if there is one to be had.
-fn made(makes: impl FnOnce() -> Option<World> + Send + 'static) -> Option<JoinHandle<Option<World>>> {
-    let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
-    thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed).ok()
 }
 
 /// A thing at rest in the world.
