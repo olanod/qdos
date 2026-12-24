@@ -474,15 +474,15 @@ slots get the same bytes. No partition is an EFI System Partition, and the state
 have a type GUID of their own, so U-Boot writes to neither of its own accord. Nothing on the
 device rewrites the partition table.
 
-`qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card's
-table has a `data` where the image has it, of its type and size, that partition is left
-alone and all else is made the image's, table and state included. The order makes any break
-one that the next run mends: the table's copy, then the table, so one of the two is always
-whole; the first block of `boot` wiped, without which U-Boot finds nothing to start; the
-rest; that block. A card without such a `data`, or one to be emptied, loses its table first
-and gets the image's last. The table's copy is at the end of the image, not of the card, and
-counts only behind a first sector that is still a GPT's: a card that a camera partitioned
-since is not taken for ours.
+`qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card has
+the image's `data`, of its type, place and size, and no partition the image doesn't have
+(`models` aside), `data` is left alone and all else is made the image's, table and state
+included. The order makes any break one that the next run mends: the table's copy, then the
+table, so one of the two is always whole; the first block of `boot` wiped, without which
+U-Boot finds nothing to start; the rest; that block. Any other card, or one to be emptied,
+loses its table first and gets the image's last. The table's copy is at the end of the
+image, not of the card, and counts only behind a first sector that is still a GPT's: a card
+that a camera partitioned since is not taken for ours.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against

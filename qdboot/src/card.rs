@@ -102,14 +102,15 @@ fn fits(disk: &Disk, size: u64) -> Result<()> {
 }
 
 fn title(disk: &Disk) -> String {
-    format!("{}, {}, {}", disk.name, bytes(disk.size), disk.model)
+    format!("{}, {}, {}", disk.name, bytes(disk.size), disk.model.escape_debug())
 }
 
-/// What is on `disk`, what becomes of it, and the question.
+/// What is on `disk`, what becomes of it, and the question. What the disk says of itself is
+/// escaped, as it could tell the terminal to show something else.
 fn told(disk: &Disk, kept: bool) -> String {
     let mut text = title(disk) + "\n";
     for udisks::Partition { name, size, label, .. } in &disk.partitions {
-        text += &format!("  {name:<12} {:>9}  {label}\n", bytes(*size));
+        text += &format!("  {name:<12} {:>9}  {}\n", bytes(*size), label.escape_debug());
     }
     if disk.partitions.is_empty() {
         text += "  no partitions\n";
@@ -141,21 +142,26 @@ fn backups(size: u64) -> [u64; 3] {
     [size, DISK_SIZE, DISK_SIZE + MODELS_SIZE].map(|size| (size / SECTOR).saturating_sub(1))
 }
 
-/// Where the card's `data` lies, if it is what the image has there too: the same partition
-/// in the same place.
+/// Where the card's `data` lies, if the card is laid out as the image is: it has the same
+/// `data`, and no partition that the image doesn't have, except `models`.
 fn kept(image: &mut (impl Read + Seek), card: &mut (impl Read + Seek)) -> Result<Option<Range<u64>>> {
     let size = image.seek(SeekFrom::End(0))?;
-    let image = partition(image, size, "data").ok_or_else(|| eyre!("this is no image of qdboot's"))?;
-    Ok((partition(card, size, "data").as_ref() == Some(&image)).then(|| place(&image)))
+    let data = place(image, "data")?;
+    let image = gpt::partitions(image, &[]).unwrap_or_default();
+    let card = gpt::partitions(card, &backups(size)).unwrap_or_default();
+    let known = card.iter().all(|partition| partition.name == "models" || image.contains(partition));
+    Ok((known && card.iter().any(|partition| partition.name == "data")).then_some(data))
 }
 
-fn partition(disk: &mut (impl Read + Seek), size: u64, name: &str) -> Option<Partition> {
-    gpt::partitions(disk, &backups(size))?.into_iter().find(|partition| partition.name == name)
-}
-
-/// The bytes of `partition`, which checked as one of the image's.
-fn place(partition: &Partition) -> Range<u64> {
-    partition.first * SECTOR..(partition.last + 1) * SECTOR
+/// The bytes of the partition `name` of the image.
+fn place(image: &mut (impl Read + Seek), name: &str) -> Result<Range<u64>> {
+    let sectors = image.seek(SeekFrom::End(0))? / SECTOR;
+    let mut partitions = gpt::partitions(image, &[]).unwrap_or_default().into_iter();
+    let found = partitions.find(|partition| partition.name == name);
+    let Partition { first, last, .. } = found
+        .filter(|partition| partition.first <= partition.last && partition.last < sectors)
+        .ok_or_else(|| eyre!("this is no image of qdboot's: it has no `{name}`"))?;
+    Ok(first * SECTOR..(last + 1) * SECTOR)
 }
 
 /// Writes `image` to the start of `card`, except what `keep` spans, and reads it back.
@@ -181,8 +187,8 @@ fn write(
                 written += copy(image, card, part)?;
                 card.flush()?;
             }
-            let boot = partition(image, size, "boot").ok_or_else(|| eyre!("the image has no `boot`"))?;
-            place(&boot).start..place(&boot).start + 4096
+            let boot = place(image, "boot")?.start;
+            boot..boot + 4096
         }
         None => table,
     };
@@ -403,10 +409,12 @@ mod tests {
         assert_eq!(find(&new, &vec![0; 9 * MIB as usize]), None, "blank");
         let moved = New { name: "data", kind: LINUX, first: DATA.start / SECTOR + 1, last: DATA.end / SECTOR - 1 };
         let other = New { name: "data", kind: BASIC_DATA, first: DATA.start / SECTOR, last: DATA.end / SECTOR - 1 };
-        for part in [moved, other] {
-            let mut elsewhere = known.clone();
-            write_table(&mut Cursor::new(&mut elsewhere), 9 * MIB, &[part]).unwrap();
-            assert_eq!(find(&new, &elsewhere), None);
+        let data = || New { name: "data", kind: LINUX, first: DATA.start / SECTOR, last: DATA.end / SECTOR - 1 };
+        let photos = New { name: "photos", kind: LINUX, first: 9 * MIB / SECTOR - 99, last: 9 * MIB / SECTOR - 50 };
+        for (parts, keep) in [(vec![data()], Some(DATA)), (vec![moved], None), (vec![other], None), (vec![data(), photos], None)] {
+            let mut partitioned = known.clone();
+            write_table(&mut Cursor::new(&mut partitioned), 9 * MIB, &parts).unwrap();
+            assert_eq!(find(&new, &partitioned), keep);
         }
         assert!(kept(&mut Cursor::new(&[0; 4096]), &mut Cursor::new(&known)).is_err(), "no image");
     }
@@ -419,6 +427,8 @@ mod tests {
         assert_eq!(told(&sdb, true), format!("{text}Its `data` is kept, and all else written anew. Go on? [y/N] "));
         let lost = "Nothing on it is kept: all its files are lost. Type sdb to go on: ";
         assert_eq!(told(&sdb, false), format!("{text}{lost}"));
+        let sly = Disk { model: "A\x1b[2Jreader".into(), partitions: vec![], ..sdb };
+        assert!(told(&sly, false).starts_with("sdb, 15.9 GB, A\\u{1b}[2Jreader\n  no partitions\n"));
         for (answer, kept, yes) in [("y\n", true, true), ("Yes\n", true, true), ("sdb\n", false, true)] {
             assert_eq!(agreed(answer, "sdb", kept), yes);
         }
