@@ -61,6 +61,7 @@ pub(crate) struct Voice(Arc<Mutex<State>>);
 
 /// What the user says from now on, for one field. Dropped, it is cancelled: nothing more comes of it.
 pub(crate) struct Dictation {
+    pub language: Language,
     voice: Voice,
     id: u32,
 }
@@ -180,6 +181,11 @@ impl Voice {
         state.close_unseen();
     }
 
+    /// Whether a process hears.
+    pub(crate) fn can_hear(&self) -> bool {
+        self.lock().conduit.is_some()
+    }
+
     /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so;
     /// and if the user doesn't see the marker, nothing begins.
     pub(crate) fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
@@ -195,7 +201,7 @@ impl Voice {
         let microphone = Microphone::Asked;
         let begun = Going { since: now, language, microphone, worded: false, cancelled: false };
         (state.id, state.going, state.words, state.why) = (id, Some(begun), None, None);
-        Some(Dictation { voice: self.clone(), id })
+        Some(Dictation { language, voice: self.clone(), id })
     }
 
     /// Has the marker say from `now` why there is no text, or not all of it, if the user sees it.
