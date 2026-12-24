@@ -15,7 +15,7 @@ use s4_protocol::{
     },
 };
 
-use crate::{CONTROL_LANE, Error, Frame, LIMITS, Link, code, extension, fatal};
+use crate::{CONTROL_LANE, Error, Frame, LIMITS, Link, SIDE, capabilities, code, fatal};
 
 /// The most messages [`Client::try_recv`] takes at a call, which the shell makes
 /// each time the conduit has something to read.
@@ -74,8 +74,9 @@ struct PoseFlow {
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
     /// spatial extension, with its pose flow granted for the session, and
-    /// `viewport`, its `ch` across and lines down neither 0, and its pixels.
-    pub fn connect(socket: OwnedFd, viewport: Viewport) -> Result<Self, Error> {
+    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and whether it `has_side`,
+    /// a place at the side for an app that wants its view there.
+    pub fn connect(socket: OwnedFd, viewport: Viewport, has_side: bool) -> Result<Self, Error> {
         let mut client = Client { link: Link::new(socket, Peer::Client)?, flows: Vec::new(), answers: VecDeque::new() };
         let pose_flow = Permission { ty: spatial::pose_flow(), grant: Grant::Session };
         // A new socket has room.
@@ -83,7 +84,7 @@ impl Client {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: extension(),
+            capabilities: capabilities(has_side)?,
             grants: Grants { flows: vec![pose_flow], ..Grants::default() },
             viewport,
             resume: None,
@@ -259,6 +260,20 @@ impl Client {
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
         Ok((sent == TrySend::Sent).then_some(sequence))
+    }
+
+    /// Whether the app wants its view at the side: known before its first document comes.
+    pub fn is_at_side(&self) -> bool {
+        self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
+    }
+
+    /// Tells the app that its view now has as many columns and lines as `viewport`, its hello's
+    /// until then: the app's next view goes by them. Whether it was told: not while there is no
+    /// document yet, or no room, and is then to be told again.
+    pub fn resize(&mut self, viewport: Viewport) -> Result<bool, Error> {
+        let Some(drawn) = self.drawing() else { return Ok(false) };
+        let resized = UiEvent::Viewport { width: viewport.columns, height: viewport.rows };
+        Ok(self.try_send(resized, drawn)?.is_some())
     }
 
     /// Whether `node` may no longer be what was `drawn`, so that a press on it may mean another:

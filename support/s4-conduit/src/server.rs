@@ -21,7 +21,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, Files, LIMITS, Link, WOKEN, extension};
+use crate::{CONTROL_LANE, Error, Files, LIMITS, Link, WOKEN, capabilities};
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
@@ -57,6 +57,8 @@ pub struct Server {
     due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
     looks: bool,
+    /// Whether the view is to stand at the side.
+    at_side: bool,
     /// What the app asks for files by, if a host runs it.
     files: Option<Files>,
     /// The endings of the file that the app waits for. Each session has it say so again, as the last
@@ -97,10 +99,18 @@ impl Server {
             last_flow: 0,
             due: None,
             looks: false,
+            at_side: false,
             files: None,
             wants: None,
             asked: None,
         })
+    }
+
+    /// Has the view stand at the side of what else the shell shows, if it has such a place: in
+    /// each session, as it begins. The app is told that panel's size once the shell has its first
+    /// document, which it makes for a panel that is not at the side.
+    pub fn at_side(self) -> Self {
+        Server { at_side: true, ..self }
     }
 
     /// Has it run the effects of `files` too, which it is to [`ask`](Server::ask) the system for.
@@ -244,7 +254,7 @@ impl Server {
             Identifier::new(APPLICATION).map_err(|_| Error::Encode(EncodeError::Invalid("application")))?;
         // S4 checked the hello's capabilities and grants.
         let bad = |_| Error::Protocol(StateError::BadHello);
-        let capabilities = Capabilities::negotiate(&hello.capabilities, &extension()).map_err(bad)?;
+        let capabilities = Capabilities::negotiate(&hello.capabilities, &capabilities(self.at_side)?).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {
             application,
