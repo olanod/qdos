@@ -1,0 +1,26 @@
+# The models that hear, under the MIT licence, for `qdboot fetch`. `voice` takes no others: its
+# own pins (`src/engine.rs`) are the same, as a test holds.
+
+[[file]]
+url = "https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/resolve/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a/model.safetensors"
+size = 176237308
+sha256 = "0ab3443dabd95a4afb35f0a26155428c03b7c3c450fa6923ffdac4510ba3d040"
+path = "moonshine-streaming-tiny/model.safetensors"
+
+[[file]]
+url = "https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/resolve/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a/tokenizer.json"
+size = 1676069
+sha256 = "28bbc54a47dfa33673affa26010f23ac452685b18c76e81451d9b3ea25a54d54"
+path = "moonshine-streaming-tiny/tokenizer.json"
+
+[[file]]
+url = "https://huggingface.co/moonshine-ai/moonshine-streaming-tiny-es/resolve/215dc49e20d2efcfc438cd788b02920639bd85a0/model.safetensors"
+size = 108079716
+sha256 = "27b02469b6de2f2ba2f7c6fb6712061a59f00ad1ea3d807d26f60d82bb701ccf"
+path = "moonshine-streaming-tiny-es/model.safetensors"
+
+[[file]]
+url = "https://huggingface.co/moonshine-ai/moonshine-streaming-tiny-es/resolve/215dc49e20d2efcfc438cd788b02920639bd85a0/tokenizer.json"
+size = 476245
+sha256 = "e8dae7af9c2b6e5a1f413819db1eb70837ff4cf53b5a482a37f2ffc608b8b977"
+path = "moonshine-streaming-tiny-es/tokenizer.json"

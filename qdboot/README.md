@@ -18,6 +18,10 @@ cargo run -p qdboot -- build --board boards/qemu-x86.toml --distro distros/dev.t
 
 # Pin the board's packages to what the signed index offers now
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
+
+# Put the files of a list into a folder, unless they are there: the models that hear, say.
+# A list is `[[file]]` entries, as a board has them (below)
+cargo run -p qdboot -- fetch voice/models.toml target/models
 ```
 
 An image is a board and a distro. It carries the daemon at `/init`, each app the distro
@@ -45,8 +49,8 @@ by URL, and the boot section (image name, kernel, device tree, command line, fir
 partition, firmware blob, bootloader file, U-Boot environment). The container profile
 has no boot section and is packed as a directory.
 
-A file fetched by URL, over HTTPS, is pinned by its SHA-256 in the profile, which is
-all that vouches for it, and is cached by that hash:
+A file fetched by URL, over HTTPS, is pinned by its size and SHA-256 in the profile,
+which are all that vouches for it, and is cached by that hash:
 
 ```toml
 # A gzip tar whose files are all below one top directory, such as a kernel
@@ -55,15 +59,19 @@ all that vouches for it, and is cached by that hash:
 # `Image` does), the device tree and the selected modules are packed.
 [[tarball]]
 url = "https://host/linux-1.0.tar.gz"
+size = 119765093   # bytes
 sha256 = "…"
 
 # A file the initrd carries as it is, at a path it has nothing else at, such as a
 # GPU's firmware.
 [[file]]
 url = "https://host/gpu.fw"
+size = 131072
 sha256 = "…"
 path = "lib/firmware/vendor/gpu.fw"
 ```
+
+A download that breaks off is kept, and goes on from there, in the next run too.
 
 The device tree is a file of the kernel package (`dtb`), or one beside the profile
 (`dtb_file`), taken as it is.
