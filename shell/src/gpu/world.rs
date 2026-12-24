@@ -12,7 +12,7 @@ use std::{
 
 use ash::vk;
 use glasses::Quat;
-use models::{Detail, Group, Material, Model, Pose, limits};
+use models::{Detail, Group, Material, Model, Placed, Pose, limits};
 use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
@@ -44,6 +44,8 @@ const SMALL: f32 = 0.17;
 /// 33,000 and 48,000 take the A733's GPU 2.3 ms a frame at the most, of the 4 it has left beside the
 /// panels and the rest of a world.
 const MOST: [usize; 3] = [32, 40_000, 50_000];
+/// How many of the things that a world is given are looked at.
+const GIVEN: usize = 64;
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -167,7 +169,7 @@ impl Backdrop {
 /// A thing at rest in the world.
 pub struct Thing<'a> {
     pub model: &'a Model,
-    /// Those that the model names, in its order.
+    /// Those that the model names, in its order, as `Group::read` gave them.
     pub groups: &'a [&'a Group],
     /// Where it stands: as seen from the eye, with y up and what is ahead towards -z.
     pub pose: Pose,
@@ -187,11 +189,17 @@ impl World {
         let [sky_mesh, floor_mesh] = [dome(), floor()]
             .map(|(vertices, triangles)| unsafe { mesh(&gpu.device, &gpu.memory, &vertices, &triangles) });
         let (mut shades, mut meshes, mut left) = (Vec::new(), Vec::new(), MOST);
-        for (nth, thing) in things.iter().enumerate() {
+        if things.len() > GIVEN {
+            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
+        }
+        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
             match thing.placed(&mut left) {
                 // SAFETY: as above.
                 Ok((corners, triangles)) => unsafe {
-                    shades.push(mesh(&gpu.device, &gpu.memory, &Shade::under(&corners), &grid(1, 1))?);
+                    let shade = Shade::under(&corners);
+                    if shade[0].dark > 0.0 {
+                        shades.push(mesh(&gpu.device, &gpu.memory, &shade, &grid(1, 1))?);
+                    }
                     meshes.push(mesh(&gpu.device, &gpu.memory, &corners, &triangles)?);
                 },
                 Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
@@ -266,36 +274,48 @@ impl Layer {
 impl Thing<'_> {
     /// Its corners in the world, and the triangles between them. With so many things, corners and
     /// triangles `left`, what it takes of these is gone. It is at rest, and in low detail where it
-    /// looks small, as far as it has both.
+    /// looks small, or there is no room for more. What there is no room for is refused before any of
+    /// its corners is placed.
     fn placed(&self, left: &mut [usize; 3]) -> Result<(Vec<Corner>, Vec<u16>)> {
         self.model.check(self.groups)?;
         if !self.pose.scale.iter().all(|scale| limits::SCALE.contains(scale)) {
             return Err("it is too small or too large".into());
         }
-        let [high, low] = [Detail::High, Detail::Low].map(|detail| self.in_detail(detail));
-        let small = high.0.is_empty() || !low.0.is_empty() && looks(&low.0) < SMALL;
-        let (corners, triangles) = if small { low } else { high };
+        let fits = |detail| {
+            let takes = self.in_detail(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
+                [things, corners + group.corners.len(), triangles + group.triangles.len()]
+            });
+            takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left)
+        };
+        let (corners, triangles) = match [Detail::High, Detail::Low].map(fits) {
+            [false, false] => return Err("nothing of it is to be seen, or there is no room for it".into()),
+            [true, false] => self.corners(Detail::High),
+            [false, true] => self.corners(Detail::Low),
+            [true, true] => {
+                let low = self.corners(Detail::Low);
+                if looks(&low.0) < SMALL { low } else { self.corners(Detail::High) }
+            }
+        };
         let within = |corner: &Corner| corner.at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
         if !corners.iter().all(within) {
-            return Err("it reaches past the sky".into());
+            return Err("it reaches past the sky, or is nowhere".into());
         }
-        if triangles.is_empty() {
-            return Err("nothing of it is to be seen".into());
+        for (left, takes) in left.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
+            *left -= takes;
         }
-        let mut rest = *left;
-        for (rest, takes) in rest.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
-            *rest = rest.checked_sub(takes).ok_or("with it there would be too many things, corners or triangles")?;
-        }
-        *left = rest;
         Ok((corners, triangles))
     }
 
+    /// The groups that it has in this detail, and how its model places each.
+    fn in_detail(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
+        let groups = self.model.groups.iter().zip(self.groups.iter().copied());
+        groups.filter(move |(placed, _)| placed.detail == detail)
+    }
+
     /// The corners and triangles that it has in this detail.
-    fn in_detail(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
-        let Thing { model, groups, pose } = self;
-        let shown = model.groups.iter().zip(*groups).filter(|(placed, _)| placed.detail == detail);
+    fn corners(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
-        for (placed, group) in shown {
+        for (placed, group) in self.in_detail(detail) {
             let first = corners.len() as u16;
             triangles.extend(group.triangles.iter().flatten().map(|corner| first + corner));
             let ball = match placed.material {
@@ -303,13 +323,11 @@ impl Thing<'_> {
                 Material::Metal => 1,
                 Material::Glows | Material::Screen(_) => 2,
             };
-            // From its own part's, through those it moves with, to the thing's.
-            let part = |n: u8| model.parts.get(usize::from(n));
+            // In its own part's pose, those of the parts it moves with, and the thing's.
+            let part = |n: u8| self.model.parts.get(usize::from(n));
             let parts = iter::successors(part(placed.part), |of| of.parent.and_then(part));
-            let poses: Vec<_> = parts.map(|part| &part.rest).chain([pose]).collect();
-            for corner in &group.corners {
-                let at = poses.iter().fold(corner.at, |at, pose| moved(pose, at));
-                let normal = poses.iter().fold(corner.normal, |normal, pose| faced(pose, normal));
+            let place = Place::of(parts.map(|part| &part.rest).chain([&self.pose]));
+            corners.extend(group.corners.iter().map(|corner| {
                 let [r, g, b] = match placed.material {
                     Material::Satin | Material::Metal => {
                         corner.color.map(|c| (u16::from(c) * (128 + u16::from(corner.open) / 2) / 255) as u8)
@@ -317,11 +335,52 @@ impl Thing<'_> {
                     Material::Glows => corner.color,
                     Material::Screen(_) => DARK,
                 };
-                corners.push(Corner { at, normal, color: [r, g, b, ball] });
-            }
+                Corner { at: place.at(corner.at), normal: place.faces(corner.normal), color: [r, g, b, ball] }
+            }));
         }
         (corners, triangles)
     }
+}
+
+/// Poses, each in the next, as one: where they have the origin, the axes from there, and which way
+/// they have what faces along each.
+struct Place {
+    origin: [f32; 3],
+    axes: [[f32; 3]; 3],
+    facing: [[f32; 3]; 3],
+}
+
+impl Place {
+    fn of<'a>(poses: impl Iterator<Item = &'a Pose>) -> Place {
+        let axes = Quat::IDENTITY.columns();
+        poses.fold(Place { origin: [0.0; 3], axes, facing: axes }, |Place { origin, axes, facing }, pose| {
+            let Pose { at, turn: [x, y, z, w], scale } = *pose;
+            let turn = Quat { w, x, y, z }.normalized();
+            let turned = |v: [f32; 3]| turn.rotate([0, 1, 2].map(|n| scale[n] * v[n]));
+            let origin = turned(origin);
+            Place {
+                origin: [0, 1, 2].map(|n| at[n] + origin[n]),
+                axes: axes.map(turned),
+                facing: facing.map(|v| turn.rotate([0, 1, 2].map(|n| v[n] / scale[n]))),
+            }
+        })
+    }
+
+    fn at(&self, at: [f32; 3]) -> [f32; 3] {
+        let from = along(&self.axes, at);
+        [0, 1, 2].map(|n| self.origin[n] + from[n])
+    }
+
+    fn faces(&self, normal: [f32; 3]) -> [f32; 3] {
+        let faces = along(&self.facing, normal);
+        let length = faces.iter().map(|c| c * c).sum::<f32>().sqrt();
+        faces.map(|c| c / length)
+    }
+}
+
+/// So far along each of these axes.
+fn along(axes: &[[f32; 3]; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|n| x * axes[0][n] + y * axes[1][n] + z * axes[2][n])
 }
 
 /// The least and the most of these corners along each axis.
@@ -337,22 +396,6 @@ fn looks(corners: &[Corner]) -> f32 {
     let ends = ends(corners);
     let longest = ends.map(|[low, high]| high - low).into_iter().fold(0.0, f32::max);
     longest / ends.map(|[low, high]| (low + high) / 2.0).iter().map(|c| c * c).sum::<f32>().sqrt()
-}
-
-/// Where `pose` has what is `at` in it, and which way it has what faces `normal`.
-fn moved(pose: &Pose, at: [f32; 3]) -> [f32; 3] {
-    let turned = turn(pose).rotate([0, 1, 2].map(|n| pose.scale[n] * at[n]));
-    [0, 1, 2].map(|n| pose.at[n] + turned[n])
-}
-
-fn faced(pose: &Pose, normal: [f32; 3]) -> [f32; 3] {
-    let [x, y, z] = turn(pose).rotate([0, 1, 2].map(|n| normal[n] / pose.scale[n]));
-    let length = (x * x + y * y + z * z).sqrt();
-    [x / length, y / length, z / length]
-}
-
-fn turn(&Pose { turn: [x, y, z, w], .. }: &Pose) -> Quat {
-    Quat { w, x, y, z }.normalized()
 }
 
 /// How the world is at `time`, seen by `eye`.
@@ -402,7 +445,7 @@ fn grid(across: usize, up: usize) -> Vec<u16> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use models::{Part, Placed};
+    use models::Part;
 
     use super::*;
     use crate::scene::{CUBE, Point};
@@ -428,7 +471,8 @@ pub(super) mod tests {
     }
 
     /// A thing that has both details is drawn in high while it looks large, by its size as by its
-    /// distance, and in low from further on; one with a single detail is drawn in that.
+    /// distance, and in low from further on, or where there is no room for the high; one with a single
+    /// detail is drawn in that.
     #[test]
     fn a_thing_that_looks_small_is_in_low_detail() {
         let (high, group) = cube(Material::Satin, Detail::High);
@@ -436,13 +480,14 @@ pub(super) mod tests {
         both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
         // The low one of a single triangle, so that it is told apart.
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
-        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32| {
+        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize| {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
-            Thing { model, groups, pose }.placed(&mut [100; 3]).unwrap().1.len() / 3
+            Thing { model, groups, pose }.placed(&mut [1, 100, room]).unwrap().1.len() / 3
         };
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0)), [12, 1]);
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0)), [12, 1]);
-        assert_eq!(triangles(&high, &[&group], 7.0, 1.0), 12);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [12, 1]);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12)), [12, 1]);
+        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11), 1);
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12), 12);
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It

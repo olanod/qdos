@@ -94,12 +94,14 @@ struct Lit {
 fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec4<f32>) -> Lit {
     // Across and up on the ball, whose middle faces the eye.
     let to_eye = normalize(world.eye - at);
-    let right = normalize(vec3(to_eye.z, 0.0, -to_eye.x));
+    // Straight above or below the eye any way across will do.
+    let level = vec3(to_eye.z, 0.0, -to_eye.x);
+    let right = select(vec3(1.0, 0.0, 0.0), normalize(level), dot(level, level) > 1e-9);
     let up = cross(to_eye, right);
     var faces = vec2(dot(normal, right), -dot(normal, up));
     // Round the edge of a thing, a corner may face away.
     if dot(normal, to_eye) < 0.0 {
-        faces = normalize(faces);
+        faces /= max(length(faces), 1e-4);
     }
     let ball = 0.5 + 0.47 * faces;
     let haze = hazed(at);
