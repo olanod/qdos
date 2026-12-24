@@ -23,9 +23,9 @@
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
 //! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
-//! shows nothing: in a row, unless that wraps, it takes two thirds at most with anything beside it,
-//! and gives way once all of that has, till it is as wide as two lines are high. In a column
-//! that is in a row, it shares the room as the column does. It keeps its height; what is in
+//! shows nothing: in a row, unless that wraps, it takes two thirds of the panel at most with
+//! anything beside it, and gives way once all of that has, till it is as wide as two lines are high.
+//! In a column that is in a row, it shares the room as the column does. It keeps its height; what is in
 //! it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
@@ -83,7 +83,8 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
 /// How narrow what is beside a volume or a picture may make it: as wide as so many lines are high. And
-/// how much of a row it takes at most, with anything beside it.
+/// how much of the panel's width it takes at most, with anything beside it: not of its row, which may
+/// be only as wide as what is in it.
 const NARROWEST: f32 = 2.0;
 const MOST: f32 = 2.0 / 3.0;
 /// How many times as fast as a volume or a picture what is beside it gives way. That has no small
@@ -605,7 +606,7 @@ pub(crate) enum What {
     /// A box whose children are clipped to it and scrolled.
     Scroll,
     /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
-    /// is a part of its parent's width. Kept here, as in a row its style's most is a part of the row.
+    /// is a part of its parent's width.
     Volume(f32),
     Text(Text),
     Field(Field),
@@ -1017,6 +1018,7 @@ impl Tree {
         let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
             (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
         };
+        let most = MOST * self.metrics.width;
         let shares = |((count, shares), node): (_, &Node)| count > 1 && shares && row(&node.style);
         let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
         for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
@@ -1024,7 +1026,7 @@ impl Tree {
                 continue;
             }
             match item.what {
-                What::Volume(_) | What::Picture(_) => node.style.max_size.width = Dimension::percent(MOST),
+                What::Volume(_) | What::Picture(_) => node.style.max_size.width = Dimension::length(most),
                 _ => node.style.flex_shrink *= YIELDS,
             }
         }
