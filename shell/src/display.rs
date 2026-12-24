@@ -30,7 +30,7 @@ use crate::{
 const OVERLAY: u64 = 0;
 const PRIMARY: u64 = 1;
 /// The `pixel blend mode` of a plane whose colours are multiplied by their alpha, and the `alpha`
-/// of one that adds none of its own.
+/// of one that adds none of its own, as the kernel's `drm_blend.h` has them.
 const PREMULTIPLIED: u64 = 0;
 const OPAQUE: u64 = 0xffff;
 /// A display buffer is of a multiple of so many rows: with rows of a multiple of 256 bytes
@@ -133,7 +133,6 @@ impl Apart {
         size: [u32; 2],
     ) -> Result<Apart> {
         let properties = |id| rusty_drm::properties(lease, id).map_err(failed("listing properties"));
-        let at_primary = properties(primary.id)?;
         let mut overlay = None;
         for plane in rusty_drm::planes(lease).map_err(failed("listing the lease's planes"))? {
             let crtcs = rusty_drm::plane_crtcs(lease, plane).map_err(failed("asking a plane's CRTCs"))?;
@@ -144,7 +143,7 @@ impl Apart {
             }
         }
         let (overlay, at_overlay) = overlay.ok_or("the lease has no overlay plane for it")?;
-        let [on, off] = turns(crtc, (primary.id, &at_primary), (overlay, &at_overlay), size)?;
+        let [on, off] = turns(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
         let overlay = Plane::new(overlay, &at_overlay)?;
         let [width, height] = size;
         let with_alpha = |buffer: &Buffer| {
@@ -174,9 +173,9 @@ impl Apart {
 
 /// What sets the planes `primary` and `overlay`, with their properties, for a world on the
 /// `crtc`, in a mode of `size`, and for none again. The overlay plane is blended by its alpha
-/// alone, and over the primary one, where their properties say that and whatever they said before.
-/// Fails if the primary plane does not scale: one that says nothing of how, though a test commit
-/// passes, may show black, as the A733's did.
+/// alone, and over the primary one, whatever was set before, as far as it has the properties for
+/// that. Fails if the primary plane does not scale: one that says nothing of how, though a test
+/// commit passes, may show black, as the A733's did.
 fn turns(
     crtc: u32,
     (primary, at_primary): (u32, &[Property]),
@@ -344,8 +343,8 @@ impl Display {
             flags |= rusty_drm::ALLOW_MODESET;
         }
         let mut changes = self.modeset.take().unwrap_or_default();
-        let turns = apart.as_ref().is_some_and(|apart| apart.shown != world.is_some());
-        if let Some(apart) = apart.as_deref().filter(|_| turns) {
+        let moves = apart.as_ref().is_some_and(|apart| apart.shown != world.is_some());
+        if let Some(apart) = apart.as_deref().filter(|_| moves) {
             changes.extend(if world.is_some() { &apart.on } else { &apart.off });
         }
         match apart.as_deref().filter(|_| world.is_some()) {
@@ -353,18 +352,19 @@ impl Display {
             None => changes.extend(self.primary.shows(*fb, frame.as_ref())),
         }
         let mut done = rusty_drm::commit(&self.lease, flags, &changes);
-        if turns
+        if moves
             && world.is_some()
             && let Err(e) = &done
-            && e.kind() != ErrorKind::ResourceBusy
+            && e.kind() == ErrorKind::InvalidInput
         {
             // Refused, though the test commit passed: the frame alone then, with the planes as they
-            // still are, and no world any more. A display that is busy refuses nothing.
+            // still are, and no world any more. The kernel has this error for what a display can't
+            // do, and others for what passes.
             eprintln!("Display {} shows no world behind the panels after all: {e}", self.card);
             self.apart = Some(None);
             let alone: Vec<_> = self.primary.shows(*fb, frame.as_ref()).collect();
             done = rusty_drm::commit(&self.lease, flags, &alone);
-        } else if turns
+        } else if moves
             && done.is_ok()
             && let Some(apart) = apart
         {

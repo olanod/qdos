@@ -165,8 +165,8 @@ it out, as the VMs have no GPU it draws with.
   plane or refuses the two, by a test commit or as the world comes, as a world drawn at the
   frame's full size is too much for the A733's GPU; or if its primary plane has no property
   `SCALING_FILTER`: the A733's scales only with our module, and without it shows black where
-  a test commit says that all is well. Once made, the world's pictures, 31 MB, and the display's two buffers for it stay
-  until the shell ends.
+  a test commit says that all is well. Once made, the world's pictures, 31 MB, and the
+  display's two buffers for it stay until the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
