@@ -1,7 +1,7 @@
 //! For the tests: a model as small as can be, in files like the real ones, which takes
 //! any sound and says what it is told to; and the clips.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -109,6 +109,7 @@ pub fn model(folder: &Path, pieces: &[&str], endless: bool) -> Model {
     Model {
         language: Language::ENGLISH,
         folder: "fake",
+        quiet: Some(Duration::from_secs(1)),
         weights: pinned(&folder.join("fake/model.safetensors"), &safetensors(&tensors(&next, || 0.0))),
         tokenizer: pinned(&folder.join("fake/tokenizer.json"), vocab.as_bytes()),
     }

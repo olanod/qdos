@@ -32,6 +32,9 @@ const PIECE: Duration = Duration::from_millis(320);
 pub struct Model {
     pub language: Language,
     pub folder: &'static str,
+    /// The most sound before the finder is sure of speech that the model takes whole, if there is a
+    /// most: of more it gets only the last.
+    pub quiet: Option<Duration>,
     pub weights: Pinned,
     pub tokenizer: Pinned,
 }
@@ -42,6 +45,9 @@ pub const MODELS: &[Model] = &[
     Model {
         language: Language::ENGLISH,
         folder: "moonshine-streaming-tiny",
+        // Of 62 words said alone it writes 50 right with 0.95 s before, and 36 with 1.25 s; and 56 either
+        // way if it gets the last 0.4 s.
+        quiet: Some(Duration::from_millis(700)),
         weights: Pinned {
             len: 176_237_308,
             sha256: "0ab3443dabd95a4afb35f0a26155428c03b7c3c450fa6923ffdac4510ba3d040",
@@ -55,6 +61,7 @@ pub const MODELS: &[Model] = &[
     Model {
         language: Language::SPANISH,
         folder: "moonshine-streaming-tiny-es",
+        quiet: None,
         weights: Pinned {
             len: 108_079_716,
             sha256: "27b02469b6de2f2ba2f7c6fb6712061a59f00ad1ea3d807d26f60d82bb701ccf",
@@ -111,7 +118,7 @@ impl Engine {
             self.forget();
             return Ok(());
         }
-        let model = self.models.iter().find(|model| model.language == language);
+        let model = self.of(language);
         let model = model.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no model for the language"))?;
         let folder = self.folder.join(model.folder);
         let tokenizer = model.tokenizer.open(&folder.join("tokenizer.json"))?;
@@ -125,6 +132,11 @@ impl Engine {
         })?;
         self.loading = Some((language, load));
         Ok(())
+    }
+
+    /// The model for `language`, if there is one.
+    pub fn of(&self, language: Language) -> Option<&'static Model> {
+        self.models.iter().find(|model| model.language == language)
     }
 
     /// The model asked for last, or `None` while it still loads, unless this is to `wait`
