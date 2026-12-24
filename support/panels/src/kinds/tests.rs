@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{
-    Quad, Rect, Weight,
+    Rect, Weight,
     layout::{Layout, Text},
     measure,
     view::testing::*,
