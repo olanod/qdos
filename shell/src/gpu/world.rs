@@ -331,11 +331,18 @@ impl Backdrop {
     }
 
     /// Goes on with this world. The log gets what it says that the last one didn't.
-    fn becomes(&mut self, world: World) {
+    fn becomes(&mut self, mut world: World) {
+        let (step, steps) = (self.watch.step(), world.steps.len());
+        if let Some(last) = step.min(steps).checked_sub(1) {
+            let what = &world.steps[last];
+            let says =
+                format!("The world comes at step {} of {steps}, as frames took the GPU too long: {what}", last + 1);
+            world.says.push(says);
+        }
         let last = self.world.as_ref().map_or(&[][..], |last| &last.says);
         world.says.iter().filter(|says| !last.contains(says)).for_each(|says| eprintln!("{says}"));
-        self.watch.changed(world.steps.len());
-        world.step.store(self.watch.step(), Ordering::Relaxed);
+        self.watch.changed(steps);
+        world.step.store(step, Ordering::Relaxed);
         let last = self.world.replace(Arc::new(world));
         self.free(last);
     }
