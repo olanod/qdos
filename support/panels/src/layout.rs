@@ -96,7 +96,7 @@ pub struct Layout {
     /// Which document it is of, and the node that one puts the focus on, if any.
     pub(crate) version: Version,
     pub(crate) asked: Option<NodeId>,
-    /// How many texts and nodes were cut, and how many items starved: a view drawn
+    /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
     pub(crate) starved: usize,
@@ -223,8 +223,13 @@ impl Layout {
             };
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
-        let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
-        let cut = cut + items.iter().filter(|item| past(item) || squeezed(item)).count();
+        // Whether what is in an item has no room there.
+        let squeezed = |(i, item): (usize, &Item)| match &item.what {
+            What::Plot(plot) => plot.squeezed(item.content),
+            What::Scroll => item.end > i + 1 && [0, 1].iter().any(|&n| item.rect[1][n] - item.rect[0][n] < 1.0),
+            _ => false,
+        };
+        let cut = cut + items.iter().enumerate().filter(|&(i, item)| past(&item) || squeezed((i, item))).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
