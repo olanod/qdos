@@ -90,6 +90,7 @@ mod tests {
     fn segments_set_apart_are_so_both_ways() {
         let days = view::segmented(["Monday", "Tuesday", "Wednesday"], 0, |_| ()).width_units(30.0);
         let mut document = document(view::column().child(days));
+        // `s4_rui` has no way to say it.
         document.root.children[0].layout.gap = 1.0.try_into().unwrap();
         let layout = laid_out(&document);
         let [first, second, third] = ["Monday", "Tuesday", "Wednesday"].map(|day| around(&layout, day).rect);
