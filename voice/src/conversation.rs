@@ -743,6 +743,13 @@ mod tests {
         test.conversation.engine.model(true).unwrap().unwrap().push(&speech(5));
         test.asks(&[ToVoice::Finish { id: 1 }]);
         assert_eq!(test.did(), [Did::Closes, CLOSED, Did::Hears(1, Heard::Sentence(Some(four))), FINISHED]);
+        // Nor is it once someone spoke on, though no more words were written.
+        test.listen(1);
+        test.hear(&said);
+        test.no_words();
+        test.hear(&speech(2));
+        test.asks(&[ToVoice::Finish { id: 1 }]);
+        assert!(test.counts()[0] > two.as_str().split(' ').count() + 6);
     }
 
     /// For as long as it takes, and of all that quiet little is kept.
@@ -1004,6 +1011,34 @@ mod tests {
             assert!(matches!(test.goes_on(), Err(Error::Closed)));
             assert!(test.room.borrow().sound.len() >= 5, "it went on");
         }
+    }
+
+    /// The words so far are only written while nothing else waits, sound or an ask.
+    #[test]
+    fn the_words_so_far_come_last() {
+        let words = |test: &Test| {
+            let did = test.did().into_iter().take_while(|did| *did != NEXT);
+            did.filter(|did| matches!(did, Did::Hears(1, Heard::Words(_)))).count()
+        };
+        let at_work = |sound: Vec<Vec<f32>>, later| {
+            let mut test = Test::new(&["▁on"], true);
+            test.listen(1);
+            test.no_words();
+            test.hear(&speech(1));
+            test.conversation.listen.as_mut().unwrap().words_at = 0;
+            test.room.borrow_mut().sound.extend(sound.into_iter().map(Ok));
+            test.room.borrow_mut().later = later;
+            test.on_time();
+            test.goes_on().unwrap();
+            test
+        };
+        let waits = at_work(speech(3).chunks(AT_ONCE).map(<[f32]>::to_vec).collect(), None);
+        assert_eq!(words(&waits), 1);
+        // One piece, and then nothing at each of the reads between two tokens.
+        let pieces = [vec![speech(1)[..RATE / 20].to_vec()], vec![Vec::new(); 12]].concat();
+        let asks: Later = Box::new(|shell| shell.send(&next(1)).unwrap());
+        let asked = at_work(pieces, Some((8, asks)));
+        assert_eq!(words(&asked), 0, "it went on");
     }
 
     /// Waits for what another thread does, on a busy machine too.

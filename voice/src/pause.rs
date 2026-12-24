@@ -137,4 +137,15 @@ mod tests {
         let two = [&en[..], &silence(2.5), &en].concat();
         assert_eq!(over(&two), None);
     }
+
+    /// The longer it is, the shorter the gap that ends it.
+    #[test]
+    fn a_long_sentence_ends_in_a_gap() {
+        let speech = &clip("en")[RATE * 3 / 10..RATE * 5 / 2];
+        for (seconds, gap, ends) in [(11, 0.4, false), (13, 0.4, true), (13, 0.2, false), (17, 0.2, true)] {
+            let long: Vec<f32> = speech.iter().copied().cycle().take(seconds * RATE).collect();
+            let end = over(&[long, silence(gap)].concat());
+            assert_eq!(end.map(|end| end >= seconds * 100), ends.then_some(true), "{seconds} s, {gap} s: {end:?}");
+        }
+    }
 }
