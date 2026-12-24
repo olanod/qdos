@@ -3499,7 +3499,7 @@ pub(crate) mod tests {
         assert!(has(&steps, "great") && !has(&steps, "Undo"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
-        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Stop"));
+        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Parar"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Rosa").unwrap())));
