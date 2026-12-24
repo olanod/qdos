@@ -68,7 +68,9 @@ pub enum Heard {
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
     /// later ones may change any of them, and a slow or busy processor leaves them out.
     Words(Line),
-    /// Nothing more comes: all that was said, or why there is no text.
+    /// The microphone is closed, and the text is being written, which can take seconds.
+    Closed,
+    /// Nothing more comes, and the microphone is closed: all that was said, or why there is no text.
     Ended(Result<Line, NoText>),
 }
 
@@ -195,6 +197,7 @@ mod tests {
         let heard = [
             Heard::Level(255),
             Heard::Words(text.clone()),
+            Heard::Closed,
             Heard::Ended(Ok(text)),
             Heard::Ended(Err(NoText::Cancelled)),
             Heard::Ended(Err(NoText::NothingHeard)),

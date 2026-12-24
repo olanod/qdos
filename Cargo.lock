@@ -2773,6 +2773,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qdos-voice"
+version = "0.1.0"
+dependencies = [
+ "eyra",
+ "qdos",
+ "rustix 1.1.4",
+ "voice",
+]
+
+[[package]]
 name = "qdos-window"
 version = "0.1.0"
 dependencies = [
@@ -4210,6 +4220,9 @@ dependencies = [
  "claxon",
  "conduits",
  "libm",
+ "qdos",
+ "rustix 1.1.4",
+ "rusty-alsa",
  "serde",
  "serde_json",
  "sha2 0.11.3",
