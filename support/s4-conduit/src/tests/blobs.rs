@@ -60,7 +60,7 @@ fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
             }
             idle = 0;
             if let Some(Received::Picture { picture, file: File(file) }) = client.try_recv().unwrap() {
-                assert_eq!(Picture::png(&file).unwrap().name(), picture);
+                assert_eq!(Picture::png(&file).unwrap().reference(), picture);
                 files.push(file);
             }
         }
@@ -162,7 +162,7 @@ fn naming<const N: usize>(files: [&[u8]; N]) -> (Client, Script) {
     root.children.extend((2..).zip(files).map(|(node, file)| {
         let mut image = core("s4.image", node);
         image.props.insert("alt".into(), "a bean".into());
-        image.props.insert("picture".into(), Picture::png(file).unwrap().name().into());
+        image.props.insert("picture".into(), Picture::png(file).unwrap().reference().into());
         image
     }));
     script_of(Document {
@@ -182,7 +182,7 @@ fn offer(resource: u64, file: &[u8]) -> ResourceOffer {
         kind: extension().resources[0].clone(),
         media_type: "image/png".into(),
         length: Some(file.len() as u64),
-        digest: Some(Picture::png(file).unwrap().name().digest),
+        digest: Some(Picture::png(file).unwrap().reference().digest),
     }
 }
 
@@ -276,7 +276,7 @@ fn credit_goes_with_what_came() {
         assert_eq!(said(&script), given, "chunk {sequence}");
         at += length;
     }
-    let picture = Picture::png(&file).unwrap().name();
+    let picture = Picture::png(&file).unwrap().reference();
     assert_eq!(closes(&mut client, &script, 0).unwrap(), Some(Received::Picture { picture, file: File(file) }));
 }
 
