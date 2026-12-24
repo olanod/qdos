@@ -84,13 +84,16 @@ lto = true
 codegen-units = 1
 trim-paths = "object"
 
-# For `voice`, whose sums take some nine times as long when built for size.
-[profile.voice]
-inherits = "release"
+# Not built for size, as someone waits for them. The sums of `voice` take a ninth of the time, and
+# sha2, which reads its models through before they are used, less than half.
+[profile.release.package.voice]
 opt-level = 3
 
-# The one crate not built for size, as a panel waits for its pictures: they are read in a fifth of the
-# time. Built so too, miniz_oxide, which inflates them, would take off only a tenth or a quarter more.
+[profile.release.package.sha2]
+opt-level = 3
+
+# Nor this, as a panel waits for its pictures: they are read in a fifth of the time. Built so too,
+# miniz_oxide, which inflates them, would take off only a tenth or a quarter more.
 [profile.release.package.pictures]
 opt-level = 3
 

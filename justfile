@@ -133,7 +133,7 @@ hears:
             mv $"($file).part" $file \
         } \
     } }
-    cargo test --profile voice -p voice -- --ignored
+    cargo test -p voice -- --ignored
 
 # ── Companion firmware ───────────────────────────────────────────
 

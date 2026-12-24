@@ -42,6 +42,7 @@ mod fake;
 mod finder;
 mod maths;
 mod pause;
+mod pinned;
 mod weights;
 
 use std::time::Duration;

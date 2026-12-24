@@ -10,6 +10,8 @@ use crate::{
     weights::Weights,
 };
 
+/// Between the two linear layers at a layer's end a row is so many times as wide.
+pub const WIDER: usize = 4;
 /// Samples in a slice of 5 ms, and those slices in a frame.
 const SLICE: usize = 80;
 const SLICES: usize = 4;
@@ -29,13 +31,12 @@ impl Conv {
     const ROWS: usize = 5;
     const STEP: usize = 2;
 
-    fn load(weights: &mut Weights, name: &str) -> io::Result<Self> {
-        // `[out, in, 5]`: for each output, the five weights of each input.
-        let kernel = weights.rows(&format!("{name}.weight"))?;
-        let constants = weights.rows(&format!("{name}.bias"))?;
-        let inputs = kernel.len() / constants.width().max(1);
+    fn load(weights: &mut Weights, name: &str, outputs: usize, inputs: usize) -> io::Result<Self> {
+        // For each output, the five weights of each input.
+        let kernel = weights.rows(&format!("{name}.weight"), &[outputs, inputs, Self::ROWS])?;
+        let constants = weights.rows(&format!("{name}.bias"), &[outputs])?;
         let numbers: Vec<f32> = kernel.iter().flatten().copied().collect();
-        let turned = numbers.chunks_exact((inputs * Self::ROWS).max(1)).flat_map(|output| {
+        let turned = numbers.chunks_exact(inputs * Self::ROWS).flat_map(|output| {
             (0..Self::ROWS).flat_map(move |row| output.iter().skip(row).step_by(Self::ROWS).copied())
         });
         let linear = Linear::new(Rows::new(inputs * Self::ROWS, turned.collect()), Some(constants));
@@ -71,14 +72,14 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &mut Weights, i: usize, (back, ahead): (usize, usize)) -> io::Result<Self> {
+    fn load(weights: &mut Weights, width: usize, i: usize, (back, ahead): (usize, usize)) -> io::Result<Self> {
         let name = |part| format!("model.encoder.layers.{i}.{part}");
         Ok(Self {
-            attention: weights.attention(&name("self_attn"))?,
-            attention_norm: weights.norm(&name("input_layernorm.gamma"), 1.0)?,
-            wide: weights.linear(&name("mlp.fc1"))?,
-            narrow: weights.linear(&name("mlp.fc2"))?,
-            linear_norm: weights.norm(&name("post_attention_layernorm.gamma"), 1.0)?,
+            attention: weights.attention(&name("self_attn"), width)?,
+            attention_norm: weights.norm(&name("input_layernorm.gamma"), width, 1.0)?,
+            wide: weights.linear(&name("mlp.fc1"), WIDER * width, width)?,
+            narrow: weights.linear(&name("mlp.fc2"), width, WIDER * width)?,
+            linear_norm: weights.norm(&name("post_attention_layernorm.gamma"), width, 1.0)?,
             back,
             ahead,
             seen: Seen::default(),
@@ -117,15 +118,19 @@ pub struct Encoder {
 impl Encoder {
     pub fn load(weights: &mut Weights) -> io::Result<Self> {
         let name = |part| format!("model.encoder.embedder.{part}");
-        let layers = WINDOWS.iter().enumerate().map(|(i, window)| Layer::load(weights, i, *window));
+        let width = weights.len(&name("linear.weight"))?;
+        let layers = WINDOWS.iter().enumerate().map(|(i, window)| Layer::load(weights, width, i, *window));
         let layers = layers.collect::<io::Result<_>>()?;
         Ok(Self {
             // One number.
-            gain: weights.rows(&name("comp.log_k"))?.iter().flatten().sum::<f32>().exp(),
-            linear: weights.linear(&name("linear"))?,
-            convs: [Conv::load(weights, &name("conv1"))?, Conv::load(weights, &name("conv2"))?],
+            gain: weights.rows(&name("comp.log_k"), &[])?.iter().flatten().sum::<f32>().exp(),
+            linear: weights.linear(&name("linear"), width, SLICE)?,
+            convs: [
+                Conv::load(weights, &name("conv1"), 2 * width, width)?,
+                Conv::load(weights, &name("conv2"), width, 2 * width)?,
+            ],
             layers,
-            norm: weights.norm("model.encoder.final_norm.gamma", 1.0)?,
+            norm: weights.norm("model.encoder.final_norm.gamma", width, 1.0)?,
             rest: Vec::new(),
         })
     }
@@ -175,7 +180,7 @@ mod tests {
         let kernel = [1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0];
         let tensors = [("c.weight", vec![1, 2, 5], kernel.to_vec()), ("c.bias", vec![1], vec![0.5])];
         let tensors = tensors.map(|(name, shape, numbers)| (name.to_owned(), (shape, numbers)));
-        let mut conv = Conv::load(&mut fake::weights(&tensors.into()), "c").unwrap();
+        let mut conv = Conv::load(&mut fake::weights(&tensors.into()), "c", 1, 2).unwrap();
         // The first row has a 1 for the first input, the second one for the second. The four rows
         // before them are zero.
         let made = conv.forward(Rows::new(2, vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]));

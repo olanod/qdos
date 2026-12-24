@@ -1,13 +1,13 @@
 //! For the tests: a model as small as can be, in files like the real ones, which takes
 //! any sound and says what it is told to; and the clips.
 
-use std::{collections::BTreeMap, fs, io::Write, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use speech::Language;
 
-use crate::{RATE, engine::{Model, Pinned, hex}, weights::Weights};
+use crate::{RATE, engine::Model, pinned::{Pinned, hex}, weights::Weights};
 
 /// A tensor's shape and numbers, by its name.
 pub type Tensors = BTreeMap<String, (Vec<usize>, Vec<f32>)>;
@@ -22,18 +22,18 @@ pub fn tensors(next: &[usize], mut number: impl FnMut() -> f32) -> Tensors {
     let mut add = |name: String, shape: &[usize], number: &mut dyn FnMut() -> f32| {
         tensors.insert(name, (shape.to_vec(), (0..shape.iter().product()).map(|_| number()).collect()));
     };
-    let (w, h) = (WIDTH, 8);
+    let (w, wide) = (WIDTH, 4 * WIDTH);
     let embedder = |part: &str| format!("model.encoder.embedder.{part}");
     add(embedder("comp.log_k"), &[], &mut number);
     add(embedder("linear.weight"), &[w, 80], &mut number);
-    for conv in ["conv1", "conv2"] {
-        add(embedder(&format!("{conv}.weight")), &[w, w, 5], &mut number);
-        add(embedder(&format!("{conv}.bias")), &[w], &mut number);
+    for (conv, outputs, inputs) in [("conv1", 2 * w, w), ("conv2", w, 2 * w)] {
+        add(embedder(&format!("{conv}.weight")), &[outputs, inputs, 5], &mut number);
+        add(embedder(&format!("{conv}.bias")), &[outputs], &mut number);
     }
     let attentions = ["self_attn", "encoder_attn"];
     let norms = ["input_layernorm", "post_attention_layernorm", "final_layernorm"];
-    for (half, attentions, norms, norm, wide) in
-        [("encoder", &attentions[..1], &norms[..2], "gamma", h), ("decoder", &attentions, &norms, "weight", 2 * h)]
+    for (half, attentions, norms, norm, gates) in
+        [("encoder", &attentions[..1], &norms[..2], "gamma", 0), ("decoder", &attentions, &norms, "weight", wide)]
     {
         for layer in (0..6).map(|i| format!("model.{half}.layers.{i}")) {
             for attention in attentions {
@@ -42,9 +42,9 @@ pub fn tensors(next: &[usize], mut number: impl FnMut() -> f32) -> Tensors {
                 }
             }
             norms.iter().for_each(|name| add(format!("{layer}.{name}.{norm}"), &[w], &mut number));
-            add(format!("{layer}.mlp.fc1.weight"), &[wide, w], &mut number);
-            add(format!("{layer}.mlp.fc1.bias"), &[wide], &mut number);
-            add(format!("{layer}.mlp.fc2.weight"), &[w, h], &mut number);
+            add(format!("{layer}.mlp.fc1.weight"), &[wide + gates, w], &mut number);
+            add(format!("{layer}.mlp.fc1.bias"), &[wide + gates], &mut number);
+            add(format!("{layer}.mlp.fc2.weight"), &[w, wide], &mut number);
             add(format!("{layer}.mlp.fc2.bias"), &[w], &mut number);
         }
     }
@@ -72,11 +72,9 @@ pub fn safetensors(tensors: &Tensors) -> Vec<u8> {
     file(&Value::Object(header), &data)
 }
 
-/// The same, open to be read.
+/// The same, as read from such a file.
 pub fn weights(tensors: &Tensors) -> Weights {
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&safetensors(tensors)).unwrap();
-    Weights::read(file).unwrap()
+    Weights(tensors.clone().into_iter().collect())
 }
 
 /// A file with that header.
@@ -114,7 +112,7 @@ pub fn model(folder: &Path, pieces: &[&str], endless: bool) -> Model {
 /// Writes the file `path`, which is then the one meant.
 pub fn pinned(path: &Path, bytes: &[u8]) -> Pinned {
     fs::write(path, bytes).unwrap();
-    Pinned { len: bytes.len() as u64, sha256: hex(&Sha256::digest(bytes)).leak() }
+    Pinned { len: bytes.len(), sha256: hex(&Sha256::digest(bytes)).leak() }
 }
 
 /// The clip `clips/<name>.flac`.

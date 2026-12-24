@@ -89,6 +89,7 @@ impl Conversation {
             }
         }
         if let Some(listen) = &self.listen
+            && listen.heard == 0
             && let Err(error) = self.engine.hears(listen.language)
         {
             eprintln!("voice: {error}");
@@ -100,7 +101,7 @@ impl Conversation {
     fn hear(&mut self, sound: &[f32]) -> Result<(), Error> {
         let Some(listen) = &mut self.listen else { return Ok(()) };
         // It was loaded as this one began.
-        let Ok(model) = self.engine.hears(listen.language) else { return self.end(Err(NoText::NoModel)) };
+        let Some(model) = self.engine.model() else { return self.end(Err(NoText::NoModel)) };
         let left = samples(LISTEN_MAX) - listen.heard;
         let sound = sound.get(..left).unwrap_or(sound);
         listen.heard += sound.len();
@@ -383,7 +384,7 @@ mod tests {
     #[test]
     fn nothing_heard_is_kept() {
         let mut test = Test::new(&["▁hello"], false);
-        let kept = |test: &mut Test| !test.conversation.engine.hears(Language::ENGLISH).unwrap().is_fresh();
+        let kept = |test: &mut Test| !test.conversation.engine.model().unwrap().is_fresh();
         // Not a whole number of the pieces that the model works on.
         let some = &fake::clip("en")[..RATE * 5 / 4];
         test.listen(1);

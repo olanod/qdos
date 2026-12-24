@@ -1,28 +1,21 @@
-//! A model's numbers, read from its safetensors file one tensor at a time, so that no
-//! more than one is in memory twice.
+//! A model's numbers, read from its safetensors file straight to where they stay, so that
+//! loading takes no more memory than the model.
 //!
 //! The file: the length of its header in eight bytes, the header, which is JSON and
 //! gives each tensor's type, shape and place, and then the numbers.
 
-use std::{fs::File, io, os::unix::fs::FileExt};
+use std::{collections::HashMap, io};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::maths::{Attention, Linear, Norm, Rows};
+use crate::{maths::{Attention, HEADS, Linear, Norm, Rows}, pinned::{Reader, wrong}};
 
 /// The longest header read: those of the models have 20 KB.
 const HEADER_MAX: u64 = 1 << 20;
 
-pub struct Weights {
-    file: File,
-    /// Where the numbers begin, and their length, in bytes.
-    data: u64,
-    len: u64,
-    /// The header's entries that are not read yet. Not all are tensors: `__metadata__`, in some
-    /// files, is made of other fields.
-    tensors: Map<String, Value>,
-}
+/// The tensors that no part of the model has taken yet, each with its shape.
+pub struct Weights(pub HashMap<String, (Vec<usize>, Vec<f32>)>);
 
 #[derive(Deserialize)]
 struct Entry {
@@ -31,69 +24,90 @@ struct Entry {
     data_offsets: [u64; 2],
 }
 
-fn wrong(what: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.into())
-}
-
 impl Weights {
-    pub fn read(file: File) -> io::Result<Self> {
+    pub fn read(mut file: Reader) -> io::Result<Self> {
         let mut len = [0; 8];
-        file.read_exact_at(&mut len, 0)?;
+        file.fill(&mut len)?;
         let header = u64::from_le_bytes(len);
         if header > HEADER_MAX {
             return Err(wrong(format!("a header of {header} bytes")));
         }
         let mut json = vec![0; header as usize];
-        file.read_exact_at(&mut json, 8)?;
-        let data = 8 + header;
-        let len = file.metadata()?.len().saturating_sub(data);
-        Ok(Self { file, data, len, tensors: serde_json::from_slice(&json)? })
+        file.fill(&mut json)?;
+        let mut entries: Map<String, Value> = serde_json::from_slice(&json)?;
+        entries.remove("__metadata__");
+        let entries = entries.into_iter().map(|(name, entry)| Ok((name, Entry::deserialize(entry)?)));
+        let mut entries: Vec<_> = entries.collect::<io::Result<_>>()?;
+        entries.sort_by_key(|(_, entry)| entry.data_offsets);
+
+        let mut tensors = HashMap::new();
+        // Each tensor begins where the one before ended.
+        let mut at = 0;
+        let mut buf = vec![0; 64 << 10];
+        for (name, Entry { dtype, shape, data_offsets }) in entries {
+            let len = shape.iter().try_fold(1usize, |len, side| len.checked_mul(*side));
+            let len = len.filter(|len| (1..=file.len() / 4).contains(len)).unwrap_or_default();
+            // One of no numbers is no part of a model, and would have rows of no width.
+            if dtype != "F32" || len == 0 || data_offsets != [at, at + 4 * len as u64] {
+                return Err(wrong(format!("{name} is not what its shape says")));
+            }
+            at += 4 * len as u64;
+            let mut numbers = Vec::with_capacity(len);
+            while numbers.len() < len {
+                let (part, _) = buf.split_at_mut((4 * (len - numbers.len())).min(64 << 10));
+                file.fill(part)?;
+                numbers.extend(part.as_chunks().0.iter().map(|bytes| f32::from_le_bytes(*bytes)));
+            }
+            tensors.insert(name, (shape, numbers));
+        }
+        file.finish()?;
+        Ok(Self(tensors))
     }
 
-    /// A tensor as rows, of its last dimension. Each can be read once.
-    pub fn rows(&mut self, name: &str) -> io::Result<Rows> {
-        let entry = self.tensors.remove(name).ok_or_else(|| wrong(format!("no tensor {name}")))?;
-        let Entry { dtype, shape, data_offsets: [from, to] } = Entry::deserialize(entry)?;
-        let bytes = shape.iter().try_fold(4u64, |n, side| n.checked_mul(*side as u64));
-        // An empty one is no part of a model, and would have rows of no width.
-        if dtype != "F32" || from == to || to > self.len || to.checked_sub(from) != bytes {
-            return Err(wrong(format!("{name} is not what its shape says")));
+    /// How many rows a tensor has.
+    pub fn len(&self, name: &str) -> io::Result<usize> {
+        let first = self.0.get(name).and_then(|(shape, _)| shape.first());
+        first.copied().ok_or_else(|| wrong(format!("no tensor {name}")))
+    }
+
+    /// Takes a tensor, which must have that shape, as rows of its last dimension.
+    pub fn rows(&mut self, name: &str, shape: &[usize]) -> io::Result<Rows> {
+        match self.0.remove(name) {
+            Some((is, numbers)) if is == shape => Ok(Rows::new(shape.last().copied().unwrap_or(1), numbers)),
+            Some((is, _)) => Err(wrong(format!("{name} is {is:?} and not {shape:?}"))),
+            None => Err(wrong(format!("no tensor {name}"))),
         }
-        let mut floats = Vec::with_capacity((to - from) as usize / 4);
-        let mut buf = [0; 64 << 10];
-        for at in (from..to).step_by(buf.len()) {
-            let (chunk, _) = buf.split_at_mut((to - at).min(64 << 10) as usize);
-            self.file.read_exact_at(chunk, self.data + at)?;
-            floats.extend(chunk.as_chunks().0.iter().map(|bytes| f32::from_le_bytes(*bytes)));
-        }
-        Ok(Rows::new(shape.last().copied().unwrap_or(1), floats))
     }
 
     /// The tensor, if the model has it.
-    pub fn maybe(&mut self, name: &str) -> io::Result<Option<Rows>> {
-        self.tensors.contains_key(name).then(|| self.rows(name)).transpose()
+    pub fn maybe(&mut self, name: &str, shape: &[usize]) -> io::Result<Option<Rows>> {
+        self.0.contains_key(name).then(|| self.rows(name, shape)).transpose()
     }
 
     /// The linear layer `name`: its weights, and its constants if the model has them.
-    pub fn linear(&mut self, name: &str) -> io::Result<Linear> {
-        Ok(Linear::new(self.rows(&format!("{name}.weight"))?, self.maybe(&format!("{name}.bias"))?))
+    pub fn linear(&mut self, name: &str, outputs: usize, inputs: usize) -> io::Result<Linear> {
+        let weights = self.rows(&format!("{name}.weight"), &[outputs, inputs])?;
+        Ok(Linear::new(weights, self.maybe(&format!("{name}.bias"), &[outputs])?))
     }
 
     /// The norm whose scales are the tensor `name`, with `plus` added to each: the encoder's
     /// are kept less 1.
-    pub fn norm(&mut self, name: &str, plus: f32) -> io::Result<Norm> {
-        Ok(Norm::new(self.rows(name)?.map(|scale| scale + plus)))
+    pub fn norm(&mut self, name: &str, width: usize, plus: f32) -> io::Result<Norm> {
+        Ok(Norm::new(self.rows(name, &[width])?.map(|scale| scale + plus)))
     }
 
-    pub fn attention(&mut self, name: &str) -> io::Result<Attention> {
-        let mut linear = |part| self.linear(&format!("{name}.{part}_proj"));
+    pub fn attention(&mut self, name: &str, width: usize) -> io::Result<Attention> {
+        if !width.is_multiple_of(HEADS) {
+            return Err(wrong(format!("{name} does not divide into its parts")));
+        }
+        let mut linear = |part| self.linear(&format!("{name}.{part}_proj"), width, width);
         Ok(Attention { query: linear("q")?, key: linear("k")?, value: linear("v")?, output: linear("o")? })
     }
 
-    /// Fails if a tensor was not read: it is then of a model with more in it than is computed
+    /// Fails if a tensor was not taken: it is then of a model with more in it than is computed
     /// here, such as more layers.
-    pub fn all_read(&self) -> io::Result<()> {
-        match self.tensors.keys().find(|name| *name != "__metadata__") {
+    pub fn all_taken(&self) -> io::Result<()> {
+        match self.0.keys().next() {
             Some(name) => Err(wrong(format!("a tensor of another kind of model, {name}"))),
             None => Ok(()),
         }
@@ -105,12 +119,11 @@ mod tests {
     use super::*;
     use crate::fake;
     use serde_json::json;
-    use std::io::Write;
 
     fn read(bytes: &[u8]) -> io::Result<Weights> {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(bytes).unwrap();
-        Weights::read(file)
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("model");
+        Weights::read(fake::pinned(&path, bytes).open(&path)?)
     }
 
     #[test]
@@ -121,14 +134,15 @@ mod tests {
             (name.to_owned(), (shape, numbers[..len].to_vec()))
         });
         let mut weights = read(&fake::safetensors(&tensors.into())).unwrap();
-        let many = weights.rows("many").unwrap();
+        assert_eq!(weights.len("many").unwrap(), 100);
+        let many = weights.rows("many", &[100, 4, 100]).unwrap();
         assert_eq!((many.len(), many.width()), (400, 100));
         assert!(many.iter().flatten().eq(&numbers));
-        assert!(weights.all_read().is_err());
-        assert_eq!(weights.rows("one").unwrap().len(), 1);
-        assert!(weights.all_read().is_ok());
-        assert!(weights.rows("none").is_err());
-        assert!(weights.maybe("none").unwrap().is_none());
+        assert!(weights.all_taken().is_err());
+        assert_eq!(weights.rows("one", &[]).unwrap().len(), 1);
+        assert!(weights.all_taken().is_ok());
+        assert!(weights.rows("none", &[]).is_err());
+        assert!(weights.maybe("none", &[]).unwrap().is_none());
     }
 
     #[test]
@@ -140,8 +154,7 @@ mod tests {
         assert!(read(&[2, 0, 0, 0, 0, 0, 0, 0, b'{', b'{']).is_err());
         let entry = |dtype, shape: &[u64], offsets: &[u64]| {
             let entry = json!({ "dtype": dtype, "shape": shape, "data_offsets": offsets });
-            let header = json!({ "x": entry, "__metadata__": {} });
-            read(&fake::file(&header, &[0; 16])).unwrap().rows("x").is_ok()
+            read(&fake::file(&json!({ "x": entry, "__metadata__": {} }), &[0; 16])).is_ok()
         };
         assert!(entry("F32", &[2, 2], &[0, 16]));
         assert!(!entry("F16", &[2, 2], &[0, 16]));
@@ -149,7 +162,12 @@ mod tests {
         assert!(!entry("F32", &[2, 3], &[0, 24]), "past the end");
         assert!(!entry("F32", &[2, 2], &[16, 0]));
         assert!(!entry("F32", &[4, 0], &[0, 0]));
-        assert!(!entry("F32", &[1 << 62, 4], &[0, 16]), "more than there are numbers for");
+        for sides in [[1 << 62, 4], [1 << 62, 1], [u64::MAX, u64::MAX]] {
+            assert!(!entry("F32", &sides, &[0, 16]), "more than there are numbers for");
+            assert!(!entry("F32", &sides, &[16, 0]), "and backwards");
+        }
         assert!(!entry("F32", &[2, 2], &[0]));
+        assert!(!entry("F32", &[1, 2], &[8, 16]), "a gap before it");
+        assert!(!entry("F32", &[1, 2], &[0, 8]), "a rest behind it, which is not hashed");
     }
 }
