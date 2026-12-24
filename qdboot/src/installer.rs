@@ -323,6 +323,11 @@ impl Build {
             let texts = licences::read(&app.licences, distro_path, Path::new(""))?;
             licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
         }
+        let mut lists = Vec::new();
+        for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
+            let list = List::load(path)?;
+            lists.push((licences::read(&list.licences, path, Path::new(""))?, list));
+        }
         empty(out_dir)?;
 
         // The container is the directory itself; a board boots an initrd.
@@ -374,8 +379,8 @@ impl Build {
 
         if let Some(boot) = &board.boot {
             let mut models = BTreeMap::new();
-            for RelativePath(list) in distro.app.values().filter_map(|app| app.models.as_ref()) {
-                for (path, bytes) in List::read(list, &mirror)? {
+            for (licences, list) in lists {
+                for (path, bytes) in licences.into_iter().chain(list.read(&mirror)?) {
                     if models.get(&path).is_some_and(|other| *other != bytes) {
                         return Err(eyre!("{path}: two lists of models have different files at this path"));
                     }

@@ -163,14 +163,21 @@ root: `just install a7z release ../app/distro.toml`.
 
 The licences an app's program must ship with, such as that of a font it draws with,
 are files it names in `licences`: the image carries each at `/usr/share/licenses/<name>/`,
-by its file name. A path is relative to the profile's directory, as `program` is, or to the
-root of this source tree, so that a distro kept elsewhere can name its own licences and those
-of qdos. The build stops if a file is in neither place or in both, or if an app names two
-with the same file name.
+by its file name. A path is relative to the profile's directory, as `program` is, or, if it
+names a directory, to the root of this source tree. So a distro kept elsewhere can name its
+own licences and those of qdos:
+
+```toml
+licences = ["LICENSE", "../fonts/OFL.txt", "support/s4-conduit/AGPL-3.0.txt"]
+```
+
+`LICENSE`, a bare name, is always the one beside the profile, never that of qdos, and a path
+with `..` is looked for only from there too; an absolute one is refused. The build stops if a
+file isn't there, or is in both places, or if an app names two with the same file name.
 
 The models an app reads, too large for the initrd, are in a list that it names in
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
-texts of their `licences`, found by the same rule: beside the list or in this tree. The
+texts of their `licences`, found by the same rule, from the list's directory or this tree. The
 image has them on a partition of their own of 512 MiB, which every app can read at `/models`.
 A build downloads what the cache lacks. An update doesn't bring models: `write` does, and
 keeps `data`. The board's kernel needs FAT: `vfat`, `nls_cp437` and `nls_utf8` in `modules`,

@@ -9,8 +9,9 @@ use std::{
 };
 
 /// The texts of the `named` files, by file name. Each path is relative to the file `by` that
-/// names it, or to the source tree `tree`, if it has no `..`. It must be there in one of the two
-/// and not in both, and no two may have the same file name.
+/// names it, or to the source tree `tree` if it names a directory and has no `..`: a bare
+/// `LICENSE` is never qdos's own. It must be there in one of the two and not in both, and no two
+/// may have the same file name.
 pub fn read(named: &[PathBuf], by: &Path, tree: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut texts = BTreeMap::new();
     for path in named {
@@ -18,12 +19,13 @@ pub fn read(named: &[PathBuf], by: &Path, tree: &Path) -> Result<BTreeMap<String
         if path.is_absolute() {
             return Err(error("not a relative path"));
         }
-        let in_tree = RelativePath::try_from(path.clone()).ok().map(|RelativePath(path)| tree.join(path));
+        let in_tree = RelativePath::try_from(path.clone()).ok().filter(|_| path.components().count() > 1);
+        let in_tree = in_tree.map(|RelativePath(path)| tree.join(path));
         let places = [Some(by.with_file_name(path)), in_tree].into_iter().flatten();
         let files: BTreeSet<_> = places.filter_map(|place| fs::canonicalize(place).ok()).collect();
         let file = match Vec::from_iter(files).as_slice() {
             [file] => fs::read(file).map_err(|e| error(&e.to_string()))?,
-            [] => return Err(error("neither beside that file nor in qdos's source tree")),
+            [] => return Err(error("not there, nor, if it names a directory, in qdos's source tree")),
             _ => return Err(error("both beside that file and in qdos's source tree")),
         };
         let name = path.file_name().ok_or_else(|| error("no file name"))?.to_string_lossy();
@@ -43,9 +45,16 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-licences");
         let _ = fs::remove_dir_all(&dir);
         let (tree, app) = (dir.join("tree"), dir.join("app"));
-        for file in
-            ["tree/fonts/OFL.txt", "tree/both.txt", "app/both.txt", "app/OFL.txt", "app/fonts/MIT.txt", "Apache.txt"]
-        {
+        for file in [
+            "Apache.txt",
+            "app/fonts/MIT.txt",
+            "app/LICENSE",
+            "app/OFL.txt",
+            "app/texts/both.txt",
+            "tree/fonts/OFL.txt",
+            "tree/LICENSE",
+            "tree/texts/both.txt",
+        ] {
             let path = dir.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, file).unwrap();
@@ -62,10 +71,14 @@ mod tests {
         let texts = texts.map(|(name, text)| (name.to_owned(), text.to_owned()));
         assert_eq!(read(&["fonts/OFL.txt", "fonts/MIT.txt", "../Apache.txt"], &distro).unwrap(), texts);
         // Beside the profile is in the source tree.
-        assert_eq!(read(&["both.txt"], &tree.join("distro.toml")).unwrap().len(), 1);
+        assert_eq!(read(&["texts/both.txt"], &tree.join("distro.toml")).unwrap().len(), 1);
+        // A bare name is not the source tree's, whether there is one beside the profile or not.
+        let own = [("LICENSE".to_owned(), "app/LICENSE".to_owned())];
+        assert_eq!(read(&["LICENSE"], &distro).unwrap(), own);
+        assert!(read(&["LICENSE"], &app.join("fonts/distro.toml")).unwrap_err().contains("LICENSE: not there"));
         for (named, error) in [
-            (&["fonts/GPL.txt"][..], "fonts/GPL.txt: neither beside that file nor in qdos's source tree"),
-            (&["both.txt"], "both.txt: both beside that file and in qdos's source tree"),
+            (&["fonts/GPL.txt"][..], "fonts/GPL.txt: not there"),
+            (&["texts/both.txt"], "both.txt: both beside that file and in qdos's source tree"),
             (&["OFL.txt", "fonts/OFL.txt"], "fonts/OFL.txt: another has the same file name"),
             (&["/etc/passwd"], "/etc/passwd: not a relative path"),
             (&["fonts"], "fonts: "),
@@ -74,6 +87,6 @@ mod tests {
             assert!(e.starts_with(distro.to_str().unwrap()) && e.contains(error), "{named:?}: {e}");
         }
         // It is there from the source tree, but not from the profile.
-        assert!(read(&["../app/fonts/MIT.txt"], &tree.join("fonts/distro.toml")).unwrap_err().contains("neither"));
+        assert!(read(&["../app/fonts/MIT.txt"], &tree.join("fonts/distro.toml")).unwrap_err().contains("not there"));
     }
 }
