@@ -147,6 +147,13 @@ mod tests {
             let past = layout.items.iter().any(|item| item.rect[1][0] > WIDTH + 1.0);
             assert_eq!((past, drawn(&layout, None).cut()), (cut, cut), "{} of {text}", pictures.len());
         }
+        // Also one that is a part of the row, beside more than has room there.
+        for (part, buttons, wide) in [(false, 9, 2.0 * LINE), (true, 9, 2.0 * LINE), (true, 1, WIDTH / 2.0)] {
+            let image = if part { image([600, 300]).width_fraction(0.5) } else { image([600, 300]) };
+            let row = (0..buttons).fold(view::row().child(image), |row, _| row.button("Water the beans", ()));
+            let ([from, to], ..) = placed(&laid_out(&document(view::column().child(row))));
+            assert!(near(to[0] - from[0], wide), "{from:?} to {to:?}, not {wide}");
+        }
         // What is in a scroll needs no room by itself.
         for (pictures, cut) in [(&[[1280, 320]][..], false), (&[[1280, 320]; 2], true)] {
             let scroll = view::column().child(view::scroll().text(long.clone()));
