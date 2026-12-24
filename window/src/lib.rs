@@ -45,19 +45,22 @@ pub struct Settings {
     /// desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
-    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
-    pub world: bool,
+    /// Whether the shell's own world, a floor and a sky, is always behind the panels, or a plain colour
+    /// while no app has a world.
+    pub always_world: bool,
+    /// The name of the app that may have a world, if any.
+    pub may_have_world: Option<String>,
     /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
     /// without a microphone until they ask. Without it they only type.
     pub voice: Option<Command>,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is; with the world, and
-    /// nothing that hears.
+    /// Of a size where a panel's text is easy to read, and the least still is; always with the shell's own
+    /// world, and no app may have one; and nothing that hears.
     pub fn new(title: &str, id: &str) -> Settings {
-        let (title, id) = (title.into(), id.into());
-        Settings { title, id, size: [1280, 800], least: [800, 600], world: true, voice: None }
+        let (title, id, size, least) = (title.into(), id.into(), [1280, 800], [800, 600]);
+        Settings { title, id, size, least, always_world: true, may_have_world: None, voice: None }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -82,7 +85,12 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
+        front: Front::new(
+            settings.size,
+            settings.always_world,
+            wake.clone(),
+            Clipboard::new(events.owned_display_handle())?,
+        ),
         settings,
         apps: Apps::default(),
         voice: Apps::default(),
@@ -92,12 +100,13 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
     };
     if let Some(voice) = shell.settings.voice.take() {
         match shell.voice.start(VOICE, voice, wake.clone()) {
-            Ok(conduit) => shell.front.connect(VOICE, conduit),
+            Ok(conduit) => shell.front.connect(VOICE, conduit, false),
             Err(e) => eprintln!("No dictation: {e}"),
         }
     }
     for (name, app) in apps {
-        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
+        let may_have_world = shell.settings.may_have_world.as_ref() == Some(&name);
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may_have_world);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
@@ -184,7 +193,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
-        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
+        let due = self.front.due(gpu.world_goes_on()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();
@@ -260,7 +269,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
@@ -270,7 +279,7 @@ impl Open {
     fn draw(&mut self, front: &mut Front) -> Result<()> {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
+        front.frame(|scene, world| self.gpu.draw(size, scene, world, || self.window.pre_present_notify()))
     }
 }
 

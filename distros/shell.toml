@@ -3,7 +3,8 @@
 # panel, and the keyboards' keys go to the shell. The stand-in keeps power.
 [app.demo]
 package = "qdos-demo"
-grants = []
+# It may have a world behind the panels: a switch of its own asks for one.
+grants = ["world"]
 conduits = ["shell"]
 # A demo: its failure does not roll an update back.
 optional = true
