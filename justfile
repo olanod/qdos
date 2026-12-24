@@ -88,6 +88,7 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
+    cargo clippy -p udisks -- -D warnings
     cargo clippy -p rusty-alsa -- -D warnings
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
@@ -173,7 +174,7 @@ sysrq key seconds="10":
 
 # U-Boot reads the card back into RAM at 0x80000000 and prints its CRC-32, which must
 # be the image's. Power the board on within ten minutes.
-# Write `image`, of 1 GiB, or 1.5 GiB with models, to the A7Z's card through U-Boot's fastboot and check it.
+# Write `image`, of 1 GiB, or 1.5 GiB with models, to the card in the A7Z through U-Boot's fastboot and check it: `data` on it is lost.
 card image="out/qdos-a7z.img":
     if (ls {{ image }} | get 0.size) not-in [1GiB 1.5GiB] { error make { msg: "{{ image }} is neither 1 nor 1.5 GiB" } }
     {{ bench }} console --uboot --send "fastboot usb 0" --for 600
@@ -186,6 +187,12 @@ card image="out/qdos-a7z.img":
     let image = ({{ bench }} crc32 {{ image }} | str trim); \
     if $card != $image { error make { msg: $"the card's CRC-32 is ($card), the image's ($image)" } }; \
     print $"the card holds the image, CRC-32 ($card)"
+
+# It shows what is on the card and asks before it writes. `disk`, such as sdb, is needed only
+# if more than one disk can be taken out of this PC.
+# Write `image` to a card in this PC's reader, which keeps its `data`, without root.
+write image="out/qdos-a7z.img" *disk:
+    cargo run -p qdboot --release -- write {{ image }} {{ disk }}
 
 # Through UDisks2, without root; any disk not of exactly `size` bytes is refused.
 # Write `bundle` to the start of the USB stick `device` (such as sdb) and read it back.
@@ -345,10 +352,10 @@ _vm_tests profile board filter: (install board profile)
 
 # aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
 # Boot the aarch64 image through U-Boot, as a board does: a normal boot, trials and a rollback.
-bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once --skip a_trial_that_cannot_commit_rolls_back --skip a_trial_whose_essential_app_is_never_ready_rolls_back")
+bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once --skip a_bundle_is_installed_again_on_a_card_written_anew --skip a_trial_that_cannot_commit_rolls_back --skip a_trial_whose_essential_app_is_never_ready_rolls_back")
 
-# The boot-chain cases that wait for a commit, 30 s into a boot, an update that does, and trials that never can; too slow for `bootchain`.
-bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once a_trial_that_cannot_commit_rolls_back a_trial_whose_essential_app_is_never_ready_rolls_back")
+# The boot-chain cases that wait for a commit, 30 s into a boot, updates that do, and trials that never can; too slow for `bootchain`.
+bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once a_bundle_is_installed_again_on_a_card_written_anew a_trial_that_cannot_commit_rolls_back a_trial_whose_essential_app_is_never_ready_rolls_back")
 
 _bootchain profile filter: (install "qemu-aarch64" profile)
     let boot = (open boards/qemu-aarch64.toml).boot; \

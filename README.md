@@ -36,10 +36,11 @@ resolver 3).
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
   `boards/t4-s3` (the LilyGO T4-S3, its own workspace on the esp toolchain).
 - **`system-tests`** — integration tests that run on the host and in QEMU.
-- **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32, and the guided
-  build ([qdboot/README.md](qdboot/README.md)).
-- **`bench`** — the A7Z on the bench: its serial console, and writing a card or stick.
-- **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `bootstate` (the A/B boot
+- **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32, the guided build,
+  and writing an image to a card ([qdboot/README.md](qdboot/README.md)).
+- **`bench`** — the A7Z on the bench: its serial console, and writing a stick.
+- **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `udisks` (the disks that can be
+  taken out of a PC), `bootstate` (the A/B boot
   state), `bundle` (signed update bundles and the slot write), `link` (the serial
   link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
@@ -66,7 +67,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, apps that misbehave, two apps with different grants, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
-| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
+| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and again on a card written anew, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
 | `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation once `just hears` has fetched the models |
 | `just hears` | fetch the models that hear, 286 MB, into `target/models/`, and test them on two clips |
 | `just rc` / `just run_container` | run the daemon in a podman container |
@@ -75,7 +76,8 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
 | `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
 | `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |
-| `just card [image]` | write `out/qdos-a7z.img`, 1 GiB, or 1.5 GiB with models, to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
+| `just write [image] [disk]` | write `out/qdos-a7z.img` to a card in this PC's reader through UDisks2, without root, and read it back: a card laid out as the image is keeps its `data`; it shows what is on the card and asks first |
+| `just card [image]` | write `out/qdos-a7z.img`, 1 GiB, or 1.5 GiB with models, to the card in the A7Z through U-Boot's fastboot, whose `data` is lost, then check U-Boot's CRC-32 of the card against the image's |
 | `just stick <bundle> <device> <size>` | write a file to the start of a USB stick or card (e.g. `sda`) through UDisks2, without root, refusing any disk not of exactly `size` bytes, and read it back |
 | `just clean` | remove `out/` and `out-container/` |
 

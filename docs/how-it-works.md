@@ -471,8 +471,18 @@ A7Z the partitions start at 16 MiB. `models` is there only if the distro names m
 it follows `data`, which has the same place without it, and the image is 1.5 GiB. An update
 leaves it as it is, and each model lies in a folder named after it and its revision. Both
 slots get the same bytes. No partition is an EFI System Partition, and the state copies
-have a type GUID of their own, so U-Boot writes to neither of its own accord. qdboot
-writes the partition table once, and nothing on the device rewrites it.
+have a type GUID of their own, so U-Boot writes to neither of its own accord. Nothing on the
+device rewrites the partition table.
+
+`qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card's
+table has a `data` where the image has it, of its type and size, that partition is left
+alone and all else is made the image's, table and state included. The order makes any break
+one that the next run mends: the table's copy, then the table, so one of the two is always
+whole; the first block of `boot` wiped, without which U-Boot finds nothing to start; the
+rest; that block. A card without such a `data`, or one to be emptied, loses its table first
+and gets the image's last. The table's copy is at the end of the image, not of the card, and
+counts only behind a first sector that is still a GPT's: a card that a camera partitioned
+since is not taken for ours.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
@@ -583,6 +593,8 @@ An update bundle is one file, read from the start of a disk:
   app that failed or was not ready) has its slot's
   hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
   A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
+  The slot's hash is checked for that, as a card written anew keeps the record but not the
+  slots.
   A boot that fell back from the other slot forgets what that slot held, so the
   bundle on a stick left in is offered again.
 - **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`

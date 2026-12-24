@@ -1,0 +1,445 @@
+//! An image written to a card, which keeps its `data` if it is laid out as the image is.
+//! The card is any disk that can be taken out of this PC, or a file in its place.
+
+use crate::image::{DISK_SIZE, MODELS_SIZE, SECTOR, TABLE_END, gpt::last_usable};
+use color_eyre::eyre::{Result, eyre};
+use gpt::Partition;
+use std::{
+    fs::File,
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    ops::Range,
+    path::Path,
+};
+use udisks::{Device, Disk, UDisks};
+
+/// How much is compared, and written if it differs, at a time.
+const PIECE: usize = 1 << 20;
+
+/// Writes `image` to the disk named `to`, or to the only one that can be taken out, once
+/// the person has seen what is on it and agreed. With `empty` nothing on it is kept.
+pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<()> {
+    let mut image = File::open(image).map_err(|e| eyre!("{}: {e}", image.display()))?;
+    let size = image.metadata()?.len();
+    let (disk, mut card) = match to.map(Path::new).filter(|path| path.is_file()) {
+        Some(path) => file(path)?,
+        None => {
+            let mut udisks = UDisks::connect().map_err(|e| eyre!("UDisks2 isn't reached: {e}"))?;
+            let disks = udisks.disks().map_err(|e| eyre!("{e}"))?;
+            let disk = chosen(disks, to)?;
+            fits(&disk, size)?;
+            let card = udisks.open(&disk.name, disk.size).map_err(|e| eyre!("{e}"))?;
+            (disk, card)
+        }
+    };
+    fits(&disk, size)?;
+    let keep = kept(&mut image, &mut card)?.filter(|_| !empty);
+    print!("{}", told(&disk, keep.is_some()));
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    if !agreed(&answer, &disk.name, keep.is_some()) {
+        return Err(eyre!("{}: nothing was written", disk.name));
+    }
+
+    let mut shown = 0;
+    let mut progress = |done: usize, of: usize| {
+        let percent = done * 100 / of;
+        if percent > shown {
+            shown = percent;
+            print!("\r{percent} %");
+            let _ = io::stdout().flush();
+        }
+    };
+    let written = write(&mut image, &mut card, keep.clone(), &mut progress);
+    println!();
+    let written = written.map_err(|e| {
+        let data = if keep.is_some() { " Its `data` is as it was." } else { "" };
+        eyre!("{e}\n{} is written only in part and doesn't start: write it again.{data}", disk.name)
+    })?;
+    println!("{} holds the image: {} differed and were written, and all was read back.", disk.name, bytes(written));
+    Ok(())
+}
+
+/// The file at `path` as a card.
+fn file(path: &Path) -> Result<(Disk, Device)> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let size = file.metadata()?.len();
+    let partitions = gpt::partitions(&mut file, &backups(size)).unwrap_or_default();
+    let partitions = partitions.into_iter().zip(1..).map(|(Partition { name, first, last, .. }, number)| {
+        let size = last.saturating_sub(first).saturating_add(1).saturating_mul(SECTOR);
+        udisks::Partition { name: number.to_string(), size, label: name, mounted: false }
+    });
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    Ok((Disk { name, model: "a file".into(), size, partitions: partitions.collect() }, file.into()))
+}
+
+/// The disk named `name`, or the only one.
+fn chosen(mut disks: Vec<Disk>, name: Option<&str>) -> Result<Disk> {
+    let all: String = disks.iter().map(|disk| format!("\n  {}", title(disk))).collect();
+    if disks.is_empty() {
+        return Err(eyre!("no card is in this PC, nor any other disk that can be taken out"));
+    }
+    match name.map(|name| name.strip_prefix("/dev/").unwrap_or(name)) {
+        Some(name) => disks.retain(|disk| disk.name == name),
+        None if disks.len() > 1 => return Err(eyre!("which of these? Name it after the image:{all}")),
+        None => {}
+    }
+    disks.pop().ok_or_else(|| eyre!("the disk isn't one of those that can be taken out:{all}"))
+}
+
+/// Refuses a disk too small for an image of `size` bytes, or in use.
+fn fits(disk: &Disk, size: u64) -> Result<()> {
+    if disk.size < size {
+        return Err(eyre!("{} has {}, and the image {}: nothing was written", disk.name, bytes(disk.size), bytes(size)));
+    }
+    match disk.partitions.iter().find(|partition| partition.mounted) {
+        Some(partition) => Err(eyre!("{} is mounted: unmount it first. Nothing was written", partition.name)),
+        None => Ok(()),
+    }
+}
+
+fn title(disk: &Disk) -> String {
+    format!("{}, {}, {}", disk.name, bytes(disk.size), disk.model)
+}
+
+/// What is on `disk`, what becomes of it, and the question.
+fn told(disk: &Disk, kept: bool) -> String {
+    let mut text = title(disk) + "\n";
+    for udisks::Partition { name, size, label, .. } in &disk.partitions {
+        text += &format!("  {name:<12} {:>9}  {label}\n", bytes(*size));
+    }
+    if disk.partitions.is_empty() {
+        text += "  no partitions\n";
+    }
+    text += &match kept {
+        true => "Its `data` is kept, and all else written anew. Go on? [y/N] ".to_owned(),
+        false => format!("Nothing on it is kept: all its files are lost. Type {} to go on: ", disk.name),
+    };
+    text
+}
+
+/// Whether `answer` is a yes to [`told`]'s question: a disk that loses all is named.
+fn agreed(answer: &str, name: &str, kept: bool) -> bool {
+    let answer = answer.trim();
+    if kept { ["y", "yes"].contains(&&*answer.to_lowercase()) } else { answer == name }
+}
+
+/// `n` bytes as disks are sold, in powers of ten.
+fn bytes(n: u64) -> String {
+    match n {
+        1_000_000_000.. => format!("{:.1} GB", n as f64 / 1e9),
+        _ => format!("{} MB", n.div_ceil(1_000_000)),
+    }
+}
+
+/// The sectors where a card can have its table's copy: at the end of any image, of which a
+/// write that was cut short may have left it.
+fn backups(size: u64) -> [u64; 3] {
+    [size, DISK_SIZE, DISK_SIZE + MODELS_SIZE].map(|size| (size / SECTOR).saturating_sub(1))
+}
+
+/// Where the card's `data` lies, if it is what the image has there too: the same partition
+/// in the same place.
+fn kept(image: &mut (impl Read + Seek), card: &mut (impl Read + Seek)) -> Result<Option<Range<u64>>> {
+    let size = image.seek(SeekFrom::End(0))?;
+    let image = partition(image, size, "data").ok_or_else(|| eyre!("this is no image of qdboot's"))?;
+    Ok((partition(card, size, "data").as_ref() == Some(&image)).then(|| place(&image)))
+}
+
+fn partition(disk: &mut (impl Read + Seek), size: u64, name: &str) -> Option<Partition> {
+    gpt::partitions(disk, &backups(size))?.into_iter().find(|partition| partition.name == name)
+}
+
+/// The bytes of `partition`, which checked as one of the image's.
+fn place(partition: &Partition) -> Range<u64> {
+    partition.first * SECTOR..(partition.last + 1) * SECTOR
+}
+
+/// Writes `image` to the start of `card`, except what `keep` spans, and reads it back.
+/// Gives how many bytes were written: what the card holds already isn't.
+///
+/// Wherever it is cut short, the next run knows what to do with the card, and the card
+/// doesn't start in between. One that keeps its `data` gets the new table first, the copy
+/// before the primary, so one of the two is always whole; the first block of `boot`, without
+/// which U-Boot finds no filesystem, is wiped then and written last. Any other card loses
+/// its table first and gets the new one last: until then, there is no `data` to keep.
+fn write(
+    image: &mut (impl Read + Seek),
+    card: &mut (impl Read + Write + Seek),
+    keep: Option<Range<u64>>,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<u64> {
+    let size = image.seek(SeekFrom::End(0))?;
+    let table = 0..TABLE_END;
+    let mut written = 0;
+    let last = match keep {
+        Some(_) => {
+            for part in [(last_usable(size) + 1) * SECTOR..size, table] {
+                written += copy(image, card, part)?;
+                card.flush()?;
+            }
+            let boot = partition(image, size, "boot").ok_or_else(|| eyre!("the image has no `boot`"))?;
+            place(&boot).start..place(&boot).start + 4096
+        }
+        None => table,
+    };
+    card.seek(SeekFrom::Start(last.start))?;
+    card.write_all(&vec![0; (last.end - last.start) as usize])?;
+    card.flush()?;
+
+    let most = pieces(size, [Some(last.clone()), keep.clone()]);
+    let all = pieces(size, [keep, None]);
+    let (to_write, of) = (most.len(), most.len() + all.len());
+    for (part, done) in most.into_iter().zip(1..) {
+        written += copy(image, card, part)?;
+        progress(done, of);
+    }
+    card.flush()?;
+    written += copy(image, card, last)?;
+    card.flush()?;
+    for (part, done) in all.into_iter().zip(to_write + 1..) {
+        if read(image, &part)? != read(card, &part)? {
+            return Err(eyre!("what was read back at byte {} isn't what was written: the card may be broken", part.start));
+        }
+        progress(done, of);
+    }
+    Ok(written)
+}
+
+/// `0..size` without the parts `without`, which don't overlap, in pieces.
+fn pieces(size: u64, without: [Option<Range<u64>>; 2]) -> Vec<Range<u64>> {
+    let mut without: Vec<_> = without.into_iter().flatten().chain(Some(size..size)).collect();
+    without.sort_by_key(|part| part.start);
+    let mut at = 0;
+    let mut pieces = Vec::new();
+    for part in without {
+        pieces.extend((at..part.start).step_by(PIECE).map(|at| at..part.start.min(at + PIECE as u64)));
+        at = part.end;
+    }
+    pieces
+}
+
+/// Writes `part` of the image to the card if it differs there, and gives how much it wrote.
+fn copy(image: &mut (impl Read + Seek), card: &mut (impl Read + Write + Seek), part: Range<u64>) -> io::Result<u64> {
+    let new = read(image, &part)?;
+    if new == read(card, &part)? {
+        return Ok(0);
+    }
+    card.seek(SeekFrom::Start(part.start))?;
+    card.write_all(&new)?;
+    Ok(new.len() as u64)
+}
+
+fn read(disk: &mut (impl Read + Seek), part: &Range<u64>) -> io::Result<Vec<u8>> {
+    disk.seek(SeekFrom::Start(part.start))?;
+    let mut bytes = vec![0; (part.end - part.start) as usize];
+    disk.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::gpt::{BASIC_DATA, LINUX, Partition as New, write as write_table};
+    use std::io::Cursor;
+
+    const MIB: u64 = 1 << 20;
+    /// Of an image without models, and with them.
+    const SIZES: [u64; 2] = [6 * MIB, 8 * MIB];
+    const DATA: Range<u64> = 3 * MIB..(6 * MIB / SECTOR - 33) * SECTOR;
+
+    /// An image as qdboot lays one out, only small, every byte outside its tables made of `seed`.
+    fn image(size: u64, seed: u64) -> Vec<u8> {
+        let mut bytes: Vec<u8> = (0..size).map(|i| ((i + seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8).collect();
+        let part = |name, kind, bytes: Range<u64>| New { name, kind, first: bytes.start / SECTOR, last: bytes.end / SECTOR - 1 };
+        let mut parts = vec![part("boot", BASIC_DATA, MIB..2 * MIB), part("slot-a", BASIC_DATA, 2 * MIB..3 * MIB)];
+        parts.push(part("data", LINUX, DATA));
+        if size == SIZES[1] {
+            parts.push(New { name: "models", kind: BASIC_DATA, first: SIZES[0] / SECTOR, last: last_usable(size) });
+        }
+        write_table(&mut Cursor::new(&mut bytes), size, &parts).unwrap();
+        bytes
+    }
+
+    /// `image` on a card that is larger than it.
+    fn card(image: &[u8]) -> Vec<u8> {
+        [image, &[0x11; 3 * MIB as usize]].concat()
+    }
+
+    fn find(image: &[u8], card: &[u8]) -> Option<Range<u64>> {
+        kept(&mut Cursor::new(image), &mut Cursor::new(card)).unwrap()
+    }
+
+    fn at(range: Range<u64>) -> Range<usize> {
+        range.start as usize..range.end as usize
+    }
+
+    /// Writes `image` to `card` until `left` writes are done: half of the next one arrives.
+    fn write_until(image: &[u8], card: &mut Vec<u8>, keep: Option<Range<u64>>, left: usize) -> Result<u64> {
+        write(&mut Cursor::new(image), &mut Pulled { card: Cursor::new(card), left }, keep, &mut |_, _| ())
+    }
+
+    struct Pulled<'a> {
+        card: Cursor<&'a mut Vec<u8>>,
+        left: usize,
+    }
+
+    impl Read for Pulled<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.card.read(buf)
+        }
+    }
+
+    impl Seek for Pulled<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.card.seek(to)
+        }
+    }
+
+    impl Write for Pulled<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let Some(left) = self.left.checked_sub(1) else {
+                self.card.write_all(&buf[..buf.len() / 2])?;
+                return Err(io::Error::other("the card is gone"));
+            };
+            self.left = left;
+            self.card.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The card is `image` but for its `data`, which is that of `files`; what follows the
+    /// image is as it was.
+    fn check(card: &[u8], image: &[u8], files: &[u8], why: &str) {
+        let (before, after) = (0..at(DATA).start, at(DATA).end..image.len());
+        assert!(card[before.clone()] == image[before], "{why}: before `data`");
+        assert!(card[at(DATA)] == files[at(DATA)], "{why}: `data`");
+        assert!(card[after.clone()] == image[after], "{why}: after `data`");
+        assert!(card[image.len()..].iter().all(|&b| b == 0x11), "{why}: past the image");
+    }
+
+    /// Cut short at any write and written again, a card laid out without models or with them
+    /// keeps its `data` at every step, whichever image it gets.
+    #[test]
+    fn a_card_keeps_its_data_wherever_a_write_is_cut_short() {
+        for (old, new) in [(0, 1), (1, 1), (1, 0), (0, 0)] {
+            let (old, new) = (image(SIZES[old], 1), image(SIZES[new], 2));
+            let mut writes = 0;
+            loop {
+                let why = format!("{} to {} bytes, cut at write {writes}", old.len(), new.len());
+                let mut card = [&old[..], &vec![0x11; 9 * MIB as usize - old.len()]].concat();
+                let keep = find(&new, &card);
+                assert_eq!(keep, Some(DATA), "{why}");
+                let done = write_until(&new, &mut card, keep, writes);
+                assert!(card[at(DATA)] == old[at(DATA)], "{why}: `data` after the cut");
+                if let Err(e) = &done {
+                    assert_eq!(e.to_string(), "the card is gone");
+                    let boot = &card[MIB as usize..][..4096];
+                    assert!(boot != &new[MIB as usize..][..4096], "{why}: it starts");
+                }
+                let keep = find(&new, &card);
+                assert_eq!(keep, Some(DATA), "{why}: after the cut");
+                write_until(&new, &mut card, keep, usize::MAX).unwrap();
+                let written = at(DATA).end..new.len();
+                assert!(card[..at(DATA).start] == new[..at(DATA).start] && card[written.clone()] == new[written], "{why}");
+                assert!(card[at(DATA)] == old[at(DATA)], "{why}: `data` after all");
+                if done.is_ok() {
+                    break;
+                }
+                writes += 1;
+            }
+            assert!(writes > 5, "{writes} writes");
+        }
+    }
+
+    /// A card that loses all is not taken for one with `data` to keep until it has the image's
+    /// whole, though it was laid out as the image is before (`--empty`).
+    #[test]
+    fn an_emptied_card_has_no_data_until_it_is_whole() {
+        let (old, new) = (image(SIZES[1], 1), image(SIZES[1], 2));
+        for writes in 0.. {
+            let mut card = card(&old);
+            let done = write_until(&new, &mut card, None, writes);
+            if find(&new, &card).is_some() && writes > 0 {
+                assert!(card[at(DATA)] == new[at(DATA)], "cut at write {writes}");
+            }
+            if done.is_ok() {
+                return check(&card, &new, &new, "emptied");
+            }
+        }
+    }
+
+    /// What the card holds already is not written again: neither the models nor, the second
+    /// time, more than the block that is wiped first.
+    #[test]
+    fn only_what_differs_is_written() {
+        let (old, mut new) = (image(SIZES[1], 1), image(SIZES[1], 2));
+        let models = at(DATA).end..((last_usable(SIZES[1]) + 1) * SECTOR) as usize;
+        new[models.clone()].copy_from_slice(&old[models]);
+        let mut card = card(&old);
+        let written = write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap();
+        assert!((2 * MIB..3 * MIB + 40_000).contains(&written), "{written} bytes");
+        check(&card, &new, &old, "written");
+        assert_eq!(write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap(), 4096);
+        check(&card, &new, &old, "written twice");
+    }
+
+    #[test]
+    fn a_card_that_keeps_nothing_is_told_from_one_that_does() {
+        let new = image(SIZES[1], 2);
+        let known = card(&image(SIZES[0], 1));
+        assert_eq!(find(&new, &known), Some(DATA));
+        let mut later = known.clone();
+        later[450] = 0x0C;
+        assert_eq!(find(&new, &later), None, "partitioned for a camera since");
+        later[512] = 0;
+        assert_eq!(find(&new, &later), None, "and its first table gone");
+        assert_eq!(find(&new, &vec![0; 9 * MIB as usize]), None, "blank");
+        let moved = New { name: "data", kind: LINUX, first: DATA.start / SECTOR + 1, last: DATA.end / SECTOR - 1 };
+        let other = New { name: "data", kind: BASIC_DATA, first: DATA.start / SECTOR, last: DATA.end / SECTOR - 1 };
+        for part in [moved, other] {
+            let mut elsewhere = known.clone();
+            write_table(&mut Cursor::new(&mut elsewhere), 9 * MIB, &[part]).unwrap();
+            assert_eq!(find(&new, &elsewhere), None);
+        }
+        assert!(kept(&mut Cursor::new(&[0; 4096]), &mut Cursor::new(&known)).is_err(), "no image");
+    }
+
+    #[test]
+    fn a_card_that_loses_all_is_named_to_go_on() {
+        let boot = udisks::Partition { name: "sdb1".into(), size: 67_108_864, label: "boot".into(), mounted: false };
+        let sdb = Disk { name: "sdb".into(), model: "A reader".into(), size: 15_938_355_200, partitions: vec![boot] };
+        let text = "sdb, 15.9 GB, A reader\n  sdb1             68 MB  boot\n";
+        assert_eq!(told(&sdb, true), format!("{text}Its `data` is kept, and all else written anew. Go on? [y/N] "));
+        let lost = "Nothing on it is kept: all its files are lost. Type sdb to go on: ";
+        assert_eq!(told(&sdb, false), format!("{text}{lost}"));
+        for (answer, kept, yes) in [("y\n", true, true), ("Yes\n", true, true), ("sdb\n", false, true)] {
+            assert_eq!(agreed(answer, "sdb", kept), yes);
+        }
+        for (answer, kept) in [("", true), ("\n", true), ("n\n", true), ("", false), ("y\n", false), ("sdc\n", false)] {
+            assert!(!agreed(answer, "sdb", kept), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_disk_too_small_in_use_or_not_named_is_refused() {
+        let disk = |name: &str| Disk { name: name.into(), size: 2_000_000_000, ..Disk::default() };
+        let said = |result: Result<()>| result.unwrap_err().to_string();
+        assert!(fits(&disk("sdb"), 1_610_612_736).is_ok());
+        let small = said(fits(&Disk { size: 1_000_000_000, ..disk("sdb") }, 1_610_612_736));
+        assert_eq!(small, "sdb has 1.0 GB, and the image 1.6 GB: nothing was written");
+        let boot = udisks::Partition { name: "sdb1".into(), mounted: true, ..udisks::Partition::default() };
+        let used = said(fits(&Disk { partitions: vec![boot], ..disk("sdb") }, 1));
+        assert_eq!(used, "sdb1 is mounted: unmount it first. Nothing was written");
+
+        let two = || vec![disk("sdb"), disk("sdc")];
+        assert_eq!(chosen(two(), Some("/dev/sdc")).unwrap().name, "sdc");
+        assert_eq!(chosen(vec![disk("sdb")], None).unwrap().name, "sdb");
+        assert!(chosen(vec![], None).is_err() && chosen(two(), None).is_err());
+        assert!(chosen(two(), Some("nvme0n1")).is_err());
+        assert!(chosen(vec![disk("sdb")], Some("sdc")).is_err());
+    }
+}

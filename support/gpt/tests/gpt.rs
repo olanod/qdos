@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use gpt::{Guid, partition_guid};
+use gpt::{Guid, partition_guid, partitions};
 
 const ENTRY: usize = 128;
 /// Linux filesystem data, `0fc63daf-8483-4772-8e79-3d69d8477de4`.
@@ -216,6 +216,42 @@ fn entry_sizes_and_counts_are_bounded() {
 
 /// One byte changed anywhere in the primary table, header or entries, leaves the GUID
 /// as it was: the change is outside the CRCs, or the backup is read.
+/// The partitions are read with their types, names and places from the primary table, or
+/// from a backup where one is said to be, but only behind a GPT's own first sector. Any byte
+/// of it changed is survived.
+#[test]
+fn a_disk_laid_out_as_a_gpt_has_its_partitions() {
+    let mut disk = disk(512, 128);
+    let backup = disk.len() / 512 - 1;
+    disk[450] = 0xEE;
+    disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+    for (lba, entries) in [(1, 2 * 512), (backup, (backup - 32) * 512)] {
+        for (at, unit) in "dätä".encode_utf16().enumerate() {
+            disk[entries + 5 * ENTRY + 56 + 2 * at..][..2].copy_from_slice(&unit.to_le_bytes());
+        }
+        put64(&mut disk, entries + 5 * ENTRY + 32, 34);
+        put64(&mut disk, entries + 5 * ENTRY + 40, u64::MAX);
+        seal(&mut disk, 512, lba);
+    }
+    let names = |disk: &[u8], backups: &[u64]| {
+        let found = partitions(Cursor::new(disk), backups)?;
+        assert_eq!(found.len(), 6);
+        let last = &found[5];
+        assert_eq!((last.kind, last.first, last.last), (Guid(LINUX), 34, u64::MAX));
+        Some(last.name.clone())
+    };
+    assert_eq!(names(&disk, &[]).as_deref(), Some("dätä"));
+    let torn = with(&disk, |disk| disk[600] ^= 1);
+    assert_eq!(names(&torn, &[]), None);
+    assert_eq!(names(&torn, &[u64::MAX, 3, backup as u64]).as_deref(), Some("dätä"));
+    for other in [450, 510] {
+        assert_eq!(names(&with(&disk, |disk| disk[other] = 0x0C), &[backup as u64]), None, "byte {other}");
+    }
+    for at in 0..ENTRIES_END {
+        let _ = partitions(Cursor::new(with(&disk, |disk| disk[at] ^= 0xFF)), &[]);
+    }
+}
+
 #[test]
 fn any_byte_changed_in_the_primary_is_survived() {
     let good = disk(512, 128);

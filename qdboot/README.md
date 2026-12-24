@@ -16,6 +16,9 @@ cargo run -p qdboot
 # (`just install qemu-x86` does both)
 cargo run -p qdboot -- build --board boards/qemu-x86.toml --distro distros/dev.toml --bundle-pub keys/dev.pub
 
+# Write it to the card in this PC's reader (name the disk, such as sdb, if there are several)
+cargo run -p qdboot -- write out/qdos-a7z.img
+
 # Pin the board's packages to what the signed index offers now
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 
@@ -36,6 +39,13 @@ bundle of the image's slot next to it (`out/<image name>.bundle`), for board
 128 raw bytes are in the file, as `qdboot keygen <path>` writes it. No recipe passes
 them. The output directory is emptied first, unless it holds files qdboot did not
 write.
+
+`write` shows what is on the card and asks before it writes. A card laid out as the image
+is keeps its `data`, so all else can be written anew without losing anything; `--empty`
+empties it too. Any other card loses all it holds, and then the disk's name has to be typed.
+Only what differs is written, and all is read back. If it is cut short, the card doesn't
+start, but it keeps its `data`: write it again. UDisks2 opens the disk, so no root is
+needed; a file takes the place of a disk if one is named.
 
 ## Boards
 
@@ -159,7 +169,7 @@ The models an app reads, too large for the initrd, are in a list that it names i
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
 texts of their `licences`. The image has them on a partition of their own of 512 MiB,
 which every app can read at `/models`. A build downloads what the cache lacks. An update
-doesn't bring models: the card is written anew. The board's kernel needs FAT: `vfat`,
+doesn't bring models: `write` does, and keeps `data`. The board's kernel needs FAT: `vfat`,
 `nls_cp437` and `nls_utf8` in `modules`, unless it has them built in. A distro that packs
 `voice` without this line builds, but dictation says that speech isn't set up.
 
