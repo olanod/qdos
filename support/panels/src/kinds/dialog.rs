@@ -187,6 +187,32 @@ mod tests {
         }
     }
 
+    /// Nor one that comes as the user searches a select, which closes as they are done: the app is told
+    /// nothing of either.
+    #[test]
+    fn a_dialog_waits_until_a_search_ends() {
+        let page = || view::column().child(view::select(["Clay", "Loam"], 0, true, |_| Did::Under));
+        let laid_out = |page| laid_out(&committed(s4_rui::View::new(page).into_protocol()));
+        for ends in [Key::Escape, Key::Enter, Key::Tab, Key::BackTab] {
+            let (before, asks) = (laid_out(page()), laid_out(page().child(dialog().build())));
+            let mut kept = Kept::default();
+            for key in [Key::Tab, Key::Enter, Key::Char('l')] {
+                assert_eq!(sends(&before, &mut kept, key, 1), None);
+            }
+            let search = kept.focus().unwrap();
+            for key in [Key::Char('o'), Key::Space, Key::Char('a')] {
+                assert_eq!(sends(&asks, &mut kept, key, 1), None);
+            }
+            assert_eq!((kept.focus(), kept.text(search.node, "")), (Some(search), "lo a"));
+            for key in [ends, Key::Enter, Key::Space] {
+                assert_eq!(sends(&asks, &mut kept, key, 1), None);
+                asks.draw(&mut kept);
+                assert_eq!((kept.typing(), kept.focus()), (false, None), "{ends:?} {key:?}");
+            }
+            assert!(!kept.any_opened() && kept.text(search.node, "").is_empty() && !kept.is_due());
+        }
+    }
+
     /// In a field of a dialog Escape ends the typing, and then dismisses the dialog.
     #[test]
     fn a_field_in_a_dialog_is_typed_in() {
