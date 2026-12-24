@@ -414,17 +414,13 @@ impl Thing<'_> {
         let fits = |takes: [usize; 3]| takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left);
         let (corners, triangles) = match takes.map(fits) {
             [false, false] => return Err("there is no room for it".into()),
-            [true, false] => self.in_detail(Detail::High),
-            [false, true] => self.in_detail(Detail::Low),
+            [true, false] => self.in_detail(Detail::High)?,
+            [false, true] => self.in_detail(Detail::Low)?,
             [true, true] => {
-                let low = self.in_detail(Detail::Low);
-                if looks(&low.0) < SMALL { low } else { self.in_detail(Detail::High) }
+                let low = self.in_detail(Detail::Low)?;
+                if looks(&low.0) < SMALL { low } else { self.in_detail(Detail::High)? }
             }
         };
-        let within = |corner: &Corner| corner.at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
-        if !corners.iter().all(within) {
-            return Err("it reaches past the sky".into());
-        }
         for (left, takes) in left.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
             *left -= takes;
         }
@@ -437,8 +433,9 @@ impl Thing<'_> {
         groups.filter(move |(placed, _)| placed.detail == detail)
     }
 
-    /// The corners and triangles that it has in this detail.
-    fn in_detail(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
+    /// The corners and triangles that it has in this detail. It ends at the first corner past the sky.
+    fn in_detail(&self, detail: Detail) -> Result<(Vec<Corner>, Vec<u16>)> {
+        let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         for (placed, group) in self.groups_in(detail) {
             let first = corners.len() as u16;
@@ -452,7 +449,7 @@ impl Thing<'_> {
             let part = |n: u8| self.model.parts.get(usize::from(n));
             let parts = iter::successors(part(placed.part), |of| of.parent.and_then(part));
             let place = Place::of(parts.map(|part| &part.rest).chain([&self.pose]));
-            corners.extend(group.corners.iter().map(|corner| {
+            for corner in &group.corners {
                 let [r, g, b] = match placed.material {
                     Material::Satin | Material::Metal => {
                         corner.color.map(|c| (u16::from(c) * (128 + u16::from(corner.open) / 2) / 255) as u8)
@@ -460,10 +457,14 @@ impl Thing<'_> {
                     Material::Glows => corner.color,
                     Material::Screen(_) => DARK,
                 };
-                Corner { at: place.at(corner.at), normal: place.faces(corner.normal), color: [r, g, b, ball] }
-            }));
+                let at = place.at(corner.at);
+                if !within(at) {
+                    return Err("it reaches past the sky".into());
+                }
+                corners.push(Corner { at, normal: place.faces(corner.normal), color: [r, g, b, ball] });
+            }
         }
-        (corners, triangles)
+        Ok((corners, triangles))
     }
 }
 
