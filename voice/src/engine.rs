@@ -13,7 +13,14 @@ use std::{
 use serde::Deserialize;
 use speech::Language;
 
-use crate::{RATE, decoder::Decoder, encoder::Encoder, pinned::{Pinned, Reader}, samples, weights::Weights};
+use crate::{
+    RATE,
+    decoder::Decoder,
+    encoder::Encoder,
+    pinned::{Pinned, Reader},
+    samples,
+    weights::Weights,
+};
 
 /// How long a model stays in memory once nothing is heard any more.
 const REST: Duration = Duration::from_secs(120);
@@ -94,7 +101,7 @@ impl Engine {
 
     /// Begins to load the model for `language`, unless it was the last one asked for. The
     /// model then has heard nothing. Fails if there is none, or its files are not there.
-    pub fn hears(&mut self, language: Language) -> io::Result<()> {
+    pub fn load(&mut self, language: Language) -> io::Result<()> {
         self.used = Instant::now();
         if self.loading.as_ref().is_some_and(|(is, _)| *is == language) {
             return Ok(());
@@ -259,16 +266,17 @@ mod tests {
     impl Engine {
         /// The model for `language`, once it is loaded.
         fn loads(&mut self, language: Language) -> io::Result<&mut Moonshine> {
-            self.hears(language)?;
+            self.load(language)?;
             self.model(true).map(Option::unwrap)
         }
     }
+
 
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
-        assert!(engine.hears(Language::SPANISH).is_err());
+        assert!(engine.load(Language::SPANISH).is_err());
         let mut hears = || {
             engine.loaded = None;
             engine.loads(Language::ENGLISH).map(|_| ())
