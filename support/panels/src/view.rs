@@ -468,7 +468,8 @@ impl Pen {
     }
 
     /// Draws `picture` at `rect`, and what is in its place until it is there, all of it ink: a
-    /// surface, and its alt in the middle. The focus's ring is around it, within `rect`.
+    /// surface, and its alt in the middle. The focus's ring is within `rect`, and the picture, whole, as
+    /// large as fits in what that leaves.
     fn picture(&mut self, picture: &Picture, rect: Rect, ground: Role, focused: bool) -> Option<()> {
         let &Picture { of, radii: [radius, plated], ref alt, .. } = picture;
         let shorter = (rect[1][0] - rect[0][0]).min(rect[1][1] - rect[0][1]);
@@ -483,7 +484,7 @@ impl Pen {
         self.round(rect, radius, None, Role::Raised)?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
         self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
-        self.pictured(of, instead, rect, radius)
+        self.pictured(of, instead, picture.within(rect), radius)
     }
 
     /// Adds the picture `of` at `rect`, its corners round by `radius`, in place of the ink from `instead`
@@ -557,7 +558,14 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [from(measure(at) * text.size), line_top], self.color(text.role));
+            let (color, lead) = (self.color(text.role), text.lead(line) * text.size);
+            let left = from(lead + measure(at) * text.size);
+            if let Some(icon) = text.icon.filter(|_| line == 0) {
+                let above = line_top + (line_height - text.size) / 2.0;
+                let rect = [[left, above], [left + text.size, above + text.size]];
+                self.ink(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color })?;
+            }
+            let glyphs = quads(at, text.size, [left + lead, line_top], color);
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }

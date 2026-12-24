@@ -3,8 +3,8 @@
 //! picture has pixels. A side that the app gives is not stretched, and with one of 0 the image is an
 //! empty box. It is no wider than its parent, and in a row it leaves room for what is beside it
 //! ([`layout`](crate::layout)); and then it is less high too. Its padding is dropped. Its corners are
-//! round as a plate's, and on a plate as a row's. With the focus it fills what the ring leaves it, cut a
-//! little at two sides, not squeezed. Its alt is in its place until the picture is there, on a plain
+//! round as a plate's, and on a plate as a row's. With the focus it is as much smaller
+//! as the ring needs, still whole. Its alt is in its place until the picture is there, on a plain
 //! surface, if all of it has room; an image that names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
@@ -63,7 +63,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::MainAlign;
-    use s4_rui::{Node, view};
+    use s4_rui::{Command, Node, view};
 
     use super::*;
     use crate::{Pictured, Rect, layout::Layout, view::testing::*};
@@ -284,6 +284,37 @@ mod tests {
         assert_eq!(size, [320.0, high as f32]);
         let (quad, ..) = pictured(page().child(view::dialog().body(view::text("Lend")).build()).into());
         assert_eq!(quad.color, [85, 85, 85, 255]);
+    }
+
+    /// With the focus a picture is still whole, not squeezed, and clear of the ring; and nothing around it
+    /// moves.
+    #[test]
+    fn a_picture_with_the_focus_is_whole() {
+        for size in [[320, 160], [64, 32], [24, 12], [32, 32], [30, 300]] {
+            let go = Command::new("go", "Go", ()).unwrap();
+            let image = image(size).invoke("go").unwrap();
+            let page = view::column().command(go).unwrap().row(|row| row.child(image).text("Peas")).text("Beans");
+            let layout = laid_out(&document(page));
+            let (own, ..) = placed(&layout);
+            let target = layout.items.iter().find_map(|item| item.target());
+            let drawn = [None, target].map(|focus| {
+                let view = drawn(&layout, focus);
+                assert!(!view.cut());
+                let level = &view.levels()[0];
+                let texts = level.ink.iter().filter(|quad| quad.color == Role::Text.color()).copied();
+                let [Pictured { instead, size, .. }] = &level.pictures[..] else { panic!("{:?}", level.pictures) };
+                (level.ink[instead.end], *size, texts.collect::<Vec<_>>())
+            });
+            let [(at_rest, own_size, texts), (focused, small, beside)] = drawn;
+            assert_eq!((at_rest.rect, own_size, texts), (own, size.map(|side| side as f32), beside));
+            assert_eq!([at_rest.uv, focused.uv], [[[0.0; 2], [1.0; 2]]; 2]);
+            let [across, down] = [0, 1].map(|n| small[n] / own_size[n]);
+            assert!(near(across * 100.0, down * 100.0) && across > 0.0, "{small:?} of {size:?}");
+            // As large as fits within the ring and its gap, 5 pixels, in the middle.
+            let aside = [0, 1].map(|n| (own_size[n] - small[n]) / 2.0);
+            assert!(near(aside[0].min(aside[1]), 5.0), "{aside:?} of {size:?}");
+            assert!([0, 1].iter().all(|&n| near(focused.rect[0][n] - own[0][n], aside[n])));
+        }
     }
 
     /// Whatever an app says of its size, an image is drawn as it can be.

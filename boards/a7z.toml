@@ -56,6 +56,7 @@ modules = [
 # source, as the patch's own words say.
 [[tarball]]
 url = "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1.tar.gz"
+size = 119765093
 sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 
 # The release's DisplayPort module caps the pixel clock at 154 MHz, a tested value,
@@ -99,10 +100,12 @@ recipe = "mesa_driver"
 # `powervr` branch), and the licence it may be redistributed under.
 [[file]]
 url = "https://gitlab.freedesktop.org/imagination/linux-firmware/-/raw/8a58f81883f7be458daa34e418cc4079f995b279/powervr/rogue_36.56.104.183_v1.fw"
+size = 131072
 sha256 = "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2"
 path = "lib/firmware/powervr/rogue_36.56.104.183_v1.fw"
 [[file]]
 url = "https://gitlab.freedesktop.org/imagination/linux-firmware/-/raw/8a58f81883f7be458daa34e418cc4079f995b279/LICENSE.powervr"
+size = 2190
 sha256 = "1c9aa6bd6703a7ce1cdb879542fa1d8aca115a327bd819b193c971de9c53f402"
 path = "lib/firmware/powervr/LICENSE.powervr"
 
