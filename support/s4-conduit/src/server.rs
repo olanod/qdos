@@ -22,7 +22,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, WOKEN, extension};
+use crate::{CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, WOKEN, capabilities};
 use blobs::{Blob, Sending};
 
 mod blobs;
@@ -67,6 +67,8 @@ pub struct Server {
     due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
     looks: bool,
+    /// Whether the view is to stand at the side.
+    at_side: bool,
     /// What the app asks for files by, if a host runs it.
     files: Option<Files>,
     /// The endings of the file that the app waits for. Each session has it say so again, as the last
@@ -111,10 +113,16 @@ impl Server {
             last_blob: 0,
             due: None,
             looks: false,
+            at_side: false,
             files: None,
             wants: None,
             asked: None,
         })
+    }
+
+    /// As [`Host::at_side`](crate::Host::at_side), in each session from its beginning.
+    pub fn at_side(self) -> Self {
+        Server { at_side: true, ..self }
     }
 
     /// Has it run the effects of `files` too, which it is to [`ask`](Server::ask) the system for.
@@ -271,7 +279,7 @@ impl Server {
             Identifier::new(APPLICATION).map_err(|_| Error::Encode(EncodeError::Invalid("application")))?;
         // S4 checked the hello's capabilities and grants.
         let bad = |_| Error::Protocol(StateError::BadHello);
-        let capabilities = Capabilities::negotiate(&hello.capabilities, &extension()).map_err(bad)?;
+        let capabilities = Capabilities::negotiate(&hello.capabilities, &capabilities(self.at_side)).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {
             application,

@@ -17,7 +17,7 @@ use s4_protocol::{
     },
 };
 
-use crate::{CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, code, extension, fatal, grants};
+use crate::{CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, SIDE, capabilities, code, fatal, grants};
 use blobs::Blobs;
 
 mod blobs;
@@ -97,8 +97,9 @@ struct PoseFlow {
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
     /// spatial extension and pictures, with their flows granted for the session, and
-    /// `viewport`, its `ch` across and lines down neither 0, and its pixels.
-    pub fn connect(socket: OwnedFd, viewport: Viewport) -> Result<Self, Error> {
+    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and whether it `has_side`,
+    /// a place at the side for an app that wants its view there.
+    pub fn connect(socket: OwnedFd, viewport: Viewport, has_side: bool) -> Result<Self, Error> {
         let mut client = Client {
             link: Link::new(socket, Peer::Client)?,
             flows: Vec::new(),
@@ -110,7 +111,7 @@ impl Client {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: extension(),
+            capabilities: capabilities(has_side),
             grants: grants(),
             viewport,
             resume: None,
@@ -324,6 +325,22 @@ impl Client {
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
         Ok((sent == TrySend::Sent).then_some(sequence))
+    }
+
+    /// Whether the app's view is to stand at the side: known once its hello came, which is before its
+    /// first document.
+    pub fn is_at_side(&self) -> bool {
+        self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
+    }
+
+    /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
+    /// next view goes; not its pixels, as S4's event has none. Returns the event's sequence, as
+    /// [`Client::try_send`] does, or none if there is no document yet, or no room: the shell then
+    /// tells it again. Once it is acknowledged, the view is of that size: it is at no node, so no
+    /// patch makes it stale.
+    pub fn resize(&mut self, viewport: Viewport) -> Result<Option<u64>, Error> {
+        let Some(drawn) = self.drawing() else { return Ok(None) };
+        self.try_send(UiEvent::Viewport { width: viewport.columns, height: viewport.rows }, drawn)
     }
 
     /// Ends the session with a fatal error that says `why` the shell cannot go on,
