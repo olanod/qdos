@@ -214,8 +214,6 @@ fn entry_sizes_and_counts_are_bounded() {
     assert_eq!(guid(&wide, 512, 3), Some(Guid([5; 16]).to_string()));
 }
 
-/// One byte changed anywhere in the primary table, header or entries, leaves the GUID
-/// as it was: the change is outside the CRCs, or the backup is read.
 /// The partitions are read with their types, names and places from the primary table, or
 /// from a backup where one is said to be, but only behind a GPT's own first sector. Any byte
 /// of it changed is survived.
@@ -252,6 +250,8 @@ fn a_disk_laid_out_as_a_gpt_has_its_partitions() {
     }
 }
 
+/// One byte changed anywhere in the primary table, header or entries, leaves the GUID
+/// as it was: the change is outside the CRCs, or the backup is read.
 #[test]
 fn any_byte_changed_in_the_primary_is_survived() {
     let good = disk(512, 128);
