@@ -34,6 +34,7 @@ use crate::{
     scene::{CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
 };
 
+mod moves;
 mod picture;
 pub mod window;
 mod world;
@@ -44,7 +45,9 @@ pub(crate) use world::GIVEN;
 pub(crate) use world::tests::cube;
 pub use world::{Backdrop, Thing, Things, World};
 
+use moves::Place;
 use picture::{PART, Reader, Used};
+use world::PARTS;
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -62,9 +65,12 @@ const LINEAR: u64 = 0;
 
 /// The atlas's format: one channel, a byte.
 const ATLAS_FORMAT: vk::Format = vk::Format::R8_UNORM;
-/// Where a target's vertex buffer has its quads' vertices: after its boxes.
+/// Where a target's vertex buffer has its quads' vertices: after its boxes. And where the places of a world's
+/// parts: after those.
 const VERTICES_AT: usize = size_of::<[Instance; MAX_BOXES]>();
-const _: () = assert!(VERTICES_AT.is_multiple_of(align_of::<Vertex>()));
+const PLACES_AT: usize = VERTICES_AT + size_of::<[Vertex; MAX_VERTICES]>();
+const _: () =
+    assert!(VERTICES_AT.is_multiple_of(align_of::<Vertex>()) && PLACES_AT.is_multiple_of(align_of::<Place>()));
 
 /// The shaders that push constants are told to.
 const STAGES: vk::ShaderStageFlags =
@@ -178,13 +184,15 @@ pub struct Target {
     /// frame is then clear where it shows nothing. Without one the world is drawn in the frame. And
     /// the background that it shows alone, since a frame without a world.
     behind: Option<(Canvas, Option<[f32; 4]>)>,
-    /// The vertex buffer its frame reads: its boxes, then its quads' vertices. It is
-    /// mapped, and written at each frame, once its last frame is drawn.
+    /// The vertex buffer its frame reads: its boxes, then its quads' vertices, then the places of what is
+    /// in a world. It is mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
     /// The boxes its frame draws, at the start of the buffer.
     boxes: &'static mut [Instance],
     /// The vertices of the quads its frame draws, after the boxes.
     vertices: &'static mut [Vertex],
+    /// Where the parts of the things in the world are that its frame draws, after the vertices.
+    places: &'static mut [Place],
     commands: vk::CommandBuffer,
     /// Signalled once its last frame is drawn.
     drawn: vk::Fence,
@@ -479,14 +487,14 @@ impl Gpu {
             let drawn = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
             let drawn = device.create_fence(&drawn, None).map_err(failed("creating a fence"))?;
             let shown = device.create_semaphore(shown, None).map_err(failed("creating a semaphore"))?;
-            let (size, usage) =
-                (VERTICES_AT + size_of::<[Vertex; MAX_VERTICES]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
+            let (size, usage) = (PLACES_AT + size_of::<[Place; PARTS]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
             let (buffer, _, at) = mapped(device, &self.memory, size, usage)?;
             // Mapped for good, as its memory is never freed, and aligned to at least
-            // 64 bytes; the vertices after the boxes, aligned to theirs. Any bytes in
-            // it are boxes or vertices.
+            // 64 bytes; the vertices after the boxes, and the places after these, aligned to
+            // theirs. Any bytes in it are boxes, vertices or places.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
+            let places = slice::from_raw_parts_mut(at.add(PLACES_AT).cast::<Place>(), PARTS);
             let used = Used {
                 device: device.clone(),
                 drawn,
@@ -495,7 +503,7 @@ impl Gpu {
                 copies: false,
                 copied: Vec::new(),
             };
-            Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown, used })
+            Ok(Target { canvas, behind: None, buffer, boxes, vertices, places, commands, drawn, shown, used })
         }
     }
 
@@ -602,6 +610,9 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
+            if let Some(world) = world {
+                world.places(scene.time, target.places);
+            }
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
@@ -652,7 +663,7 @@ impl Gpu {
                 if let Some(world) = world {
                     for eye in &eyes {
                         view(eye, on);
-                        world.record(commands, eye, scene.time);
+                        world.record(commands, eye, scene.time, (target.buffer, PLACES_AT as u64));
                     }
                 }
             };

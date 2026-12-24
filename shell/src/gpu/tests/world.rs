@@ -6,14 +6,17 @@ use std::{
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
-use s4_conduit::world::FLOOR;
+use s4_conduit::world::{FLOOR, Plays};
 use speech::Language;
 
 use super::{pictures::write, *};
 use crate::{
-    gpu::world::{
-        Thing,
-        tests::{RED, cube},
+    gpu::{
+        moves::tests::clip,
+        world::{
+            Thing,
+            tests::{RED, cube},
+        },
     },
     scene::MARKER_UP,
     views::{
@@ -54,7 +57,7 @@ fn begun(card: &OwnedFd, gpu: &Gpu, things: &Things) -> Arc<World> {
 fn a_cube() -> Thing {
     let (model, group) = cube(Material::Glows, Detail::High);
     let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
-    Thing { nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
 }
 
 /// The first world that `backdrop` makes, for `things`.
@@ -431,7 +434,7 @@ fn a_world_has_a_ground_of_its_own() {
     let (card, gpu) = open();
     let thing = |(model, group): (Model, Group), at, size| {
         let pose = Pose { at, scale: [size; 3], ..Pose::IDENTITY };
-        Thing { nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+        Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
     };
     let glows = || cube(Material::Glows, Detail::High);
     let things = Things::new(
@@ -459,4 +462,152 @@ fn a_world_has_a_ground_of_its_own() {
     let [below, ground] = [&bare, &world].map(|world| shown(&card, &gpu, &down, Some(world)));
     let all = || (0..SIZE[1]).step_by(8).flat_map(|y| (0..SIZE[0]).step_by(8).map(move |x| (x, y)));
     assert!(all().all(|(x, y)| near(below(x, y), haze) && !near(ground(x, y), haze)));
+}
+
+/// The pixels that the window shows of `scene` before a world of this thing, each fourth of a row and a column.
+fn seen(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: &Arc<World>) -> Vec<[u8; 3]> {
+    let pixel = shown(card, gpu, scene, Some(world));
+    (0..SIZE[1])
+        .step_by(4)
+        .flat_map(|y| (0..SIZE[0]).step_by(4).map(move |x| (x, y)))
+        .map(|(x, y)| pixel(x, y))
+        .collect()
+}
+
+/// However a part is turned and unevenly scaled, it is where it should be, and lit as if its corners and what
+/// they face were there by themselves.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_part_is_lit_as_it_faces() {
+    let (card, gpu) = open();
+    let (mut model, group) = ball(0.5, PI);
+    model.groups[0].material = Material::Satin;
+    let turn = Quat::from_rotation_vector([0.3, 0.8, -0.5]);
+    let scale = [1.0, 0.3, 0.6];
+    let mut placed = group.clone();
+    for corner in &mut placed.corners {
+        let normal = turn.rotate([0, 1, 2].map(|n| corner.normal[n] / scale[n]));
+        let length = normal.iter().map(|c| c * c).sum::<f32>().sqrt();
+        corner.at = turn.rotate([0, 1, 2].map(|n| corner.at[n] * scale[n]));
+        corner.normal = normal.map(|c| c / length);
+    }
+    let pose = Pose { at: [0.0, 0.2, -1.5], ..Pose::IDENTITY };
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let shows = |model: &Model, group: Group| {
+        let thing = Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups: vec![Arc::new(group)], pose };
+        seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(true, [thing])))
+    };
+    let by_itself = shows(&model, placed);
+    let flat = shows(&model, group.clone());
+    model.parts[0].rest = Pose { turn: [turn.x, turn.y, turn.z, turn.w], scale, ..Pose::IDENTITY };
+    let as_part = shows(&model, group.clone());
+    let differs = |from: &[[u8; 3]]| from.iter().zip(&as_part).filter(|(a, b)| !near(**a, **b)).count();
+    // Some at its edge may.
+    assert!(differs(&by_itself) < 20 && differs(&flat) > 2_000, "{} {}", differs(&by_itself), differs(&flat));
+
+    // Also as the last of five parts, each a hundred times as large as it is in the one before.
+    let (mut small, scale) = (group.clone(), [100.0; 3]);
+    small.corners.iter_mut().for_each(|corner| corner.at = corner.at.map(|at| at / 1e10));
+    let part = |parent| Part { parent, rest: Pose { scale, ..Pose::IDENTITY }, role: None };
+    model.parts = [None, Some(0), Some(1), Some(2), Some(3)].map(part).into();
+    model.groups[0].part = 4;
+    let deep = shows(&model, small);
+    let differ = flat.iter().zip(&deep).filter(|(a, b)| !near(**a, **b)).count();
+    assert!(differ < 20, "{differ}");
+}
+
+/// A thing moves in the world that is there, from when that shows: no other is made for it. As its app names
+/// what it doesn't have it rests, and once nothing moves the window has its time again. In another body it
+/// goes on.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_thing_moves_in_its_world() {
+    let (card, gpu) = open();
+    let [slow, soon] = [100, 0].map(|millis| Some(Duration::from_millis(millis)));
+    let nothing = Panels::default();
+    let scene = |seconds: f32| Scene {
+        reticle: None,
+        ..Scene::new(Duration::from_secs_f32(seconds), turned(0.4), FOV, None, &nothing)
+    };
+    let mut with = a_cube();
+    let mut model = (*with.model).clone();
+    model.clips =
+        vec![clip("hop", false, 120, &[(0, 0.0), (60, 1.5)]), clip("sway", true, 240, &[(0, 0.0), (120, 0.5)])];
+    with.model = Arc::new(model.clone());
+    let plays = |things: &Things, clip: &str, then: Option<&str>| {
+        let plays = Plays { clip: Some(clip.to_owned()), then: then.map(str::to_owned), again: 0 };
+        let mut things = things.clone();
+        things.plays = [(0, plays)].into();
+        things
+    };
+    let rests = Things::new(true, [with.clone()]);
+    let hops = plays(&rests, "hop", None);
+    let mut backdrop = Backdrop::begin(&gpu, &hops);
+    let world = made(&mut backdrop, &hops);
+    // However long the frames took that had only parts of it, it begins with the first that shows it.
+    let (mut target, _) = buffer(&card, &gpu, 64, 64);
+    for second in 0.. {
+        if world.is_there() {
+            break;
+        }
+        drawn(gpu.draw(&mut target, &scene(second as f32), Some(&world)).unwrap());
+    }
+    assert_eq!(backdrop.again(), soon);
+    let at = |seconds| seen(&card, &gpu, &scene(seconds), &world);
+    let still = begun(&card, &gpu, &rests);
+    let (rest, hopping) = (at(200.0), at(200.25));
+    // The leaves sway on the floor: at the same time all else is the same.
+    assert!(rest == seen(&card, &gpu, &scene(200.0), &still) && hopping != seen(&card, &gpu, &scene(200.25), &still));
+    assert_eq!(backdrop.again(), soon);
+    let over = at(201.0);
+    assert!(over != seen(&card, &gpu, &scene(201.0), &still) && backdrop.again() == slow);
+    for (things, moves) in [(plays(&rests, "none", None), slow), (plays(&rests, "hop", Some("sway")), soon)] {
+        assert!(Arc::ptr_eq(backdrop.world(Some(&things)).unwrap(), &world));
+        assert_eq!(backdrop.again(), soon);
+        for seconds in [202.0, 203.0, 206.0] {
+            at(seconds);
+        }
+        assert_eq!(backdrop.again(), moves);
+    }
+    // What its world leaves out for the panels' sake isn't reckoned.
+    for (step, moves) in [(2, slow), (0, soon)] {
+        world.gives_way(step, Duration::ZERO);
+        at(206.2);
+        assert_eq!(backdrop.again(), moves);
+    }
+    // Another body, of the same look and in the same clip.
+    model.parts[0].rest.scale = [1.0 + 1e-6; 3];
+    let other = Things::new(true, [Thing { model: Arc::new(model), ..with }]);
+    let before = at(206.3);
+    let sways = plays(&other, "hop", Some("sway"));
+    let next = next(&mut backdrop, &sways, &world);
+    assert!(near_all(&before, &seen(&card, &gpu, &scene(206.3), &next)));
+    assert!(!near_all(&before, &seen(&card, &gpu, &scene(206.8), &next)));
+}
+
+/// A world has so many parts at the most, however few corners they have: a thing past that is not drawn, but one
+/// after it that there is room for is.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_has_so_many_parts() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    // In a row, side by side, each smaller than the space it has.
+    let stands = |nth: usize, parts| {
+        let (mut model, group) = cube(Material::Glows, Detail::High);
+        model.parts.resize(parts, model.parts[0]);
+        let pose = Pose { at: [0.15 * nth as f32 - 0.7, -0.1, -4.0], scale: [0.1; 3], ..Pose::IDENTITY };
+        Thing { node: nth as u64, nth, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    };
+    let shows = |things: Vec<Thing>| seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(false, things)));
+    let eight = || (0..8).map(|nth| stands(nth, 31));
+    let nine = shows(eight().chain([stands(9, 8)]).collect());
+    assert!(nine == shows(eight().chain([stands(8, 9), stands(9, 8)]).collect()));
+    assert!(nine != shows(eight().collect()));
+}
+
+fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
+    a.iter().zip(b).filter(|(a, b)| !near(**a, **b)).count() < 20
 }

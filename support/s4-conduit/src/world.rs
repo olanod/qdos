@@ -2,8 +2,8 @@
 //! has no words for a world yet, so these are qdos's own. They are named here alone.
 
 use models::{Group, Model, Name, Pose, limits};
-use s4_protocol::{FILES_PROPERTY, FiniteF64, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
-use s4_rui::{BuildError, File, NodeBuilder, extension};
+use s4_protocol::{FILES_PROPERTY, FiniteF64, Integer, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
+use s4_rui::{BuildError, File, Key, Node, NodeBuilder, extension};
 
 use crate::LIMITS;
 
@@ -15,6 +15,11 @@ const THING: &str = "qdos.thing";
 const MAJOR: u16 = 1;
 /// A thing's property, as a `Transform` of S4 is written. Its files are in S4's own.
 const POSE: &str = "pose";
+/// The clip that it plays, and the one after that, by their names; and a number, which changes for the clip to
+/// play again.
+const CLIP: &str = "clip";
+const THEN: &str = "then";
+const AGAIN: &str = "again";
 
 /// The world's, if it says so: whether the shell's floor is there.
 const HAS_FLOOR: &str = "floor";
@@ -44,7 +49,9 @@ pub const REACH: f32 = 200.0;
 ///     let page = view::column().text("The garden");
 ///     // On the floor, two metres ahead.
 ///     let pose = Pose { at: [0.0, FLOOR, -2.0], ..Pose::IDENTITY };
-///     Ok(View::new(if outside { page.child(world()?.child(thing(tree, pose)?)) } else { page }))
+///     // It bows as it comes, and then sways in the wind.
+///     let tree = thing(tree, pose)?.clip("bow").then("sway");
+///     Ok(View::new(if outside { page.child(world()?.child(tree)) } else { page }))
 /// }
 /// ```
 pub fn world<M>() -> Result<NodeBuilder<M>, BuildError> {
@@ -68,13 +75,59 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// there is room for both. That goes by the node: give things that come and go a key each. The shell
 /// doesn't draw one that is out of the bounds of [`models::limits`], reaches further than [`REACH`],
 /// or is too much beside the others, and its log says why.
-pub fn thing<M>(body: &Body, pose: Pose) -> Result<NodeBuilder<M>, BuildError> {
+pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
     let Pose { at, turn, scale } = pose;
     let numbers = Transform { translation: at, rotation: turn, scale }.to_array();
     // One that is no number is no place to stand at: the shell is told of none.
     let numbers = numbers.map(|number| FiniteF64::new(number.into()).map(Value::Float));
     let pose = numbers.into_iter().collect::<Result<_, _>>().unwrap_or_default();
-    Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()).prop(POSE, Value::Array(pose)))
+    let node = extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned());
+    Ok(Thing(node.prop(POSE, Value::Array(pose))))
+}
+
+/// A [`thing`], to be a child of its [`world`]. It rests unless it plays a clip of its model.
+///
+/// One clip goes over into the next softly, in some 0.3 s. A clip goes on as the thing has another place or
+/// another body, whose clip of the same name it then plays from there on.
+pub struct Thing<M>(NodeBuilder<M>);
+
+impl<M> Thing<M> {
+    /// By which it is the same thing, among those of its world.
+    pub fn key(self, key: impl Into<Key>) -> Self {
+        Self(self.0.key(key))
+    }
+
+    /// It plays the clip of this name, from when it first shows. One that repeats goes on, and begins
+    /// anywhere in it, so that things which play the same don't move as one; any other holds its last pose.
+    /// With a name that its model doesn't have it rests, and the shell's log says so.
+    ///
+    /// Named together with another body it begins with that: until all files of that came, the last one goes on
+    /// in what it played.
+    pub fn clip(self, name: &str) -> Self {
+        self.says(CLIP, Value::Text(name.into()))
+    }
+
+    /// Once its clip is over, it plays the one of this name: the app need not wait for that. If that one
+    /// ends too, it holds its last pose. After a clip that repeats it never comes.
+    pub fn then(self, name: &str) -> Self {
+        self.says(THEN, Value::Text(name.into()))
+    }
+
+    /// It plays its clip anew each time this is another number than before. As it first shows the clip plays
+    /// once, whatever the number, and without one it is 0.
+    pub fn again(self, number: u32) -> Self {
+        self.says(AGAIN, Value::Integer(number.into()))
+    }
+
+    fn says(self, name: &str, value: Value) -> Self {
+        Self(self.0.prop(name, value))
+    }
+}
+
+impl<M> From<Thing<M>> for Node<M> {
+    fn from(Thing(node): Thing<M>) -> Self {
+        node.into()
+    }
 }
 
 /// What a [`thing`] looks like: the files of a model and of its groups. Make it once and keep it, as it
@@ -105,6 +158,16 @@ pub struct Named {
     pub files: Vec<Name>,
     /// Where it stands, if the app says a place.
     pub pose: Option<Pose>,
+    pub plays: Plays,
+}
+
+/// What a [`Thing`] plays: the names of its clip and of the one after that, and the number that changes for
+/// the clip to play again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plays {
+    pub clip: Option<String>,
+    pub then: Option<String>,
+    pub again: u64,
 }
 
 /// Its kinds, for both sides to say that they speak them.
@@ -126,7 +189,12 @@ fn named(node: &WidgetInstance) -> Named {
         Some(Value::Array(files)) => files.iter().map(name).collect(),
         _ => None,
     };
-    Named { node: node.id, files: files.unwrap_or_default(), pose: pose(node) }
+    // Of a name that is too long for a clip there is so much that it is still none's.
+    let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
+    let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
+    let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
+    let plays = Plays { clip: text(CLIP), then: text(THEN), again };
+    Named { node: node.id, files: files.unwrap_or_default(), pose: pose(node), plays }
 }
 
 fn name(file: &Value) -> Option<Name> {

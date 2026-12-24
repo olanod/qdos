@@ -301,6 +301,11 @@ impl Model {
         Model::read(&bytes).map(|_| bytes)
     }
 
+    /// Its clip of this name, if it has one.
+    pub fn clip(&self, name: &str) -> Option<&Clip> {
+        self.clips.iter().find(|clip| clip.name == name)
+    }
+
     /// The model's file, then those of `groups`. Fails unless these are the ones that it names, in its
     /// order, and all of it is within the limits.
     pub fn files(&self, groups: &[&Group]) -> Result<Vec<Vec<u8>>> {

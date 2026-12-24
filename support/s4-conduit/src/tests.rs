@@ -23,7 +23,7 @@ use s4_protocol::{
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
-use crate::world::{Body, thing, without_floor};
+use crate::world::{Body, Plays, thing, without_floor};
 
 mod blobs;
 mod files;
@@ -290,9 +290,11 @@ impl App for Garden {
         let page = view::column().text(format!("outside: {}", self.0)).button("go", ());
         let (model, groups) = Garden::tree();
         let tree = Body::new(&model, &groups.each_ref()).unwrap();
-        // The second is nowhere.
+        // The second is nowhere, and says nothing of a clip.
         let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
-        let things = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
+        let [tree, nowhere] = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
+        // No clip has a name as long as the second, which comes cut.
+        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7), nowhere];
         View::new(if self.0 {
             page.child(things.into_iter().fold(without_floor().unwrap(), |world, thing| world.child(thing)))
         } else {
@@ -621,6 +623,8 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
                 assert_eq!(tree.files, files.iter().map(|file| models::name(file)).collect::<Vec<_>>());
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
+                let [clip, then] = ["bow", &("sway".repeat(8) + "s")].map(|name| Some(name.to_owned()));
+                assert_eq!([&tree.plays, &nowhere.plays], [&Plays { clip, then, again: 7 }, &Plays::default()]);
                 assert!(blobs::files(&mut client, &mut server) == files[..3]);
             }
         }
