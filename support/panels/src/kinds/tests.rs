@@ -1,4 +1,4 @@
-use s4_protocol::{CrossAlign, Document, Route, Value};
+use s4_protocol::{CrossAlign, Document, MainAlign, Route, Value};
 use s4_rui::{Node, view};
 
 use super::{looks::TITLE, *};
@@ -129,14 +129,15 @@ fn a_text_s_lines_are_aligned() {
     }
 }
 
-/// What is drawn over lines that were moved hides them, as the pill of a scroll.
+/// What is drawn over lines that were moved hides them.
 #[test]
 fn aligned_lines_are_drawn_over() {
     let solid = |align| {
-        let scroll = (0..30).fold(view::scroll(), |scroll, _| scroll.child(view::text::<()>("Hay").align(align)));
-        level(&drawn(&laid_out(&document(scroll)), None)).solid.len()
+        let lines = view::column().child(view::text("Hay").align(align)).build().height_units(0.0);
+        let button = view::row().justify(MainAlign::Center).button("On", ());
+        level(&drawn(&laid_out(&document(view::column().child(lines).child(button))), None)).solid.len()
     };
-    // The pill is in the middle: over ink, it is all ink.
+    // The button is in the middle: over ink, it is all ink.
     assert!(solid(CrossAlign::Center) < solid(CrossAlign::Start));
 }
 

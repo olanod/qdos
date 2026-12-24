@@ -133,6 +133,7 @@ use crate::{
     gpu::Picture,
     keymap::Keymap,
     pad::Pad,
+    pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
@@ -746,6 +747,9 @@ struct Viewer {
     asked: usize,
     /// Where the user looks on the panel, if they do.
     aim: Option<Aim>,
+    /// Whether they ever did, as there may be no gaze; and from then on, which pills show.
+    looked: bool,
+    pills: Pills,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
@@ -819,6 +823,8 @@ impl Viewer {
             says_lost: false,
             asked: 0,
             aim: None,
+            looked: false,
+            pills: Pills::default(),
             dwell: None,
             voice: Voice::default(),
             speaks: None,
@@ -857,7 +863,10 @@ impl Viewer {
             // A report or a size there was no room for.
             let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
             let heard = self.speaks.as_ref().map(|_| Instant::now() + READS);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, again, heard].into_iter().flatten().min();
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, self.pills.goes(), again, heard]
+                .into_iter()
+                .flatten()
+                .min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -890,6 +899,7 @@ impl Viewer {
                 self.draw_volumes();
             }
             self.dwelt(Instant::now());
+            self.watch(Instant::now());
             self.report(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
@@ -1101,8 +1111,13 @@ impl Viewer {
                         continue;
                     }
                     let (on, typed_in) = (self.gazed(), self.typed_in());
-                    drawn |=
-                        self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                    let taken = on.filter(|&on| self.pills.takes(on, at));
+                    // What is open would close, were it not for a pill of its own that the press is on.
+                    if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
+                        drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                            layout.select(view, kept, taken)
+                        })?;
+                    }
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
@@ -1234,6 +1249,7 @@ impl Viewer {
     fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
         self.aim = aim;
+        self.looked |= aim.is_some();
         let on = self.gazed();
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
@@ -1389,6 +1405,17 @@ impl Viewer {
         }
     }
 
+    /// Has the pills of the scrolls that the user is at by `now` come, and those of the others go after a
+    /// while, and hands the view over so.
+    fn watch(&mut self, now: Instant) {
+        let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| self.looked) else { return };
+        let scrolls = view.levels().iter().flat_map(|level| &level.pills).map(|pill| pill.scroll).collect();
+        let attended = layout.attended(view, &self.kept, self.looks_at());
+        if self.pills.watch(scrolls, &attended, now) {
+            self.hand_over(false);
+        }
+    }
+
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
@@ -1401,10 +1428,15 @@ impl Viewer {
         }
     }
 
-    /// The target under the gaze, in the view as last drawn: none under the keys on the screen.
-    fn gazed(&self) -> Option<Target> {
+    /// Where the user looks on the view, if they do, and not at the keys on the screen.
+    fn looks_at(&self) -> Option<[f32; 2]> {
         let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
-        self.shown.as_ref()?.view.target(aim.gaze)
+        Some(aim.gaze)
+    }
+
+    /// The target there, in the view as last drawn.
+    fn gazed(&self) -> Option<Target> {
+        self.shown.as_ref()?.view.target(self.looks_at()?)
     }
 
     /// Draws the view again if what is kept of it changed: whether it did. It is flat under the
@@ -1471,6 +1503,9 @@ impl Viewer {
                 let app = Some(&*self.app).filter(|_| !self.at_side || self.named || ended);
                 let chrome = chrome(app, status, self.at_side.then_some(self.size));
                 let mut levels = levels(self.panel, self.size, view, &chrome);
+                for (pill, shows, _) in levels.iter_mut().flat_map(|level| &mut level.pills) {
+                    *shows = self.pills.shows(pill.scroll);
+                }
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
                 for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
@@ -2293,6 +2328,23 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             self.viewer.report(&mut self.client).unwrap();
+        }
+
+        /// Whether the pills of the only scroll show by `now`, and whether the view was handed over for that,
+        /// which was not drawn again.
+        fn pill(&mut self, now: Instant) -> (bool, bool) {
+            let handed = |steps: &Steps| lock(&steps.viewer.shared).shown.levels.clone();
+            let last = handed(self);
+            assert!(!self.viewer.kept.changed());
+            self.viewer.watch(now);
+            let levels = handed(self);
+            let mut pills = levels.iter().flat_map(|level| &level.pills);
+            (pills.next().unwrap().1, !Arc::ptr_eq(&levels, &last))
+        }
+
+        /// Whether that is scrolled down, but not to its end: it has two pills then.
+        fn is_scrolled(&self) -> bool {
+            lock(&self.viewer.shared).shown.levels[0].pills.len() == 2
         }
 
         /// Lets the gaze dwell until `now`.
@@ -5056,15 +5108,14 @@ pub(crate) mod tests {
         point.map(f32::from).into()
     }
 
-    /// A menu beside a button, and how often that was pressed.
-    #[derive(Default)]
-    struct Tools(Presses);
+    /// A menu of so many items beside a button, and how often that was pressed.
+    struct Tools(Presses, u32);
 
     impl App for Tools {
         type Message = u32;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
-            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
+            let menu = view::menu("Tools", (0..self.1).map(|n| MenuItem::item(format!("Plane {n}"))).collect(), |_| 0);
             s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
         }
 
@@ -5078,7 +5129,7 @@ pub(crate) mod tests {
     #[test]
     fn a_menu_closes_by_a_press_elsewhere() {
         let presses = Presses::default();
-        let mut steps = Steps::new(Tools(presses.clone()));
+        let mut steps = Steps::new(Tools(presses.clone(), 1));
         let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
         let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
         steps.select(at_menu);
@@ -5093,6 +5144,87 @@ pub(crate) mod tests {
             assert_eq!((levels(&steps), *presses.0.lock().unwrap()), (1, pressed));
             assert_eq!(steps.viewer.kept.focus() == Some(menu), pressed == 0);
         }
+    }
+
+    /// The pills of a scroll go once the user has looked elsewhere for a while, and come back as they look
+    /// at it, with the view as it was drawn; and nothing is handed over while neither is so. The select at
+    /// one that is gone, or on its way back, presses nothing. Until there was any gaze they show.
+    #[test]
+    fn pills_show_while_the_user_is_at_their_scroll() {
+        let (mut steps, start) = (Steps::new(Terms), Instant::now());
+        let ((_, beside), (_, at_pill)) = (steps.target(0), steps.target(1));
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!([0, 9].map(|seconds| steps.pill(after(seconds))), [(true, false); 2]);
+        steps.gaze(Some(beside), after(10));
+        assert_eq!(steps.pill(after(10)), (true, false));
+        assert!(steps.viewer.pills.goes().is_some_and(|at| at < after(11)));
+        assert_eq!([11, 12].map(|seconds| steps.pill(after(seconds))), [(false, true), (false, false)]);
+        for (at, scrolls, comes) in [(13, false, true), (13, false, false), (14, true, false)] {
+            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(at) };
+            steps.viewer.input(&mut steps.client, [select], after(at)).unwrap();
+            assert_eq!((steps.is_scrolled(), steps.pill(after(at))), (scrolls, (true, comes)), "{at}");
+        }
+    }
+
+    /// The select at the pill of a menu that is open, but which is on its way back, leaves that open.
+    #[test]
+    fn a_menu_stays_open_for_a_press_at_its_pill() {
+        let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
+        let [(_, at_menu), (_, beside)] = [0, 1].map(|n| steps.target(n));
+        let after = |tenths| start + Duration::from_millis(100) * tenths;
+        steps.select(at_menu);
+        let view = &steps.viewer.shown.as_ref().unwrap().view;
+        let mut targets = view.targets().iter();
+        let n = targets.position(|(at, shown)| matches!(at.part, Part::Scroll(_)) && shown.is_some()).unwrap();
+        let (_, at_pill) = steps.target(n);
+        steps.gaze(Some(beside), after(0));
+        assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
+        let mut pills = |tenths| {
+            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(tenths) };
+            steps.viewer.input(&mut steps.client, [select], after(tenths)).unwrap();
+            steps.viewer.watch(after(tenths));
+            lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
+        };
+        assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
+    }
+
+    /// A pill that the gaze put the focus on goes too. But Enter and Space press it at once all the same,
+    /// and it stays, wherever the user looks, as long as they go by the keys.
+    #[test]
+    fn a_pill_stays_for_the_keys() {
+        for key in [Key::Enter, Key::Space] {
+            let (mut steps, start) = (Steps::new(Terms), Instant::now());
+            let ((_, beside), (pill, at_pill)) = (steps.target(0), steps.target(1));
+            let after = |seconds| start + Duration::from_secs(seconds);
+            steps.gaze(Some(at_pill), after(0));
+            steps.dwell(after(1));
+            assert_eq!(steps.viewer.kept.focus(), Some(pill));
+            steps.gaze(None, after(1));
+            assert_eq!([1, 2].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+            steps.keys(&[key]);
+            assert!(steps.is_scrolled());
+            assert_eq!([3, 9].map(|seconds| steps.pill(after(seconds))), [(true, true), (true, false)]);
+            // The gaze takes the focus away from there, and then the pill goes.
+            steps.gaze(Some(beside), after(10));
+            assert_eq!([10, 19].map(|seconds| steps.pill(after(seconds)).0), [true; 2]);
+            steps.dwell(after(20));
+            assert_eq!([20, 21].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+        }
+    }
+
+    /// A button, and beside it a text with more than shows.
+    struct Terms;
+
+    impl App for Terms {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let text = (0..60).fold(view::scroll(), |text, line| text.text(format!("Term {line}")));
+            let page = view::row().child(view::column().button("Agree", ())).child(text.build().grow(1.0));
+            s4_rui::View::new(page)
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}
     }
 
     /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
