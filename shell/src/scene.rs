@@ -821,12 +821,12 @@ impl Scene<'_> {
                 for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
                     let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
                     let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
-                        // Its alt shows, and its own quad is left out.
+                        // What is instead of it shows, and its own quad is left out.
                         ink.extend(parts.to(end));
                         parts.to(after).for_each(drop);
                         continue;
                     };
-                    // Its alt is left out, and its own quad is the picture's.
+                    // That is left out, and its own quad is the picture's.
                     ink.extend(parts.to(start));
                     parts.to(end).for_each(drop);
                     let kind = Kind::Picture { picture, size: *size, radius: *radius };
