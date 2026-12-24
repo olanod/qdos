@@ -1120,11 +1120,13 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
     // Also once the last picture came.
-    while {
+    loop {
         let comes = scene.pictures().any(|(_, picture)| picture.comes());
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
-        comes
-    } {}
+        if !comes {
+            break;
+        }
+    }
     write(name, SIZE, pixel);
 }
 

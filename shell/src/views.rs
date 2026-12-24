@@ -290,6 +290,7 @@ enum Input {
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
 const INPUTS: usize = 256;
+
 /// The most bytes that a view's pictures have in files not read yet: those of no more than a pixel, which
 /// no frame has to draw, could be any number.
 const UNREAD: u64 = 16 << 20;
@@ -859,6 +860,7 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let named = named(client);
+                    // For the log.
                     self.has_room(Self::pixels(&named), VIEW_PIXELS, "pixels");
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;

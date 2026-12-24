@@ -37,14 +37,12 @@ pub struct Picture {
 enum State {
     /// No frame was to show it yet.
     Sent(Bytes),
-    /// The reader is to read it, once it is its turn.
+    /// The reader is to read it, once it is its turn, and then has the file.
     Given(Bytes),
-    /// The reader has it.
-    Reading,
     /// It could not be read.
     Refused,
     /// In an image of the GPU's, since it was read; and what is left to copy there, until it is there.
-    Read(Image, Instant, Option<Staging>),
+    Read { image: Image, since: Instant, left: Option<Staging> },
 }
 
 /// An image of the GPU's, as a fragment shader's descriptor set.
@@ -64,12 +62,12 @@ impl Picture {
 
     /// Whether it is on its way: a frame that shows it has it read, or copies a part, or waits for it.
     pub fn comes(&self) -> bool {
-        matches!(*lock(&self.state), State::Sent(_) | State::Given(..) | State::Reading | State::Read(.., Some(_)))
+        matches!(*lock(&self.state), State::Sent(_) | State::Given(_) | State::Read { left: Some(_), .. })
     }
 
     /// The descriptor set that samples it, once it is there.
     pub(super) fn set(&self) -> Option<vk::DescriptorSet> {
-        if let State::Read(image, _, None) = &*lock(&self.state) { Some(image.set) } else { None }
+        if let State::Read { image, left: None, .. } = &*lock(&self.state) { Some(image.set) } else { None }
     }
 
     /// Whether it is there to be drawn.
@@ -79,7 +77,7 @@ impl Picture {
 
     /// Since when there is something to copy, if there is.
     pub(super) fn since(&self) -> Option<Instant> {
-        if let State::Read(_, since, Some(_)) = &*lock(&self.state) { Some(*since) } else { None }
+        if let State::Read { since, left: Some(_), .. } = &*lock(&self.state) { Some(*since) } else { None }
     }
 
     /// How many bytes its file has, until it is read.
@@ -88,13 +86,13 @@ impl Picture {
     }
 
     /// Records in `commands` that as much of it is copied as there is of `most` bytes, which it takes
-    /// from those. It has only once these are `submitted`.
+    /// from those. It is copied only once these are `submitted`.
     ///
     /// # Safety
     /// `commands` are of its device, being recorded outside a render pass, and submitted before any
     /// others that use it.
     pub(super) unsafe fn copy(&self, commands: vk::CommandBuffer, most: &mut u64) {
-        if let State::Read(.., Some(left)) = &mut *lock(&self.state) {
+        if let State::Read { left: Some(left), .. } = &mut *lock(&self.state) {
             // SAFETY: as the caller ensures.
             unsafe { left.copy(commands, most) };
         }
@@ -103,10 +101,11 @@ impl Picture {
     /// Told that the commands which copy are submitted. What it was copied from, if that was the last of
     /// it: no longer to be used once they are done.
     pub(super) fn submitted(&self) -> Option<Staging> {
-        let State::Read(.., left) = &mut *lock(&self.state) else { return None };
+        let State::Read { left, .. } = &mut *lock(&self.state) else { return None };
         left.take_if(Staging::submitted)
     }
 
+    /// How many pixels it has.
     pub(crate) fn pixels(&self) -> u64 {
         u64::from(self.of.width) * u64::from(self.of.height)
     }
@@ -131,19 +130,19 @@ impl fmt::Debug for Picture {
     }
 }
 
-/// What the reader's thread is given.
-enum Given {
-    /// A picture to read, on the panel of that place.
+/// What the reader's thread is asked.
+enum Asked {
+    /// To read a picture, on the panel of that place.
     Read(usize, Weak<Picture>),
-    /// What no frame uses any more, to free: so much memory at once would hold a frame up.
-    Done(Box<dyn Send>),
+    /// To free what no frame uses any more: so much memory at once would hold a frame up.
+    Free(Box<dyn Send>),
 }
 
 /// The thread that reads pictures, and frees them. It frees all that is done with before it reads the
 /// next: however fast views exchange theirs, no more is there beside what they have than their last
 /// frames used, which go on while one is read.
 pub(super) struct Reader {
-    give: Sender<Given>,
+    ask: Sender<Asked>,
 }
 
 impl Reader {
@@ -156,41 +155,44 @@ impl Reader {
     ) -> Result<Reader> {
         Reader::with(move |file, of| {
             let size = [of.width, of.height];
-            let picture = pictures::read(&file.0, size)?;
+            let picture = pictures::read(file, size)?;
             let levels: Vec<_> = picture.levels.iter().map(|level| level.as_flattened()).collect();
             // SAFETY: the device is valid for good, and the rest its.
             unsafe {
                 let (texture, left) = staged(&device, &memory, vk::Format::R8G8B8A8_UNORM, size, &levels, PART)?;
                 let (pool, set) = descriptor_set(&device, layout, &[texture.view])?;
-                Ok(State::Read(Image { texture, pool, set }, Instant::now(), Some(left)))
+                let image = Image { texture, pool, set };
+                Ok(State::Read { image, since: Instant::now(), left: Some(left) })
             }
         })
     }
 
     /// One that has `read` read each.
-    fn with(read: impl Fn(&Bytes, PictureRef) -> Result<State> + Send + 'static) -> Result<Reader> {
-        let (give, given) = mpsc::channel();
+    fn with(read: impl Fn(&[u8], PictureRef) -> Result<State> + Send + 'static) -> Result<Reader> {
+        let (ask, asked) = mpsc::channel();
         let reads = move || {
             let mut turns = Turns::default();
             loop {
-                while let Some(one) = if turns.is_empty() { given.recv().ok() } else { given.try_recv().ok() } {
+                while let Some(one) = if turns.is_empty() { asked.recv().ok() } else { asked.try_recv().ok() } {
                     match one {
-                        Given::Read(panel, one) => turns.give(panel, one),
-                        Given::Done(done) => drop(done),
+                        Asked::Read(panel, one) => turns.give(panel, one),
+                        Asked::Free(done) => drop(done),
                     }
                 }
                 // None only once this ended.
                 let Some(picture): Option<Weak<Picture>> = turns.next() else { return };
                 // Unless its view went on without it.
                 let Some(picture) = picture.upgrade() else { continue };
-                let given = mem::replace(&mut *lock(&picture.state), State::Reading);
-                let State::Given(file) = given else { continue };
+                let file = match &mut *lock(&picture.state) {
+                    State::Given(Bytes(file)) => mem::take(file),
+                    _ => continue,
+                };
                 let read = read(&file, picture.of).inspect_err(|e| eprintln!("An app's picture is not shown: {e}"));
                 *lock(&picture.state) = read.unwrap_or(State::Refused);
             }
         };
         thread::Builder::new().name("pictures".into()).spawn(reads).map_err(failed("no thread to read pictures"))?;
-        Ok(Reader { give })
+        Ok(Reader { ask })
     }
 
     /// Has `picture`, on the panel of that place, read, if it was not given to it yet.
@@ -199,7 +201,7 @@ impl Reader {
         if let State::Sent(file) = &mut *state {
             *state = State::Given(Bytes(mem::take(&mut file.0)));
             // The thread ends only after this.
-            let _ = self.give.send(Given::Read(panel, Arc::downgrade(picture)));
+            let _ = self.ask.send(Asked::Read(panel, Arc::downgrade(picture)));
         }
     }
 }
@@ -252,7 +254,7 @@ impl Used {
         let copied = mem::take(&mut self.copied);
         if !(pictures.is_empty() && copied.is_empty()) {
             // The thread ends only after this.
-            let _ = reader.give.send(Given::Done(Box::new((pictures, copied))));
+            let _ = reader.ask.send(Asked::Free(Box::new((pictures, copied))));
         }
     }
 }
@@ -327,7 +329,7 @@ mod tests {
         let pictures = [(); 3].map(|()| largest());
         pictures.iter().for_each(|picture| reader.read(0, picture));
         assert_eq!(said.recv(), Ok("read"));
-        reader.give.send(Given::Done(Box::new(old))).unwrap();
+        reader.ask.send(Asked::Free(Box::new(old))).unwrap();
         pictures.iter().for_each(|_| go.send(()).unwrap());
         assert_eq!([(); 3].map(|()| said.recv().unwrap()), ["freed", "read", "read"]);
         while pictures.iter().any(|picture| picture.comes()) {
