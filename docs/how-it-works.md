@@ -47,7 +47,9 @@ ends ("Health and the watchdog").
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
   their USB device that holds their model's interfaces, claimed from their drivers
   (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
-  `speaker`, the sound streams, described below. The events of the
+  `speaker`, the sound streams, described below; `world`, to fill all that the user sees
+  around the panels: the system tells each app that has a conduit to its holder, so that
+  the shell knows whose world to draw. It draws none yet. The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`
   has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can

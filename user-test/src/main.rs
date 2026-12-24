@@ -339,7 +339,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
             eprintln!("got: {got}; lease: {held}; {set}; opened again: {}", open_again(&fd));
             given.leases.insert(info.card, Lease { fd, target });
         }
-        Update::Conduit { app: other, socket } => {
+        Update::Conduit { app: other, socket, .. } => {
             // The conduit it replaces is read first, as far as it goes.
             if let Some(old) = given.conduits.remove(&other) {
                 read_greetings(&other, &old);
@@ -425,7 +425,9 @@ fn line(update: &Update) -> String {
         Update::Display { info, .. } => return ready(info),
         Update::Glasses { info, .. } => return plugged(info),
         Update::Sound { info, .. } => return heard(info),
-        Update::Conduit { app, .. } => return format!("conduit {app} opened"),
+        Update::Conduit { app, world, .. } => {
+            return format!("conduit {app} opened{}", if *world { ", which may show a world" } else { "" });
+        }
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
         Update::Event(event) => event,

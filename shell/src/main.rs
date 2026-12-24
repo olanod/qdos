@@ -305,7 +305,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, socket } => views.connect(&app, socket),
+                Update::Conduit { app, socket, .. } => views.connect(&app, socket),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),

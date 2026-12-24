@@ -71,7 +71,7 @@ fn served() -> (SystemEnd, thread::JoinHandle<Result<(), Error>>) {
 fn sees(system: &SystemEnd) -> Client {
     let (socket, view) = pair();
     let app = "shell".to_string().try_into().unwrap();
-    system.send(&ToUser::Update(Update::Conduit { app, socket: view })).unwrap();
+    system.send(&ToUser::Update(Update::Conduit { app, world: false, socket: view })).unwrap();
     let mut client = shell(socket);
     until(&mut client, |client| client.documents().document().is_some());
     client

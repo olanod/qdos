@@ -441,7 +441,7 @@ impl Host {
             let [given, woken, _] = fds.map(|fd| !fd.revents().is_empty());
             if given {
                 match system.try_next()? {
-                    Some(Update::Conduit { app, socket }) if *app == *shell => server.reconnect(socket)?,
+                    Some(Update::Conduit { app, socket, .. }) if *app == *shell => server.reconnect(socket)?,
                     Some(Update::Reply { reply, .. }) => server.replied(reply),
                     _ => {}
                 }
@@ -474,7 +474,7 @@ fn io(e: Errno) -> Error {
 fn conduit(system: &System, shell: &str, mut replied: impl FnMut(Reply)) -> Result<OwnedFd, Error> {
     loop {
         match system.next()? {
-            Update::Conduit { app, socket } if *app == *shell => return Ok(socket),
+            Update::Conduit { app, socket, .. } if *app == *shell => return Ok(socket),
             Update::Reply { reply, .. } => replied(reply),
             _ => {}
         }

@@ -62,7 +62,8 @@ impl Apps {
         let ((ours, theirs), (view, socket)) = (pair()?, pair()?);
         let system = Arc::new(SystemEnd::try_from(ours)?);
         system.send(&ToUser::Hello { version: VERSION })?;
-        system.send(&ToUser::Update(Update::Conduit { app: Name::try_from("shell".to_string())?, socket }))?;
+        let shell = Name::try_from("shell".to_string())?;
+        system.send(&ToUser::Update(Update::Conduit { app: shell, world: false, socket }))?;
         // Past CONNECTION_FD, for `dup2` to make another descriptor, which outlives `exec`.
         let given = fcntl_dupfd_cloexec(&theirs, CONNECTION_FD + 1)?;
         let connect = move || {
