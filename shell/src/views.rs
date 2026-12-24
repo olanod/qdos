@@ -477,9 +477,10 @@ impl Views {
         self.typed(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
     }
 
-    /// Has the user speak from now on, in this `language`, where a key would go; or if they do there
-    /// already, ends that as a pause does.
-    pub fn speak(&mut self, ahead: usize, language: Language) {
+    /// Has the user speak from now on where a key would go, in English, or in the `other` language; or
+    /// if they do there already, ends that as a pause does.
+    pub fn speak(&mut self, ahead: usize, other: bool) {
+        let language = if other { Language::SPANISH } else { Language::ENGLISH };
         self.typed(ahead, false, false, |faced| Input::Speak { language, faced });
     }
 
@@ -3725,7 +3726,7 @@ pub(crate) mod tests {
         let mut two = Two::of(Views::for_window(|| (), Board::default()), kinds);
         let ear = Ear::new(&two.views.voice, || ());
         two.on_fields();
-        two.views.speak(0, Language::ENGLISH);
+        two.views.speak(0, false);
         (two, ear)
     }
 
@@ -3746,7 +3747,7 @@ pub(crate) mod tests {
     fn what_is_said_is_typed_where_it_began() {
         let (mut two, mut ear) = heard_so_far("Water the");
         while !two.views.gaze(1, None) {}
-        two.views.speak(1, Language::ENGLISH);
+        two.views.speak(1, false);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })), "they are done");
         ear.hears(Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
         two.gets(0, "Water the peas.", 0);
@@ -3782,11 +3783,11 @@ pub(crate) mod tests {
         drop(ear);
         two.gets(0, "Water the", 0);
         says(&two, "The listening stopped");
-        two.views.speak(0, Language::ENGLISH);
+        two.views.speak(0, false);
         two.taken();
         says(&two, "This system can't listen");
         let mut ear = Ear::new(&two.views.voice, || ());
-        two.views.speak(0, Language::ENGLISH);
+        two.views.speak(0, false);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
         two.keys(0, &typing("m"));
         two.gets(0, "Water them", 0);
@@ -3813,7 +3814,7 @@ pub(crate) mod tests {
         // With its end, the process is gone.
         until(&two.views, &mut [], |_| two.views.voice.listen(Language::ENGLISH, Instant::now()).is_none());
         two.keys(0, &[Key::Escape]);
-        two.views.speak(1, Language::ENGLISH);
+        two.views.speak(1, false);
         marker(&mut two, "This system can't listen");
         two.keys(1, &typing("peas"));
         two.gets(1, "peas", 0);
@@ -3829,7 +3830,7 @@ pub(crate) mod tests {
             let times = two.apps[0].got().0.len();
             two.until(|two, _| two.apps[0].got().0.len() > times);
             assert_eq!(two.views.voice.marker(Instant::now()), full);
-            two.views.speak(0, Language::ENGLISH);
+            two.views.speak(0, false);
             while !matches!(ear.asked(), Ok(ToVoice::Listen { .. })) {}
         }
     }

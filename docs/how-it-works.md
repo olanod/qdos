@@ -303,6 +303,16 @@ it out, as the VMs have no GPU it draws with.
   only by the glasses' select, and only a target it is on; while a menu is open, a press out
   of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
   wins ([views.rs](../shell/src/views.rs)).
+- **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
+  a password, and Ctrl+Shift+Space does in Spanish instead of English. A pause ends it, or
+  Ctrl+Space again. The words so far show in the field, and the app is told once, of the whole
+  text ([typing.rs](../support/panels/src/typing.rs)). Any other key, or a select, closes the
+  microphone and keeps the words that show, but Escape drops them. Ctrl+Z takes the text back.
+  A process of its own hears, and only that has the microphone. From the ask on, until that
+  process says it is closed, the shell shows a marker over all else, and it has the microphone
+  closed when the marker can't be seen: with the display gone, or the window hidden or not in
+  front ([voice.rs](../shell/src/voice.rs)). No app is told that the user speaks, and nothing
+  said is logged. No image starts that process yet.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

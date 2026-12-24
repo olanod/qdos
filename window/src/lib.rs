@@ -197,6 +197,9 @@ impl Shell {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
                 keys.into_iter().for_each(|key| front.key(key, event.repeat));
+                if let Some(other) = keys::speaks(&event.logical_key, self.held, event.repeat) {
+                    front.speak(other);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),

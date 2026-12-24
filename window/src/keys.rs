@@ -44,6 +44,13 @@ pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: boo
     key.into_iter().collect()
 }
 
+/// Whether a press of `key` with `held` down, no `repeat` of one, has the user speak; and if so,
+/// whether in the other language.
+pub fn speaks(key: &Pressed, held: ModifiersState, repeat: bool) -> Option<bool> {
+    let speaks = *key == Pressed::Named(NamedKey::Space) && held - ModifiersState::SHIFT == ModifiersState::CONTROL;
+    (speaks && !repeat).then_some(held.shift_key())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +84,19 @@ mod tests {
         for held in [ModifiersState::ALT, ModifiersState::SHIFT, ModifiersState::SUPER] {
             assert_eq!(press("v", ctrl | held), []);
         }
+    }
+
+    /// Ctrl+Space has the user speak, with Shift in the other language, once a press, and types nothing.
+    #[test]
+    fn ctrl_space_has_the_user_speak() {
+        let (ctrl, space) = (ModifiersState::CONTROL, Pressed::Named(NamedKey::Space));
+        assert_eq!(speaks(&space, ctrl, false), Some(false));
+        assert_eq!(speaks(&space, ctrl | ModifiersState::SHIFT, false), Some(true));
+        assert_eq!(keys(&space, Some(" "), ctrl, false), []);
+        for (held, repeat) in [(ctrl, true), (ctrl | ModifiersState::ALT, false), (ModifiersState::SHIFT, false)] {
+            assert_eq!(speaks(&space, held, repeat), None);
+        }
+        assert_eq!(speaks(&Pressed::Character("c".into()), ctrl, false), None);
     }
 
     /// A key held presses or pastes once, and moves on, or types, as it repeats.

@@ -141,11 +141,13 @@ impl Front {
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        self.views.voice.seen(self.focused && !hidden);
     }
 
     /// The window came in front of the desktop's others, or another did.
     pub fn focused(&mut self, focused: bool) {
         self.focused = focused;
+        self.views.voice.seen(focused && !self.hidden);
         // Of a button let go of elsewhere nothing is told.
         if !focused {
             self.release();
@@ -205,6 +207,11 @@ impl Front {
     /// A press of `key`, or a `repeat` of it.
     pub fn key(&mut self, key: Key, repeat: bool) {
         self.views.key(self.look.panel, key, repeat);
+    }
+
+    /// The user is to speak, in the `other` language or not; or is done.
+    pub fn speak(&mut self, other: bool) {
+        self.views.speak(self.look.panel, other);
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -649,6 +656,25 @@ pub(crate) mod tests {
         thread::sleep(goes.saturating_duration_since(Instant::now()));
         assert_eq!(shows(&mut front), None);
         assert_eq!(front.due(false), None);
+    }
+
+    /// The user is heard only in a window that is in front and in sight.
+    #[test]
+    fn a_window_left_hears_nothing() {
+        let mut front = Front::new(SIZE, || (), Empty);
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        front.views.hear_by(rustix::io::dup(&shell).unwrap());
+        drop(shell);
+        let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
+        front.focused(true);
+        for leave in leaves {
+            let _dictation = front.views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
+            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            leave(&mut front, true);
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            assert!(front.views.voice.listen(Language::ENGLISH, Instant::now()).is_none());
+            leave(&mut front, false);
+        }
     }
 
     /// Which of the apps the user faces `now`.

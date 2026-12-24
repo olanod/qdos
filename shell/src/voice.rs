@@ -57,6 +57,8 @@ pub struct Dictation {
 struct State {
     /// The process that hears, if there is one.
     conduit: Option<Arc<ShellEnd>>,
+    /// The user can't see the marker.
+    unseen: bool,
     /// The id of the dictation begun last.
     id: u32,
     now: Option<Now>,
@@ -126,9 +128,25 @@ impl Voice {
         }
     }
 
+    /// Whether the user sees the marker. If not, the microphone closes, as by a key: what was heard so
+    /// far is the text. And it doesn't open until they do.
+    pub fn seen(&self, seen: bool) {
+        let mut state = self.lock();
+        state.unseen = !seen;
+        let open = |now: &&mut Now| !now.cancelled && now.microphone != Microphone::Closed;
+        if let Some(now) = state.now.as_mut().filter(|now| !seen && open(now)) {
+            let words = now.words.take();
+            state.words = Some(Words::All(words));
+            state.cancel();
+        }
+    }
+
     /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so.
     pub fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
         let mut state = self.lock();
+        if state.unseen {
+            return None;
+        }
         let id = state.id.wrapping_add(1);
         if !state.tell(ToVoice::Listen { id, language }) {
             state.why = Some(("This system can't listen", now + SAYS));
@@ -190,10 +208,7 @@ impl Drop for Dictation {
             return;
         }
         state.words = None;
-        if let Some(now) = &mut state.now {
-            now.cancelled = true;
-            state.tell(ToVoice::Cancel { id: self.id });
-        }
+        state.cancel();
     }
 }
 
@@ -244,6 +259,14 @@ impl State {
     /// Sends `ask`: whether it went. It never waits.
     fn tell(&self, ask: ToVoice) -> bool {
         self.conduit.as_ref().is_some_and(|conduit| matches!(conduit.try_send(&ask), Ok(TrySend::Sent)))
+    }
+
+    /// Has the process that hears close the microphone, and drop what it heard, unless it is to already.
+    fn cancel(&mut self) {
+        if let Some(now) = self.now.as_mut().filter(|now| !now.cancelled) {
+            now.cancelled = true;
+            self.tell(ToVoice::Cancel { id: self.id });
+        }
     }
 
     /// Takes in what the process that hears said by `now`.
@@ -545,6 +568,30 @@ pub(crate) mod tests {
         (played.voice, played.dictation) = (Voice::default(), None);
         assert!(matches!(played.ear.asked(), Ok(ToVoice::Cancel { .. })));
         assert!(matches!(played.ear.asked(), Err(Error::Closed)));
+    }
+
+    /// Once the marker is out of sight the microphone closes, and what was heard so far is the text; but
+    /// if it had closed by then, the whole text still comes. It opens for no one who doesn't see it.
+    #[test]
+    fn the_microphone_is_open_in_sight_only() {
+        let mut played = Played::new();
+        played.listens();
+        played.ear.hears(Heard::Words(line("Water the")));
+        played.ear.hears(Heard::Level(90));
+        played.shows(Some(LISTENS));
+        played.voice.seen(false);
+        assert_eq!(played.ear.asked().unwrap(), ToVoice::Cancel { id: played.ear.id });
+        assert_eq!(played.words(), Some(Words::All(Some(line("Water the")))));
+        assert_eq!(played.marker(), Some(LISTENS), "until it is closed");
+        assert!(played.voice.listen(Language::ENGLISH, Instant::now()).is_none());
+        played.voice.seen(true);
+        played.listens();
+        played.ear.hears(Heard::Closed);
+        played.shows(Some(Marker::Writes));
+        played.voice.seen(false);
+        played.ear.hears(Heard::Ended(Ok(line("Water the peas."))));
+        played.shows(None);
+        assert_eq!(played.words(), Some(Words::All(Some(line("Water the peas.")))));
     }
 
     /// Another process that hears, as when the system started it again, takes the place of the last,
