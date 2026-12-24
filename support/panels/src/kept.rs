@@ -34,6 +34,8 @@ use crate::{
 pub struct Kept {
     // Where the user is.
     focus: Option<Target>,
+    /// Whether they last went by a key, and not by the gaze or the glasses' select.
+    pub(crate) by_keys: bool,
     /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
     beside: Option<NodeId>,
@@ -206,6 +208,7 @@ impl Kept {
     /// something open that it is not in.
     pub fn rest_on(&mut self, target: Target) {
         if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+            self.by_keys = false;
             self.focus_on(Some(target));
         }
     }

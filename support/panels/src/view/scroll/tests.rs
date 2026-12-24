@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ButtonVariant, ListItem, MenuItem, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -464,4 +464,52 @@ fn hostile_collections_are_bounded() {
             assert_in_panel(&view);
         }
     }
+}
+
+/// The user is at each scroll that they look at, or near a pill of, and not at one under a dialog; and
+/// at those that the focus is in while they go by the keys, not where the gaze or a select put it.
+#[test]
+fn the_user_is_at_the_scrolls_they_look_at_or_go_in() {
+    let above = || more_lines(view::column(), 4);
+    let list = view::list((0..30).map(|row| ListItem::new(format!("row {row}"))).collect(), |_| ()).build();
+    let page = above().child(more_lines(view::scroll().child(list.height_units(5.0)), 9).height_units(8.0));
+    let (layout, mut kept, view) = shown(page);
+    let list = list_of(&layout);
+    let page = layout.items.iter().find(|item| item.what == What::Scroll).unwrap().node.unwrap();
+    let [both, outer, none] = [vec![page, list], vec![page], vec![]].map(BTreeSet::from_iter);
+    let at = |kept: &Kept, line: f32| layout.attended(&view, kept, Some([LINE, line * LINE]));
+    assert_eq!([6.0, 10.5, 3.0].map(|line| at(&kept, line)), [both.clone(), outer, none.clone()]);
+    for (does, attends) in [(None, &none), (Some(Key::Down), &both), (Some(Key::Select), &none)] {
+        match does {
+            None => kept.rest_on(row(list, 0)),
+            Some(Key::Select) => _ = layout.select(&view, &mut kept, Some(row(list, 1))),
+            Some(key) => _ = layout.key(&view, &mut kept, key),
+        }
+        assert_eq!(layout.attended(&view, &kept, None), *attends, "{does:?}");
+    }
+
+    let scrolled = |dialog: Option<Node<()>>| {
+        let page = above().child(lines(30).height_units(8.0));
+        let (layout, mut kept, view) = shown(dialog.into_iter().fold(page, |page, dialog| page.child(dialog)));
+        let node = kept.scrolls.keys().next().copied().unwrap();
+        kept.scroll_by(node, Way::Down, 100.0);
+        let view = if kept.changed() { layout.draw(&mut kept) } else { view };
+        let near = [[WIDTH / 2.0, 2.5], [WIDTH / 2.0, 1.5], [LINE, 2.5]].map(|[x, line]| [x, line * LINE]);
+        near.map(|at| layout.attended(&view, &kept, Some(at)).contains(&node))
+    };
+    assert_eq!(scrolled(None), [true, false, false]);
+    let dialog = view::dialog().header(view::text("Sow?")).on_dismiss(()).build();
+    assert_eq!(scrolled(Some(dialog.into())), [false; 3]);
+}
+
+/// A pill is all ink, which alone fades, also over none; its rim and its shade come first, then its fill.
+#[test]
+fn a_pill_is_ink_alone() {
+    let (.., view) = shown(lines(9).child(view::column().height_units(30.0)).button("On", ()));
+    let [Pill { ink, rim, rect, .. }] = &level(&view).pills[..] else { panic!("{:?}", level(&view).pills) };
+    let on_it = |quad: &&Quad| quad.color == Role::Raised.color() && visible(intersect(quad.rect, *rect)).is_some();
+    assert_eq!(level(&view).solid.iter().filter(on_it).count(), 0);
+    let quads = &level(&view).ink[ink.clone()];
+    let fills = quads.iter().position(|quad| quad.color == Role::Raised.color());
+    assert!(fills == Some(*rim) && *rim > 0 && quads.last().unwrap().uv == Icon::ChevronDown.uv());
 }

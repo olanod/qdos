@@ -9,6 +9,10 @@
 //! no room for two, a pill takes half of it, even alone, so that none moves as the other
 //! comes.
 //!
+//! A pill is over what one may want to read, and is of use only to who is at its scroll, by the
+//! gaze or by the keys ([`Layout::attended`]). For who draws the view to fade the others, each is
+//! told apart ([`Pill`]), and stays a target.
+//!
 //! Empty space below the last thing to see or to press, as a padding, is not more to go on for;
 //! but a scroll that goes on for such a thing goes to the end of that space too.
 //!
@@ -27,11 +31,11 @@
 //! them, and not at each page. It is told of the same ones once, whatever it sends, so
 //! that a report and the slice it brings cannot follow each other for ever.
 
-use std::mem;
+use std::{collections::BTreeSet, mem};
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, ROUNDING, View, inset, intersect, moved, raised, visible};
+use super::{Before, Inside, Pen, Pill, ROUNDING, View, contains, inset, intersect, moved, raised, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -46,6 +50,8 @@ const PILL_WIDTH: f32 = 4.0;
 const PILL_HEIGHT: f32 = CONTROL_LINES;
 const PILL_GAP: f32 = 0.2;
 const PILL_SHARE: f32 = 1.0 / 3.0;
+/// How far from a pill one looks who may mean it, in lines.
+const PILL_NEAR: f32 = 2.0;
 
 /// The bar where an item will be: how high, and how far in, in lines; and how wide, one
 /// after another, of the room there is before the pills, so that none is under one.
@@ -346,6 +352,23 @@ impl Layout {
         Some(())
     }
 
+    /// The scrolls that the user is at in `view`, drawn of this layout: those they look `at`, or near a
+    /// pill of, but none under what is open; and if they go by the keys, those the focus is in.
+    pub fn attended(&self, view: &View, kept: &Kept, at: Option<[f32; 2]>) -> BTreeSet<NodeId> {
+        let near = -PILL_NEAR * self.line;
+        let mut attended = BTreeSet::new();
+        for level in &view.levels {
+            let looks = |rect: Rect| at.is_some_and(|at| contains(&rect, at));
+            let near = |node| level.pills.iter().any(|pill| pill.scroll == node && looks(inset(pill.rect, near)));
+            let scrolls = level.scrolls.iter().filter(|&&(rect, node)| looks(rect) || near(node));
+            attended.extend(scrolls.map(|&(_, node)| node));
+        }
+        let focus = kept.focus().filter(|_| kept.by_keys).and_then(|focus| self.place(focus));
+        let around = focus.into_iter().flat_map(|at| self.around(at));
+        attended.extend(around.filter(|item| item.what == What::Scroll).filter_map(|item| item.node));
+        attended
+    }
+
     /// Draws the pills of `scroll`, over all that is `within` it, it being in what is
     /// `around`. None if there are too many.
     pub(super) fn pills(
@@ -375,6 +398,7 @@ impl Layout {
             let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let mut draw = || {
+                pen.all_ink = true;
                 let raised = pen.rise(raised::pill(rect, target, around, focused, kept), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused)?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
@@ -382,10 +406,14 @@ impl Layout {
                 Some(())
             };
             let drawn = draw();
+            pen.all_ink = false;
             if drawn.is_none() {
                 before.restore(pen, view);
                 return None;
             }
+            let ink = before.ink..pen.level.ink.len();
+            let filled = pen.level.ink.iter().skip(ink.start).position(|quad| quad.color == pen.color(fill));
+            pen.level.pills.push(Pill { scroll: node, ink, rim: filled.unwrap_or_default(), rect });
             let shown = visible(intersect(rect, shows));
             pen.level.hits.extend(shown.map(|rect| (rect, Some(target))));
             view.targets.push((target, shown));

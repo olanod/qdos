@@ -118,6 +118,8 @@ pub struct Level {
     pub raised: Vec<Raised>,
     /// The pictures in its ink, in the order they are in.
     pub pictures: Vec<Pictured>,
+    /// The pills of its scrolls, in the order they are in.
+    pub pills: Vec<Pill>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
@@ -137,6 +139,18 @@ pub struct Moving {
     pub left: f32,
     /// And from its right: how far to that side what goes over may come from.
     pub right: f32,
+}
+
+/// A pill of the scroll of this node, all of it ink: for who draws the view to fade it while the user
+/// is elsewhere ([`Layout::attended`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pill {
+    pub scroll: NodeId,
+    pub ink: Range<usize>,
+    /// How many of its ink, the first, are its rim and the shade around it. Its fill is over them at its
+    /// round ends, and so must stay until they are gone.
+    pub rim: usize,
+    pub rect: Rect,
 }
 
 /// A picture of a level, which is not in the atlas: who draws the view draws the one or the other.
@@ -229,7 +243,8 @@ struct Pen {
     /// Where ink is: a rectangle for each text, and for each other quad. A surface over
     /// any is ink too, as that ink would show over it.
     inked: Vec<Rect>,
-    /// Whether the surface being drawn is over ink.
+    /// Whether all that is drawn is to be ink, and whether the surface being drawn is over any.
+    all_ink: bool,
     over_ink: bool,
     /// Whether what is drawn is under what is over all else.
     dimmed: bool,
@@ -490,7 +505,8 @@ impl Pen {
     /// Finds whether what is drawn next, in `rect`, is over ink.
     fn goes_over(&mut self, rect: Rect) {
         let shown = intersect(rect, self.clip);
-        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
+        self.over_ink =
+            self.all_ink || self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
     }
 
     /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
@@ -687,6 +703,7 @@ impl Layout {
                 level: Level::default(),
                 clip: around,
                 inked: Vec::new(),
+                all_ink: false,
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
                 plated: false,
