@@ -22,7 +22,9 @@
 //! was left out.
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
-//! or a fraction, and which it keeps where there is no room: it does not shrink.
+//! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
+//! shows nothing: in a row it gives way once all beside it has, to two lines at the least.
+//! It keeps its height; what is in it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
 //!
@@ -78,6 +80,8 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
+/// How narrow what is beside a volume may make it, in lines.
+const LEAST: f32 = 2.0;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
 
@@ -695,7 +699,7 @@ pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
     in_scroll: bool,
-    vertical: bool,
+    pub vertical: bool,
     aligned: bool,
     pub group: Option<NodeId>,
     /// In ems of the body's.
@@ -909,9 +913,11 @@ impl Tree {
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in
     /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
-    /// more than the panel leaves it, however deep it is.
+    /// more than the panel leaves it, however deep it is. And what is beside a volume gives way
+    /// before the volume does.
     fn close(&mut self) {
         let mut scrolls = vec![false; self.items.len()];
+        let mut volumes = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
@@ -923,6 +929,15 @@ impl Tree {
             if let (Some(item), Some(holds)) = (self.items.get_mut(parent), scrolls.get_mut(parent)) {
                 item.end = item.end.max(end);
                 *holds |= scroll && !over;
+            }
+            if let (Some(Item { what: What::Volume, .. }), Some(holds)) = (self.items.get(i), volumes.get_mut(parent)) {
+                *holds = true;
+            }
+        }
+        for (item, node) in self.items.iter().zip(&mut self.nodes) {
+            let beside = item.parent.and_then(|parent| volumes.get(parent)) == Some(&true);
+            if beside && item.what != What::Volume {
+                node.style.flex_shrink *= 1e6;
             }
         }
     }
@@ -1002,6 +1017,22 @@ impl Tree {
         self.work = Work { layouts: self.work.layouts + 1, measured };
         if let (Some(Node { style, .. }), Some(text)) = (self.get(id), self.text_of(id)) {
             return compute_leaf_layout(inputs, style, |_, _| 0.0, |_, available| text.measure(available.width));
+        }
+        if let (Some(Node { style, .. }), Some(Item { what: What::Volume, .. })) =
+            (self.get(id), self.items.get(usize::from(id)))
+        {
+            // The most its style lets it have: 0 where it is to have a part of its parent's.
+            let own = style.max_size.width.value();
+            let width = |available| match available {
+                AvailableSpace::Definite(room) => own.min(room),
+                AvailableSpace::MinContent => own.min(LEAST * self.metrics.line),
+                AvailableSpace::MaxContent => own,
+            };
+            let measure = |known: Size<Option<f32>>, available: Size<_>| Size {
+                width: known.width.unwrap_or(width(available.width)),
+                height: known.height.unwrap_or_default(),
+            };
+            return compute_leaf_layout(inputs, style, |_, _| 0.0, measure);
         }
         compute_flexbox_layout(self, id, inputs)
     }
