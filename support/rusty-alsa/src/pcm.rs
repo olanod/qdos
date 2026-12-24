@@ -6,7 +6,7 @@ use std::{fmt, ops::RangeInclusive, slice, time::Duration};
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    fd::{AsFd, OwnedFd},
+    fd::{AsFd, BorrowedFd, OwnedFd},
     fs::{OFlags, fcntl_setfl},
     io::{self, Errno, fcntl_dupfd_cloexec},
 };
@@ -348,6 +348,13 @@ impl Player {
 /// stop, it ends at once if no copy of its file is open, or else once its buffer is full.
 #[derive(Debug)]
 pub struct Recorder(Stream);
+
+/// To wait on with other files: readable once there is a period to read, or the stream failed.
+impl AsFd for Recorder {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.file.as_fd()
+    }
+}
 
 impl Recorder {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other

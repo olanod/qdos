@@ -1,23 +1,23 @@
 //! What is said into a microphone, as text for the shell (`speech` has the messages). It is
-//! to be a process of its own, which opens the microphone; this crate is tested on the
-//! host, on recorded clips.
+//! an app of its own (`voice/bin`), of which this crate is all but the start.
 //!
-//! A [`Conversation`] with the shell takes its asks and the sound, and answers. While
-//! the shell wants it to listen ([`Conversation::listens`]) the caller keeps a
-//! microphone open, and at no other time. The sound is in memory only until the model
-//! has heard it, and neither it nor what was said goes to a log.
+//! The app ([`run`]) has the microphones from the system and a conduit to the shell. A
+//! `conversation` with the shell takes its asks and the sound, and answers. While the shell
+//! wants it to listen the app keeps a `microphone` open, and at no other time. The sound is
+//! in memory only until the model has heard it, and neither it nor what was said goes to a log.
 //!
-//! One thread does all of it. It takes the longest over the text, 1.5 s for 20 s of sound on
-//! the board, while the sound waits in the driver's buffer; between two words of it the
-//! shell's next ask is looked for. It is not while sound is heard, which takes 0.15 s for each
-//! second handed in at once: small pieces keep the shell waiting the least.
+//! One thread does all of it but the load of a model. It takes the longest over the text, 2.5 s
+//! for 20 s of quick speech on the board, while the sound waits in the driver's buffer; between
+//! two words of it the shell's next ask is looked for. It is not while sound is heard, which
+//! takes 0.15 s for each second handed in at once: small pieces keep the shell waiting the least.
 //!
-//! What is left to whoever opens the microphone:
-//! - The 20 s and the pause are counted in samples. A microphone that gives none needs a
-//!   clock beside them, or it stays open.
-//! - As the id that is listened to changes, what the driver still holds is of the time
-//!   before, and is dropped.
-//! - The driver's buffer holds what comes while words are written: 3 s of sound.
+//! The microphone does not wait for the model, which loads for a second or more as the shell
+//! first asks: what is said meanwhile is heard once the model is there. After two minutes with
+//! nothing to hear the model's memory is free again.
+//!
+//! The 20 s and the pause are counted in samples, and the microphone has a clock beside them,
+//! which closes one that gives none. Each `Listen` has the microphone started anew, as what the
+//! driver still holds is of the time before.
 //!
 //! What tells that nobody speaks any more is a far smaller model (`finder`), of which `pause`
 //! makes the end of what is said.
@@ -45,16 +45,21 @@ mod engine;
 mod fake;
 mod finder;
 mod maths;
+mod microphone;
 mod pause;
 mod pinned;
+mod process;
 mod weights;
 
 use std::time::Duration;
 
-pub use conversation::Conversation;
+pub use process::run;
 
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;
+
+/// The most samples that are heard at once: half a second.
+const AT_ONCE: usize = RATE / 2;
 
 /// The samples in `time`.
 const fn samples(time: Duration) -> usize {
