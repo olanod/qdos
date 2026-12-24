@@ -4573,6 +4573,28 @@ pub(crate) mod tests {
 
     /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
+        used(root, focus, |layout, view, kept| {
+            for &key in keys {
+                layout.key(view, kept, key);
+                *view = layout.draw(kept);
+            }
+        })
+    }
+
+    /// The same, as the user speaks in that target, a field, once `words` were heard.
+    pub(crate) fn heard(root: impl Into<s4_rui::Node<()>>, focus: usize, words: &str) -> Shown {
+        used(root, Some(focus), |layout, view, kept| {
+            layout.listen(view, kept);
+            kept.hears(words);
+        })
+    }
+
+    /// The same, once the user `does` something.
+    fn used(
+        root: impl Into<s4_rui::Node<()>>,
+        focus: Option<usize>,
+        does: impl FnOnce(&Layout, &mut View, &mut Kept),
+    ) -> Shown {
         let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
@@ -4580,10 +4602,8 @@ pub(crate) mod tests {
             view = layout.draw(&mut kept);
         }
         let places = go(&mut levels(0, "app", &view, None), view.levels(), &[], Duration::ZERO);
-        for &key in keys {
-            layout.key(&view, &mut kept, key);
-            view = layout.draw(&mut kept);
-        }
+        does(&layout, &mut view, &mut kept);
+        view = layout.draw(&mut kept);
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, view.levels(), &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }

@@ -19,7 +19,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
+        tests::{at_rest, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -75,6 +75,9 @@ fn views_are_drawn_as_pictures() {
         ("fields-focused", drawn_as(fields(), Some(0))),
         ("fields-selected", typed(fields(), Some(0), &[Key::Select])),
         ("fields-typed", typed(fields(), Some(0), &typing("Robin"))),
+        ("fields-heard", heard(fields(), 1, "and the last of the")),
+        ("fields-heard-full", heard(field_full(), 0, "Keep the rest for next year.")),
+        ("fields-heard-long", heard(fields(), 2, "which is dry in winter")),
         ("fields-invalid-typed", typed(fields(), Some(1), &[Key::Backspace])),
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
@@ -83,6 +86,14 @@ fn views_are_drawn_as_pictures() {
         (
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
+        ),
+        (
+            "notes-heard",
+            heard(
+                notes(),
+                1,
+                "And those from the neighbours, if they do well this summer and there is room for them by the wall",
+            ),
         ),
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
@@ -426,6 +437,12 @@ fn fields() -> Node<()> {
         .child(labelled("Member number", field("2041").disabled(true).into()))
         .child(search.child(view::button("Search", ())))
         .into()
+}
+
+/// A field with room for one more word.
+fn field_full() -> Node<()> {
+    let notes = view::field("Sow. ".repeat(818), |_| ()).width_units(40.0);
+    page("Garden notes").child(view::form_field(notes).label(view::text("This week"))).into()
 }
 
 /// Fields of several lines: one with room, one with more in it than shows, and one empty.

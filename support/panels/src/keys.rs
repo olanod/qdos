@@ -20,6 +20,8 @@
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again. In one of several lines Enter begins a line, and while the user types there
 //!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
+//! - **Words heard so far** in a field, while the user speaks there, are kept as if typed by any
+//!   key, before it does what it does; only Escape takes them away, and does no more then.
 //! - **A desktop's Ctrl+A** selects all of the text in such a field: the next that is typed takes
 //!   its place. Ctrl+C and Ctrl+X copy it, but not a password, and Ctrl+V puts a text at the
 //!   caret, as one that is typed at once.
@@ -53,9 +55,11 @@ use s4_protocol::{NodeId, UiEvent};
 
 use crate::{
     Kept, Layout, Part, Target, View, Way,
-    layout::{Field, Item, first},
+    kept::Given,
+    layout::{Field, Holds, Item, first},
     over::Over,
     press::{Does, Press},
+    typing::Said,
 };
 
 /// How far an arrow scrolls, in lines: about a row.
@@ -120,6 +124,10 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app, once it has all that
     /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        if key == Key::Escape && self.said(kept, "") != Said::Nowhere {
+            return None;
+        }
+        self.keep_heard(kept);
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
         match (self.typed_in(view, kept), key) {
@@ -195,6 +203,7 @@ impl Layout {
     /// Puts the `text`, if there is any, in the field with the focus, at once, as if typed there.
     /// It is asked for only if one would take it.
     pub fn paste(&self, view: &View, kept: &mut Kept, text: impl FnOnce() -> Option<String>) {
+        self.keep_heard(kept);
         if let Some((node, field)) = self.typed_in(view, kept)
             && let Some(text) = text()
         {
@@ -202,10 +211,39 @@ impl Layout {
         }
     }
 
+    /// Takes it that the user speaks from now in the field with the focus, and so types there. False
+    /// if there is none that shows or is typed in, or it is for a password.
+    pub fn listen(&self, view: &View, kept: &mut Kept) -> bool {
+        let field = self.typed_in(view, kept).filter(|(_, field)| field.holds != Holds::Secret);
+        if field.is_some() {
+            kept.typing.heard = Some(Given::new(String::new(), self.version));
+            (kept.typing.on, kept.moved) = (true, true);
+        }
+        field.is_some()
+    }
+
+    /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
+    /// with nothing said, only takes those away. The user speaks no more then. A key, a paste or a
+    /// select in this view says the words heard so far itself, before it does anything; before the
+    /// user goes to another, or copies, the caller is to.
+    pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
+        let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
+        let Some((node, field)) = node.zip(node.and_then(|node| self.field(node))) else { return Said::Nowhere };
+        kept.said(node, field, self.version, said)
+    }
+
+    /// Says the words heard so far, if the user speaks.
+    fn keep_heard(&self, kept: &mut Kept) {
+        if let Some(words) = kept.typing.heard.as_ref().map(|heard| heard.value.clone()) {
+            self.said(kept, &words);
+        }
+    }
+
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
     /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
     /// only closes it. What to send the app, as by a key.
     pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
+        self.keep_heard(kept);
         if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
             kept.close();
             return None;
