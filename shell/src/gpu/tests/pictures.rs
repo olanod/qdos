@@ -21,7 +21,7 @@ use crate::{
     scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{at_rest, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
+        tests::{asks, at_rest, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -217,12 +217,39 @@ fn the_keys_are_drawn_as_pictures() {
     }
 }
 
+/// A thing straight ahead, farther than the panels, as an eye sees it with the head turned so many
+/// degrees to the left: behind the view of an app as any other, beside one at the side, and as a field of
+/// that is typed in.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_view_at_the_side_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let thing = [cuboid([0.0, 0.0, -3.0], Quat::IDENTITY, [0.7; 3], [230, 150, 40])];
+    for (name, at_side, picked, left) in [
+        ("side-not", false, false, 0.0),
+        ("side", true, false, 0.0),
+        ("side-turned", true, false, -5f32),
+        ("side-faced", true, false, -15.0),
+        ("side-typed-in", true, true, -15.0),
+    ] {
+        let shown = asks(at_side, picked);
+        let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+        let orientation = Quat::from_rotation_vector([0.0, left.to_radians(), 0.0]);
+        seen_with(&card, &gpu, name, orientation, &panels, &[&thing]);
+    }
+}
+
 /// Writes what an eye of a wearer whose head `orientation` turns sees of `panels` as the
 /// picture `name`.
 fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, orientation: Quat, panels: &Panels) {
+    seen_with(card, gpu, name, orientation, panels, &[]);
+}
+
+/// The same, and of these `boxes`.
+fn seen_with(card: &OwnedFd, gpu: &Gpu, name: &str, orientation: Quat, panels: &Panels, boxes: &[&[Cuboid]]) {
     let [width, height] = [1920, 1080];
     let (mut target, pixel) = buffer(card, gpu, width, height);
-    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[]), None).unwrap());
+    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, boxes), None).unwrap());
     write(name, [width, height], pixel);
 }
 
