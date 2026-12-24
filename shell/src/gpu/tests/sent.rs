@@ -83,12 +83,25 @@ fn a_picture_comes_a_part_a_frame() {
     let mut panels = page(&png, [400.0, 200.0], 30.0, ground);
     let one = panels[0].as_ref().unwrap().levels[0].clone();
     let (place, picture) = one.pictures[0].clone();
-    let next = (Pictured { instead: 2..2, ..place }, picture);
+    let next = (Pictured { instead: 2..2, ..place }, picture.clone());
     let two = Level { pictures: vec![one.pictures[0].clone(), next], ..one.clone() };
     panels[0].as_mut().unwrap().levels = [two.clone()].into();
     assert!(comes(&card, &gpu, &panels).0 > 10);
-    let runs = |level| Scene { world: vec![level], ..scene(Quat::IDENTITY, None, &panels, &[]) }.runs().len();
-    assert_eq!(runs(&[two]), runs(&[one]));
+    let runs = |level| {
+        Scene { world: vec![std::slice::from_ref(level)], ..scene(Quat::IDENTITY, None, &panels, &[]) }.runs().len()
+    };
+    assert_eq!(runs(&two), runs(&one));
+    // With nothing in its place, as a photo of someone without initials, it leaves out nothing else.
+    let bare =
+        [Level { pictures: vec![(Pictured { instead: 1..1, ..one.pictures[0].0.clone() }, picture)], ..one.clone() }];
+    let bare = Scene { world: vec![&bare], reticle: None, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+    let runs = bare.runs();
+    let ink: Vec<_> = runs.iter().filter(|run| run.kind != Kind::Solid).collect();
+    assert_eq!(
+        ink.iter().map(|run| matches!(run.kind, Kind::Picture { .. })).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_eq!(ink.iter().flat_map(|run| run.parts.concat()).collect::<Vec<_>>(), one.ink);
     // A file that is no picture of its size never comes, and nothing waits for it.
     let mut broken = png.bytes().to_vec();
     broken.truncate(200);

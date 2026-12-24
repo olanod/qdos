@@ -24,3 +24,4 @@ speech = { path = "../support/speech" }
 claxon = "0.4"
 rustix = { workspace = true, features = ["net"] }
 tempfile = "3"
+toml = "1"

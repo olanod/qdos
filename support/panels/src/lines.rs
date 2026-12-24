@@ -103,7 +103,7 @@ mod tests {
     fn lines_break_as_texts_do() {
         let text = "Sow the beans once the last frost is over,\nand water them\n\nin the morning, at the root.";
         for width in [6.0, 9.5, 14.0, 60.0] {
-            let shown: Vec<_> = wrap(text, width).map(|line| line.text).collect();
+            let shown: Vec<_> = wrap(text, width, 0.0).map(|line| line.text).collect();
             assert_eq!(of(text, width).map(|line| text[line].trim_end()).collect::<Vec<_>>(), shown, "{width}");
         }
     }

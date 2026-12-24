@@ -219,7 +219,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses.
+  on the glasses. An app names an icon by S4's name for it, to be before a text or a label
+  ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
+  still gets its label from the app: that is its name, and it shows if the icon is not known.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
   `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
@@ -485,7 +487,7 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by SHA-256. A module the
+(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
 it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
