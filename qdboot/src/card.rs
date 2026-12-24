@@ -92,7 +92,8 @@ fn chosen(mut disks: Vec<Disk>, name: Option<&str>) -> Result<Disk> {
 /// Refuses a disk too small for an image of `size` bytes, or in use.
 fn fits(disk: &Disk, size: u64) -> Result<()> {
     if disk.size < size {
-        return Err(eyre!("{} has {}, and the image {}: nothing was written", disk.name, bytes(disk.size), bytes(size)));
+        let Disk { name, size: holds, .. } = disk;
+        return Err(eyre!("{name} holds {holds} bytes, and the image has {size}: nothing was written"));
     }
     match disk.partitions.iter().find(|partition| partition.mounted) {
         Some(partition) => Err(eyre!("{} is mounted: unmount it first. Nothing was written", partition.name)),
@@ -432,7 +433,7 @@ mod tests {
         let said = |result: Result<()>| result.unwrap_err().to_string();
         assert!(fits(&disk("sdb"), 1_610_612_736).is_ok());
         let small = said(fits(&Disk { size: 1_000_000_000, ..disk("sdb") }, 1_610_612_736));
-        assert_eq!(small, "sdb has 1.0 GB, and the image 1.6 GB: nothing was written");
+        assert_eq!(small, "sdb holds 1000000000 bytes, and the image has 1610612736: nothing was written");
         let boot = udisks::Partition { name: "sdb1".into(), mounted: true, ..udisks::Partition::default() };
         let used = said(fits(&Disk { partitions: vec![boot], ..disk("sdb") }, 1));
         assert_eq!(used, "sdb1 is mounted: unmount it first. Nothing was written");
