@@ -20,7 +20,7 @@
 //! Over the keys are words that complete the one typed so far (`words`), but never in a
 //! password. Nor is there a key to speak there; elsewhere it is beside Space, if the system can hear
 //! the user, with one for the language. As they speak it shows how loud they are, as a `voice::Wave`
-//! drawn on it, which takes no layout, and a press on it ends that. What was said, or pasted, can be taken back
+//! drawn on it, which takes no layout, and a press on it mutes. What was said last, or pasted, can be taken back
 //! by a key as long as it is what was typed last. What is typed, and which key is pressed, is never
 //! logged. An app may draw keys that look like these, and gains nothing by it: these type only in its
 //! own fields.
@@ -40,7 +40,7 @@ use crate::{
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
     views::Typed,
-    voice::{self, Stage, Voice, Wave},
+    voice::{self, Voice, Wave},
     words,
 };
 
@@ -72,7 +72,7 @@ const HOLDS: f32 = 12.0;
 
 /// What pressing a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Does {
+pub enum Does {
     Types(Key),
     /// Types the rest of a word, and a space.
     Completes(&'static str),
@@ -80,9 +80,9 @@ enum Does {
     Shift,
     /// Shows the digits and signs, or the letters again.
     Signs,
-    /// Has the user speak, or ends that.
+    /// Has what the user says heard, or mutes it.
     Speaks,
-    /// Has them speak in this language, now if they do already, or after the text if they are to then.
+    /// Has it go by this language, now if it listens.
     Turns(Language),
 }
 
@@ -226,8 +226,15 @@ impl Pad {
         changed
     }
 
+    /// What the key does that a user with this `aim` looks at, if any.
+    pub fn does_at(&self, aim: Aim) -> Option<Does> {
+        let on = self.nearest(aim)?;
+        let nth = self.view.targets().iter().position(|&(target, _)| target == on)?;
+        self.does.get(nth).copied()
+    }
+
     /// Presses the key the user looks at, if any, which is down until it is let go: what that types. The
-    /// one for the language sets that of `voice`, which the keys learn as they keep up.
+    /// one for the language sets that of `voice`, which the keys and a dictation learn as they keep up.
     pub fn press(&mut self, aim: Aim, voice: &Voice) -> Vec<Typed> {
         self.look(Some(aim));
         let Some(on) = self.kept.focus() else { return Vec::new() };
@@ -252,10 +259,7 @@ impl Pad {
                 self.spaced = true;
             }
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
-            Does::Turns(language) => {
-                voice.speak_in(language);
-                typed.extend(self.wave.filter(|wave| wave.stage != Stage::Done).map(|_| Typed::Speak(language)));
-            }
+            Does::Turns(language) => voice.speak_in(language),
             Does::Shift | Does::Signs => {}
         }
         let shift = match does {

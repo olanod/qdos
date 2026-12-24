@@ -18,7 +18,7 @@ use std::{
 use ash::vk;
 use s4_conduit::{Bytes, VIEW_PIXELS, s4_protocol::PictureRef};
 
-use super::{Staging, Texture, descriptor_set, staged, wait};
+use super::{Images, Staging, World, images, staged, wait};
 use crate::{Result, failed};
 
 /// The most bytes that a frame copies.
@@ -42,14 +42,7 @@ enum State {
     /// It could not be read.
     Refused,
     /// In an image of the GPU's, since it was read; and what is left to copy there, until it is there.
-    Read { image: Image, since: Instant, left: Option<Staging> },
-}
-
-/// An image of the GPU's, as a fragment shader's descriptor set.
-struct Image {
-    texture: Texture,
-    pool: vk::DescriptorPool,
-    set: vk::DescriptorSet,
+    Read { image: Images, since: Instant, left: Option<Staging> },
 }
 
 impl Picture {
@@ -111,13 +104,6 @@ impl Picture {
     }
 }
 
-impl Drop for Image {
-    fn drop(&mut self) {
-        // SAFETY: it is no longer in use: the last frame that used it is drawn (`Used`).
-        unsafe { self.texture.device.destroy_descriptor_pool(self.pool, None) };
-    }
-}
-
 impl PartialEq for Picture {
     fn eq(&self, other: &Picture) -> bool {
         self.of == other.of
@@ -160,8 +146,7 @@ impl Reader {
             // SAFETY: the device is valid for good, and the rest its.
             unsafe {
                 let (texture, left) = staged(&device, &memory, vk::Format::R8G8B8A8_UNORM, size, &levels, PART)?;
-                let (pool, set) = descriptor_set(&device, layout, &[texture.view])?;
-                let image = Image { texture, pool, set };
+                let image = images(&device, layout, vec![texture])?;
                 Ok(State::Read { image, since: Instant::now(), left: Some(left) })
             }
         })
@@ -236,13 +221,14 @@ impl<T> Turns<T> {
     }
 }
 
-/// What the last frame of a target used of pictures: kept until that is drawn.
+/// What the last frame of a target used of pictures, and the world: kept until that is drawn.
 pub(super) struct Used {
     pub device: Arc<ash::Device>,
     /// Signalled then.
     pub drawn: vk::Fence,
     pub pictures: Vec<Arc<Picture>>,
-    /// Whether it copies a part of one.
+    pub world: Option<Arc<World>>,
+    /// Whether it copies a part of any.
     pub copies: bool,
     pub copied: Vec<Staging>,
 }
@@ -251,10 +237,10 @@ impl Used {
     /// Lets go of it, as that is drawn: what nothing else uses, the thread of `reader` frees.
     pub fn done(&mut self, reader: &Reader) {
         let pictures: Vec<_> = self.pictures.drain(..).filter_map(Arc::into_inner).collect();
-        let copied = mem::take(&mut self.copied);
-        if !(pictures.is_empty() && copied.is_empty()) {
+        let (world, copied) = (self.world.take().and_then(Arc::into_inner), mem::take(&mut self.copied));
+        if !(pictures.is_empty() && world.is_none() && copied.is_empty()) {
             // The thread ends only after this.
-            let _ = reader.ask.send(Asked::Free(Box::new((pictures, copied))));
+            let _ = reader.ask.send(Asked::Free(Box::new((pictures, world, copied))));
         }
     }
 }
@@ -264,12 +250,12 @@ impl Drop for Used {
         // SAFETY: both are valid for good.
         if unsafe { wait(&self.device, self.drawn) }.is_err() {
             // The GPU hangs, and may still use them.
-            mem::forget((mem::take(&mut self.pictures), mem::take(&mut self.copied)));
+            mem::forget((mem::take(&mut self.pictures), self.world.take(), mem::take(&mut self.copied)));
         }
     }
 }
 
-fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

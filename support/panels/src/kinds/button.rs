@@ -1,6 +1,7 @@
-//! `s4.button`: its label in the middle of its surface, as its variant, its being
-//! selected and its being disabled say; a glyph alone, in a round one. One that expands,
-//! or is among those that do, starts with a chevron, or the room for one.
+//! `s4.button`: its label in the middle of its surface, after its icon if the app names one, as
+//! its variant, its being selected and its being disabled say. The icon is alone if the app says
+//! `icon-only`: the label is still the button's name. An icon or a glyph alone is in a round
+//! one. One that expands, or is among those that do, starts with a chevron, or the room for one.
 
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, JustifyContent, LengthPercentage};
@@ -8,7 +9,7 @@ use taffy::{Dimension, JustifyContent, LengthPercentage};
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Metrics, Surface, Tree},
+    layout::{At, Metrics, Surface, Text, Tree},
 };
 
 impl Tree {
@@ -26,12 +27,12 @@ impl Tree {
             _ => (BUTTON, Role::Text),
         };
         let chevron = chevron(node, role);
-        let label = node.text("label").unwrap_or_default();
+        let label = self.said(node, em, role, None);
         let mut style = self.control(node.layout, at);
         // The labels of those that expand line up.
         let justify = if chevron.is_some() { JustifyContent::FLEX_START } else { JustifyContent::CENTER };
         style.justify_content = style.justify_content.or(Some(justify));
-        if chevron.is_none() && label.chars().count() == 1 {
+        if chevron.is_none() && label.text().is_some_and(Text::is_alone) {
             (style.padding.left, style.padding.right) = (LengthPercentage::length(0.0), LengthPercentage::length(0.0));
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
@@ -40,7 +41,6 @@ impl Tree {
         if let Some(chevron) = chevron {
             self.icon(chevron, em, inside)?;
         }
-        let label = self.text(label, em, role);
         self.part(label, inside)
     }
 }

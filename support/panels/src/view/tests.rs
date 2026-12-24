@@ -9,7 +9,7 @@ use crate::{
     ATLAS, Key, LINE_HEIGHT,
     kept::Scrolled,
     layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
-    max_quads, wrap,
+    max_quads,
 };
 
 /// Text wraps to its box, between words; the quads stay in the panel.
@@ -18,7 +18,7 @@ fn text_wraps_to_its_box() {
     let words = "the quick brown fox jumps over the lazy dog ".repeat(3);
     let layout = laid_out(&document(view::column().text(words.trim())));
     let [[_, top], [right, bottom]] = rect_of(&layout, words.trim());
-    let lines = wrap(words.trim(), WIDTH / EM).count();
+    let lines = Weight::Regular.wrap(words.trim(), WIDTH / EM, 0.0).count();
     assert!(lines > 2);
     assert!(near(top, 0.0) && near(bottom, lines as f32 * LINE) && right <= WIDTH);
     let view = drawn(&layout, None);
@@ -839,7 +839,7 @@ fn hostile_documents_are_bounded() {
     for (root, starves) in documents {
         let document = committed(root);
         for (viewport, starves) in [VIEWPORT, SHELL].into_iter().zip(starves) {
-            let (layout, Work { layouts, measured }) = Layout::with_work(&document, viewport);
+            let (layout, Work { layouts, measured }) = Layout::with_work(&document, viewport, &Kept::default());
             let most = (layout.items.len() * LAYOUTS_PER_ITEM).clamp(TREE_LAYOUTS.start, TREE_LAYOUTS.end);
             assert!(layouts <= most && measured <= MAX_MEASURED, "{layouts} layouts, {measured} bytes");
             assert_eq!(

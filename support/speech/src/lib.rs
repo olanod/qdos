@@ -2,11 +2,11 @@
 //! conduit: the shell asks it to listen, and gets what was said as text. The sound
 //! itself never crosses.
 //!
-//! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it: levels
-//! and the words so far, [`Heard::Closed`] once the microphone is closed for the text to be
-//! written, then one [`Heard::Ended`], and nothing with that id after it. One `Listen` runs at
-//! a time: a newer one ends the older as [`NoText::Cancelled`]. [`ToVoice::Finish`] ends it with
-//! its text.
+//! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it. It goes on over any
+//! silence, until the shell ends it or it can't go on, and gives what is said sentence by sentence:
+//! levels, the words so far, and the text as a [`Heard::Sentence`], in the order they were spoken. The
+//! microphone stays open meanwhile. [`Heard::Ended`] comes once, and nothing with that id after it.
+//! One `Listen` runs at a time: a newer one ends the older as [`Stopped::Cancelled`].
 //! There is no hello, as both ends come in one image.
 //!
 //! The process that hears runs a model over what a microphone picks up, so the shell
@@ -26,11 +26,6 @@ pub type ShellEnd = Conduit<ToVoice, FromVoice>;
 /// The end of the process that hears.
 pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
-/// The longest one `Listen` hears: then it ends, with the text of what it has.
-pub const LISTEN_MAX: Duration = Duration::from_secs(20);
-/// How long a `Listen` waits for someone to speak: then it ends as [`NoText::NothingHeard`],
-/// as a stray press may have begun it.
-pub const SILENCE_MAX: Duration = Duration::from_secs(5);
 /// The least sound between two levels, and between two times the words so far. By the clock
 /// they can come later, and levels several at once, while words or the text are written.
 pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
@@ -42,17 +37,19 @@ pub const LINE_MAX: usize = 2048;
 /// What the shell asks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToVoice {
-    /// Listen now, until the speaker pauses, or for [`SILENCE_MAX`] if nobody speaks.
+    /// Listen from now on. A pause ends a sentence, and not the `Listen`.
     Listen { id: u32, language: Language },
-    /// Stop now, and write what was said, as if the pause had come. Changes nothing if `id`
-    /// ended already or its text is being written.
+    /// End the sentence here, as if the pause had come, and listen on, in this language. Each has
+    /// its [`Heard::Next`]. Changes nothing if `id` ended already, or is to finish.
+    Next { id: u32, language: Language },
+    /// Stop now, and write what was said until now. Changes nothing if `id` ended already.
     Finish { id: u32 },
-    /// Stop, and forget what was heard. Changes nothing if `id` ended already.
+    /// Stop, and forget the sentence that is not written yet. Changes nothing if `id` ended already.
     Cancel { id: u32 },
 }
 
 impl Message for ToVoice {
-    /// The longest, a `Listen`: its tag, an id of five bytes and a language.
+    /// The longest, a `Listen` or `Next`: its tag, an id of five bytes and a language.
     const MAX_LEN: usize = 1 + 5 + 2;
 }
 
@@ -64,34 +61,43 @@ pub struct FromVoice {
 }
 
 impl Message for FromVoice {
-    /// The longest, a text: an id of five bytes, two tags, and a line with a length of two.
+    /// The longest, a sentence: an id of five bytes, two tags, and a line with a length of two.
     const MAX_LEN: usize = 5 + 2 + 2 + LINE_MAX;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`] of sound. The first says that the
-    /// microphone is open.
+    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`] of sound, in silence too and
+    /// while a sentence is written. The first says that the microphone is open.
     Level(u8),
-    /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
-    /// later ones may change any of them, and a slow or busy processor leaves them out, as it
-    /// does all later ones once they take too long to write.
+    /// The words so far of the sentence that is not written yet, instead of those before, each
+    /// [`WORDS_EVERY`] or less often: later ones may change any of them, and a slow or busy
+    /// processor leaves them out, as it does all later ones of a sentence once they take too long
+    /// to write.
     Words(Line),
-    /// The microphone is closed, and the text is being written, which can take seconds.
+    /// The sentence is over, by a pause or as it is too long, and this is its text, which nothing
+    /// changes any more, or none if no word was made out. There is one for each that had `Words`, and
+    /// what comes after it is of the next.
+    Sentence(Option<Line>),
+    /// The answer to a [`ToVoice::Next`]: the sentences said before it have all come, and what comes
+    /// after this is of its language. Each has one, unless the `Listen` ends before.
+    Next,
+    /// The microphone is closed, and the last sentence is being written, which can take seconds.
     Closed,
-    /// Nothing more comes, and the microphone is closed: all that was said, or why there is no text.
-    Ended(Result<Line, NoText>),
+    /// Nothing more comes, and the microphone is closed: as the shell had it finish, or why else.
+    Ended(Result<(), Stopped>),
 }
 
-/// Why there is no text.
+/// Why a `Listen` ended before the shell had it finish.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum NoText {
+pub enum Stopped {
     /// The shell cancelled it, or asked for another.
     Cancelled,
-    /// Nobody spoke, or no word was made out.
-    NothingHeard,
     /// There is no microphone, or it went away.
     NoMicrophone,
+    /// Sound was lost, or too much waits, as the processor had no time for it. What was heard before
+    /// that is written.
+    Behind,
     /// There is no model for the language, or its files are not the right ones.
     NoModel,
     /// There is no model at all, or none of the revisions that are looked for.
@@ -194,10 +200,10 @@ mod tests {
 
     #[test]
     fn the_longest_messages_are_the_limit() {
-        let longest = answer(Heard::Ended(Ok(line(&"x".repeat(LINE_MAX)))));
+        let longest = answer(Heard::Sentence(Some(line(&"x".repeat(LINE_MAX)))));
         assert_eq!(encode(&longest).unwrap().len(), FromVoice::MAX_LEN);
         assert!(Datagram::new(&longest).is_ok());
-        let longest = ToVoice::Listen { id: u32::MAX, language: Language::SPANISH };
+        let longest = ToVoice::Next { id: u32::MAX, language: Language::SPANISH };
         assert_eq!(encode(&longest).unwrap().len(), ToVoice::MAX_LEN);
         assert!(Datagram::new(&longest).is_ok());
     }
@@ -208,19 +214,23 @@ mod tests {
         let heard = [
             Heard::Level(255),
             Heard::Words(text.clone()),
+            Heard::Sentence(Some(text)),
+            Heard::Sentence(None),
+            Heard::Next,
             Heard::Closed,
-            Heard::Ended(Ok(text)),
-            Heard::Ended(Err(NoText::Cancelled)),
-            Heard::Ended(Err(NoText::NothingHeard)),
-            Heard::Ended(Err(NoText::NoMicrophone)),
-            Heard::Ended(Err(NoText::NoModel)),
-            Heard::Ended(Err(NoText::NotSetUp)),
+            Heard::Ended(Ok(())),
+            Heard::Ended(Err(Stopped::Cancelled)),
+            Heard::Ended(Err(Stopped::NoMicrophone)),
+            Heard::Ended(Err(Stopped::Behind)),
+            Heard::Ended(Err(Stopped::NoModel)),
+            Heard::Ended(Err(Stopped::NotSetUp)),
         ];
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
-        let listen = ToVoice::Listen { id: 7, language: Language::ENGLISH };
-        for message in [listen, ToVoice::Finish { id: 7 }, ToVoice::Cancel { id: 7 }] {
+        let language = Language::ENGLISH;
+        let (listen, next) = (ToVoice::Listen { id: 7, language }, ToVoice::Next { id: 7, language });
+        for message in [listen, next, ToVoice::Finish { id: 7 }, ToVoice::Cancel { id: 7 }] {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
     }
@@ -263,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_text_is_told_to_no_log() {
-        let message = answer(Heard::Ended(Ok(line("secret"))));
+        let message = answer(Heard::Sentence(Some(line("secret"))));
         assert!(!format!("{message:?}").contains("secret"));
         let error = decode::<Line>(&encode(&"secret\n").unwrap()).unwrap_err();
         assert!(!format!("{error:?} {error}").contains("secret"));

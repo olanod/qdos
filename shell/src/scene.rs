@@ -21,6 +21,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     f32::consts::{PI, TAU},
     iter, mem,
     sync::{Arc, LazyLock},
@@ -356,6 +357,8 @@ pub struct Level {
     pub pills: Vec<(Pill, bool, Went)>,
     /// The places of pictures in its ink, and each that the app sent.
     pub pictures: Vec<(Pictured, Option<Arc<Picture>>)>,
+    /// Where in its ink something goes over a picture before it, by quad.
+    pub rounds: Vec<usize>,
     /// Where it is, and what stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
     /// How it goes counter to the head, if it does.
@@ -377,6 +380,7 @@ impl Level {
             pills: Vec::new(),
             surfaces: Vec::new(),
             pictures: Vec::new(),
+            rounds: Vec::new(),
             counter: None,
         }
     }
@@ -405,7 +409,8 @@ impl Level {
         let surfaces = iter::once((level.rect, level.height)).chain(raised).collect();
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
         let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
-        Level { middle, solid, ink, moving, surfaces, pictures, pills, ..Level::empty(panel, size) }
+        let rounds = level.rounds.clone();
+        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, ..Level::empty(panel, size) }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -845,8 +850,11 @@ impl Scene<'_> {
     /// The quads a frame draws over the boxes, in order: of each level, every panel's
     /// solid ones, then every panel's ink; then the reticle and the marker, if they show. No panel
     /// is in front of another, so only a panel's own levels need be in order, and a frame has two
-    /// runs for each level of the panel with the most, not of every panel; and two more for each
-    /// picture that is there, which is drawn in place of what was there instead of it.
+    /// runs for each level of the panel with the most, not of every panel.
+    ///
+    /// The pictures that are there are drawn over the ink, in place of what was there instead of
+    /// them: one run for each picture of a size, wherever it is. Only where something goes over a
+    /// picture ([`panels::Level::rounds`]) do ink and pictures begin anew.
     pub(crate) fn runs(&self) -> Vec<Run<'_>> {
         let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
         let mut runs = Vec::new();
@@ -854,33 +862,42 @@ impl Scene<'_> {
             let levels = || self.world.iter().filter_map(|levels| levels.get(nth));
             let parts = levels().flat_map(|level| level.parts(false, self.time, self.steady)).collect();
             runs.push(Run { kind: Kind::Solid, on_head: false, parts });
-            let mut ink = Vec::new();
-            for level in levels() {
-                let mut parts = Taken::new(level.parts(true, self.time, self.steady));
-                for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
-                    let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
-                    let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
-                        // What is instead of it shows, and its own quad is left out.
-                        ink.extend(parts.to(end));
-                        parts.to(after).for_each(drop);
-                        continue;
-                    };
-                    // That is left out, and its own quad is the picture's.
-                    ink.extend(parts.to(start));
-                    parts.to(end).for_each(drop);
-                    let kind = Kind::Picture { picture, size: *size, radius: *radius };
-                    // Places of one picture with nothing between them are one run.
-                    match runs.last_mut().filter(|last| last.kind == kind) {
-                        Some(last) if ink.iter().all(|part| part.is_empty()) => last.parts.extend(parts.to(after)),
-                        _ => {
-                            runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
-                            runs.push(Run { kind, on_head: false, parts: parts.to(after).collect() });
-                        }
+            let mut taken: Vec<_> = levels()
+                .map(|level| {
+                    let parts = Taken::new(level.parts(true, self.time, self.steady));
+                    (parts, level.pictures.iter().peekable(), level.rounds.iter())
+                })
+                .collect();
+            for _ in 0..=levels().map(|level| level.rounds.len()).max().unwrap_or(0) {
+                let (mut ink, mut pictures, mut alike) = (Vec::new(), Vec::<Run>::new(), HashMap::new());
+                for (parts, places, rounds) in &mut taken {
+                    let round = rounds.next().copied().unwrap_or(usize::MAX);
+                    while let Some((Pictured { instead, size, radius, .. }, picture)) =
+                        places.next_if(|(place, _)| place.instead.end < round)
+                    {
+                        let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
+                        let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
+                            // What is instead of it shows, and its own quad is left out.
+                            ink.extend(parts.to(end));
+                            parts.to(after).for_each(drop);
+                            continue;
+                        };
+                        // That is left out, and its own quad is the picture's.
+                        ink.extend(parts.to(start));
+                        parts.to(end).for_each(drop);
+                        let key = (picture.of.digest, size.map(f32::to_bits), radius.to_bits());
+                        let run = *alike.entry(key).or_insert_with(|| {
+                            let kind = Kind::Picture { picture, size: *size, radius: *radius };
+                            pictures.push(Run { kind, on_head: false, parts: Vec::new() });
+                            pictures.len() - 1
+                        });
+                        pictures[run].parts.extend(parts.to(after));
                     }
+                    ink.extend(parts.to(round.saturating_mul(6)));
                 }
-                ink.extend(parts.to(usize::MAX));
+                runs.push(Run { kind: Kind::Ink, on_head: false, parts: ink });
+                runs.append(&mut pictures);
             }
-            runs.push(Run { kind: Kind::Ink, on_head: false, parts: ink });
         }
         let reticle = self.reticle.map(|ahead| {
             // As large to the eye, however far.
