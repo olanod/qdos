@@ -279,6 +279,11 @@ impl Layout {
         self.field(target.node).is_some()
     }
 
+    /// Whether `target` is a field for a password.
+    pub fn is_password(&self, target: Target) -> bool {
+        self.field(target.node).is_some_and(|field| field.holds == Holds::Secret)
+    }
+
     /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
     /// they type is for nothing in it.
     pub fn field_gone(&self, kept: &Kept) -> bool {
