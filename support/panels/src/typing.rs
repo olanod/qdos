@@ -38,6 +38,10 @@ pub(crate) struct Typing {
     /// ([`Layout::field_gone`](crate::Layout::field_gone)) the next press ends it, whichever it is,
     /// and is lost.
     pub on: bool,
+    /// The field with the focus is the one that the user picked to speak in ([`Layout::pick`]): until the
+    /// focus leaves it, for whatever reason, it asks for something else, or anything ends the typing
+    /// there, though they had typed nothing. It says in what version they did.
+    pub picked: Option<Given<()>>,
     /// The words heard so far of a sentence, while the user may speak in the field, and the version
     /// that began in.
     pub heard: Option<Given<String>>,
@@ -103,8 +107,20 @@ impl Kept {
         self.moved |= on;
         (self.typing.on, self.typing.caret.selected) = (on, false);
         if !on {
+            self.unpick();
             self.stop_listening();
         }
+    }
+
+    /// Whether the user picked the field with the focus to speak in, and has not left it since, as
+    /// `Typing::picked` has it.
+    pub fn is_picked(&self) -> bool {
+        self.typing.picked.is_some()
+    }
+
+    /// Takes it that they left it.
+    pub fn unpick(&mut self) {
+        self.typing.picked = None;
     }
 
     /// The text of the field `node`: what was typed in it, or else its `value` in the

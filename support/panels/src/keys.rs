@@ -133,6 +133,9 @@ impl Layout {
             kept.set_typing(false);
             return None;
         }
+        if key == Key::Escape {
+            kept.unpick();
+        }
         self.keep_heard(kept);
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
@@ -235,6 +238,13 @@ impl Layout {
     /// typed in, nor in one for a password.
     pub fn takes_speech(&self, view: &View, kept: &Kept) -> bool {
         self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
+    }
+
+    /// Takes it that the user picked what has the focus to speak in, if it is a field: whether it is.
+    pub fn pick(&self, kept: &mut Kept) -> bool {
+        let is_field = kept.focus().is_some_and(|on| self.is_field(on));
+        kept.typing.picked = is_field.then(|| Given::new((), self.version));
+        is_field
     }
 
     /// Takes it that the user may speak from now in the field with the focus, if they can

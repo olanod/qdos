@@ -300,9 +300,9 @@ impl Kept {
         values.retain(|&(node, _), given| given.stays(node, documents));
         texts.retain(|&node, given| given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
-        let node = self.focus.map(|focus| focus.node);
-        let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
-        if self.typing.heard.take_if(ends).is_some() {
+        let Some(node) = self.focus.map(|focus| focus.node) else { return };
+        self.typing.picked.take_if(|picked| !picked.stays(node, documents));
+        if self.typing.heard.take_if(|heard| !heard.stays(node, documents)).is_some() {
             (self.typing.late, self.redraw) = (None, true);
         }
     }
