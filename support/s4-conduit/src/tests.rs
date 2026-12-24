@@ -506,6 +506,34 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
     }
 }
 
+/// An app that may have no world and says so all the same, in a document or a patch, is refused.
+#[test]
+fn a_world_that_the_app_may_not_have_is_refused() {
+    let kind = world::kind().unwrap();
+    for patches in [true, false] {
+        let (mut client, mut server) = connect(Counter::default());
+        hello(&mut client, &mut server);
+        let mut document = client.documents().document().unwrap().clone();
+        let node = WidgetInstance::leaf(1 << 20, kind.clone());
+        let message = if patches {
+            Message::Patch(Patch {
+                document: document.document,
+                base_revision: document.revision,
+                revision: document.revision + 1,
+                input_ack: 0,
+                ops: vec![PatchOp::Insert { parent: document.root.id, index: 0, node }],
+                focus: None,
+            })
+        } else {
+            document.revision += 1;
+            document.root.children.push(node);
+            Message::Document(document)
+        };
+        assert!(client.link.receive(&s4_protocol::encode(&message, LIMITS).unwrap()).is_err());
+        assert!(!client.has_world());
+    }
+}
+
 /// Deeper in the view it says nothing.
 #[test]
 fn a_world_is_only_in_the_root() {

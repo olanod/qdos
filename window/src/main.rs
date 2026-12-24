@@ -7,7 +7,7 @@ use std::{
 use qdos_window::Settings;
 
 /// Shows the views of the apps whose programs it is given in a window, each named as its
-/// program is. The first may have a world.
+/// program is. The first that has a view may have a world.
 fn main() -> ExitCode {
     let programs = env::args_os().skip(1);
     let apps: Vec<_> = programs
@@ -17,7 +17,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: qdos-window <an app's program>…");
         return ExitCode::FAILURE;
     }
-    let world_app = apps.first().map(|(name, _)| name.clone());
+    let world_app = apps.iter().map(|(name, _)| name).find(|name| *name != "voice").cloned();
     match qdos_window::run(Settings { world_app, ..Settings::new("qdos", "qdos") }, apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -275,8 +275,8 @@ mod tests {
 
     use crate::scene::PANELS;
 
-    /// A window goes on as it is resized and minimised. On a surface that needs no desktop,
-    /// and through the system's driver.
+    /// A window goes on as it is resized and minimised, and as a world comes and goes. On a surface
+    /// that needs no desktop, and through the system's driver.
     #[test]
     #[ignore = "draws with the host's GPU"]
     fn a_window_changes_its_size() {
@@ -297,6 +297,11 @@ mod tests {
                 assert_eq!(window.draw(size, &scene, false, || told = true).unwrap(), shows, "{size:?}");
                 assert_eq!(told, shows);
             }
+        }
+        assert!(!window.has_world());
+        for world in [true, false].repeat(10) {
+            assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
+            assert_eq!(window.has_world(), world);
         }
     }
 }

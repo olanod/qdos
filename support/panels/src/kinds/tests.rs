@@ -70,9 +70,14 @@ fn other_widgets_fall_back_to_a_column() {
 
 /// Text, a heading, and a widget not drawn as itself can be read.
 /// A node of a kind that isn't S4's says something to the shell: the rest is laid out as without it,
-/// and it is not shown.
+/// and it is not shown, be it the root.
 #[test]
 fn a_kind_that_is_not_s4_s_has_no_place() {
+    let as_committed = |root: WidgetInstance| {
+        let root = Box::new(root);
+        // As S4 commits it, once both sides said that they speak the kind.
+        laid_out(&Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None })
+    };
     let page = |with: bool| {
         let mut children = vec![text(2, "above"), text(3, "below")];
         if with {
@@ -84,13 +89,13 @@ fn a_kind_that_is_not_s4_s_has_no_place() {
         let mut root = WidgetInstance::leaf(1, kind("s4.column"));
         root.layout.gap = 1.0.try_into().unwrap();
         root.children = children;
-        let root = Box::new(root);
-        // As S4 commits it, once both sides said that they speak the kind.
-        laid_out(&Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None })
+        as_committed(root)
     };
     let (with, without) = (page(true), page(false));
     assert_eq!(texts(&with), ["above", "below"]);
     assert_eq!(rect_of(&with, "below"), rect_of(&without, "below"));
+    let nothing = as_committed(WidgetInstance::leaf(1, kind("garden.weather")));
+    assert!(texts(&nothing).is_empty() && drawn(&nothing, None).targets().is_empty());
 }
 
 #[test]
