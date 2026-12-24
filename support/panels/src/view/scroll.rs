@@ -353,19 +353,19 @@ impl Layout {
     }
 
     /// The scrolls that the user is at in `view`, drawn of this layout: those they look `at`, or near a
-    /// pill of, but none under what is open; and if they go by the keys, those the focus is in.
+    /// pill of, and if they go by the keys, those the focus is in; but none under what is open.
     pub fn attended(&self, view: &View, kept: &Kept, at: Option<[f32; 2]>) -> BTreeSet<NodeId> {
-        let near = -PILL_NEAR * self.line;
+        let reach = PILL_NEAR * self.line;
+        let focus = kept.focus().filter(|_| kept.by_keys).and_then(|focus| self.place(focus));
+        let around: Vec<_> = focus.into_iter().flat_map(|at| self.around(at)).filter_map(|item| item.node).collect();
         let mut attended = BTreeSet::new();
         for level in &view.levels {
             let looks = |rect: Rect| at.is_some_and(|at| contains(&rect, at));
-            let near = |node| level.pills.iter().any(|pill| pill.scroll == node && looks(inset(pill.rect, near)));
-            let scrolls = level.scrolls.iter().filter(|&&(rect, node)| looks(rect) || near(node));
+            let near = |node| level.pills.iter().any(|pill| pill.scroll == node && looks(inset(pill.rect, -reach)));
+            let scrolls =
+                level.scrolls.iter().filter(|&&(rect, node)| looks(rect) || near(node) || around.contains(&node));
             attended.extend(scrolls.map(|&(_, node)| node));
         }
-        let focus = kept.focus().filter(|_| kept.by_keys).and_then(|focus| self.place(focus));
-        let around = focus.into_iter().flat_map(|at| self.around(at));
-        attended.extend(around.filter(|item| item.what == What::Scroll).filter_map(|item| item.node));
         attended
     }
 
@@ -397,8 +397,8 @@ impl Layout {
                 if more { (Role::Raised, Some(Role::Muted), Role::Text) } else { (Role::Surface, None, Role::Faint) };
             let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
+            pen.all_ink = true;
             let mut draw = || {
-                pen.all_ink = true;
                 let raised = pen.rise(raised::pill(rect, target, around, focused, kept), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused)?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
@@ -412,6 +412,7 @@ impl Layout {
                 return None;
             }
             let ink = before.ink..pen.level.ink.len();
+            // The fill is the first of its colour: the shade, the focus's ring and the border are before it.
             let filled = pen.level.ink.iter().skip(ink.start).position(|quad| quad.color == pen.color(fill));
             pen.level.pills.push(Pill { scroll: node, ink, rim: filled.unwrap_or_default(), rect });
             let shown = visible(intersect(rect, shows));

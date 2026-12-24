@@ -1104,9 +1104,14 @@ impl Viewer {
                         drawn = true;
                         continue;
                     }
-                    let (on, typed_in) = (self.gazed().filter(|&on| self.pills.takes(on, at)), self.typed_in());
-                    drawn |=
-                        self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                    let (on, typed_in) = (self.gazed(), self.typed_in());
+                    let taken = on.filter(|&on| self.pills.takes(on, at));
+                    // What is open would close, were it not for a pill of its own that the press is on.
+                    if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
+                        drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                            layout.select(view, kept, taken)
+                        })?;
+                    }
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
@@ -2294,7 +2299,8 @@ pub(crate) mod tests {
             assert!(!self.viewer.kept.changed());
             self.viewer.watch(now);
             let levels = handed(self);
-            (levels[0].pills[0].1, !Arc::ptr_eq(&levels, &last))
+            let mut pills = levels.iter().flat_map(|level| &level.pills);
+            (pills.next().unwrap().1, !Arc::ptr_eq(&levels, &last))
         }
 
         /// Whether that is scrolled down, but not to its end: it has two pills then.
@@ -5062,15 +5068,14 @@ pub(crate) mod tests {
         point.map(f32::from).into()
     }
 
-    /// A menu beside a button, and how often that was pressed.
-    #[derive(Default)]
-    struct Tools(Presses);
+    /// A menu of so many items beside a button, and how often that was pressed.
+    struct Tools(Presses, u32);
 
     impl App for Tools {
         type Message = u32;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
-            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
+            let menu = view::menu("Tools", (0..self.1).map(|n| MenuItem::item(format!("Plane {n}"))).collect(), |_| 0);
             s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
         }
 
@@ -5084,7 +5089,7 @@ pub(crate) mod tests {
     #[test]
     fn a_menu_closes_by_a_press_elsewhere() {
         let presses = Presses::default();
-        let mut steps = Steps::new(Tools(presses.clone()));
+        let mut steps = Steps::new(Tools(presses.clone(), 1));
         let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
         let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
         steps.select(at_menu);
@@ -5103,7 +5108,7 @@ pub(crate) mod tests {
 
     /// The pills of a scroll go once the user has looked elsewhere for a while, and come back as they look
     /// at it, with the view as it was drawn; and nothing is handed over while neither is so. The select at
-    /// one that is gone, or on its way back, only has it come. Until there was any gaze they show.
+    /// one that is gone, or on its way back, presses nothing. Until there was any gaze they show.
     #[test]
     fn pills_show_while_the_user_is_at_their_scroll() {
         let (mut steps, start) = (Steps::new(Terms), Instant::now());
@@ -5119,6 +5124,28 @@ pub(crate) mod tests {
             steps.viewer.input(&mut steps.client, [select], after(at)).unwrap();
             assert_eq!((steps.is_scrolled(), steps.pill(after(at))), (scrolls, (true, comes)), "{at}");
         }
+    }
+
+    /// The select at the pill of a menu that is open, but which is on its way back, leaves that open.
+    #[test]
+    fn a_menu_stays_open_for_a_press_at_its_pill() {
+        let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
+        let [(_, at_menu), (_, beside)] = [0, 1].map(|n| steps.target(n));
+        let after = |tenths| start + Duration::from_millis(100) * tenths;
+        steps.select(at_menu);
+        let view = &steps.viewer.shown.as_ref().unwrap().view;
+        let mut targets = view.targets().iter();
+        let n = targets.position(|(at, shown)| matches!(at.part, Part::Scroll(_)) && shown.is_some()).unwrap();
+        let (_, at_pill) = steps.target(n);
+        steps.gaze(Some(beside), after(0));
+        assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
+        let mut pills = |tenths| {
+            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(tenths) };
+            steps.viewer.input(&mut steps.client, [select], after(tenths)).unwrap();
+            steps.viewer.watch(after(tenths));
+            lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
+        };
+        assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
     }
 
     /// A pill that the gaze put the focus on goes too. But Enter and Space press it at once all the same,

@@ -491,10 +491,10 @@ impl Level {
             }
             let [start, filled, end] = [ink.start, ink.start + rim, ink.end].map(|quad| cut(&mut parts, 6 * quad));
             // Its rim goes in the first third, under all of its fill, and that in the rest.
-            for (first, last, share) in [(start, filled, 3.0 * share - 2.0), (filled, end, 1.5 * share)] {
+            for (first, last, much) in [(start, filled, 3.0 * share - 2.0), (filled, end, 1.5 * share)] {
                 for vertex in parts.iter_mut().take(last).skip(first).flat_map(|part| part.to_mut()) {
-                    vertex.color[3] = (f32::from(vertex.color[3]) * share.clamp(0.0, 1.0)) as u8;
-                    if share <= 0.0 {
+                    vertex.color[3] = (f32::from(vertex.color[3]) * much.clamp(0.0, 1.0)) as u8;
+                    if much <= 0.0 {
                         // All in one point, for the GPU to have nothing to blend.
                         vertex.at = [0.0; 3];
                     }

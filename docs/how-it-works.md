@@ -313,13 +313,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
   ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
-  looked at its scroll or near it, unless they go by the keys there, and starts to come back at once. The
-  select at one that is not there yet only brings it ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that
-  panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
-  only by the glasses' select, and only a target it is on; while a menu is open, a press out
-  of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
-  wins ([views.rs](../shell/src/views.rs)).
+  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
+  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
+  reticle while glasses track the head, goes to the view too: once it comes on a target anew and
+  rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
+  only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
+  takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
   a password, and Ctrl+Shift+Space does in Spanish instead of English. The words so far show in
   the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,

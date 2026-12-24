@@ -488,6 +488,18 @@ fn the_user_is_at_the_scrolls_they_look_at_or_go_in() {
         assert_eq!(layout.attended(&view, &kept, None), *attends, "{does:?}");
     }
 
+    // The menu alone, once it is open, and not the scroll it is in.
+    let items = (0..60).map(|n| MenuItem::item(format!("item {n}"))).collect();
+    let (layout, mut kept, _) = shown(lines(30).child(view::menu("Tools", items, |_| ())).height_units(8.0));
+    let mut goes = |key| {
+        let view = typed(&layout, &mut kept, &[key]);
+        layout.attended(&view, &kept, None)
+    };
+    let ([page], [menu]) = (&Vec::from_iter(goes(Key::Tab))[..], &Vec::from_iter(goes(Key::Enter))[..]) else {
+        panic!()
+    };
+    assert!(page != menu);
+
     let scrolled = |dialog: Option<Node<()>>| {
         let page = above().child(lines(30).height_units(8.0));
         let (layout, mut kept, view) = shown(dialog.into_iter().fold(page, |page, dialog| page.child(dialog)));
@@ -502,14 +514,23 @@ fn the_user_is_at_the_scrolls_they_look_at_or_go_in() {
     assert_eq!(scrolled(Some(dialog.into())), [false; 3]);
 }
 
-/// A pill is all ink, which alone fades, also over none; its rim and its shade come first, then its fill.
+/// A pill is all ink, which alone fades, also over none: first its shade, its ring if it has the focus,
+/// and its border, then all of its fill, and its icon.
 #[test]
 fn a_pill_is_ink_alone() {
-    let (.., view) = shown(lines(9).child(view::column().height_units(30.0)).button("On", ()));
-    let [Pill { ink, rim, rect, .. }] = &level(&view).pills[..] else { panic!("{:?}", level(&view).pills) };
-    let on_it = |quad: &&Quad| quad.color == Role::Raised.color() && visible(intersect(quad.rect, *rect)).is_some();
-    assert_eq!(level(&view).solid.iter().filter(on_it).count(), 0);
-    let quads = &level(&view).ink[ink.clone()];
-    let fills = quads.iter().position(|quad| quad.color == Role::Raised.color());
-    assert!(fills == Some(*rim) && *rim > 0 && quads.last().unwrap().uv == Icon::ChevronDown.uv());
+    let (layout, mut kept, view) = shown(lines(9).child(view::column().height_units(30.0)).button("On", ()));
+    let target = Target { node: level(&view).pills[0].scroll, part: Part::Scroll(Way::Down) };
+    for focused in [false, true] {
+        kept.focus_on(focused.then_some(target));
+        let view = layout.draw(&mut kept);
+        let level = level(&view);
+        let [Pill { ink, rim, rect, .. }] = &level.pills[..] else { panic!("{:?}", level.pills) };
+        assert!(!level.solid.iter().any(|quad| intersect(quad.rect, *rect) == quad.rect));
+        let (around, rest) = level.ink[ink.clone()].split_at(*rim);
+        let (icon, fill) = rest.split_last().unwrap();
+        let is = |role: Role| move |quad: &Quad| quad.color == role.color();
+        assert!(around.iter().any(is(Role::Muted)) && !around.iter().any(is(Role::Raised)));
+        assert_eq!(around.iter().any(is(Role::Focus)), focused);
+        assert!(!fill.is_empty() && fill.iter().all(is(Role::Raised)) && icon.uv == Icon::ChevronDown.uv());
+    }
 }

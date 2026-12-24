@@ -51,7 +51,7 @@ use raised::Rising;
 /// by its background; what is on surfaces in surfaces, a few times.
 const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
-/// How much of each is kept for the pills of scrolls, which may take of the rest too.
+/// How much ink is kept for the pills of scrolls, which may take of the rest too.
 const PANELS_OF_PILLS: f32 = 0.25;
 /// How much ink may be drawn before what stands out has no shade: a view so full does without,
 /// rather than without what comes last in it. Half of its quads may, too.
@@ -710,7 +710,7 @@ impl Layout {
                 caret: None,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
-                floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
+                floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
                 shaded: Left { quads: self.max_quads / 2, ink: (MAX_PANELS_INKED - PANELS_SHADED) * area, solid: 0.0 },
             },
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },

@@ -255,7 +255,7 @@ impl Kept {
 
     /// Whether `target` is in what is open: a part of the node that opened it, but not the
     /// whole, which is what is pressed to open it.
-    pub(crate) fn holds(&self, target: Target) -> bool {
+    pub fn holds(&self, target: Target) -> bool {
         self.opened(target.node) && target.part != Part::Whole
     }
 

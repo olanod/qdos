@@ -3,7 +3,8 @@
 //! but only after a moment, for a look past them to leave them as they are, and come back at once.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    mem,
     time::{Duration, Instant},
 };
 
@@ -12,17 +13,20 @@ use s4_conduit::s4_protocol::NodeId;
 
 use crate::scene::FADES;
 
-/// How long the pills stay once the user is elsewhere.
+/// How long the pills of a scroll stay once the user is elsewhere.
 const STAYS: Duration = Duration::from_millis(700);
 
-/// The pills gone, by their scroll, and those that are to go.
+/// The pills of each scroll that has any.
 #[derive(Default)]
-pub struct Pills {
-    gone: BTreeSet<NodeId>,
-    /// The scrolls with pills that the user is not at, and when those not gone go.
-    left: BTreeSet<NodeId>,
+pub struct Pills(BTreeMap<NodeId, Shows>);
+
+/// Whether those of a scroll show.
+#[derive(Default)]
+struct Shows {
+    gone: bool,
+    /// When they are to go, if the user is elsewhere.
     goes: Option<Instant>,
-    /// When what came back last is all there.
+    /// When they are all there, if they came back.
     there: Option<Instant>,
 }
 
@@ -30,39 +34,37 @@ impl Pills {
     /// Takes it that by `now` these scrolls have pills, and that the user is at those `attended`: whether
     /// a pill is to come or to go.
     pub fn watch(&mut self, scrolls: BTreeSet<NodeId>, attended: &BTreeSet<NodeId>, now: Instant) -> bool {
-        self.gone.retain(|node| scrolls.contains(node));
-        let gone = self.gone.len();
-        self.gone.retain(|node| !attended.contains(node));
-        let comes = self.gone.len() < gone;
-        if comes {
-            self.there = Some(now + FADES);
+        self.0.retain(|scroll, _| scrolls.contains(scroll));
+        let mut turned = false;
+        for scroll in scrolls {
+            let pills = self.0.entry(scroll).or_default();
+            if attended.contains(&scroll) {
+                pills.goes = None;
+                if mem::take(&mut pills.gone) {
+                    (pills.there, turned) = (Some(now + FADES), true);
+                }
+            } else if !pills.gone && now >= *pills.goes.get_or_insert(now + STAYS) {
+                (*pills, turned) = (Shows { gone: true, ..Shows::default() }, true);
+            }
         }
-        let left = &scrolls - attended;
-        if left != self.left {
-            self.goes = (!left.is_subset(&self.gone)).then(|| now + STAYS);
-            self.left = left;
-        }
-        let goes = self.goes.take_if(|at| now >= *at).is_some();
-        if goes {
-            self.gone.clone_from(&self.left);
-        }
-        comes || goes
+        turned
     }
 
     /// When the next are to go, if any are.
     pub fn goes(&self) -> Option<Instant> {
-        self.goes
+        self.0.values().filter_map(|pills| pills.goes).min()
     }
 
     /// Whether those of `scroll` are to be seen.
     pub fn shows(&self, scroll: NodeId) -> bool {
-        !self.gone.contains(&scroll)
+        self.0.get(&scroll).is_none_or(|pills| !pills.gone)
     }
 
     /// Whether the select, made `at` a time, was of `target` as far as the user saw: not if that is a
-    /// pill that was gone, or only on its way back. It has that come.
+    /// pill that was gone, or only on its way back.
     pub fn takes(&self, target: Target, at: Instant) -> bool {
-        !matches!(target.part, Part::Scroll(_)) || self.shows(target.node) && self.there.is_none_or(|there| at >= there)
+        let Part::Scroll(_) = target.part else { return true };
+        self.0.get(&target.node).is_none_or(|pills| !pills.gone && pills.there.is_none_or(|there| at >= there))
     }
 }
 
@@ -73,7 +75,8 @@ mod tests {
     use super::*;
 
     /// The pills of the scrolls that the user is not at go after a while, once, and not for a look past
-    /// them; they come back at once, and take a press once they are all there.
+    /// them, whatever the user is at besides; they come back at once, and take a press once they are all
+    /// there.
     #[test]
     fn pills_go_after_a_while_and_come_at_once() {
         let (start, stays) = (Instant::now(), STAYS.as_millis() as u64);
@@ -89,16 +92,26 @@ mod tests {
             (6 * stays, &[2], true, [true, true]),
             (7 * stays - 1, &[2], false, [true, true]),
             (7 * stays, &[2], true, [false, true]),
+            // Those of one that is in another, left first, go first.
+            (8 * stays, &[1, 2], true, [true, true]),
+            (9 * stays, &[1], false, [true, true]),
+            (10 * stays - 1, &[], false, [true, true]),
+            (10 * stays, &[], true, [true, false]),
+            (11 * stays - 1, &[], true, [false, false]),
         ] {
             let attended = attended.iter().copied().collect();
             assert_eq!(pills.watch([1, 2].into(), &attended, after(ms)), turns, "{ms}");
             assert_eq!([1, 2].map(|scroll| pills.shows(scroll)), shows, "{ms}");
         }
         assert_eq!(pills.goes(), None);
-        let there = 6 * stays + FADES.as_millis() as u64;
+        pills.watch([1, 2].into(), &[2].into(), after(12 * stays));
+        let there = 12 * stays + FADES.as_millis() as u64;
         let pill = |node| Target { node, part: Part::Scroll(Way::Down) };
         assert_eq!([there - 1, there].map(|ms| pills.takes(pill(2), after(ms))), [false, true]);
         assert!(!pills.takes(pill(1), after(there)));
+        // One that is there takes it, whatever else comes back.
+        pills.watch([1, 2].into(), &[1, 2].into(), after(13 * stays));
+        assert_eq!([1, 2].map(|node| pills.takes(pill(node), after(13 * stays))), [false, true]);
         assert!(pills.takes(Target { node: 1, part: Part::Whole }, start));
     }
 }
