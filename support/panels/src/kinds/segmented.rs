@@ -1,7 +1,9 @@
 //! `s4.segmented`: its options beside each other on one quiet surface, each as wide as the
-//! widest, or wider if there is room. Those there is none for go under the first. One that
-//! is disabled is faint and not pressed; it has a plain border if it is the chosen one. An
-//! option's `href` is dropped.
+//! widest, or wider if there is room. Those there is none for go under the first, and none is
+//! wider than the control, but for the room beside its label, which it always has: a label of
+//! several words then takes more lines, and one word goes over that room, and is cut at both ends
+//! past it. One that is disabled is faint and not pressed; it has a plain border if it is the
+//! chosen one. An option's `href` is dropped.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AvailableSpace, Dimension, FlexDirection, FlexWrap, Style};
@@ -41,6 +43,7 @@ impl Tree {
             let item = Item { node: Some(option.id), ..item };
             let mut style = Style { flex_grow: 1.0, ..self.control(option.layout, inside) };
             style.size.width = Dimension::length(widest);
+            style.max_size.width = Dimension::percent(1.0);
             self.labelled(item, label, style, inside).map(drop)
         })
     }
@@ -83,6 +86,26 @@ mod tests {
         let view = drawn(&layout, None);
         assert_in_panel(&view);
         assert!(view.targets().iter().all(|(_, shown)| shown.is_some_and(|[from, to]| near(to[1] - from[1], ROW))));
+    }
+
+    /// Of a control narrower than an option would be, the options are as wide as it is, and content is
+    /// left out only once a label has no room.
+    #[test]
+    fn segments_are_no_wider_than_their_control() {
+        for (wide, cut) in [(10.0, false), (8.0, false), (6.0, true)] {
+            let days = view::segmented(["Wednesday", "Friday"], 0, |_| ()).width_units(wide);
+            let (layout, _, view) = shown(view::column().child(days));
+            for day in ["Wednesday", "Friday"] {
+                let [from, to] = around(&layout, day).rect;
+                assert!(near(from[0], 0.0) && near(to[0], wide as f32 * CH), "{day} in {wide}");
+            }
+            assert_eq!(view.cut(), cut, "{wide}");
+        }
+        // Several words take more lines.
+        let beds = view::segmented(["All of them", "One"], 0, |_| ()).width_units(6.0);
+        let (layout, _, view) = shown(view::column().child(beds));
+        let [from, to] = around(&layout, "All of them").rect;
+        assert!(near(to[0], 6.0 * CH) && to[1] - from[1] > ROW && !view.cut());
     }
 
     /// Options that wrap are as far under each other as beside, if the app sets them apart.

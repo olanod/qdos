@@ -31,7 +31,7 @@ use std::mem;
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, View, inset, intersect, moved, raised, visible};
+use super::{Before, Inside, Pen, ROUNDING, View, inset, intersect, moved, raised, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -54,7 +54,7 @@ const BAR_INDENT: f32 = 1.0;
 const BAR_WIDTHS: [f32; 4] = [0.7, 0.95, 0.5, 0.8];
 
 /// How many pixels are more than rounding makes: an item that shows less does not show.
-const LEAST: f64 = 1.0;
+const LEAST: f64 = ROUNDING as f64;
 /// The most pixels an item that is not here is taken to be high, and the most items, S4's
 /// own ceiling, so that all of them are counted to a pixel.
 const HIGHEST: f64 = 65536.0;
@@ -260,7 +260,8 @@ impl Layout {
     }
 
     /// The bottom of what there is to see or to press in the scroll `items[scroll]`, and of all that
-    /// is in it, but for what is clipped inside the scrolls in it.
+    /// is in it, but for what is clipped inside the scrolls in it. What shows only while it is turned
+    /// on, as the ring around the page chosen, counts as it is when it is not.
     fn extent(&self, scroll: usize) -> [f32; 2] {
         let Some(item) = self.items.get(scroll) else { return [0.0; 2] };
         let [[_, top], _] = item.rect;
@@ -270,7 +271,7 @@ impl Layout {
             if inside.over.is_none() {
                 let [_, [_, bottom]] = inside.rect;
                 all = all.max(bottom);
-                if inside.press.is_some() || !inside.is_room() {
+                if inside.press.is_some() || !inside.what.is_room() {
                     shows = shows.max(bottom);
                 }
             }
@@ -313,10 +314,12 @@ impl Layout {
     /// `offset`.
     pub(super) fn within(&self, scroll: &Item, offset: f32, around: Inside, kept: &Kept) -> Inside {
         let ([up, down], [from, to]) = (self.ends(scroll, &around, kept), around.free);
+        let [[left, _], [right, _]] = intersect(around.room, scroll.rect);
         Inside {
             up: around.up + offset,
             clip: intersect(around.clip, moved(scroll.rect, around.up)),
-            scrolled: true,
+            // It brings all that is up and down in it, and nothing aside.
+            room: [[left, f32::NEG_INFINITY], [right, f32::INFINITY]],
             free: [up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start)],
             pill: self.pill(scroll.rect).min(around.pill),
             ..around

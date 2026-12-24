@@ -13,11 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::Key;
 use qdos_shell::{
     Result, clock,
     scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
-    views::{Clipboard, Views, notice},
+    views::{Clipboard, Typed, Views, notice},
+    voice::Marker,
 };
 use rustix::time::ClockId;
 use s4_conduit::s4_protocol::Viewport;
@@ -57,13 +57,14 @@ pub struct Front {
     focused: bool,
 }
 
-/// What the window shows: since when, from where, what is seen on each panel, and whether that
-/// moves by the time.
+/// What the window shows: since when, from where, what is seen on each panel, whether that
+/// moves by the time, and the microphone's marker, if any.
 struct Drawn {
     at: Instant,
     look: Look,
     seen: [Option<Shown>; PANELS],
     moves: bool,
+    marker: Option<Marker>,
 }
 
 impl Front {
@@ -72,6 +73,8 @@ impl Front {
     pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
         let (mut views, look) = (Views::for_window(wake, clipboard), Look::new(size));
         views.have_side(look.side());
+        // Until the desktop says that it is in front.
+        views.marker_seen(false);
         Front {
             views,
             said: None,
@@ -139,11 +142,13 @@ impl Front {
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        self.views.marker_seen(self.focused && !hidden);
     }
 
     /// The window came in front of the desktop's others, or another did.
     pub fn focused(&mut self, focused: bool) {
         self.focused = focused;
+        self.views.marker_seen(focused && !self.hidden);
         // Of a button let go of elsewhere nothing is told.
         if !focused {
             self.release();
@@ -200,9 +205,9 @@ impl Front {
         }
     }
 
-    /// A press of `key`, or a `repeat` of it.
-    pub fn key(&mut self, key: Key, repeat: bool) {
-        self.views.key(self.look.panel, key, repeat);
+    /// This was `typed` on the keyboard.
+    pub fn typed(&mut self, typed: Typed) {
+        self.views.typed(self.look.panel, typed);
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -223,12 +228,18 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let as_drawn =
-            |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
+        let marker = self.views.marker(now);
+        let as_drawn = |drawn: &Drawn| {
+            !drawn.moves && (drawn.look, drawn.marker) == (self.look, marker) && drawn.seen.iter().zip(&seen).all(same)
+        };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
         let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
-        [changed, self.turns(now), again, world].into_iter().flatten().min().filter(|_| !self.hidden)
+        [changed, self.turns(now), again, world, self.views.marker_due(now)]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|_| !self.hidden)
     }
 
     /// When the ring turns on to the panel it is to rest at, unless it is pulled, or let go of
@@ -248,10 +259,12 @@ impl Front {
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
         let [shift, shift_behind] = self.look.shifts();
-        let scene = Scene { background: SKY, reticle: None, shift, shift_behind, ..scene };
+        let marker = self.views.marker(now);
+        let at = marker.map(|marker| (marker, self.look.marker()));
+        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
-        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker });
         Ok(())
     }
 
@@ -301,6 +314,10 @@ pub(crate) mod tests {
         s4_rui::{self, App, Cx, ListItem, ViewContext, view},
     };
 
+    use panels::Key;
+    use qdos_shell::voice::Why;
+    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
+
     use crate::{apps::Apps, look::tests::seen};
 
     /// The size of a window that shows one panel, and of one that shows those beside it too.
@@ -338,6 +355,7 @@ pub(crate) mod tests {
                 Some(5 | 6) => {
                     view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build()
                 }
+                Some(9) => view::column().child(view::field("", |_| 9)).build(),
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -456,8 +474,8 @@ pub(crate) mod tests {
         front.due(false);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
-        front.key(Key::Down, false);
-        front.key(Key::Enter, false);
+        press(&mut front, Key::Down);
+        press(&mut front, Key::Enter);
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
         drop((front, apps));
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
@@ -511,8 +529,8 @@ pub(crate) mod tests {
             click(&mut front, WIDE, panel, row(1.0));
             assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
             for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
-                front.key(key, false);
-                front.key(Key::Enter, false);
+                press(&mut front, key);
+                press(&mut front, Key::Enter);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
             draw(&mut front);
@@ -576,7 +594,7 @@ pub(crate) mod tests {
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
         assert_eq!(rest(&mut front, &woken), 0, "in the same row");
-        front.key(Key::Down, false);
+        press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
         front.resize([800, 600]);
@@ -595,7 +613,7 @@ pub(crate) mod tests {
         front.frame(|_| Ok(true)).unwrap();
         assert!(front.due(true).is_some_and(|at| at >= start + WORLD && at <= Instant::now() + WORLD));
         front.hidden(true);
-        front.key(Key::Down, false);
+        press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has the focus");
         assert_eq!(front.due(true), None);
         front.hidden(false);
@@ -608,6 +626,79 @@ pub(crate) mod tests {
         let mut front = Front::new(SIZE, || (), Empty);
         front.frame(|_| Ok(true)).unwrap();
         assert_eq!(front.due(false), None);
+    }
+
+    /// A press of `key`.
+    fn press(front: &mut Front, key: Key) {
+        front.typed(Typed::Key { key, repeat: false });
+    }
+
+    /// A window that is not in front yet, with an app whose field has the focus, and the process that
+    /// hears; and what ends with them.
+    fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
+        let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        front.connect("voice", rustix::io::dup(&shell).unwrap());
+        click(&mut front, SIZE, 0, row(9.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(9));
+        rest(&mut front, &woken);
+        press(&mut front, Key::Tab);
+        (front, woken, apps, ear)
+    }
+
+    /// The window shows the marker as the user is heard, and what is said of a dictation for as long as
+    /// that is to be read, though the app shows nothing new.
+    #[test]
+    fn the_marker_comes_and_goes_in_a_window_at_rest() {
+        let (mut front, woken, _apps, ear) = with_voice();
+        front.focused(true);
+        front.typed(Typed::speak(false));
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        let marker = |front: &mut Front| {
+            rest(front, &woken);
+            front.drawn.as_ref().unwrap().marker
+        };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        woken.recv_timeout(SOON).unwrap();
+        let mut shown = Vec::new();
+        while let Some(at) = front.due(false) {
+            thread::sleep(at.saturating_duration_since(Instant::now()));
+            front.frame(|_| Ok(true)).unwrap();
+            shown.push(front.drawn.as_ref().unwrap().marker);
+        }
+        shown.dedup();
+        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
+    }
+
+    /// The user is heard only in a window that is in front and in sight.
+    #[test]
+    fn a_window_left_hears_nothing() {
+        let (mut front, woken, _apps, ear) = with_voice();
+        let is_not_heard = |front: &mut Front| {
+            front.typed(Typed::speak(false));
+            rest(front, &woken);
+            assert!(matches!(ear.try_recv(), Ok(None)));
+        };
+        is_not_heard(&mut front);
+        // Shown again it is not in front by that, nor is it shown as it comes in front.
+        front.hidden(true);
+        front.hidden(false);
+        is_not_heard(&mut front);
+        front.hidden(true);
+        front.focused(true);
+        is_not_heard(&mut front);
+        front.hidden(false);
+        let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
+        for leave in leaves {
+            front.typed(Typed::speak(false));
+            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            leave(&mut front, true);
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            leave(&mut front, false);
+        }
     }
 
     /// Which of the apps the user faces `now`.
@@ -700,10 +791,10 @@ pub(crate) mod tests {
         click(&mut front, SIZE, 0, row(3.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(3));
         rest(&mut front, &woken);
-        front.key(Key::Tab, false);
+        press(&mut front, Key::Tab);
         // Again if the machine was too busy to draw it on its way.
         let goes = (0..10).any(|_| {
-            front.key(Key::Space, false);
+            press(&mut front, Key::Space);
             assert_eq!(pressed.recv_timeout(SOON), Ok(3));
             rest(&mut front, &woken) > 10
         });

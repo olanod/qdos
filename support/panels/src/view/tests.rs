@@ -630,18 +630,62 @@ fn a_text_is_cut_to_what_a_panel_shows() {
     assert!(!drawn(&laid_out(&document(view::column().text("é"))), None).cut());
 }
 
-/// What is past the panel's edge is left out where no scroll brings it, as none does sideways, and
-/// the view says so; but not of empty space, as around the label of a button with no surface.
+/// What is past an edge of where it has room is left out if no scroll brings it, as none does
+/// sideways, and the view says so; but not of empty space, as around the label of a button with no
+/// surface.
 #[test]
-fn what_is_past_the_panel_is_left_out() {
+fn what_has_no_room_is_left_out() {
     let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
     let column = |count| more_lines(view::column(), count);
     assert!(cut(column(13)) && !cut(column(12)));
     let row = || (0..12).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
     assert!(cut(row()) && cut(view::scroll().child(row())) && !cut(row().wrap()));
     assert!(!cut(view::scroll().child(column(13))) && !cut(column(11).padding(1.0)));
+    // Past the first edge, up and aside.
+    assert!(cut(column(13).justify(MainAlign::End)) && cut(row().justify(MainAlign::End)));
     let ghost = || view::button("Undo", ()).variant(ButtonVariant::Ghost);
     assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
+}
+
+/// What a box cuts, or brings past the edge, is left out too:
+/// - a text past its own box, as high as its row, or past a card of a set height, but not one under
+///   an empty box that is too wide;
+/// - a text at the end or in the middle of a box that is too wide, but not one at its start, nor
+///   one wider than its box, which starts where that does;
+/// - what is too wide for a scroll;
+/// - what opens from inside a scroll and is too high for the panel, but not what is only wider than
+///   the scroll.
+#[test]
+fn what_goes_on_past_a_box_is_left_out() {
+    let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
+    let text = |lines| view::text(vec!["Beans"; lines].join("\n"));
+    assert!(cut(view::row().child(text(13))) && !cut(view::row().child(text(12))));
+    let card = |high: f64| view::card().body(text(5)).build().height_units(high);
+    assert!(cut(view::column().child(card(4.0))) && !cut(view::column().child(card(9.0))));
+    let aligned = |align, wide: f64| view::text("Beans").align(align).width_units(wide);
+    for (align, wide, lost) in [
+        (CrossAlign::Start, 60.0, false),
+        (CrossAlign::End, 60.0, true),
+        (CrossAlign::Center, 100.0, true),
+        (CrossAlign::Center, 0.5, false),
+    ] {
+        assert_eq!(cut(view::column().child(aligned(align, wide))), lost, "{align:?} in {wide}");
+        let scroll = view::scroll().child(view::column().child(aligned(align, wide)));
+        assert_eq!(cut(view::column().child(scroll)), lost, "{align:?} in {wide}, in a scroll");
+    }
+    let empty = view::column().build().width_units(90.0);
+    assert!(!cut(view::column().child(empty).text("Beans")));
+    let scroll = |buttons| {
+        let row = (0..buttons).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
+        view::row().child(view::scroll().child(row).build().width_units(20.0))
+    };
+    assert!(cut(scroll(5)) && !cut(scroll(2)));
+    let opened = |count| {
+        let content = more_lines(view::column().width_units(24.0), count);
+        let popover = view::popover(view::button("Beds", ())).content(content).on_dismiss(());
+        view::row().child(more_lines(view::scroll().child(popover.build()), 20).build().width_units(20.0))
+    };
+    assert!(cut(opened(13)) && !cut(opened(5)));
 }
 
 /// All the texts of a layout are cut to `MAX_TEXT` bytes, in the tree's order: a
@@ -1141,7 +1185,14 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
         let view = drawn(&laid_out(&document), None);
         assert!(view.volumes().is_empty() && view.cut(), "{:?}", view.volumes());
     }
-    let low = laid_out(&low());
+    let mut low = laid_out(&low());
     let volume = low.items.iter().find(|item| matches!(item.what, What::Volume(_))).unwrap();
     assert_eq!(volume.rect, [[0.0, 10.0 * LINE], [160.0, 14.0 * LINE]]);
+    // Also by less than a pixel, as it shows nothing then; but not by what rounding leaves.
+    for (past, shows) in [(0.5, false), (0.005, true)] {
+        let volume = low.items.iter_mut().find(|item| matches!(item.what, What::Volume(_))).unwrap();
+        volume.rect = [[0.0, 8.0 * LINE + past], [160.0, 12.0 * LINE + past]];
+        let view = drawn(&low, None);
+        assert_eq!((!view.volumes().is_empty(), view.cut()), (shows, !shows), "{past}");
+    }
 }

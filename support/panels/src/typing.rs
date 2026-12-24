@@ -3,12 +3,18 @@
 //! once there is room, however many keys that took, and its word shows again once it has
 //! answered the last ([`Given`]).
 //!
-//! What is typed is the user's own, and never logged.
+//! What the user says goes in as a paste does, in one step. Until then the words heard so far show
+//! at the caret, quieter and underlined, but are not in the text, and the app is told of none:
+//! [`Layout::listen`], [`Kept::hears`], [`Layout::said`].
+//!
+//! What is typed or said is the user's own, and never logged.
+
+use std::{borrow::Cow, ops::Range};
 
 use s4_protocol::NodeId;
 
 use crate::{
-    Kept, Key, Layout,
+    CUT, Kept, Key, Layout,
     kept::Given,
     layout::{Field, Holds, Version},
     lines,
@@ -31,6 +37,28 @@ pub(crate) struct Typing {
     /// ([`Layout::field_gone`](crate::Layout::field_gone)) the next press ends it, whichever it is,
     /// and is lost.
     pub on: bool,
+    /// The words heard so far, while the user speaks in the field, and the version they began in.
+    pub heard: Option<Given<String>>,
+    pub at_once: Option<AtOnce>,
+}
+
+/// The last text that went in at once, pasted or said: the field's text and the caret before it,
+/// and the text it made.
+pub(crate) struct AtOnce {
+    was: String,
+    caret: Caret,
+    made: String,
+}
+
+/// What became of what the user said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// All of it is in the field.
+    Whole,
+    /// The field is full: only as many of its words are in it as there was room for.
+    Cut,
+    /// The user speaks no more where they began, and it went nowhere.
+    Nowhere,
 }
 
 /// A caret in a text.
@@ -55,7 +83,7 @@ impl Kept {
     pub fn set_typing(&mut self, on: bool) {
         self.redraw |= self.typing.on != on;
         self.moved |= on;
-        (self.typing.on, self.typing.caret.selected) = (on, false);
+        (self.typing.on, self.typing.caret.selected, self.typing.heard) = (on, false, None);
     }
 
     /// The text of the field `node`: what was typed in it, or else its `value` in the
@@ -89,7 +117,11 @@ impl Kept {
         }
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
-        let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
+        let after = match key {
+            Key::Undo => self.at_once(node, field).map(|last| (last.was.clone(), last.caret)),
+            _ => edited(was, self.typing.caret, width, key),
+        };
+        let Some((text, caret)) = after else { return false };
         self.typed(node, field, typed_in, text, caret);
         true
     }
@@ -97,9 +129,7 @@ impl Kept {
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
     /// nothing, and are spaces where the field has one line. With no text in it, it is no paste.
     pub(crate) fn paste(&mut self, node: NodeId, field: &Field, typed_in: Version, text: &str) {
-        // No more of it than could fit, before any work on it.
-        let text = text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default();
-        let text: String = text
+        let text: String = at_most(text)
             .replace("\r\n", "\n")
             .chars()
             .filter_map(|c| match c {
@@ -112,7 +142,58 @@ impl Kept {
             return;
         }
         let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
+        self.typed_at_once(node, field, typed_in, text, caret);
+    }
+
+    /// Whether the user still speaks in the field where [`Layout::listen`] began: a key, a paste or a
+    /// select ends it, and so does the field as it loses the focus or goes.
+    pub fn listens(&self) -> bool {
+        self.typing.heard.is_some()
+    }
+
+    /// Shows the `words` heard so far at the caret, in place of those before them, if the user still
+    /// speaks there: whether they do. No more of them are kept than a field takes.
+    pub fn hears(&mut self, words: &str) -> bool {
+        let Some(heard) = &mut self.typing.heard else { return false };
+        (heard.value, self.moved) = (at_most(words).into(), true);
+        true
+    }
+
+    /// Puts what was `said` at the caret in `field`, in place of the words heard so far.
+    pub(crate) fn said(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
+        let Spoken { text, caret, whole, .. } = spoken(self.text(node, &field.value), self.typing.caret, said, "");
+        self.typing.heard = None;
+        self.typed_at_once(node, field, typed_in, text, caret);
+        if whole { Said::Whole } else { Said::Cut }
+    }
+
+    /// The last text that went in `field`, the node `node`, at once, if the field has what it made of
+    /// it.
+    pub(crate) fn at_once(&self, node: NodeId, field: &Field) -> Option<&AtOnce> {
+        self.typing.at_once.as_ref().filter(|last| last.made == self.text(node, &field.value))
+    }
+
+    /// The same as [`Kept::typed`], for [`Key::Undo`] to take back.
+    fn typed_at_once(&mut self, node: NodeId, field: &Field, typed_in: Version, text: String, caret: Caret) {
+        let was = self.text(node, &field.value);
+        if text != was {
+            self.typing.at_once = Some(AtOnce { was: was.into(), caret: self.typing.caret, made: text.clone() });
+        }
         self.typed(node, field, typed_in, text, caret);
+    }
+
+    /// What shows in `field`, the node `node`: its text, and in it the words heard so far, where
+    /// they are, and the caret after them, if the user is typing there. They end with `…` where
+    /// there is no room for more.
+    pub(crate) fn shown<'a>(&'a self, node: NodeId, field: &'a Field) -> (Cow<'a, str>, Option<Caret>, Range<usize>) {
+        let (text, caret) = (self.text(node, &field.value), self.caret(node));
+        match caret.zip(self.typing.heard.as_ref()).filter(|_| field.holds != Holds::Secret) {
+            Some((from, heard)) => {
+                let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT);
+                (text.into(), Some(caret), words)
+            }
+            None => (text.into(), caret, 0..0),
+        }
     }
 
     /// Takes it that the user typed, for `text` to be in `field` with the caret there.
@@ -136,13 +217,67 @@ pub(crate) fn caret(text: &str, after: usize) -> usize {
     text.floor_char_boundary(text.len().saturating_sub(after))
 }
 
+/// What stays of `text` before and after what is put in at the caret `from`: nothing, if all of it
+/// is selected.
+fn around(text: &str, from: Caret) -> (&str, &str) {
+    text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default()
+}
+
+/// As much of `text` as a field could take, for no work on more than that.
+fn at_most(text: &str) -> &str {
+    text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default()
+}
+
 /// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of
 /// all if that is selected; and where the caret is then.
 fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
-    let (before, rest) = text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default();
+    let (before, rest) = around(text, from);
     let room = MAX_TYPED.saturating_sub(before.len() + rest.len());
     let what = what.get(..what.floor_char_boundary(room)).unwrap_or_default();
     ([before, what, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
+}
+
+/// A text with words said in it.
+#[derive(PartialEq)]
+struct Spoken {
+    text: String,
+    /// Right after the words.
+    caret: Caret,
+    words: Range<usize>,
+    /// Whether there was room for all of them.
+    whole: bool,
+}
+
+/// `text` with the words `said` at the caret `from`, as many as there is room for and then `cut`, in
+/// place of all if that is selected, and a space between them and a word next to them.
+fn spoken(text: &str, from: Caret, said: &str, cut: &str) -> Spoken {
+    let (before, rest) = around(text, from);
+    // What the next word belongs to: a bracket, a quote, or as in "and/or" and "well-kept".
+    let opens = |c: char| c.is_whitespace() || "([{¿¡\"'“‘«/-".contains(c);
+    let space = |is: bool| if is { " " } else { "" };
+    let first = space(!before.is_empty() && !before.ends_with(opens));
+    let last = space(rest.starts_with(char::is_alphanumeric));
+    let room = MAX_TYPED.saturating_sub([before, first, last, rest].map(str::len).iter().sum());
+    let (mut words, mut whole) = (String::new(), true);
+    for word in said.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
+        let gap = space(!words.is_empty());
+        if words.len() + gap.len() + word.len() > room {
+            words += cut;
+            whole = false;
+            break;
+        }
+        words.extend([gap, word]);
+    }
+    if words.is_empty() {
+        return Spoken { text: text.into(), caret: from, words: 0..0, whole };
+    }
+    let start = before.len() + first.len();
+    Spoken {
+        text: [before, first, &words, last, rest].concat(),
+        caret: Caret { after: last.len() + rest.len(), ..Caret::default() },
+        words: start..start + words.len(),
+        whole,
+    }
 }
 
 /// `text` once `key` is typed at the caret `from`, and where the caret is then; none if it is
@@ -248,6 +383,38 @@ mod tests {
         ] {
             assert_eq!(typed_in("mmmmmm\nm\nmmmmmm", Some(9.0), keys), text, "{keys:?}");
         }
+    }
+
+    /// Words go in clear of those next to them, all of them whole, in place of what is selected, and
+    /// the caret is right after them; where there is room for no more, `…` says so.
+    #[test]
+    fn words_go_in_whole() {
+        let full = |room: usize| "x".repeat(MAX_TYPED - room);
+        for (text, said, shows) in [
+            ("|", "Sow \n beans\u{1b}", "[Sow beans]"),
+            ("Now.|", "Sow", "Now. [Sow]"),
+            ("Now |", "Sow", "Now [Sow]"),
+            ("(|)", "Sow", "([Sow])"),
+            ("Sow |beans", "the", "Sow [the] beans"),
+            ("Sow|, then", "beans", "Sow [beans], then"),
+            (&(full(0) + "|"), "Sow", &(full(0) + " […]")),
+            (&(full(8) + "|"), "Sow beans", &(full(8) + " [Sow…]")),
+            (&(full(10) + "|"), "Sow beans", &(full(10) + " [Sow beans]")),
+        ] {
+            let (before, rest) = text.split_once('|').unwrap();
+            let from = Caret { after: rest.len(), ..Caret::default() };
+            let Spoken { text, caret: at, words, whole } = spoken(&[before, rest].concat(), from, said, CUT);
+            let marked = [&text[..words.start], "[", &text[words.clone()], "]", &text[words.end..]].concat();
+            assert!(marked == shows && caret(&text, at.after) == words.end, "{said:?} in {before:.9?}");
+            assert_eq!(whole, !shows.contains(CUT));
+        }
+        let all = Caret { selected: true, ..Caret::default() };
+        let peas = Spoken { text: "Peas".into(), caret: Caret::default(), words: 0..4, whole: true };
+        assert!(spoken("Beans", all, "Peas", "") == peas);
+        let beans = Spoken { text: "Beans".into(), caret: all, words: 0..0, whole: true };
+        assert!(spoken("Beans", all, " \n", CUT) == beans);
+        let none = Spoken { text: full(3), caret: Caret::default(), words: 0..0, whole: false };
+        assert!(spoken(&full(3), Caret::default(), "beans", "") == none, "not a part of a word");
     }
 
     /// The caret is at a character, wherever the app's text puts it, and nothing is typed

@@ -34,7 +34,7 @@ use s4_protocol::NodeId;
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
     kinds::OVER,
-    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Stands, Surface, Text, What},
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
@@ -75,8 +75,15 @@ const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
 const PLACEHOLDER: Role = Role::Muted;
 const DOT: &str = "•";
+/// The role of the words heard so far, and how far under the top of its line what underlines them
+/// is, in ems, and how high, in pixels.
+const HEARD: Role = Role::Muted;
+const UNDER: f32 = 1.1;
+const UNDERLINE: f32 = 2.0;
 /// How high a disc's initials are set, of its height: 12 of S4's 32 pixels.
 const INITIALS: f32 = 3.0 / 8.0;
+/// How far past its room something may be, in pixels, as rounding leaves it there.
+const ROUNDING: f32 = 1.0;
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -188,8 +195,8 @@ impl View {
     }
 
     /// Whether anything was left out: a text cut, an item starved in the layout, what was past
-    /// the bounds of what is drawn, or what is past the panel's edge and no scroll brings. The chrome
-    /// may say so.
+    /// the bounds of what is drawn, or what has no room where it is and no scroll brings. The
+    /// chrome may say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
@@ -257,16 +264,24 @@ impl Pen {
             What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
+            What::Picture(picture) => self.picture(picture, rect, ground, focused),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
         }
     }
 
-    /// Draws `text`, that of `field`, in `rect`, and the `caret`, if it is there. A line is moved
-    /// left as far as shows the caret, and what is after it; with no caret it shows from its
-    /// start, cut.
-    fn field(&mut self, field: &Field, text: &str, caret: Option<Caret>, rect: Rect) -> Option<()> {
+    /// Draws `text`, that of `field`, in `rect`, with the words `heard` in it so far, and the `caret`,
+    /// if it is there. A line is moved left as far as shows the caret, and what is after it; with no
+    /// caret it shows from its start, cut.
+    fn field(
+        &mut self,
+        field: &Field,
+        text: &str,
+        caret: Option<Caret>,
+        heard: Range<usize>,
+        rect: Rect,
+    ) -> Option<()> {
         let &Field { size, role, holds, .. } = field;
         let (shown, role) = match role {
             _ if !text.is_empty() => (text, role),
@@ -274,9 +289,9 @@ impl Pen {
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
         let at = caret.map(|caret| typing::caret(text, caret.after));
-        let selected = caret.is_some_and(|caret| caret.selected && !text.is_empty());
+        let marks = Marks { selected: caret.is_some_and(|caret| caret.selected && !text.is_empty()), heard };
         if holds == Holds::Lines {
-            return self.field_lines(shown, field.width, (size, role), at, selected, rect);
+            return self.field_lines(shown, field.width, (size, role), at, marks, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
@@ -289,20 +304,20 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
-        self.line(&shown, (size, role), past, at, selected, rect)
+        self.line(&shown, (size, role), past, at, marks, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`. If it
-    /// is `selected`, that is brighter behind it.
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`; with the
+    /// `marks` on them.
     fn field_lines(
         &mut self,
         text: &str,
         width: f32,
         look: (f32, Role),
         at: Option<usize>,
-        selected: bool,
+        marks: Marks,
         rect: Rect,
     ) -> Option<()> {
         let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
@@ -314,44 +329,55 @@ impl Pen {
         let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
         for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
             let y = top + (above + nth - first) as f32 * high;
+            let [from, to] = [marks.heard.start, marks.heard.end].map(|at| at.saturating_sub(line.start));
+            let marks = Marks { heard: from..to, ..marks };
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, selected, [[left, y], [right, y + high]])?;
+            self.line(shown, look, 0.0, before, marks, [[left, y], [right, y + high]])?;
         }
         Some(())
     }
 
     /// Draws `text`, of a size and a role, on the line `rect`, moved left by `past`, and the
     /// caret, if it is there, `at` pixels along it. Only the characters that show whole are
-    /// drawn. If it is `selected`, that is brighter behind it.
+    /// drawn, with the `marks` on them.
     fn line(
         &mut self,
         text: &str,
         (size, role): (f32, Role),
         past: f32,
         at: Option<f32>,
-        selected: bool,
+        marks: Marks,
         rect: Rect,
     ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
-        if selected {
+        if marks.selected {
             let end = left - past + measure(text) * size;
             self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
         }
-        let (mut pen, before) = (left - past, self.level.ink.len());
-        for c in text.chars() {
+        let (mut pen, mut underlined, before) = (left - past, None, self.level.ink.len());
+        let under = top + UNDER * size;
+        for (at, c) in text.char_indices() {
             let from = pen;
             pen += glyph(c).advance * size;
             if from > left - LAP && pen < right + LAP {
+                let mut role = role;
+                if marks.heard.contains(&at) {
+                    let [start, _] = underlined.unwrap_or([from; 2]);
+                    (role, underlined) = (HEARD, Some([start, pen]));
+                }
                 quads(c.encode_utf8(&mut [0; 4]), size, [from, top], self.color(role))
                     .try_for_each(|quad| self.ink(quad))?;
             }
         }
         if self.level.ink.len() > before {
             self.inked.push(intersect(rect, self.clip));
+        }
+        if let Some([from, to]) = underlined {
+            self.solid([[from, under], [to, under + UNDERLINE]], self.color(HEARD))?;
         }
         let Some(at) = at else { return Some(()) };
         self.caret = Some(intersect(rect, self.clip));
@@ -397,6 +423,15 @@ impl Pen {
         let size = INITIALS * 2.0 * radius;
         let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
         quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
+    }
+
+    /// Draws the place of `picture`, `rect`, and its alt in the middle.
+    fn picture(&mut self, picture: &Picture, rect: Rect, ground: Role, focused: bool) -> Option<()> {
+        self.surface(rect, &Surface { fill: Some(Role::Raised), ..Surface::default() }, ground, focused)?;
+        let alt = &picture.alt;
+        let ([[left, top], [right, bottom]], high) = (rect, alt.lines.len() as f32 * alt.line_height());
+        let top = (top + bottom - high) / 2.0;
+        self.text(alt, [[left, top], [right, top + high]])
     }
 
     /// Finds whether what is drawn next, in `rect`, is over ink.
@@ -506,21 +541,35 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
     (right - left) * (bottom - top)
 }
 
-/// How the items in an item are drawn: how far up they are moved, their clip, whether they
-/// are in a scroll, from where to where down the panel the pills of those around leave free,
-/// how high a pill in there is at most, what is behind them, the value they go by, if any,
-/// what one presses there, if anything, and whether they are on a plate.
+/// How the items in an item are drawn: how far up they are moved, their clip, the room they have,
+/// past which nothing brings what is there, from where to where down the panel the pills of those
+/// around leave free, how high a pill in there is at most, what is behind them, the value they go
+/// by, if any, what one presses there, if anything, and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
-    scrolled: bool,
+    room: Rect,
     free: [f32; 2],
     pill: f32,
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
     plated: bool,
+}
+
+/// What is drawn on a text that is typed in: brighter behind all of it if it is `selected`, and the
+/// words `heard` so far, by their bytes in it, quieter and underlined.
+struct Marks {
+    selected: bool,
+    heard: Range<usize>,
+}
+
+impl Inside {
+    /// The same within `rect`, which cuts what is in it.
+    fn cut_to(self, rect: Rect) -> Inside {
+        Inside { clip: intersect(self.clip, rect), room: intersect(self.room, rect), ..self }
+    }
 }
 
 /// How much was drawn before what is drawn whole or not at all, as something to press.
@@ -667,8 +716,8 @@ impl Drawing<'_> {
     /// How `item`, which is over the rest, is drawn: beside what it is in, where that
     /// shows, if it does, under it if there is room, or else above it, or else where there is.
     fn place(&self, item: &Item) -> Option<Inside> {
-        let Inside { clip, free, pill, target, .. } = self.on_panel();
-        let on_panel = Inside { clip, free, pill, target, ..self.around(item) };
+        let Inside { clip, room, free, pill, target, .. } = self.on_panel();
+        let on_panel = Inside { clip, room, free, pill, target, ..self.around(item) };
         let Some(Over::Beside(_)) = item.over else { return Some(Inside { up: 0.0, ..on_panel }) };
         let Inside { up, clip, .. } = (*self.inside.get(item.parent?)?)?;
         let beside = moved(self.layout.items.get(item.parent?)?.rect, up);
@@ -695,7 +744,7 @@ impl Drawing<'_> {
         let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
         let (_, ground) = self.layout.ground();
-        Inside { up: 0.0, clip, scrolled: false, free, pill, ground, value: None, target: None, plated: false }
+        Inside { up: 0.0, clip, room: clip, free, pill, ground, value: None, target: None, plated: false }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.
@@ -708,19 +757,22 @@ impl Drawing<'_> {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
             let early = self.early.take_if(|&mut early| early == i).is_some();
-            let Inside { up, clip, scrolled, ground, .. } = within;
+            let Inside { up, clip, room, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            // A disc is pressed where it shows.
-            let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
-            // More than rounding may take past the panel's edge, which only a scroll, up and down, brings.
-            let [[left, top], [right, bottom]] = inset(layout.panel, -1.0);
-            let aside = rect[0][0] < left || rect[1][0] > right;
-            let past = aside || !scrolled && (rect[0][1] < top || rect[1][1] > bottom);
-            self.view.cut |= past && !item.is_room();
+            // A disc and a picture are pressed where they show.
+            let rect = match what {
+                What::Disc(_) => squared(rect),
+                What::Picture(picture) => picture.within(rect),
+                _ => rect,
+            };
+            // Of the box around a label, which may be pressed, nothing is missing as long as all of the
+            // label is there: so only what is seen counts here, while a scroll goes on for that too.
+            let seen = visible(what.text().map_or(rect, |text| written(text, content))).filter(|_| !what.is_room());
+            self.view.cut |= seen.is_some_and(|seen| intersect(seen, inset(room, -ROUNDING)) != seen);
             let inner = i < pressed_end;
             // What is in one that goes around others may show with some of them.
             if target.is_some_and(|target| target.part != Part::Around) && !inner {
@@ -740,8 +792,8 @@ impl Drawing<'_> {
                 self.pen.rising.extend(raised.map(|raised| Rising { at: i, end: item.end, raised }));
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
-                        let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
-                        self.pen.field(field, text, caret, rect)
+                        let (text, caret, heard) = self.kept.shown(node, field);
+                        self.pen.field(field, &text, caret, heard, rect)
                     }
                     _ if early => Some(()),
                     _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
@@ -768,11 +820,12 @@ impl Drawing<'_> {
             self.view.targets.extend(target.map(|target| (target, shown)));
             let inside = match (what, item.node) {
                 (What::Volume(_), Some(node)) => {
-                    if !item.starved && visible(rect).is_some() && is_whole(rect, clip) && stand.root.is_none() {
+                    let whole = |clip| visible(rect).is_some() && is_whole(rect, clip);
+                    if !item.starved && whole(clip) && stand.root.is_none() {
                         self.view.volumes.push((node, intersect(rect, clip)));
-                    } else if !scrolled || visible(rect).is_none() || stand.root.is_some() {
-                        // Cut by the panel rather than scrolled, or empty; or on a level that
-                        // is in front, as a volume's boxes stand on the panel.
+                    } else if !whole(room) || stand.root.is_some() {
+                        // Cut where no scroll brings it, or empty; or on a level that is in
+                        // front, as a volume's boxes stand on the panel.
                         self.view.cut = true;
                     }
                     within
@@ -784,13 +837,12 @@ impl Drawing<'_> {
                     self.pen.level.scrolls.extend(visible(inside.clip).zip(item.node));
                     inside
                 }
-                (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
+                (What::Clip, _) => within.cut_to(rect),
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
                     plated: within.plated || surface.stands == Stands::Plate,
-                    clip: if holds { intersect(clip, rect) } else { clip },
                     ground: surface.fill.unwrap_or(ground),
-                    ..within
+                    ..if holds { within.cut_to(rect) } else { within }
                 },
                 _ => within,
             };
@@ -892,9 +944,14 @@ fn squared([[left, top], [right, bottom]]: Rect) -> Rect {
 fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     let Some(text) = what.text() else { return rect };
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
-    let height = text.lines.len() as f32 * text.line_height();
-    let [to_x, to_y] = [from_x + text.widest + text.size, from_y + height + text.size];
+    let [_, [to_x, to_y]] = inset(written(text, content), -text.size);
     [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
+}
+
+/// Where the lines of `text` are in its place, `content`.
+fn written(text: &Text, [[left, top], [right, _]]: Rect) -> Rect {
+    let left = left + text.before * (right - left - text.widest).max(0.0);
+    [[left, top], [left + text.widest, top + text.lines.len() as f32 * text.line_height()]]
 }
 
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of
