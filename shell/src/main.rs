@@ -43,7 +43,7 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
-    scene::{self, Aim, PANELS, Reticle, Scene, Shown},
+    scene::{self, Aim, PANELS, Reticle, Scene, Shown, VIEWPORT},
     views::Views,
 };
 use rustix::{
@@ -537,9 +537,9 @@ fn steady(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.steady()
 }
 
-/// Where the head looks on `panel`, if it is tracked and does.
+/// Where the head looks on `panel`, if it is tracked and does: each is of one size on the glasses.
 fn gaze(glasses: Option<&Glasses>, panel: usize) -> Option<Aim> {
-    scene::gaze(tracked(glasses)?, steady(glasses)?, panel)
+    scene::gaze(tracked(glasses)?, steady(glasses)?, panel, VIEWPORT)
 }
 
 /// Where the head faces as `orientation` turns it, in degrees: how far it turned

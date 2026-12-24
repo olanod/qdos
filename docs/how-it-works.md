@@ -228,7 +228,7 @@ it out, as the VMs have no GPU it draws with.
   what is to press on its own surface, stands out of the panel towards the viewer, with a
   weak shade around it and an edge that catches the light, and with the focus it comes
   nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
-  the press brings waits until it was down ([raised.rs](../support/panels/src/view/raised.rs)).
+  the press brings comes once it has been down ([raised.rs](../support/panels/src/view/raised.rs)).
   What opens over the rest, as a menu or a dialog, stands further in front. How far each is, is in
   [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its panel, a
   dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it is laid

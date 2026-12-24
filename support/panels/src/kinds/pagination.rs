@@ -1,12 +1,14 @@
 //! `s4.pagination`: the pages by number, the one shown chosen as in the other choices,
 //! between a ‹ and a ›. Of more than seven, the first, the last and those around the one
 //! shown are there, always as many and as wide, so that a › pressed again and again stays
-//! where it is; the "…" for the others has a ring while the page gone to is one of them.
+//! where it is; the "…" for the others has a ring while the page gone to is one of them. A gap
+//! that the app gives is dropped, as crumbs and steps drop theirs: there is as much between two,
+//! both ways, as the focus's ring needs.
 
 use std::ops::RangeInclusive;
 
 use s4_protocol::{LayoutSpec, WidgetInstance};
-use taffy::{Dimension, FlexDirection, FlexWrap, LengthPercentage, Style};
+use taffy::{Dimension, FlexDirection, FlexWrap, Style};
 
 use super::{Props, choice::Choice, looks::*};
 use crate::{
@@ -27,9 +29,12 @@ impl Tree {
         let last = pages.saturating_sub(1);
         let radius = CONTROL_RADIUS * line;
         let step = Step::count("page", last);
-        let mut style =
-            Style { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, ..self.style(node.layout, at) };
-        style.gap.width = LengthPercentage::length(APART * ch);
+        let style = Style {
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            gap: gap(APART * ch, APART * ch),
+            ..self.style(node.layout, at)
+        };
         let inside = self.add(choice.all(ROOM), style, at)?;
         let mut style = self.control(LayoutSpec::default(), inside);
         let beside = NARROW_BESIDE * ch;
@@ -94,6 +99,18 @@ mod tests {
         ] {
             assert_eq!(texts(&pager(pages, page).layout).join(" "), there, "{page} of {pages}");
         }
+    }
+
+    /// Pages there is no room for go under the first, as far from those as from each other.
+    #[test]
+    fn pages_that_wrap_are_as_far_under_as_beside() {
+        let pages = view::pagination(20, 9, |_| ()).width_units(20.0);
+        let layout = laid_out(&document(view::column().child(pages)));
+        let boxes: Vec<_> = layout.items.iter().filter(|item| item.press.is_some()).map(|item| item.rect).collect();
+        let [first, second] = [boxes[0], boxes[1]];
+        let under = boxes.iter().find(|page| page[0][1] > first[0][1]).unwrap();
+        let apart = second[0][0] - first[1][0];
+        assert!(apart > 0.0 && near(under[0][1] - first[1][1], apart), "{boxes:?}");
     }
 
     /// A number pressed is chosen at once, and ‹ and › go a page from there; at an end they
