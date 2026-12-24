@@ -124,11 +124,6 @@ impl Recorder {
         Self { socket, rate, channel, holds, all_read, since, missing: None, message: None, part: Vec::new() }
     }
 
-    /// How much it holds between two reads, as the server granted it.
-    pub fn holds(&self) -> Duration {
-        self.holds
-    }
-
     /// How long so many samples take.
     fn time(&self, samples: usize) -> Duration {
         Duration::from_secs_f64(samples as f64 / f64::from(self.rate))
@@ -138,8 +133,8 @@ impl Recorder {
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
     /// the server sent what it should not, or a fifth of a second of sound or more is
-    /// missing, as it is once more came between two reads than it [holds](Self::holds); it is then
-    /// only to be dropped. So it is to be read at least that often, with sound or without: a longer
+    /// missing, as it is once more came between two reads than the server keeps, which is 3 s at most;
+    /// it is then only to be dropped. So it is to be read far more often, with sound or without: a longer
     /// silence of the server can't be told from a loss.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
@@ -340,7 +335,7 @@ mod tests {
     fn it_asks_for_a_stream() {
         let (recorder, _, asks) = start(yes());
         let recorder = recorder.unwrap();
-        assert_eq!((recorder.channel, recorder.holds()), (7, HOLDS));
+        assert_eq!((recorder.channel, recorder.holds), (7, HOLDS));
         let let_in = [&numbers(&[8, 0, 22])[..], b"x\0\0\x01\0", &[0; 256]].concat();
         assert_eq!(asks[0], let_in);
         assert_eq!(asks[1], b"L\0\0\0\x09L\0\0\0\x01Ptapplication.name\0L\0\0\0\x06x\0\0\0\x06a try\0N");
@@ -384,9 +379,9 @@ mod tests {
 
     #[test]
     fn sound_that_is_lost_ends_the_stream() {
-        assert_eq!(keeps(u32::MAX).0.holds(), HOLDS);
+        assert_eq!(keeps(u32::MAX).0.holds, HOLDS);
         let (mut recorder, mut socket) = keeps(32_000);
-        let holds = recorder.holds();
+        let holds = recorder.holds;
         assert_eq!(holds, Duration::from_secs(1));
         // It was late, but all of the 2 s came, which the socket held; and with no time for a loss
         // there may be none at all.

@@ -179,6 +179,16 @@ mod tests {
         Ok(shell.try_recv()?.map(|answer| answer.heard))
     }
 
+    /// The last that came to it.
+    fn last(shell: &ShellEnd) -> Option<Heard> {
+        std::iter::from_fn(|| shell.try_recv().unwrap()).last().map(|answer| answer.heard)
+    }
+
+    /// Whether a sentence has come, up to now.
+    fn has_sentence(shell: &ShellEnd) -> bool {
+        std::iter::from_fn(|| shell.try_recv().unwrap()).any(|answer| matches!(answer.heard, Heard::Sentence(Some(_))))
+    }
+
     fn listen(id: u32) -> ToVoice {
         ToVoice::Listen { id, language: Language::ENGLISH }
     }
@@ -195,16 +205,12 @@ mod tests {
     }
 
     impl Microphone for Stand {
-        fn read(&mut self) -> io::Result<Vec<f32>> {
+        fn read(&mut self) -> Result<Vec<f32>, NoText> {
             match recv(&self.0, &mut [0], RecvFlags::DONTWAIT) {
                 Ok(_) => Ok(self.1.drain(..AT_ONCE).collect()),
                 Err(Errno::AGAIN) => Ok(Vec::new()),
-                Err(error) => Err(error.into()),
+                Err(_) => Err(NoText::NoMicrophone),
             }
-        }
-
-        fn holds(&self) -> Duration {
-            Duration::from_secs(2)
         }
     }
 
@@ -264,13 +270,14 @@ mod tests {
         process.go_on().unwrap();
         assert!(opened() && !opened());
         // The clip and the pause.
-        while process.conversation.as_ref().and_then(Conversation::microphone).is_some() {
+        while !has_sentence(&shell) {
             send(&ours, &[0], SendFlags::empty()).unwrap();
             process.wait(&ours).unwrap();
             process.go_on().unwrap();
         }
-        let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
-        assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+        shell.send(&ToVoice::Finish { id: 1 }).unwrap();
+        process.go_on().unwrap();
+        assert_eq!(last(&shell), Some(Heard::Ended(Ok(()))));
         // Without it only the other is left.
         process.streams.pop();
         shell.send(&listen(2)).unwrap();
@@ -328,18 +335,18 @@ mod tests {
             let mut conversation = process.conversation.unwrap();
             let stream = scope.spawn(|| {
                 let mut stream = opens(&server, || {});
-                // It is closed before the end of the quiet.
+                // It may be closed before the end of the quiet.
                 sound.chunks(640).take_while(|some| stream.write_all(&message(7, some)).is_ok()).count();
                 stream
             });
             shell.send(&listen(1)).unwrap();
             conversation.go_on(open).unwrap();
-            assert_eq!(conversation.microphone().unwrap().holds(), Duration::from_secs(2));
-            while conversation.microphone().is_some() {
+            while !has_sentence(&shell) {
                 conversation.go_on(open).unwrap();
             }
-            let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
-            assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+            shell.send(&ToVoice::Finish { id: 1 }).unwrap();
+            conversation.go_on(open).unwrap();
+            assert_eq!(last(&shell), Some(Heard::Ended(Ok(()))));
             stream.join().unwrap();
             // The user cancels while the server takes its time to open the next one.
             let stream = scope.spawn(|| opens(&server, || shell.send(&ToVoice::Cancel { id: 2 }).unwrap()));
