@@ -80,9 +80,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn load(weights: &mut Weights) -> io::Result<Self> {
-        let (tokens, width) = ("model.decoder.embed_tokens.weight", weights.len("model.decoder.norm.weight")?);
-        let places = "model.decoder.pos_emb.weight";
+    pub fn load(weights: &mut Weights, width: usize) -> io::Result<Self> {
+        let (tokens, places) = ("model.decoder.embed_tokens.weight", "model.decoder.pos_emb.weight");
         let (many, long) = (weights.len(tokens)?, weights.len(places)?);
         let linear = |weights| Linear::new(weights, None);
         Ok(Self {

@@ -144,8 +144,7 @@ impl Moonshine {
         }
         let tokenizer: Tokenizer = serde_json::from_slice(&model.tokenizer.read(&folder.join("tokenizer.json"))?)?;
         let mut weights = Weights::read(model.weights.open(&folder.join("model.safetensors"))?)?;
-        let (encoder, decoder) = (Encoder::load(&mut weights)?, Decoder::load(&mut weights)?);
-        weights.all_taken()?;
+        let (encoder, decoder) = Self::halves(&mut weights)?;
         Ok(Self {
             encoder,
             decoder,
@@ -153,6 +152,14 @@ impl Moonshine {
             rest: Vec::new(),
             heard: 0,
         })
+    }
+
+    /// What the weights are for: all their sizes follow from the width, one for both halves.
+    fn halves(weights: &mut Weights) -> io::Result<(Encoder, Decoder)> {
+        let width = weights.len("model.decoder.norm.weight")?;
+        let halves = (Encoder::load(weights, width)?, Decoder::load(weights, width)?);
+        weights.all_taken()?;
+        Ok(halves)
     }
 
     /// Forgets what was heard.
@@ -250,10 +257,7 @@ mod tests {
     #[test]
     fn a_model_of_other_sizes_is_refused() {
         let right = fake::tensors(&[2; 4], || 0.0);
-        let loads = |tensors: &fake::Tensors| {
-            let mut weights = fake::weights(tensors);
-            Encoder::load(&mut weights).and_then(|_| Decoder::load(&mut weights)).and_then(|_| weights.all_taken())
-        };
+        let loads = |tensors: &fake::Tensors| Moonshine::halves(&mut fake::weights(tensors)).map(|_| ());
         assert!(loads(&right).is_ok());
         // The layers after the first are read as it is.
         let first = right.iter().filter(|(name, _)| !name.contains("layers.") || name.contains("layers.0."));

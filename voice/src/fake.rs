@@ -13,7 +13,7 @@ use crate::{RATE, engine::Model, pinned::{Pinned, hex}, weights::Weights};
 pub type Tensors = BTreeMap<String, (Vec<usize>, Vec<f32>)>;
 
 /// The model's width: the first tokens each stand on a column of their own.
-const WIDTH: usize = 80;
+pub const WIDTH: usize = 80;
 
 /// A model whose every token is followed by `next[token]`. All else in it is what
 /// `number` gives, which for the text to be right has to be 0.
