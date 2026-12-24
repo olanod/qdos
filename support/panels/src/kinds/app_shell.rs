@@ -62,10 +62,10 @@ impl Tree {
         };
         // Its own size is the scroll's, as far as there is room.
         let at = at.zoned(part);
-        let own = self.style(part.layout, at);
+        let own = self.line_of(part.layout, flex_direction, at);
         let max_size = Size { width: Dimension::auto(), height: Dimension::percent(1.0) };
         let inside = self.add(scroll, Style { size: own.size, max_size, ..style }, at)?;
-        let fills = Style { flex_direction, flex_grow: 1.0, size: Size::auto(), ..own };
+        let fills = Style { flex_grow: 1.0, size: Size::auto(), ..own };
         let inside = self.add(Item::new(Some(part.id), What::Box(Surface::default())), fills, inside)?;
         self.children(part, inside)
     }

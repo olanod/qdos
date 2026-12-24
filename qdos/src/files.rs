@@ -3,6 +3,7 @@
 
 use std::{fs::File, io, ops::Deref, os::fd::OwnedFd, path::Path};
 
+use conduits::is_hidden;
 use serde::{Deserialize, Serialize};
 
 /// The most endings an app may ask for at once, and the longest one.
@@ -76,9 +77,8 @@ pub enum NoFile {
     Unreadable,
 }
 
-/// A file's name, for an app to show: 1 to `MAX_NAME` bytes, with no `/`, no control characters,
-/// and none that turn text round, by which `txt.exe` reads as `exe.txt`; and neither `.` nor `..`,
-/// so that it is no path even where it is taken for one.
+/// A file's name, for an app to show: 1 to `MAX_NAME` bytes, with no `/` and nothing hidden
+/// ([`is_hidden`]); and neither `.` nor `..`, so that it is no path even where it is taken for one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Name(String);
@@ -91,13 +91,6 @@ impl Name {
         let end = name.floor_char_boundary(MAX_NAME);
         Name::try_from(name.get(..end)?.to_string()).ok()
     }
-}
-
-/// Whether `c` does something to the text it is in rather than show: a control character, or one
-/// of Unicode's `Bidi_Control`.
-fn is_hidden(c: char) -> bool {
-    let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    c.is_control() || turns
 }
 
 impl TryFrom<String> for Name {
@@ -144,7 +137,7 @@ mod tests {
         for good in ["peas.txt", "...", "אפונה.txt", ".notes", "Größe 2\\3 *", &long] {
             assert_eq!(decode::<Name>(&encode(&good.to_string()).unwrap()).as_deref(), Ok(good));
         }
-        for bad in ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", "a\u{202e}b", &format!("{long}a")] {
+        for bad in ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", "a\u{202e}b", "a\u{e0061}b", &format!("{long}a")] {
             assert!(decode::<Name>(&encode(&bad.to_string()).unwrap()).is_err(), "{bad:?}");
         }
     }

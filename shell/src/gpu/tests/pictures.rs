@@ -54,6 +54,7 @@ fn views_are_drawn_as_pictures() {
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
+        ("choices", drawn_as(choices(), None)),
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
@@ -945,6 +946,20 @@ fn tabs() -> Node<()> {
         .child(view::tabs(vec!["Plans", "Wood", "Tools", "Paint", "Orders"], 3, panel, |_| ()).build().grow(0.0))
         .child(open.on_close(|_| ()).build())
         .into()
+}
+
+/// Things to choose from, more than there is room for in a row, and few.
+fn choices() -> Node<()> {
+    let row = |names: &[&'static str], chosen| {
+        let names = names.iter().map(|&name| view::button(name, ()).selected(name == chosen));
+        names.fold(view::row().wrap().gap(1.0), |row, name| row.child(name)).build()
+    };
+    let colors = ["Ochre", "Sage", "Porcelain", "Terracotta", "Petrol", "Graphite", "Slate", "Heather", "Oak"];
+    let choices = view::accordion()
+        .section("Color", true, row(&colors, "Oak"), ())
+        .section("Finish", true, row(&["Satin", "Matt", "Waxed"], "Satin"), ())
+        .section("Wood: Ash", false, view::text(""), ());
+    page("A bench").child(choices.build().width_units(56.0)).into()
 }
 
 fn accordion() -> Node<()> {
