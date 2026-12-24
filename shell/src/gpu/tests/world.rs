@@ -131,6 +131,13 @@ fn the_world_apart_shows_as_in_one_frame() {
     // But at the edge of the cube, which is as steps of twice the size.
     let not = through().filter(|&at| !as_whole(at)).count();
     assert!(through().count() > 100_000 && not < 200, "{not}");
+    // Without a world the background is there alone, from the first frame on; and then it is back.
+    for _ in 0..2 {
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        assert!(halves().all(|(x, y)| near(rgb(behind(x, y)), DARK)));
+    }
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert_eq!(off([0, 0]), there);
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.
