@@ -218,7 +218,7 @@ fn the_marker_is_drawn_as_pictures() {
         ("loud", Marker::Listens { language: Language::SPANISH, level: 160, hint: false }),
         ("writes", Marker::Writes { then: false }),
         ("writes-then", Marker::Writes { then: true }),
-        ("says", Marker::Says(Why::BrokeOff { heard: true })),
+        ("says", Marker::Says(Why::BrokeOff)),
     ];
     // About where a window of this size has it.
     let window_up = 480.0;

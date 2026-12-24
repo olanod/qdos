@@ -330,7 +330,7 @@ pub(crate) mod tests {
 
     use panels::Key;
     use qdos_shell::voice::Why;
-    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
+    use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -727,7 +727,6 @@ pub(crate) mod tests {
     fn the_marker_comes_and_goes_in_a_window_at_rest() {
         let (mut front, woken, _apps, ear) = with_voice();
         front.focused(true);
-        front.typed(Typed::speak(false));
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
         let marker = |front: &mut Front| {
             rest(front, &woken);
@@ -735,8 +734,17 @@ pub(crate) mod tests {
         };
         assert_eq!(marker(&mut front), Some(Marker::Opens));
         ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
-        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
-        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 80, hint: true }));
+        front.typed(Typed::speak(false));
+        assert!(matches!(ear.recv(), Ok(ToVoice::Finish { .. })));
+        ear.send(&FromVoice { id, heard: Heard::Closed }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: false }));
+        front.typed(Typed::speak(false));
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: true }));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(Stopped::NoMicrophone)) }).unwrap();
         woken.recv_timeout(SOON).unwrap();
         let mut shown = Vec::new();
         while let Some(at) = front.due(None) {
@@ -745,15 +753,16 @@ pub(crate) mod tests {
             shown.push(front.drawn.as_ref().unwrap().marker);
         }
         shown.dedup();
-        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
+        assert_eq!(shown, [Some(Marker::Says(Why::NoMicrophone)), None]);
     }
 
-    /// The user is heard only in a window that is in front and in sight.
+    /// The user is heard only in a window that is in front and in sight: the field that they picked listens as
+    /// it comes there, and no longer than it is.
     #[test]
     fn a_window_left_hears_nothing() {
         let (mut front, woken, _apps, ear) = with_voice();
         let is_not_heard = |front: &mut Front| {
-            front.typed(Typed::speak(false));
+            press(front, Key::Copy);
             rest(front, &woken);
             assert!(matches!(ear.try_recv(), Ok(None)));
         };
@@ -768,10 +777,10 @@ pub(crate) mod tests {
         front.hidden(false);
         let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
         for leave in leaves {
-            front.typed(Typed::speak(false));
-            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            let Ok(ToVoice::Listen { id, .. }) = ear.recv() else { panic!() };
             leave(&mut front, true);
-            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Finish { .. }))));
+            ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
             leave(&mut front, false);
         }
     }

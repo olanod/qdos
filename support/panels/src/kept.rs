@@ -218,10 +218,10 @@ impl Kept {
         }
     }
 
-    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing, or has
-    /// something open that it is not in.
+    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing or heard where it
+    /// is, or has something open that it is not in.
     pub fn rest_on(&mut self, target: Target) {
-        if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+        if !self.is_at_work() && (!self.any_opened() || self.holds(target)) {
             self.by_keys = false;
             self.focus_on(Some(target));
         }
@@ -338,9 +338,11 @@ impl Kept {
         // What the user looks for in what is open is no answer of the app's.
         texts.retain(|&node, given| self.open == Some(node) || given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
-        let node = self.focus.map(|focus| focus.node);
-        let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
-        self.redraw |= self.typing.heard.take_if(ends).is_some();
+        let Some(node) = self.focus.map(|focus| focus.node) else { return };
+        self.typing.picked.take_if(|picked| !picked.stays(node, documents));
+        if self.typing.heard.take_if(|heard| !heard.stays(node, documents)).is_some() {
+            (self.typing.late, self.redraw) = (None, true);
+        }
     }
 
     /// Whether the scroll `node` has more `way`.
