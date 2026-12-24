@@ -13,7 +13,7 @@ use crate::{
         Views,
         tests::{at_rest, stopped},
     },
-    voice::Marker,
+    voice::{Marker, Why},
 };
 
 /// A window's size, and its field of view, which shows a panel and a little around it.
@@ -142,16 +142,18 @@ fn the_marker_is_drawn_as_pictures() {
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
     let markers = [
         ("opens", Marker::Opens),
-        ("quiet", Marker::Listens(Language::ENGLISH, 0)),
-        ("loud", Marker::Listens(Language::SPANISH, 160)),
+        ("quiet", Marker::Listens { language: Language::ENGLISH, level: 0, hint: true }),
+        ("loud", Marker::Listens { language: Language::SPANISH, level: 160, hint: false }),
         ("writes", Marker::Writes),
-        ("says", Marker::Says("Speaking goes into text fields, not passwords")),
+        ("says", Marker::Says(Why::BrokeOff)),
     ];
+    // About where a window of this size has it.
+    let up = 480.0;
     for (name, marker) in markers {
         let glasses = Scene::new(Duration::ZERO, turned(0.0), glasses::MODELS[0].fov, None, &panels);
         let window = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &panels);
         for (form, scene, up, size, world) in
-            [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, 480.0, SIZE, Some(&world))]
+            [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, up, SIZE, Some(&world))]
         {
             let scene = Scene { marker: Some((marker, [0.0, up])), ..scene };
             let (mut target, pixel) = buffer(&card, &gpu, size[0], size[1]);

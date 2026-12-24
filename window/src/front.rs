@@ -225,14 +225,14 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let marker = self.views.voice.marker(now);
+        let marker = self.views.marker(now);
         let as_drawn = |drawn: &Drawn| {
             !drawn.moves && (drawn.look, drawn.marker) == (self.look, marker) && drawn.seen.iter().zip(&seen).all(same)
         };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
         let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
-        [changed, self.turns(now), again, world, self.views.voice.due(now)]
+        [changed, self.turns(now), again, world, self.views.marker_due(now)]
             .into_iter()
             .flatten()
             .min()
@@ -256,7 +256,7 @@ impl Front {
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
         let [shift, shift_behind] = self.look.shifts();
-        let marker = self.views.voice.marker(now);
+        let marker = self.views.marker(now);
         let at = marker.map(|marker| (marker, self.look.marker()));
         let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
         let moves = scene.moves();
@@ -311,7 +311,8 @@ pub(crate) mod tests {
         s4_rui::{self, App, Cx, ListItem, ViewContext, view},
     };
 
-    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice};
+    use qdos_shell::voice::Why;
+    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -350,6 +351,7 @@ pub(crate) mod tests {
                 Some(5 | 6) => {
                     view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build()
                 }
+                Some(9) => view::column().child(view::field("", |_| 9)).build(),
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -622,33 +624,44 @@ pub(crate) mod tests {
         assert_eq!(front.due(false), None);
     }
 
-    /// The window shows the marker as the user is heard, and what is said of a dictation for as long as
-    /// that is to be read, though no app shows anything new.
-    #[test]
-    fn the_marker_comes_and_goes_in_a_window_at_rest() {
-        let (wake, woken) = channel();
-        let mut front = Front::new(SIZE, move || wake.send(()).unwrap_or_default(), Empty);
+    /// A window in front, with an app whose field has the focus, and the process that hears; and what
+    /// ends with them.
+    fn listens() -> (Front, Receiver<()>, Apps, VoiceEnd) {
+        let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
         let (shell, ear) = ShellEnd::pair().unwrap();
         front.views.hear_by(rustix::io::dup(&shell).unwrap());
-        drop(shell);
-        draw(&mut front);
-        let _dictation = front.views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
-        let shows = |front: &mut Front| {
-            assert!(front.due(false).is_some_and(|at| at <= Instant::now()));
-            let mut shown = None;
-            front.frame(|scene| Ok(std::mem::replace(&mut shown, scene.marker).is_none())).unwrap();
-            shown.map(|(marker, _)| marker)
-        };
-        assert_eq!(shows(&mut front), Some(Marker::Opens));
-        assert_eq!(front.due(false), None);
+        front.focused(true);
+        click(&mut front, SIZE, 0, row(9.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(9));
+        rest(&mut front, &woken);
+        front.key(Key::Tab, false);
+        (front, woken, apps, ear)
+    }
+
+    /// The window shows the marker as the user is heard, and what is said of a dictation for as long as
+    /// that is to be read, though the app shows nothing new.
+    #[test]
+    fn the_marker_comes_and_goes_in_a_window_at_rest() {
+        let (mut front, woken, _apps, ear) = listens();
+        front.views.speak(0, Language::ENGLISH);
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        let marker = |front: &mut Front| {
+            rest(front, &woken);
+            front.drawn.as_ref().unwrap().marker
+        };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
         ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
         woken.recv_timeout(SOON).unwrap();
-        assert_eq!(shows(&mut front), Some(Marker::Says("Nothing heard")));
-        let goes = front.due(false).expect("it goes by itself");
-        thread::sleep(goes.saturating_duration_since(Instant::now()));
-        assert_eq!(shows(&mut front), None);
-        assert_eq!(front.due(false), None);
+        let mut shown = Vec::new();
+        while let Some(at) = front.due(false) {
+            thread::sleep(at.saturating_duration_since(Instant::now()));
+            front.frame(|_| Ok(true)).unwrap();
+            shown.push(front.drawn.as_ref().unwrap().marker);
+        }
+        shown.dedup();
+        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
     }
 
     /// Which of the apps the user faces `now`.

@@ -237,7 +237,10 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use panels::{Quad, SOLID};
-    use qdos_shell::scene::{Scene, placed};
+    use qdos_shell::{
+        scene::{Scene, placed},
+        voice::MARKER_WIDTH,
+    };
 
     const SIZES: [[u32; 2]; 4] = [[1280, 800], [800, 600], [3840, 1080], [600, 1200]];
 
@@ -320,7 +323,8 @@ pub(crate) mod tests {
     }
 
     /// The marker is as high up in the window wherever the panel is, and on its way too: above a panel in
-    /// the middle, clear of it, and in the middle of what one at the side leaves free.
+    /// the middle, clear of it, and in the middle of what one at the side leaves free, which has room
+    /// for the longest.
     #[test]
     fn the_marker_stays_at_the_top_of_the_window() {
         for size in SIZES {
@@ -339,6 +343,7 @@ pub(crate) mod tests {
             let free = (1.0 + look.shifts()[1][0]) / 2.0 * size[0] as f32;
             let [across, down] = seen(&look, (MARGIN - AROUND[1]) / 2.0);
             assert!((across - free).abs() < 0.5 && down.abs() < 0.5, "{size:?}: {across} {down}");
+            assert!(MARKER_WIDTH / look.grain() <= 2.0 * free, "{size:?}: {free}");
         }
     }
 

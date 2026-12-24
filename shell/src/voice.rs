@@ -1,12 +1,19 @@
-//! Dictation: the user speaks, and what they said becomes text. The process that hears (`speech`)
-//! listens when it is asked to, and says how loud it is, the words so far, and then the text. There is
-//! one dictation at a time.
+//! Dictation: the user speaks, and what they said becomes text. The process that hears (`voice`)
+//! listens when it is asked to, and says how loud it is, the words so far, and then the text
+//! (`speech`). There is one dictation at a time.
 //!
 //! While the microphone may be open, the shell shows its [`Marker`] over all else: from the ask on,
 //! until the process says that it is closed, or its conduit ends. It never goes by what the shell
 //! asked for: one that is cancelled shows until the process has answered. The process is trusted no
 //! further than that. What it says of a dictation that is over is dropped, and it is read at a pace of
 //! the shell's own, however much it sends.
+//!
+//! A dictation ends in one of three ways:
+//! - with its text: the user pauses, or asks again as they speak ([`Dictation::finish`]), or has spoken
+//!   for as long as the process hears at once (`speech::LISTEN_MAX`);
+//! - with the words that show by then: the user goes on with another key or a select, another dictation
+//!   begins, or the microphone or the process goes;
+//! - with nothing: nobody spoke, or the user pressed Escape, or the field or its view has gone.
 //!
 //! Nothing that is said goes to a log.
 
@@ -24,15 +31,18 @@ use speech::{FromVoice, Heard, Language, Line, NoText, ShellEnd, ToVoice};
 
 use crate::views::NOTICE;
 
-/// What the process that hears sent is read this often, and so many messages of it at once: a level
-/// comes ten times a second, and the words once.
-pub(crate) const READS: Duration = Duration::from_millis(100);
+/// What the process that hears sent is read this often, and so many messages of it at once; and the
+/// view that the user speaks in looks as often what came of it.
+pub(crate) const READS: Duration = speech::LEVEL_EVERY;
 const AT_ONCE: usize = 32;
-/// How long the marker says why there is no text.
+/// How long the marker says why there is no text, and how long at least how a dictation ends.
 const SAYS: Duration = Duration::from_secs(4);
+const HINTS: Duration = Duration::from_secs(2);
 /// The most quads the marker has: its surface over its edge, the picture, a line, and a bar over
 /// another.
 pub(crate) const MARKER_QUADS: usize = 64;
+/// How wide it is at most, in a panel's pixels, whatever it says.
+pub const MARKER_WIDTH: f32 = 612.0;
 /// In a panel's pixels: how large the marker's picture is, how long and thick its bar, what is
 /// between them and the text, how far its surface goes beyond those, aside and above, and how wide its
 /// edge is.
@@ -45,10 +55,10 @@ const LINE: f32 = 2.0;
 /// What hears the user speak. Each clone is the same; with the last of them, the process that hears
 /// sees its conduit end, and closes the microphone.
 #[derive(Clone, Default)]
-pub struct Voice(Arc<Mutex<State>>);
+pub(crate) struct Voice(Arc<Mutex<State>>);
 
 /// What the user says from now on, for one field. Dropped, it is cancelled: nothing more comes of it.
-pub struct Dictation {
+pub(crate) struct Dictation {
     voice: Voice,
     id: u32,
 }
@@ -59,18 +69,20 @@ struct State {
     conduit: Option<Arc<ShellEnd>>,
     /// The id of the dictation begun last.
     id: u32,
-    now: Option<Now>,
+    going: Option<Going>,
     /// What came of it since that was last asked for.
     words: Option<Words>,
     /// Why there is no text, and until when the marker says it.
-    why: Option<(&'static str, Instant)>,
+    why: Option<(Why, Instant)>,
 }
 
 /// The dictation that the process that hears has not ended yet.
-struct Now {
+struct Going {
+    since: Instant,
     language: Language,
     microphone: Microphone,
-    words: Option<Line>,
+    /// Words were heard.
+    worded: bool,
     /// The user wants none of it.
     cancelled: bool,
 }
@@ -86,11 +98,33 @@ enum Microphone {
 
 /// What came of a dictation, for the field that it is for.
 #[derive(Debug, PartialEq)]
-pub enum Words {
+pub(crate) enum Words {
     /// The words so far, instead of those before.
     SoFar(Line),
-    /// It is over, with this text, if any.
-    All(Option<Line>),
+    /// It is over, with this text,
+    All(Line),
+    /// or broke off, and what the user saw of their words is the text,
+    Stay,
+    /// or there was none in the end.
+    Go,
+}
+
+/// Why there is no text, or not all of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// No process hears.
+    NoVoice,
+    /// The user is in no field, or in one for a password.
+    NoField,
+    Password,
+    NothingHeard,
+    NoMicrophone,
+    NoModel(Language),
+    BrokeOff,
+    /// The field where they spoke asks for something else now, or has gone.
+    FieldChanged,
+    /// The field took a part of it.
+    Full,
 }
 
 /// What the shell shows of a dictation.
@@ -98,19 +132,22 @@ pub enum Words {
 pub enum Marker {
     /// The microphone is about to open, or did.
     Opens,
-    /// It is open, and as loud as that.
-    Listens(Language, u8),
+    /// It is open, and as loud as this. With the `hint` it says how to end, too.
+    Listens {
+        language: Language,
+        level: u8,
+        hint: bool,
+    },
     /// It is closed, and the text is still to come.
     Writes,
-    /// Why there is no text.
-    Says(&'static str),
+    Says(Why),
 }
 
 impl Voice {
     /// Has the process at the other end of `socket` hear the user, in place of the last, whose
     /// dictation breaks off. It `wakes` the shell when there may be something new, from a thread of its
     /// own.
-    pub fn hear_by(&self, socket: OwnedFd, wakes: impl Fn() + Send + 'static) {
+    pub(crate) fn hear_by(&self, socket: OwnedFd, wakes: impl Fn() + Send + 'static) {
         let begun = ShellEnd::try_from(socket).map_err(|e| e.to_string()).and_then(|conduit| {
             let (conduit, state) = (Arc::new(conduit), Arc::downgrade(&self.0));
             let kept = conduit.clone();
@@ -127,40 +164,45 @@ impl Voice {
     }
 
     /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so.
-    pub fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
+    pub(crate) fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
         let mut state = self.lock();
         let id = state.id.wrapping_add(1);
         if !state.tell(ToVoice::Listen { id, language }) {
-            state.why = Some(("This system can't listen", now + SAYS));
+            state.why = Some((Why::NoVoice, now + SAYS));
             return None;
         }
-        let begun = Now { language, microphone: Microphone::Asked, words: None, cancelled: false };
-        (state.id, state.now, state.words, state.why) = (id, Some(begun), None, None);
+        let microphone = Microphone::Asked;
+        let begun = Going { since: now, language, microphone, worded: false, cancelled: false };
+        (state.id, state.going, state.words, state.why) = (id, Some(begun), None, None);
         Some(Dictation { voice: self.clone(), id })
     }
 
     /// Has the marker say from `now` why there is no text, or not all of it.
-    pub fn says(&self, why: &'static str, now: Instant) {
+    pub(crate) fn says(&self, why: Why, now: Instant) {
         self.lock().why = Some((why, now + SAYS));
     }
 
     /// What to show at `now`, if anything.
-    pub fn marker(&self, now: Instant) -> Option<Marker> {
+    pub(crate) fn marker(&self, now: Instant) -> Option<Marker> {
         let state = self.lock();
-        match &state.now {
-            Some(dictation) => match dictation.microphone {
+        match &state.going {
+            Some(going) => match going.microphone {
                 Microphone::Asked => Some(Marker::Opens),
-                Microphone::Open(level) => Some(Marker::Listens(dictation.language, level)),
-                Microphone::Closed => (!dictation.cancelled).then_some(Marker::Writes),
+                // Its end wakes nobody, but levels do.
+                Microphone::Open(level) => {
+                    let hint = !going.worded || now < going.since + HINTS;
+                    Some(Marker::Listens { language: going.language, level, hint })
+                }
+                Microphone::Closed => (!going.cancelled).then_some(Marker::Writes),
             },
             None => state.why.filter(|&(_, until)| now < until).map(|(why, _)| Marker::Says(why)),
         }
     }
 
     /// When the marker goes by itself, if it does after `now`.
-    pub fn due(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
         let state = self.lock();
-        state.why.map(|(_, until)| until).filter(|&until| state.now.is_none() && now < until)
+        state.why.map(|(_, until)| until).filter(|&until| state.going.is_none() && now < until)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -169,10 +211,10 @@ impl Voice {
 }
 
 impl Dictation {
-    /// What came of it since this was last called, if anything did. It is over once another began.
+    /// What came of it since this was last called, if anything did. It broke off if another began.
     pub fn words(&self) -> Option<Words> {
         let mut state = self.voice.lock();
-        if state.id == self.id { state.words.take() } else { Some(Words::All(None)) }
+        if state.id == self.id { state.words.take() } else { Some(Words::Stay) }
     }
 
     /// Ends it as a pause does: its text comes.
@@ -190,9 +232,27 @@ impl Drop for Dictation {
             return;
         }
         state.words = None;
-        if let Some(now) = &mut state.now {
-            now.cancelled = true;
+        if let Some(going) = &mut state.going {
+            going.cancelled = true;
             state.tell(ToVoice::Cancel { id: self.id });
+        }
+    }
+}
+
+impl Why {
+    fn text(self) -> &'static str {
+        match self {
+            Why::NoVoice => "Speech isn't set up on this system",
+            Why::NoField => "Choose a text field first",
+            Why::Password => "Passwords can't be spoken",
+            Why::NothingHeard => "Nothing heard",
+            Why::NoMicrophone => "No microphone",
+            Why::NoModel(Language::ENGLISH) => "Can't hear English on this system",
+            Why::NoModel(Language::SPANISH) => "Can't hear Spanish on this system",
+            Why::NoModel(_) => "Can't hear this language on this system",
+            Why::BrokeOff => "Listening stopped. Your words so far are kept.",
+            Why::FieldChanged => "The field changed, nothing was written",
+            Why::Full => "The field is full",
         }
     }
 }
@@ -203,14 +263,21 @@ impl Marker {
     pub(crate) fn ink(self) -> Vec<Quad> {
         let (says, open) = match self {
             Marker::Opens => ("One moment…", true),
-            Marker::Listens(Language::ENGLISH, _) => ("Listening · EN", true),
-            Marker::Listens(Language::SPANISH, _) => ("Listening · ES", true),
-            Marker::Listens(..) => ("Listening", true),
+            Marker::Listens { language: Language::ENGLISH, hint: true, .. } => {
+                ("Listening · EN · a pause ends it", true)
+            }
+            Marker::Listens { language: Language::ENGLISH, .. } => ("Listening · EN", true),
+            Marker::Listens { language: Language::SPANISH, hint: true, .. } => {
+                ("Listening · ES · a pause ends it", true)
+            }
+            Marker::Listens { language: Language::SPANISH, .. } => ("Listening · ES", true),
+            Marker::Listens { hint: true, .. } => ("Listening · a pause ends it", true),
+            Marker::Listens { .. } => ("Listening", true),
             Marker::Writes => ("Writing…", false),
-            Marker::Says(why) => (why, false),
+            Marker::Says(why) => (why.text(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
-        let bar = if matches!(self, Marker::Listens(..)) { GAP + BAR[0] } else { 0.0 };
+        let bar = if matches!(self, Marker::Listens { .. }) { GAP + BAR[0] } else { 0.0 };
         let (said, high) = (panels::measure(says) * NOTICE, panels::LINE_HEIGHT * NOTICE);
         let right = (picture + said + bar) / 2.0;
         let (left, top) = (-right, -high / 2.0);
@@ -226,7 +293,7 @@ impl Marker {
         }
         let role = if open { Role::Text } else { Role::Muted };
         ink.extend(panels::quads(says, NOTICE, [left + picture, top], role.color()));
-        if let Marker::Listens(_, level) = self {
+        if let Marker::Listens { level, .. } = self {
             let [long, thick] = BAR;
             let part = |long, role: Role| {
                 let from = right - BAR[0];
@@ -247,16 +314,13 @@ impl State {
     }
 
     /// Takes in what the process that hears said by `now`.
-    fn hears(&mut self, FromVoice { id, heard }: FromVoice, now: Instant) {
-        let Some(dictation) = self.now.as_mut().filter(|_| id == self.id) else { return };
+    fn takes(&mut self, FromVoice { id, heard }: FromVoice, now: Instant) {
+        let Some(going) = self.going.as_mut().filter(|_| id == self.id) else { return };
         match heard {
-            Heard::Level(level) => dictation.microphone = Microphone::Open(level),
-            Heard::Closed => dictation.microphone = Microphone::Closed,
-            Heard::Words(_) if dictation.cancelled => {}
-            Heard::Words(words) => {
-                dictation.words = Some(words.clone());
-                self.words = Some(Words::SoFar(words));
-            }
+            Heard::Level(level) => going.microphone = Microphone::Open(level),
+            Heard::Closed => going.microphone = Microphone::Closed,
+            Heard::Words(_) if going.cancelled => {}
+            Heard::Words(words) => (going.worded, self.words) = (true, Some(Words::SoFar(words))),
             Heard::Ended(text) => self.ends(text, now),
         }
     }
@@ -264,20 +328,15 @@ impl State {
     /// The dictation, if there is one, ended by `now` with this `text`. If the model made out no word
     /// in the end, those it guessed before go; if it could not go on, they are what there is.
     fn ends(&mut self, text: Result<Line, NoText>, now: Instant) {
-        let Some(dictation) = self.now.take().filter(|dictation| !dictation.cancelled) else { return };
-        let why = match text {
-            Ok(text) => return self.words = Some(Words::All(Some(text))),
-            Err(NoText::NothingHeard) => "Nothing heard",
-            Err(NoText::NoMicrophone) => "No microphone",
-            Err(NoText::NoModel) => match dictation.language {
-                Language::ENGLISH => "No speech model for English",
-                Language::SPANISH => "No speech model for Spanish",
-                _ => "No speech model for this language",
-            },
-            Err(NoText::Cancelled) => "The listening stopped",
+        let Some(going) = self.going.take().filter(|going| !going.cancelled) else { return };
+        let (words, why) = match text {
+            Ok(text) => return self.words = Some(Words::All(text)),
+            Err(NoText::NothingHeard) => (Words::Go, Why::NothingHeard),
+            Err(NoText::NoMicrophone) => (Words::Stay, Why::NoMicrophone),
+            Err(NoText::NoModel) => (Words::Stay, Why::NoModel(going.language)),
+            Err(NoText::Cancelled) => (Words::Stay, Why::BrokeOff),
         };
-        self.why = Some((why, now + SAYS));
-        self.words = Some(Words::All(dictation.words.filter(|_| text != Err(NoText::NothingHeard))));
+        (self.words, self.why) = (Some(words), Some((why, now + SAYS)));
     }
 
     /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
@@ -304,20 +363,19 @@ fn read(conduit: &Arc<ShellEnd>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
         let Some(voice) = state.upgrade().map(Voice) else { return };
         let rest = (1..AT_ONCE).map(|_| conduit.try_recv());
         for sent in std::iter::once(first).chain(rest) {
+            let mut state = voice.lock();
+            // Another may have taken its place, and is not to be mistaken for it.
+            let kept = state.conduit.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, conduit));
             match sent {
-                Ok(Some(sent)) => voice.lock().hears(sent, Instant::now()),
                 Ok(None) => break,
-                Err(Error::Closed | Error::Io(_)) => {
-                    let mut state = voice.lock();
-                    // Unless another is in its place.
-                    if state.conduit.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, conduit)) {
-                        state.lets_go(Instant::now());
-                    }
+                Ok(Some(sent)) if kept => state.takes(sent, Instant::now()),
+                Err(Error::Closed | Error::Io(_)) if kept => state.lets_go(Instant::now()),
+                _ if !kept => {
                     drop(state);
                     return wakes();
                 }
                 // That message alone is none.
-                Err(_) => {}
+                _ => {}
             }
         }
         // Not kept while it waits: the last of the shell's ends it.
@@ -359,6 +417,7 @@ pub(crate) mod tests {
         }
 
         /// What the shell asked for next, or how its conduit ended: within a while.
+        #[track_caller]
         pub(crate) fn asked(&mut self) -> std::result::Result<ToVoice, Error> {
             let soon = Timespec { tv_sec: SOON.as_secs() as i64, tv_nsec: 0 };
             assert_eq!(poll(&mut [PollFd::new(&self.end, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
@@ -380,18 +439,21 @@ pub(crate) mod tests {
         dictation: Option<Dictation>,
         ear: Ear,
         woken: Receiver<()>,
+        /// When the dictation began.
+        at: Instant,
     }
 
     impl Played {
         fn new() -> Played {
             let ((wakes, woken), voice) = (channel(), Voice::default());
             let ear = Ear::new(&voice, move || wakes.send(()).unwrap_or_default());
-            Played { voice, dictation: None, ear, woken }
+            Played { voice, dictation: None, ear, woken, at: Instant::now() }
         }
 
         /// Begins a dictation in English, which the process that hears is asked for.
         fn listens(&mut self) {
-            self.dictation = Some(self.voice.listen(Language::ENGLISH, Instant::now()).unwrap());
+            self.at = Instant::now();
+            self.dictation = Some(self.voice.listen(Language::ENGLISH, self.at).unwrap());
             assert!(matches!(self.ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
         }
 
@@ -399,8 +461,9 @@ pub(crate) mod tests {
             self.dictation.as_ref().unwrap().words()
         }
 
+        /// What shows of it by then, but for what goes with the time.
         fn marker(&self) -> Option<Marker> {
-            self.voice.marker(Instant::now())
+            self.voice.marker(self.at)
         }
 
         /// Waits until the marker is this one.
@@ -413,7 +476,19 @@ pub(crate) mod tests {
         }
     }
 
-    const LISTENS: Marker = Marker::Listens(Language::ENGLISH, 90);
+    /// All that the marker shows, but for how loud it is.
+    pub(crate) fn markers() -> impl Iterator<Item = Marker> {
+        let languages = [Language::ENGLISH, Language::SPANISH, (*b"de").try_into().unwrap()];
+        let whys = [Why::NoVoice, Why::NoField, Why::Password, Why::NothingHeard, Why::NoMicrophone];
+        let whys =
+            whys.into_iter().chain([Why::BrokeOff, Why::FieldChanged, Why::Full]).chain(languages.map(Why::NoModel));
+        let listens = languages
+            .into_iter()
+            .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 90, hint }));
+        [Marker::Opens, Marker::Writes].into_iter().chain(listens).chain(whys.map(Marker::Says))
+    }
+
+    const LISTENS: Marker = Marker::Listens { language: Language::ENGLISH, level: 90, hint: true };
 
     /// The marker shows from the ask on, before the process that hears has said a word, until the text
     /// is there, and says when the microphone has closed.
@@ -439,7 +514,46 @@ pub(crate) mod tests {
         assert_eq!(played.ear.asked().unwrap(), ToVoice::Finish { id: played.ear.id });
         played.ear.hears(Heard::Ended(Ok(line("Water the peas."))));
         played.shows(None);
-        assert_eq!(played.words(), Some(Words::All(Some(line("Water the peas.")))));
+        assert_eq!(played.words(), Some(Words::All(line("Water the peas."))));
+    }
+
+    /// What a process still has to say after another took its place ends no dictation of that one.
+    #[test]
+    fn the_last_process_ends_no_dictation_of_the_next() {
+        let mut played = Played::new();
+        played.listens();
+        // Its thread rests after this, so what comes then is read only once another is there.
+        played.ear.hears(Heard::Level(90));
+        played.shows(Some(LISTENS));
+        let last = Ear {
+            id: played.ear.id + 1,
+            end: std::mem::replace(&mut played.ear, Ear::new(&Voice::default(), || ())).end,
+        };
+        last.hears(Heard::Ended(Ok(line("Peas."))));
+        played.ear = Ear::new(&played.voice, || ());
+        played.listens();
+        assert_eq!(played.ear.id, last.id);
+        thread::sleep(2 * READS);
+        assert_eq!((played.words(), played.marker()), (None, Some(Marker::Opens)));
+    }
+
+    /// How a dictation ends is said for a while, and for as long as no words show.
+    #[test]
+    fn how_it_ends_is_said_at_first() {
+        let mut played = Played::new();
+        played.listens();
+        played.ear.hears(Heard::Level(90));
+        played.shows(Some(LISTENS));
+        let hint = |played: &Played, seconds| match played.voice.marker(played.at + Duration::from_secs(seconds)) {
+            Some(Marker::Listens { hint, .. }) => hint,
+            other => panic!("{other:?}"),
+        };
+        assert!(hint(&played, 5));
+        played.ear.hears(Heard::Words(line("Water the")));
+        while played.words().is_none() {
+            played.woken.recv_timeout(SOON).unwrap();
+        }
+        assert_eq!([hint(&played, 1), hint(&played, 5)], [true, false]);
     }
 
     /// Nothing more comes of a dictation that was cancelled, but it shows until the process that hears
@@ -456,7 +570,7 @@ pub(crate) mod tests {
             assert_eq!(played.ear.asked().unwrap(), ToVoice::Cancel { id: played.ear.id });
             played.ear.hears(Heard::Words(line("Water the")));
             played.ear.hears(Heard::Level(91));
-            played.shows(Some(Marker::Listens(Language::ENGLISH, 91)));
+            played.shows(Some(Marker::Listens { language: Language::ENGLISH, level: 91, hint: true }));
             played.ear.hears(last);
             played.shows(None);
         }
@@ -485,11 +599,11 @@ pub(crate) mod tests {
     /// if the dictation broke off, but not if in the end they are none.
     #[test]
     fn a_dictation_without_a_text_says_why() {
-        for (end, why, stays) in [
-            (Some(NoText::NothingHeard), "Nothing heard", false),
-            (Some(NoText::NoMicrophone), "No microphone", true),
-            (Some(NoText::NoModel), "No speech model for English", true),
-            (None, "The listening stopped", true),
+        for (end, why, words) in [
+            (Some(NoText::NothingHeard), Why::NothingHeard, Words::Go),
+            (Some(NoText::NoMicrophone), Why::NoMicrophone, Words::Stay),
+            (Some(NoText::NoModel), Why::NoModel(Language::ENGLISH), Words::Stay),
+            (None, Why::BrokeOff, Words::Stay),
         ] {
             let mut played = Played::new();
             played.listens();
@@ -499,7 +613,7 @@ pub(crate) mod tests {
                 None => played.ear.end = ShellEnd::pair().unwrap().1,
             }
             played.shows(Some(Marker::Says(why)));
-            assert_eq!(played.words(), Some(Words::All(stays.then(|| line("Water the")))), "{why}");
+            assert_eq!(played.words(), Some(words), "{why:?}");
             let until = played.voice.due(Instant::now()).unwrap();
             assert!(until <= Instant::now() + SAYS);
             assert_eq!((played.voice.marker(until), played.voice.due(until)), (None, None));
@@ -515,7 +629,7 @@ pub(crate) mod tests {
         for voice in [Voice::default(), gone.voice] {
             let now = Instant::now();
             assert!(voice.listen(Language::ENGLISH, now).is_none());
-            assert_eq!(voice.marker(now), Some(Marker::Says("This system can't listen")));
+            assert_eq!(voice.marker(now), Some(Marker::Says(Why::NoVoice)));
         }
     }
 
@@ -529,7 +643,7 @@ pub(crate) mod tests {
             played.ear.hears(Heard::Level(level));
             thread::sleep(Duration::from_millis(2));
         }
-        while played.marker() != Some(Marker::Listens(Language::ENGLISH, 99)) {
+        while played.marker() != Some(Marker::Listens { language: Language::ENGLISH, level: 99, hint: true }) {
             assert!(from.elapsed() < SOON);
             thread::sleep(READS);
         }
@@ -554,7 +668,7 @@ pub(crate) mod tests {
         let mut played = Played::new();
         played.listens();
         let ear = Ear::new(&played.voice, || ());
-        played.shows(Some(Marker::Says("The listening stopped")));
+        played.shows(Some(Marker::Says(Why::BrokeOff)));
         assert!(matches!(played.ear.asked(), Err(Error::Closed)));
         played.ear = ear;
         played.listens();
@@ -563,18 +677,14 @@ pub(crate) mod tests {
     }
 
     /// The marker has the microphone's picture for as long as it may be open, and then only; and there
-    /// is room for the longest.
+    /// is room for all it says.
     #[test]
     fn the_picture_is_there_while_the_microphone_may_be_open() {
-        for (marker, open) in [
-            (Marker::Opens, true),
-            (LISTENS, true),
-            (Marker::Writes, false),
-            (Marker::Says("Speaking goes into text fields, not passwords"), false),
-        ] {
-            let ink = marker.ink();
+        for marker in markers() {
+            let (ink, open) = (marker.ink(), matches!(marker, Marker::Opens | Marker::Listens { .. }));
             assert_eq!(ink.iter().any(|quad| quad.uv == Icon::Microphone.uv()), open, "{marker:?}");
             assert!(ink.len() <= MARKER_QUADS, "{marker:?}: {}", ink.len());
+            assert!(ink.iter().all(|quad| quad.rect[1][0] <= MARKER_WIDTH / 2.0), "{marker:?}");
         }
     }
 }

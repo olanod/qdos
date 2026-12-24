@@ -12,8 +12,8 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! and a small reticle on the head, which turns with it, as far as what it is on, and shows
-//! over everything.
+//! a small reticle on the head, which turns with it, as far as what it is on; and last the
+//! marker that the microphone is open, there too. These two show over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -947,6 +947,8 @@ pub(crate) mod tests {
 
     use panels::SOLID;
 
+    use crate::voice::tests::markers;
+
     /// Nothing, on the first panel, which asks for nothing.
     impl Default for Level {
         fn default() -> Level {
@@ -1578,15 +1580,14 @@ pub(crate) mod tests {
     }
 
     /// The marker is over all there is, and the reticle too, wherever the head looks; on glasses each eye
-    /// sees all of the longest of them, as far off as a panel that it faces.
+    /// sees all of it, whatever it says, as far off as a panel that it faces.
     #[test]
     fn the_marker_is_over_all_else_wherever_the_head_looks() {
-        let says = Marker::Says("Speaking goes into text fields, not passwords");
-        for turned in [0.0, 1.0] {
+        for (marker, turned) in markers().flat_map(|marker| [(marker, 0.0), (marker, 1.0)]) {
             let head = Quat::from_rotation_vector([0.3, turned, 0.0]);
-            let scene = Scene { marker: Some((says, [0.0, MARKER_UP])), ..looking(head) };
+            let scene = Scene { marker: Some((marker, [0.0, MARKER_UP])), ..looking(head) };
             let last = scene.runs().pop().unwrap();
-            assert!(last.on_head && last.parts.len() == 2 && last.parts[1].len() == 6 * says.ink().len());
+            assert!(last.on_head && last.parts.len() == 2 && last.parts[1].len() == 6 * marker.ink().len());
             let middles = scene.eyes(STEREO).into_iter().map(|eye| {
                 let seen: Vec<_> = last.parts[1].iter().map(|vertex| shown(&eye.on_head, vertex.at).0).collect();
                 assert!(seen.iter().all(|at| at[..2].iter().all(|part| part.abs() < 0.98)));

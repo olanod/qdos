@@ -188,7 +188,8 @@ it out, as the VMs have no GPU it draws with.
   cleared to 0 and tested with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn last, at the nearest depth, over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last the marker that the
+  microphone is open, if it shows: over everything. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -357,7 +358,7 @@ it out, as the VMs have no GPU it draws with.
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -401,7 +402,7 @@ it out, as the VMs have no GPU it draws with.
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
   text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
   is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
-  neither does so with a password; Ctrl+V pastes
+  neither does so with a password; Ctrl+V pastes, and Ctrl+Z takes back what was pasted or said last
   ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
