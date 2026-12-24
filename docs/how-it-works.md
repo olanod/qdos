@@ -189,8 +189,9 @@ it out, as the VMs have no GPU it draws with.
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
   world and an ambient light, by a wrapped Lambert: a face turned from the light
-  is still shaded by how far. Each display buffer has a depth buffer of floats,
-  cleared to 0 and tested with greater, as the depth is 0.1 m over the distance.
+  is still shaded by how far. Each display buffer has a depth buffer, of
+  floats, or of 24 bits if the GPU can't draw with those, cleared to 0 and tested with
+  greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
   The reticle is drawn last, at the nearest depth, over everything. A frame draws

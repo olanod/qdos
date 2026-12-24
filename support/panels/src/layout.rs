@@ -22,7 +22,11 @@
 //! was left out.
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
-//! or a fraction, and which it keeps where there is no room: it does not shrink.
+//! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
+//! shows nothing: in a row, unless that wraps, it takes two thirds of the panel at most with
+//! anything beside it, and gives way once all of that has, till it is as wide as two lines are high.
+//! In a column that is in a row, it shares the room as the column does. It keeps its height; what is in
+//! it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
 //!
@@ -78,6 +82,14 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
+/// How narrow what is beside a volume may make it: as wide as so many lines are high.
+const NARROWEST: f32 = 2.0;
+/// How much of the panel's width a volume takes at most with anything beside it: not of its row, which
+/// may be only as wide as what is in it.
+const MOST: f32 = 2.0 / 3.0;
+/// How many times as fast as a volume what is beside it gives way. The volume itself has no small
+/// `flex_shrink` for that, as where those of a row sum to less than 1 it gives way only in part.
+const YIELDS: f32 = 1e6;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
 
@@ -170,6 +182,7 @@ impl Layout {
         };
         tree.node(&document.root, root);
         tree.close();
+        tree.share_rows();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
                 Size { width: Dimension::length(metrics.width), height: Dimension::length(metrics.height) };
@@ -537,8 +550,9 @@ pub(crate) enum What {
     Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
-    /// A volume, whose boxes the shell draws in 3D.
-    Volume,
+    /// A volume, whose boxes the shell draws in 3D: how wide it asks to be, or 0 if that
+    /// is a part of its parent's width.
+    Volume(f32),
     Text(Text),
     Field(Field),
     /// An icon, as large as its square box.
@@ -557,7 +571,7 @@ impl What {
             What::Box(_)
             | What::Clip
             | What::Scroll
-            | What::Volume
+            | What::Volume(_)
             | What::Field(_)
             | What::Icon(..)
             | What::Plot(_)
@@ -700,7 +714,7 @@ pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
     in_scroll: bool,
-    vertical: bool,
+    pub vertical: bool,
     aligned: bool,
     pub group: Option<NodeId>,
     /// In ems of the body's.
@@ -932,6 +946,41 @@ impl Tree {
         }
     }
 
+    /// Keeps a volume to two thirds of the panel's width where anything is beside it in a row, and has
+    /// that give way before the volume does. A row that wraps is left alone: what has no room there goes
+    /// under the rest.
+    fn share_rows(&mut self) {
+        // How many are in each item, and whether a volume is.
+        let mut insides = vec![(0, false); self.items.len()];
+        for item in self.items.iter().filter(|item| item.over.is_none()) {
+            if let Some((count, has_volume)) = item.parent.and_then(|parent| insides.get_mut(parent)) {
+                *count += 1;
+                *has_volume |= matches!(item.what, What::Volume(_));
+            }
+        }
+        let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
+            (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
+        };
+        let (least, most) = (NARROWEST * self.metrics.line, MOST * self.metrics.width);
+        let shares = |((count, has_volume), node): (_, &Node)| count > 1 && has_volume && row(&node.style);
+        let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
+        for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
+            if item.parent.and_then(|parent| shared.get(parent)) != Some(&true) {
+                continue;
+            }
+            match item.what {
+                What::Volume(own) => {
+                    node.style.max_size.width = Dimension::length(most);
+                    // One that is a part of the row has no width of its own to keep the least of.
+                    if own == 0.0 {
+                        node.style.min_size.width = Dimension::length(least);
+                    }
+                }
+                _ => node.style.flex_shrink *= YIELDS,
+            }
+        }
+    }
+
     /// `layout` as S4's native client has it: a column, its lengths in `ch`
     /// across and lines down. In a scroll, what is set down does not shrink, but
     /// what is set across does, so that it wraps.
@@ -1007,6 +1056,20 @@ impl Tree {
         self.work = Work { layouts: self.work.layouts + 1, measured };
         if let (Some(Node { style, .. }), Some(text)) = (self.get(id), self.text_of(id)) {
             return compute_leaf_layout(inputs, style, |_, _| 0.0, |_, available| text.measure(available.width));
+        }
+        if let (Some(Node { style, .. }), Some(&Item { what: What::Volume(own), .. })) =
+            (self.get(id), self.items.get(usize::from(id)))
+        {
+            let width = |available| match available {
+                AvailableSpace::Definite(room) => own.min(room),
+                AvailableSpace::MinContent => own.min(NARROWEST * self.metrics.line),
+                AvailableSpace::MaxContent => own,
+            };
+            let measure = |known: Size<Option<f32>>, available: Size<_>| Size {
+                width: known.width.unwrap_or(width(available.width)),
+                height: known.height.unwrap_or_default(),
+            };
+            return compute_leaf_layout(inputs, style, |_, _| 0.0, measure);
         }
         compute_flexbox_layout(self, id, inputs)
     }
