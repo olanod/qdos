@@ -201,8 +201,9 @@ impl View {
         self.caret
     }
 
-    /// Whether anything was left out: a text cut, an item starved in the layout, or
-    /// what was past the bounds of what is drawn. The chrome may say so.
+    /// Whether anything was left out: a text cut, an item starved in the layout, what was past
+    /// the bounds of what is drawn, or what is past the panel's edge and no scroll brings. The chrome
+    /// may say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
@@ -771,6 +772,11 @@ impl Drawing<'_> {
                 What::Picture(picture) => picture.within(rect),
                 _ => rect,
             };
+            // More than rounding may take past the panel's edge, which only a scroll, up and down, brings.
+            let [[left, top], [right, bottom]] = inset(layout.panel, -1.0);
+            let aside = rect[0][0] < left || rect[1][0] > right;
+            let past = aside || !scrolled && (rect[0][1] < top || rect[1][1] > bottom);
+            self.view.cut |= past && !item.is_room();
             let inner = i < pressed_end;
             // What is in one that goes around others may show with some of them.
             if target.is_some_and(|target| target.part != Part::Around) && !inner {

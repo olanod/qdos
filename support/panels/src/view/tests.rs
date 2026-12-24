@@ -2,7 +2,7 @@ use s4_protocol::{
     Capabilities, CrossAlign, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route,
     Value, Viewport, WidgetInstance, spatial,
 };
-use s4_rui::{Id, ListItem, MenuItem, Node, view};
+use s4_rui::{ButtonVariant, Id, ListItem, MenuItem, Node, view};
 
 use super::{testing::*, *};
 use crate::{
@@ -376,7 +376,7 @@ fn a_clipped_quad_keeps_its_shape() {
 #[test]
 fn cards_in_cards_are_drawn_whole() {
     let alert = |n| view::alert(view::text("The soil is dry")).title(view::text(format!("Bed {n}"))).build();
-    let alerts = (0..6).fold(view::column(), |column, n| column.child(alert(n)));
+    let alerts = (0..5).fold(view::column(), |column, n| column.child(alert(n)));
     let section = view::card().header(view::text("Alerts")).body(alerts).build();
     let page = view::column().child(section).row(|row| row.button("Water all", ()).button("Later", ()));
     let view = Layout::new(&document(view::card().header(view::text("Garden")).body(page).build()), SHELL);
@@ -490,7 +490,7 @@ fn the_quads_are_capped() {
     assert_in_panel(&view);
 
     let label = "abcdefghijklmnopqrstuvwxyzabcdefghij";
-    let buttons = (0..12).fold(view::column(), |column, _| column.button(label, ()));
+    let buttons = (0..6).fold(view::column(), |column, _| column.button(label, ()));
     let mut layout = laid_out(&document(buttons));
     assert!(!drawn(&layout, None).cut());
     layout.max_quads = 200 + PILL_QUADS;
@@ -498,7 +498,7 @@ fn the_quads_are_capped() {
     assert!(view.cut());
     let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
-    assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
+    assert!(0 < shown && shown < 6 && shown == fills, "{shown} {fills}");
     let shaded = level(&view).ink.iter().filter(|quad| is_soft(quad)).count();
     assert_eq!(all(&view).len(), SURFACE + shaded + shown * (RIM + PILL + label.len()));
     let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
@@ -629,6 +629,20 @@ fn a_text_is_cut_to_what_a_panel_shows() {
     assert!(text.ends_with("é…"));
     assert!(drawn(&layout, None).cut());
     assert!(!drawn(&laid_out(&document(view::column().text("é"))), None).cut());
+}
+
+/// What is past the panel's edge is left out where no scroll brings it, as none does sideways, and
+/// the view says so; but not of empty space, as around the label of a button with no surface.
+#[test]
+fn what_is_past_the_panel_is_left_out() {
+    let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
+    let column = |count| more_lines(view::column(), count);
+    assert!(cut(column(13)) && !cut(column(12)));
+    let row = || (0..12).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
+    assert!(cut(row()) && cut(view::scroll().child(row())) && !cut(row().wrap()));
+    assert!(!cut(view::scroll().child(column(13))) && !cut(column(11).padding(1.0)));
+    let ghost = || view::button("Undo", ()).variant(ButtonVariant::Ghost);
+    assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
 }
 
 /// All the texts of a layout are cut to `MAX_TEXT` bytes, in the tree's order: a
@@ -814,7 +828,8 @@ fn hostile_documents_are_bounded() {
 #[test]
 fn a_full_panel_is_drawn_whole() {
     let line = "Wm".repeat(SHELL.columns as usize / 2);
-    let texts = (0..SHELL.rows - 4).fold(view::column(), |column, _| column.text(line.as_str()));
+    // Each takes two lines, as the buttons do.
+    let texts = (0..SHELL.rows / 2 - 1).fold(view::column(), |column, _| column.text(line.as_str()));
     let buttons = (0..8).fold(view::row(), |row, n| row.button(format!("button {n}"), ()));
     let layout = Layout::new(&document(texts.child(buttons)), SHELL);
     let button = layout.items.iter().find_map(Item::target);
