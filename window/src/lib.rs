@@ -13,7 +13,7 @@ mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
-use qdos_shell::{Result, failed, gpu};
+use qdos_shell::{Result, failed, gpu, views::VOICE};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -34,9 +34,6 @@ const NOTCH: f32 = 3.0;
 
 /// The longest side a window may ask for, in the desktop's pixels.
 const MOST: u32 = 8192;
-
-/// The name by which the shell knows what hears.
-const VOICE: &str = "voice";
 
 /// How the desktop has the window.
 pub struct Settings {
@@ -99,12 +96,21 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         }
     }
     for (name, app) in apps {
-        // It names threads too, which it cannot with a NUL in it.
-        let name = name.as_ref().replace('\0', "");
+        let name = named(name.as_ref())?;
         shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
+}
+
+/// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
+/// it. None is `VOICE`, or the shell would take the app for what hears.
+fn named(name: &str) -> Result<String> {
+    let name = name.replace('\0', "");
+    if name == VOICE {
+        return Err(format!("no app can be named {VOICE}: the settings say what hears").into());
+    }
+    Ok(name)
 }
 
 /// The shell, and its window once the desktop lets it open.
@@ -282,6 +288,13 @@ mod tests {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
         }
+    }
+
+    /// A program of that name would be heard as what the user says.
+    #[test]
+    fn no_app_takes_the_place_of_what_hears() {
+        assert!(named("voice").is_err() && named("voi\0ce").is_err());
+        assert_eq!(named("voices\0").unwrap(), "voices");
     }
 
     /// Whatever sizes are asked for, a window can have them, and is no smaller than its least.

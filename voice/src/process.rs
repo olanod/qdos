@@ -1,6 +1,6 @@
 //! The process: an app that the system starts, with the grant `microphone` and a conduit
-//! to the shell, or the window of a desktop, with the conduit alone. Until the shell asks it
-//! waits, with no microphone open and no model in memory.
+//! to the shell, or that a desktop's window starts, with the conduit alone. Until the shell
+//! asks it waits, with no microphone open and no model in memory.
 
 use std::{
     io,

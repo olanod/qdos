@@ -174,8 +174,9 @@ const CHROME: f32 = 24.0;
 const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
-/// The app that hears what the user says. A name is enough, as only the distro names apps.
-const VOICE: &str = "voice";
+/// The app that hears what the user says. A name is enough: the distro names the apps, and a
+/// window lets none of its own have this one.
+pub const VOICE: &str = "voice";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 pub(crate) const NOTICE: f32 = 28.0;
