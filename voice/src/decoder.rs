@@ -4,8 +4,8 @@
 use std::io;
 
 use crate::{
-    maths::{Attention, Linear, Norm, Rows, Seen, Turn, silu},
     encoder::WIDER,
+    maths::{Attention, Linear, Norm, Rows, Seen, Turn, silu},
     weights::Weights,
 };
 

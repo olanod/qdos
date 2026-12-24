@@ -56,15 +56,15 @@ const PANELS_OF_PILLS: f32 = 0.25;
 /// rather than without what comes last in it. Half of its quads may, too.
 const PANELS_SHADED: f32 = 0.5;
 
-/// The panel's own surface, and how far beyond the panel it goes, so that a view that
-/// leaves no room around its text has it clear of the edge and of the round corners;
-/// how wide borders are, and the focus's ring and the gap in it; all in pixels. The
-/// ring is within its target's box, whose own surface is drawn smaller for it, so that
+/// How far beyond the panel its own surface goes, in pixels, so that a view that leaves no room
+/// around its text has it clear of the edge and of the round corners.
+pub const MARGIN: f32 = 24.0;
+/// The panel's own surface; how wide borders are, and the focus's ring and the gap in it; all in
+/// pixels. The ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 /// The same of one that is over another: that of what opens over the rest.
 const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
-const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;

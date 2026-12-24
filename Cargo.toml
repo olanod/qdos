@@ -68,7 +68,7 @@ opt-level = 3
 [profile.dev.package.scenery]
 opt-level = 3
 
-# The model of its tests is small, but not that small.
+# The model of the tests is small, but the voice finder runs over minutes of sound.
 [profile.dev.package.voice]
 opt-level = 3
 
@@ -85,7 +85,8 @@ codegen-units = 1
 trim-paths = "object"
 
 # Not built for size, as someone waits for them. The sums of `voice` take a ninth of the time, and
-# sha2, which reads its models through before they are used, less than half.
+# sha2, which reads its models through before they are used, less than half; and so it is built for every
+# program of an image that hashes.
 [profile.release.package.voice]
 opt-level = 3
 
