@@ -229,7 +229,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   may, is one target around those in it
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box. What is a thing of its own, as a card or
+  with the focus has a brass ring within its box, and the chosen one of several cards or rows
+  a thick green frame. What is a thing of its own, as a card or
   what is to press on its own surface, stands out of the panel towards the viewer, with a
   weak shade around it and an edge that catches the light, and with the focus it comes
   nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
@@ -257,10 +258,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
-- **Pictures:** an app's image names a PNG by its hash and its size, and the file comes after
-  the page, at most 1 MiB. A view has at most 64 of them, of 4 million pixels in all
-  ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a page names more. Until one is
-  there its alt shows in its place.
+- **Pictures:** an app's image, or an avatar's photo, which fills its disc from the middle, names a PNG
+  by its hash and its size, and the file comes after the page, at most 1 MiB. A view has at most 64 of
+  them, of 4 million pixels in all ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a
+  page names more. Until one is there an image's alt shows in its place, or an avatar's initials.
   The first frame that is to draw it has a thread read it, which takes the panels in turn
   ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
   after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
@@ -325,14 +326,19 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,
   of the whole text ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say
   nothing for 5 s, and after 20 s of speech; and any other key, or a select, ends it with the words
-  that show, but Escape drops them. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel have one to
-  speak in each language, where the system can hear and not in a password, and one that takes
-  the text back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears,
-  and only that has the microphone. From the ask on, until that process says it is closed, the shell
-  shows a marker over all else, which also says why there is no text. Where the marker can't be
-  seen, with the display gone, or the window hidden or not in front, a dictation ends with the
-  words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is
-  told that the user speaks, and nothing said is logged.
+  that show, but Escape drops them. Ctrl+Z takes the text back. With the glasses alone,
+  the keys on the panel have one to speak in each language, where the system can hear and not in
+  a password, and one that takes the text back while there is any
+  ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the microphone.
+  From the ask on, until that process says it is closed, the shell shows a marker over all else,
+  which also says why there is no text. Where the marker can't be seen, with the display gone, or
+  the window hidden or not in front, a dictation ends with the words that show, and
+  Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that the user
+  speaks, and nothing said is logged. In a window the same process hears, if the window's
+  `Settings` name it. It is started with `desktop` then, and takes the microphone that the user
+  chose for their desktop from its sound server, PulseAudio or PipeWire
+  ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
+  waits for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

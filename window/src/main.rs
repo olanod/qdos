@@ -7,18 +7,27 @@ use std::{
 use qdos_window::Settings;
 
 /// Shows the views of the apps whose programs it is given in a window, each named as its
-/// program is. The first that has a view may have a world.
+/// program is. The first may have a world. After `--voice` comes what hears the user dictate, and the
+/// folder of its models.
 fn main() -> ExitCode {
-    let programs = env::args_os().skip(1);
+    let mut programs = env::args_os().skip(1).peekable();
+    let mut settings = Settings::new("qdos", "qdos");
+    if programs.next_if(|arg| arg == "--voice").is_some() {
+        settings.voice = programs.next().map(|program| {
+            let mut voice = Command::new(program);
+            voice.arg("desktop").args(programs.next());
+            voice
+        });
+    }
     let apps: Vec<_> = programs
         .map(|app| (Path::new(&app).file_name().unwrap_or(&app).to_string_lossy().into_owned(), Command::new(&app)))
         .collect();
     if apps.is_empty() {
-        eprintln!("Usage: qdos-window <an app's program>…");
+        eprintln!("Usage: qdos-window [--voice <qdos-voice> <the models' folder>] <an app's program>…");
         return ExitCode::FAILURE;
     }
-    let may_have_world = apps.iter().map(|(name, _)| name).find(|name| *name != "voice").cloned();
-    match qdos_window::run(Settings { may_have_world, ..Settings::new("qdos", "qdos") }, apps) {
+    settings.may_have_world = apps.first().map(|(name, _)| name.clone());
+    match qdos_window::run(settings, apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
