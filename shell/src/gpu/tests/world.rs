@@ -116,6 +116,13 @@ fn the_world_apart_shows_as_in_one_frame() {
         (f64::from(over[at][1]) + world - f64::from(whole[at][1])).abs() < 5.0
     };
     assert!(through().count() > 100_000 && through().all(as_whole));
+    // Without a world the background is there alone, from the first frame on; and then it is back.
+    for _ in 0..2 {
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        assert!(halves().all(|(x, y)| near(rgb(behind(x, y)), DARK)));
+    }
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert_eq!(off([0, 0]), there);
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.

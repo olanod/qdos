@@ -140,6 +140,8 @@ pub struct Target {
     /// What a world behind its frames is drawn on, for a display that lays the frame over it: the
     /// frame is then clear where it shows nothing. Without one the world is drawn in the frame.
     behind: Option<Canvas>,
+    /// Whether that shows the background alone, since a frame without a world.
+    plain: bool,
     /// The vertex buffer its frame reads: its boxes, then its quads' vertices. It is
     /// mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
@@ -333,7 +335,7 @@ impl Gpu {
         height: u32,
         pitch: u32,
     ) -> Result<()> {
-        target.behind = Some(self.canvas(dmabuf, size, width, height, pitch)?);
+        (target.behind, target.plain) = (Some(self.canvas(dmabuf, size, width, height, pitch)?), false);
         Ok(())
     }
 
@@ -439,7 +441,7 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown })
+            Ok(Target { canvas, behind: None, plain: false, buffer, boxes, vertices, commands, drawn, shown })
         }
     }
 
@@ -552,21 +554,24 @@ impl Gpu {
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
-            let draw_world = |world: &World, on: &Canvas| {
-                for eye in &eyes {
+            // The background, and before it the world, if any.
+            let begin_behind = |on: &Canvas| {
+                begin(on, scene.background);
+                for (world, eye) in world.iter().flat_map(|world| eyes.iter().map(move |eye| (world, eye))) {
                     view(eye, on);
                     world.record(self, commands, eye, scene.time);
                 }
             };
-            let behind = target.behind.as_ref();
-            let under = behind.unwrap_or(&target.canvas);
-            begin(under, scene.background);
-            if let Some(world) = world {
-                draw_world(world, under);
-            }
-            if let Some(behind) = behind {
-                hand_over(behind);
+            if let Some(behind) = &target.behind {
+                // The background alone stays as it was drawn.
+                if world.is_some() || !target.plain {
+                    begin_behind(behind);
+                    hand_over(behind);
+                    target.plain = world.is_none();
+                }
                 begin(&target.canvas, [0.0; 4]);
+            } else {
+                begin_behind(&target.canvas);
             }
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn
