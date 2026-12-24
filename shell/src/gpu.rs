@@ -792,7 +792,8 @@ unsafe fn mapped(
             let memory = device.allocate_memory(&allocation, None).map_err(failed("allocating a buffer"))?;
             let bound = device.bind_buffer_memory(buffer, memory, 0);
             let at = bound.and_then(|()| device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()));
-            let at = at.inspect_err(|_| device.free_memory(memory, None)).map_err(failed("mapping a buffer"))?;
+            let at =
+                at.inspect_err(|_| device.free_memory(memory, None)).map_err(failed("binding or mapping a buffer"))?;
             Ok((buffer, memory, at.cast()))
         };
         backed().inspect_err(|_| device.destroy_buffer(buffer, None))
