@@ -489,7 +489,7 @@ fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
 }
 
 /// Parts of vertices, taken from the first on: each vertex is copied once at the most, however many cuts
-/// there are.
+/// there are, and none of a part that is taken whole.
 struct Taken<'a> {
     parts: vec::IntoIter<Cow<'a, [Vertex]>>,
     /// The one being taken, and how many of it are taken.
@@ -512,11 +512,15 @@ impl<'a> Taken<'a> {
                 (self.part, self.at) = (self.parts.next()?, 0);
             }
             let from = self.at;
-            self.at = self.part.len().min(from + left);
-            self.all += self.at - from;
+            let to = self.part.len().min(from + left);
+            self.all += to - from;
+            if from == 0 && to == self.part.len() {
+                return Some(mem::take(&mut self.part));
+            }
+            self.at = to;
             Some(match &self.part {
-                Cow::Borrowed(part) => Cow::Borrowed(&part[from..self.at]),
-                Cow::Owned(part) => Cow::Owned(part[from..self.at].to_vec()),
+                Cow::Borrowed(part) => Cow::Borrowed(&part[from..to]),
+                Cow::Owned(part) => Cow::Owned(part[from..to].to_vec()),
             })
         })
     }
