@@ -153,14 +153,16 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   in that mode. Each display buffer has a vertex buffer of its own, of about 6 MB,
   which its frame's boxes and then its quads' vertices are copied into, once its last
   frame is drawn: every box and every panel at its most.
-- **A world** is behind the panels while the app that holds the grant `world` runs and has
-  its conduit to the shell. For now that is all it takes, and the world is the shell's own,
-  a floor and a sky ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what one
-  is; so no distro of ours gives the grant yet. A frame then has two images, drawn in one
+- **A world** is behind the panels while the view of the app that holds the grant `world`
+  says so, by a node of a kind of ours in its root
+  ([world.rs](../support/s4-conduit/src/world.rs)); a view of any other app is as if it had
+  not said it. The world is the shell's own, a floor and a sky
+  ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what is in one. In our
+  distro `shell` the demo has the grant, and a switch for it. A frame then has two images, drawn in one
   go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  such an app all is nearly black, which glasses show as clear. Once an app
+  a world all is nearly black, which glasses show as clear. Once an app
   asks for a world the planes are parted, and they stay so. A display shows no world, and
   the log says why, if it has no second plane or refuses the two, by a test commit or as
   the world comes, as a world drawn at the frame's full size is too much for the A733's
@@ -221,7 +223,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
   each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
   a chart's values as lines or bars ([plot.rs](../support/panels/src/view/plot.rs)),
-  and one not drawn as itself yet as its kind's name and its text. It draws them as
+  and one not drawn as itself yet as its kind's name and its text, but one of a kind that
+  is not S4's not at all. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are
   ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
@@ -314,12 +317,14 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
-  panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
-  only by the glasses' select, and only a target it is on; while a menu is open, a press out
-  of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
-  wins ([views.rs](../shell/src/views.rs)).
+  ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
+  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
+  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
+  reticle while glasses track the head, goes to the view too: once it comes on a target anew and
+  rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
+  only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
+  takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
   a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
   the other language goes on in that. The words so far show in the field. The user ends it with a
@@ -417,9 +422,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. The glasses' shell has
   no panel at the side. Behind the panels is a world of a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say there is
-  none, or the desktop has no GPU and draws with the processor: then a plain colour is there. The world is drawn first and without depth, so that it hides nothing. Its four
-  pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
+  ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
+  window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
+  the desktop has no GPU and draws with the processor there is none, but a plain colour. The world is drawn first and without depth, so that it hides nothing. Its four
+  pictures, 31 MB with their smaller levels, are computed as it first shows, on threads
   of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
@@ -471,7 +477,7 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by SHA-256. A module the
+(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
 it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro

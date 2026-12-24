@@ -12,9 +12,12 @@
 //! adds the item; what it will not have pressed at all, it gives to [`Tree::disable`].
 //!
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
-//! it has one, and what is in it.
+//! it has one, and what is in it. One of a kind that is neither S4's nor a volume has no place
+//! here: it says something to the shell, which offered to take that kind.
 
-use s4_protocol::{CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
+use s4_protocol::{
+    CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, is_reserved_widget_id, spatial,
+};
 use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
@@ -77,7 +80,13 @@ impl Tree {
         let at = at.zoned(node);
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
-            return if volume { self.volume(node, at) } else { self.other(node, at) };
+            return if volume {
+                self.volume(node, at)
+            } else if is_reserved_widget_id(node.kind.as_str()) {
+                self.other(node, at)
+            } else {
+                Some(())
+            };
         };
         match kind {
             CoreWidget::AppShell => self.app_shell(node, at),

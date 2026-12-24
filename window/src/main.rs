@@ -7,7 +7,8 @@ use std::{
 use qdos_window::Settings;
 
 /// Shows the views of the apps whose programs it is given in a window, each named as its
-/// program is. After `--voice` comes what hears the user dictate, and the folder of its models.
+/// program is. The first may have a world. After `--voice` comes what hears the user dictate, and the
+/// folder of its models.
 fn main() -> ExitCode {
     let mut programs = env::args_os().skip(1).peekable();
     let mut settings = Settings::new("qdos", "qdos");
@@ -25,6 +26,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: qdos-window [--voice <qdos-voice> <the models' folder>] <an app's program>…");
         return ExitCode::FAILURE;
     }
+    settings.may_have_world = apps.first().map(|(name, _)| name.clone());
     match qdos_window::run(settings, apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

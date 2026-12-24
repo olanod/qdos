@@ -13,7 +13,8 @@
 //! document.
 //!
 //! An app may ask for its view to stand at the side of what else the shell shows
-//! ([`Host::at_side`]), in a panel of another size, if the shell has a place there.
+//! ([`Host::at_side`]), in a panel of another size, if the shell has a place there. And its view may
+//! have a [`world`] behind the panels, if the shell lets this app have one.
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
@@ -69,12 +70,14 @@ pub use files::Files;
 pub use s4_protocol;
 pub use s4_rui;
 pub use server::Server;
+pub use world::world;
 
 mod client;
 mod files;
 mod server;
 #[cfg(test)]
 mod tests;
+mod world;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
 /// an app calls no facility. Its resources are the pictures the document names, and its flows
@@ -169,9 +172,21 @@ fn grants() -> Grants {
 /// given for it.
 const SIDE: &str = "qdos.side";
 
-/// What a shell speaks that has a panel `at_side`, or an app that wants one, or either without.
-fn capabilities(at_side: bool) -> Capabilities {
-    Capabilities { facilities: kind(SIDE, 1).filter(|_| at_side).into_iter().collect(), ..extension() }
+/// What a view may have beside its panel's page: what the shell offers its app, or the app asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    /// A panel at the side of what else the shell shows.
+    pub side: bool,
+    /// A [`world`] behind the panels.
+    pub world: bool,
+}
+
+/// What a shell speaks that offers a view so much, or an app that asks for it.
+fn capabilities(offers: Offers) -> Capabilities {
+    let mut speaks = extension();
+    speaks.facilities.extend(kind(SIDE, 1).filter(|_| offers.side));
+    speaks.extensions.extend(world::kind().filter(|_| offers.world));
+    speaks
 }
 
 /// One encoded message, a datagram.

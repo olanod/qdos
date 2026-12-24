@@ -186,8 +186,8 @@ fn run(connection: OwnedFd) -> Result<End> {
     // The panel the keys go to.
     let mut ahead = 0;
     let mut reticle = Reticle::default();
-    // The world behind the panels, from when an app is first to have one, and kept when that app
-    // ends, for when it runs again: the shell's own, as no app can say yet what one is.
+    // The world behind the panels, from when an app first has one, and kept from then on, for when it
+    // has one again: the shell's own, as no app can say yet what is in it.
     let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
@@ -204,7 +204,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.marker = views.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let wanted = views.wants_world() && display.shows_worlds(&gpu);
+            let wanted = views.has_world() && display.shows_worlds(&gpu);
             let backdrop = wanted.then(|| backdrop.get_or_insert_with(Backdrop::begin));
             let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
             display.show(&gpu, &frame, world)?;
@@ -315,10 +315,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     glasses = None;
                 }
                 Update::Conduit { app, world, socket } => {
-                    views.connect(&app, socket);
-                    if world {
-                        views.allow_world(&app);
-                    }
+                    views.connect(&app, socket, world);
                 }
                 Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.

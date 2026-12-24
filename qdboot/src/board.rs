@@ -111,19 +111,23 @@ fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<M
 #[serde(deny_unknown_fields)]
 pub struct Tarball {
     pub url: Url,
+    /// In bytes.
+    pub size: u64,
     pub sha256: Sha256,
 }
 
-/// The file at `url`, at `path` in the initrd.
+/// The file at `url`, at `path` in the initrd, or in the folder of `qdboot fetch`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct File {
     pub url: Url,
+    /// In bytes.
+    pub size: u64,
     pub sha256: Sha256,
     pub path: RelativePath,
 }
 
-/// A SHA-256 in lower-case hex that a profile pins a file by.
+/// A SHA-256 in lower-case hex that a file is pinned by.
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Sha256(String);
@@ -133,12 +137,12 @@ impl Sha256 {
     pub fn check(&self, bytes: &[u8]) -> io::Result<()> {
         match sha256_hex(bytes) {
             actual if actual == self.0 => Ok(()),
-            actual => Err(io::Error::other(format!("SHA-256 is {actual}, the profile pins {}", self.0))),
+            actual => Err(io::Error::other(format!("SHA-256 is {actual}, the pin says {}", self.0))),
         }
     }
 
     /// The file at `path`, if it hashes to it.
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = fs::read(path)?;
         self.check(&bytes).map(|()| bytes)
     }
@@ -520,7 +524,7 @@ mod tests {
 
     /// A `[[tarball]]` pinned by `sha256`, with `rest`.
     fn tarball(sha256: &str, rest: &str) -> String {
-        format!("[[tarball]]\nurl = \"https://files.example/k.tar.gz\"\nsha256 = \"{sha256}\"\n{rest}\n")
+        format!("[[tarball]]\nurl = \"https://files.example/k.tar.gz\"\nsize = 1\nsha256 = \"{sha256}\"\n{rest}\n")
     }
 
     /// A board that loads usb-storage.
@@ -600,7 +604,7 @@ mod tests {
         // Relative to the profile's directory.
         keys(&pin(Path::new("../../keys/radxa-archive-2024.gpg"), sha256, fingerprint)).unwrap();
         for (keys_text, expected) in [
-            (pin(&key, &sha256.replace('d', "e"), fingerprint), "the profile pins"),
+            (pin(&key, &sha256.replace('d', "e"), fingerprint), "the pin says"),
             (pin(&key, sha256, &fingerprint.replace('E', "F")), "the key is EF181314"),
             (String::new(), "no keys pinned"),
         ] {
@@ -673,7 +677,7 @@ mod tests {
     /// A kernel tarball and a file the initrd carries, each pinned by URL and hash.
     #[test]
     fn a_profile_takes_files_by_url() {
-        let file = format!("[[file]]\nurl = \"https://files.example/fw.bin\"\nsha256 = \"{SHA256}\"\npath = \"lib/firmware/fw.bin\"\n");
+        let file = format!("[[file]]\nurl = \"https://files.example/fw.bin\"\nsize = 1\nsha256 = \"{SHA256}\"\npath = \"lib/firmware/fw.bin\"\n");
         let board = load("by-url", &format!("{X86}{}{file}", tarball(SHA256, ""))).unwrap();
         let ([tarball], [file]) = (&board.tarballs[..], &board.files[..]) else { panic!("one of each") };
         assert_eq!((&*tarball.url, &*tarball.sha256), ("https://files.example/k.tar.gz", SHA256));

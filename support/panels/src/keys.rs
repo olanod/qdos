@@ -128,6 +128,7 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app, once it has all that
     /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        kept.by_keys = key != Key::Select;
         if key == Key::Escape && self.said(kept, "") != Said::Nowhere {
             return None;
         }

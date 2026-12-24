@@ -35,16 +35,18 @@ pub struct Window {
     /// semaphore for the next image, as which that is is known only once it is asked for.
     images: Vec<(Target, vk::Semaphore)>,
     next: vk::Semaphore,
-    /// The world behind the scenes: until it is made, and if it has none, the scene's background
-    /// shows.
-    world: Option<Backdrop>,
+    /// The world behind the scenes, from when one first shows: until it is made the scene's background
+    /// does. Whether the last scene had it; and whether the GPU draws one at all.
+    backdrop: Option<Backdrop>,
+    has_world: bool,
+    draws_worlds: bool,
 }
 
 impl Window {
     /// The window whose surface `surface` makes, of an instance of Vulkan with the
-    /// `extensions` it needs, on the first GPU that shows in it, with `atlas` for the quads,
-    /// and with a `world` behind the scenes or none; none either if that GPU is the processor,
-    /// which would take a tenth of a second and more for each frame of it.
+    /// `extensions` it needs, on the first GPU that shows in it, with `atlas` for the quads. It shows
+    /// no world if that GPU is the processor, which would take a tenth of a second and more for each
+    /// frame of it.
     /// As with [`Gpu::open`], little is destroyed: what a new size replaces and, as this is
     /// dropped, what is of the window; and the loader that `entry` is of is never unloaded.
     ///
@@ -55,7 +57,6 @@ impl Window {
         extensions: &[*const c_char],
         surface: impl FnOnce(&ash::Entry, &ash::Instance) -> ash::prelude::VkResult<vk::SurfaceKHR>,
         atlas: &Atlas,
-        world: bool,
     ) -> Result<Window> {
         let app = vk::ApplicationInfo::default().application_name(c"qdos").api_version(vk::API_VERSION_1_2);
         let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(extensions);
@@ -82,7 +83,6 @@ impl Window {
             };
             let (physical, family) = gpus.iter().find_map(shows).ok_or("no GPU shows in a window")?;
             let is = instance.get_physical_device_properties(physical).device_type;
-            let world = world && is != vk::PhysicalDeviceType::CPU;
             let gpu = Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)?;
             let swapchains = khr::swapchain::Device::new(&instance, &gpu.device);
             let next = gpu.semaphore()?;
@@ -96,7 +96,9 @@ impl Window {
                 size: None,
                 images: Vec::new(),
                 next,
-                world: world.then(Backdrop::begin),
+                backdrop: None,
+                has_world: false,
+                draws_worlds: is != vk::PhysicalDeviceType::CPU,
             })
         }
     }
@@ -106,15 +108,17 @@ impl Window {
         &self.gpu.name
     }
 
-    /// Whether there is a world behind the scenes, or will be: it goes on by itself.
-    pub fn has_world(&self) -> bool {
-        self.world.as_ref().is_some_and(Backdrop::goes_on)
+    /// Whether a world is behind the scene drawn last, or will be: it goes on by itself.
+    pub fn world_goes_on(&self) -> bool {
+        self.has_world && self.backdrop.as_ref().is_some_and(Backdrop::goes_on)
     }
 
-    /// Draws `scene`, the world, if any, behind it, into the window, now of `size`, for its next
-    /// refresh, and calls `shows` just before the desktop is given it. False if it did not show,
-    /// as in a window that is minimised: whoever draws only what changed is to draw it again.
-    pub fn draw(&mut self, size: [u32; 2], scene: &Scene, mut shows: impl FnMut()) -> Result<bool> {
+    /// Draws `scene`, with the `world` behind it or its background alone, into the window, now of
+    /// `size`, for its next refresh, and calls `shows` just before the desktop is given it. False if it
+    /// did not show, as in a window that is minimised: whoever draws only what changed is to draw it
+    /// again.
+    pub fn draw(&mut self, size: [u32; 2], scene: &Scene, world: bool, mut shows: impl FnMut()) -> Result<bool> {
+        self.has_world = world && self.draws_worlds;
         // Once more if the window changed since the swapchain was made.
         for _ in 0..2 {
             if self.size != Some(size) && !self.resize(size)? {
@@ -142,7 +146,8 @@ impl Window {
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
-                let world = self.world.as_mut().and_then(|world| world.world(&self.gpu));
+                let backdrop = self.has_world.then(|| self.backdrop.get_or_insert_with(Backdrop::begin));
+                let world = backdrop.and_then(|backdrop| backdrop.world(&self.gpu));
                 self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
                 let present = vk::PresentInfoKHR::default()
@@ -270,8 +275,8 @@ mod tests {
 
     use crate::scene::PANELS;
 
-    /// A window goes on as it is resized and minimised. On a surface that needs no desktop,
-    /// and through the system's driver.
+    /// A window goes on as it is resized and minimised, and as a world comes and goes. On a surface
+    /// that needs no desktop, and through the system's driver.
     #[test]
     #[ignore = "draws with the host's GPU"]
     fn a_window_changes_its_size() {
@@ -282,16 +287,21 @@ mod tests {
             let surface = |entry: &ash::Entry, instance: &ash::Instance| {
                 ext::headless_surface::Instance::new(entry, instance).create_headless_surface(&Default::default(), None)
             };
-            Window::open(ash::Entry::load().unwrap(), &names, surface, &panels::ATLAS, false).unwrap()
+            Window::open(ash::Entry::load().unwrap(), &names, surface, &panels::ATLAS).unwrap()
         };
         let nothing = [const { None }; PANELS];
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, 1.0, None, &nothing);
         for (size, shows) in [([640, 480], true), ([0, 0], false), ([800, 600], true), ([64, 900], true)] {
             for _ in 0..5 {
                 let mut told = false;
-                assert_eq!(window.draw(size, &scene, || told = true).unwrap(), shows, "{size:?}");
+                assert_eq!(window.draw(size, &scene, false, || told = true).unwrap(), shows, "{size:?}");
                 assert_eq!(told, shows);
             }
+        }
+        assert!(!window.world_goes_on());
+        for world in [true, false].repeat(10) {
+            assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
+            assert_eq!(window.world_goes_on(), world);
         }
     }
 }

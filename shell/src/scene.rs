@@ -30,8 +30,8 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::{
-    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING,
-    TURN, Target, Uv,
+    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
+    SWING, TURN, Target, Uv,
 };
 use s4_conduit::s4_protocol::{NodeId, Viewport};
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
@@ -120,6 +120,9 @@ const DARK: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 /// share, as `spatial` places at most, for each panel.
 pub(crate) const MAX_BOXES: usize = PANELS * VIEW_BOXES;
 
+/// How long a pill takes to fade away, or to come back.
+pub(crate) const FADES: Duration = Duration::from_millis(200);
+
 /// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
 /// cube into the world, and its colour, opaque.
 #[repr(C)]
@@ -186,6 +189,11 @@ impl Went {
         self.from * self.to_go(time).powi(3)
     }
 
+    /// The same, evenly and in `FADES`, of how much there is to see of a pill.
+    fn fades(self, time: Duration) -> f32 {
+        self.from * (1.0 - time.saturating_sub(self.since).div_duration_f32(FADES).min(1.0))
+    }
+
     /// The same, but it goes a little past where it goes, and back.
     fn springs(self, time: Duration) -> f32 {
         const SPRING: f32 = 2.2;
@@ -194,16 +202,19 @@ impl Went {
     }
 }
 
-/// What has a place: the level of a node, what goes over in one, and what is to press.
+/// What has a place: the level of a node, what goes over in one, what is to press, and the pills of a
+/// scroll.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Of {
     Level(NodeId),
     Going(NodeId),
     Press(Target),
+    Pills(NodeId),
 }
 
 /// How far in front of the panel a level is, how far from the left what goes over in a node,
-/// or how far out of its level what is to press; and how it came there.
+/// how far out of its level what is to press, or how much there is to see of pills; and how it came
+/// there.
 pub(crate) struct Place {
     pub of: Of,
     pub at: f32,
@@ -219,7 +230,10 @@ pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place]
     let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
-            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
+            Some(was) => {
+                let away = if matches!(of, Of::Pills(_)) { was.went.fades(now) } else { was.went.away(now) };
+                Went { from: was.at + away - at, since: now }
+            }
             None => Went { from: first, since: now },
         };
         let went = Went { from: went.from.min(most), ..went };
@@ -241,6 +255,9 @@ pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place]
             (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
         });
         level.rising = rising.collect();
+        for (pill, shows, went) in &mut level.pills {
+            *went = came(Of::Pills(pill.scroll), f32::from(*shows), 0.0, f32::INFINITY);
+        }
     }
     there
 }
@@ -335,6 +352,8 @@ pub struct Level {
     pub rose: Went,
     /// Which of its quads are on their way to where they stand out, or back, or pressed.
     pub rising: Vec<(Raised, Went)>,
+    /// The pills in its ink, whether each is to be seen, and since when it comes or goes.
+    pub pills: Vec<(Pill, bool, Went)>,
     /// The places of pictures in its ink, and each that the app sent.
     pub pictures: Vec<(Pictured, Option<Arc<Picture>>)>,
     /// Where it is, and what stands out of it, on the panel, and how high each is.
@@ -355,6 +374,7 @@ impl Level {
             moving: Vec::new(),
             rose: Went::default(),
             rising: Vec::new(),
+            pills: Vec::new(),
             surfaces: Vec::new(),
             pictures: Vec::new(),
             counter: None,
@@ -384,7 +404,8 @@ impl Level {
         let raised = level.raised.iter().map(|raised| (raised.rect, level.height + raised.height));
         let surfaces = iter::once((level.rect, level.height)).chain(raised).collect();
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
-        Level { middle, solid, ink, moving, surfaces, pictures, ..Level::empty(panel, size) }
+        let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
+        Level { middle, solid, ink, moving, surfaces, pictures, pills, ..Level::empty(panel, size) }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -392,6 +413,7 @@ impl Level {
     fn moves(&self, time: Duration) -> bool {
         self.rose.away(time) != 0.0
             || self.rising.iter().any(|(_, went)| went.away(time) != 0.0)
+            || self.pills.iter().any(|(.., went)| went.fades(time) != 0.0)
             || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
             || self.pictures.iter().any(|(_, picture)| picture.as_ref().is_some_and(|picture| picture.comes()))
     }
@@ -461,6 +483,23 @@ impl Level {
         {
             let away = counter.away(gaze);
             parts.iter_mut().for_each(|part| shift(part.to_mut(), self.panel, away));
+        }
+        for (Pill { ink, rim, .. }, shows, went) in self.pills.iter().filter(|_| blended) {
+            let share = f32::from(*shows) + went.fades(time);
+            if share == 1.0 {
+                continue;
+            }
+            let [start, filled, end] = [ink.start, ink.start + rim, ink.end].map(|quad| cut(&mut parts, 6 * quad));
+            // Its rim goes in the first third, under all of its fill, and that in the rest.
+            for (first, last, much) in [(start, filled, 3.0 * share - 2.0), (filled, end, 1.5 * share)] {
+                for vertex in parts.iter_mut().take(last).skip(first).flat_map(|part| part.to_mut()) {
+                    vertex.color[3] = (f32::from(vertex.color[3]) * much.clamp(0.0, 1.0)) as u8;
+                    if much <= 0.0 {
+                        // All in one point, for the GPU to have nothing to blend.
+                        vertex.at = [0.0; 3];
+                    }
+                }
+            }
         }
         parts
     }
@@ -1764,6 +1803,12 @@ pub(crate) mod tests {
         let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
         let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
         assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
+        // Also if there is nothing in its place, as of a photo of someone without initials.
+        let bare = (Pictured { instead: 2..2, ..level[0].pictures[0].0.clone() }, None);
+        let bare = [Level { pictures: vec![bare], ..level[0].clone() }];
+        let bare = Scene { world: vec![&bare], reticle: None, ..looking(Quat::IDENTITY) };
+        let shown: Vec<_> = bare.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
+        assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5, 6].map(|n| quads[n])));
         // Also where some of them are in what moves, and those did move.
         let moving = Moving { solid: 0..0, ink: 1..6, motion: Motion::Turns, left: 5.0, right: 5.0 };
         let moves = [Level { moving: vec![(moving, Went::default())], ..level[0].clone() }];
@@ -1983,6 +2028,44 @@ pub(crate) mod tests {
                 assert_eq!(scene.moves(), copied > 0);
             }
         }
+    }
+
+    /// A pill fades to nothing and comes back, its rim first to go and last to come, and else nothing
+    /// changes; once it is there or gone, nothing moves. Turned back halfway it goes on from there.
+    #[test]
+    fn a_pill_fades() {
+        let (_, quad) = quads()[0];
+        let mut drawn = panels::Level::default();
+        drawn.ink = vec![quad; 5];
+        drawn.pills = vec![panels::Pill { scroll: 7, ink: 1..4, rim: 1, rect: quad.rect }];
+        let (drawn, mut places) = ([drawn], Vec::new());
+        let mut watched = |shows, now| {
+            let mut levels = drawn.each_ref().map(|level| Level::new(0, VIEWPORT, level));
+            levels[0].pills[0].1 = shows;
+            places = go(&mut levels, &drawn, &places, now);
+            levels
+        };
+        let whole = placed(0, &drawn[0].ink);
+        // How much there is of the rim and of the rest, and whether it goes on.
+        let seen = |levels: &[Level; 1], time| {
+            let ink = levels[0].parts(true, time, Quat::IDENTITY).concat();
+            assert_eq!([&ink[..6], &ink[24..]], [&whole[..6], &whole[24..]]);
+            let all = |quads: &[Vertex]| {
+                assert!(quads.iter().all(|vertex| vertex.color[3] == quads[0].color[3]));
+                let place = if quads[0].color[3] == 0 { [0.0; 3] } else { whole[6].at };
+                assert_eq!(quads[0].at, place);
+                quads[0].color[3]
+            };
+            let scene = Scene { world: vec![levels], time, ..looking(Quat::IDENTITY) };
+            ([all(&ink[6..12]), all(&ink[12..24])], scene.moves())
+        };
+        let at = |tenths| FADES * tenths / 10;
+        assert_eq!(seen(&watched(true, at(0)), at(0)), ([255, 255], false), "it is there at first");
+        let goes = watched(false, at(10));
+        let going = [10, 12, 15, 20].map(|tenths| seen(&goes, at(tenths)));
+        assert_eq!(going, [([255, 255], true), ([102, 255], true), ([0, 191], true), ([0, 0], false)]);
+        let comes = watched(true, at(15));
+        assert_eq!([15, 20, 25].map(|tenths| seen(&comes, at(tenths)).0), [[0, 191], [63, 255], [255, 255]]);
     }
 
     /// What is pressed goes below its level, with no shade, and its face is lighter, and stays so;
