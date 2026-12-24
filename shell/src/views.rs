@@ -5339,8 +5339,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The select at the pill of a menu that is open, but which is on its way back, leaves that open,
-    /// and is taken: the next keys may be for another view.
+    /// The select at a pill of an open menu, gone or on its way back, leaves the menu open, and is taken:
+    /// the next keys may be for another view.
     #[test]
     fn a_menu_stays_open_for_a_press_at_its_pill() {
         let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
@@ -5354,10 +5354,7 @@ pub(crate) mod tests {
         steps.gaze(Some(beside), after(0));
         assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
         let mut pills = |tenths| {
-            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(tenths) };
-            steps.viewer.shared.waiting.store(1, Ordering::Relaxed);
-            steps.viewer.input(&mut steps.client, [select], after(tenths)).unwrap();
-            assert_eq!(steps.viewer.shared.waiting.load(Ordering::Relaxed), 0);
+            steps.press_at(gaze_at(at_pill), after(tenths));
             steps.viewer.watch(after(tenths));
             lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
         };
