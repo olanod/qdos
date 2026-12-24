@@ -17,6 +17,9 @@ modules = [
     # The root disk and its filesystem. btrfs asks for "crc32c" at mount time, and
     # modules.dep does not reach the module behind that alias.
     "virtio_blk", "btrfs", "crc32c_cryptoapi",
+    # The filesystem of the models, and the tables for its names, which it asks for at mount
+    # time.
+    "vfat", "nls_cp437", "nls_utf8",
     # The network, and the packet socket DHCP uses.
     "virtio_net", "af_packet",
     "virtio_input", "evdev",

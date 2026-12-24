@@ -187,7 +187,10 @@ impl Front {
                 self.look.panel = panel;
                 self.views.select(panel, gaze.into(), None);
             }
-            None => self.grab(),
+            None => {
+                self.views.put_back();
+                self.grab();
+            }
         }
     }
 
@@ -315,7 +318,7 @@ pub(crate) mod tests {
         process::{self, Command},
         sync::{
             Arc, Mutex,
-            mpsc::{Receiver, RecvTimeoutError, channel},
+            mpsc::{Receiver, RecvTimeoutError, Sender, channel},
         },
         thread,
     };
@@ -330,7 +333,7 @@ pub(crate) mod tests {
 
     use panels::Key;
     use qdos_shell::voice::Why;
-    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
+    use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -695,6 +698,56 @@ pub(crate) mod tests {
         comes(&mut server, false);
     }
 
+    /// Two halves of a page, which tells each share that the first is given.
+    struct Halves(Sender<f64>);
+
+    impl App for Halves {
+        type Message = f64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<f64> {
+            let [beds, notes] = ["Beds", "Notes"].map(view::text);
+            s4_rui::View::new(view::splitter(beds, notes, 0.5, 0.1, |ratio| ratio).build())
+        }
+
+        fn update(&mut self, ratio: f64, _cx: &mut Cx<f64>) {
+            let _ = self.0.send(ratio);
+        }
+    }
+
+    /// A click on a splitter's grip takes the line, which goes with the pointer; a click beside the panel puts
+    /// it back, and one on the panel sets it: so the app is told only of the second.
+    #[test]
+    fn a_click_beside_the_panel_puts_a_line_back() {
+        let (wake, woken) = channel();
+        let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("garden", shell, false);
+        let (tell, told) = channel();
+        // Until the window is gone.
+        thread::spawn(move || {
+            let mut server = Server::new(view, Halves(tell)).unwrap();
+            while server.turn().is_ok_and(|turn| turn.is_continue()) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        rest(&mut front, &woken);
+        let [middle, side] = [640.0, 896.0].map(|x| [x, VIEWPORT.pixel_height as f32 / 2.0]);
+        for sets in [false, true] {
+            click(&mut front, SIZE, 0, middle);
+            front.point(Some(seen(&front.look, SIZE, 0, VIEWPORT, side)));
+            rest(&mut front, &woken);
+            if !sets {
+                front.point(Some([2.0; 2]));
+                front.press();
+                front.release();
+                rest(&mut front, &woken);
+            }
+            click(&mut front, SIZE, 0, side);
+            let share = told.recv_timeout(if sets { SOON } else { QUIET }).ok();
+            assert_eq!(share.map(|share| (share * 100.0).round()), sets.then_some(70.0));
+        }
+    }
+
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
@@ -727,7 +780,6 @@ pub(crate) mod tests {
     fn the_marker_comes_and_goes_in_a_window_at_rest() {
         let (mut front, woken, _apps, ear) = with_voice();
         front.focused(true);
-        front.typed(Typed::speak(false));
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
         let marker = |front: &mut Front| {
             rest(front, &woken);
@@ -735,8 +787,17 @@ pub(crate) mod tests {
         };
         assert_eq!(marker(&mut front), Some(Marker::Opens));
         ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
-        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
-        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 80, hint: true }));
+        front.typed(Typed::speak(false));
+        assert!(matches!(ear.recv(), Ok(ToVoice::Finish { .. })));
+        ear.send(&FromVoice { id, heard: Heard::Closed }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: false }));
+        front.typed(Typed::speak(false));
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: true }));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(Stopped::NoMicrophone)) }).unwrap();
         woken.recv_timeout(SOON).unwrap();
         let mut shown = Vec::new();
         while let Some(at) = front.due(None) {
@@ -745,15 +806,16 @@ pub(crate) mod tests {
             shown.push(front.drawn.as_ref().unwrap().marker);
         }
         shown.dedup();
-        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
+        assert_eq!(shown, [Some(Marker::Says(Why::NoMicrophone)), None]);
     }
 
-    /// The user is heard only in a window that is in front and in sight.
+    /// The user is heard only in a window that is in front and in sight: the field that they picked listens as
+    /// it comes there, and no longer than it is.
     #[test]
     fn a_window_left_hears_nothing() {
         let (mut front, woken, _apps, ear) = with_voice();
         let is_not_heard = |front: &mut Front| {
-            front.typed(Typed::speak(false));
+            press(front, Key::Copy);
             rest(front, &woken);
             assert!(matches!(ear.try_recv(), Ok(None)));
         };
@@ -768,10 +830,10 @@ pub(crate) mod tests {
         front.hidden(false);
         let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
         for leave in leaves {
-            front.typed(Typed::speak(false));
-            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            let Ok(ToVoice::Listen { id, .. }) = ear.recv() else { panic!() };
             leave(&mut front, true);
-            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Finish { .. }))));
+            ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
             leave(&mut front, false);
         }
     }

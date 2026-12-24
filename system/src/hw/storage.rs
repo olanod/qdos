@@ -11,7 +11,7 @@ use qdos::storage::{MountInfo, PartInfo};
 use rustix::{
     fs::{Mode, OFlags, StatVfsMountFlags, fchmod, fstat, mkdir, open, openat, renameat, stat, statvfs},
     io::Errno,
-    mount::{MountFlags, UnmountFlags, mount_remount, unmount},
+    mount::{MountFlags, UnmountFlags, mount, mount_remount, unmount},
     process::geteuid,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -19,6 +19,7 @@ use tokio::{fs, io, task::spawn_blocking, time::timeout};
 use tracing::{debug, info, warn};
 
 const ROOT_MOUNT: &str = "/qdos";
+const MODELS_MOUNT: &str = "/models";
 const LOG_DIR: &str = "/qdos/log";
 /// The log of the last failure of the system process.
 const FAILURE_LOG: &str = "/qdos/log/failure";
@@ -110,6 +111,26 @@ pub async fn mount_root(name: &str) -> io::Result<MountInfo> {
         fs_uuid: fs.uuid,
         mount_point: ROOT_MOUNT.into(),
     })
+}
+
+/// Mounts the partition `models` on the disk of the root `root`, if it has one, where every app
+/// can read it and none can write. A card from before it has none: apps do without.
+pub async fn mount_models(root: &str) {
+    let root = root.to_owned();
+    let mounted = spawn_blocking(move || {
+        let part = match partitions_named(&root, ["models"]) {
+            Ok([part]) => part,
+            Err(e) => return info!("No models: {e}"),
+        };
+        let flags = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+        match mount(dev_path(&part), MODELS_MOUNT, "vfat", flags, c"umask=022") {
+            Ok(()) => info!("Mounted {part} at {MODELS_MOUNT} (read-only)"),
+            Err(e) => warn!("Failed to mount {part} at {MODELS_MOUNT}: {e}"),
+        }
+    });
+    if let Err(e) = mounted.await {
+        warn!("Mounting the models broke off: {e}");
+    }
 }
 
 /// Unmounts the root filesystem, or remounts it read-only if it is busy. One that
@@ -365,7 +386,7 @@ pub(crate) fn partitions_named<const N: usize>(root: &str, names: [&str; N]) -> 
         };
         found[at] = found[at].take().or(field("DEVNAME=").map(str::to_owned));
     }
-    let missing = || io::Error::other(format!("no partitions {} on the root's disk", names.join(" and ")));
+    let missing = || io::Error::other(format!("the root's disk has no partition {}", names.join(" or ")));
     found.into_iter().collect::<Option<Vec<_>>>().and_then(|found| found.try_into().ok()).ok_or_else(missing)
 }
 

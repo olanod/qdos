@@ -36,18 +36,21 @@ struct Coming {
 }
 
 impl Blobs {
-    /// Whether to take what is offered: a picture of those `named` and not yet taken, a PNG of at
-    /// most `longest` bytes and [`MAX_SIDE`], that has room in the view's [`VIEW_PIXELS`].
+    /// Whether to take what is offered: a picture of those `named`, a PNG of at most `longest`
+    /// bytes and [`MAX_SIDE`], that has room in the view's [`VIEW_PIXELS`].
+    ///
+    /// Of two offers of one file the last counts: the app's document named it no longer, and then again,
+    /// before the app was told that the first is taken, which it then closes.
     pub fn offered(&mut self, offer: &ResourceOffer, named: &[PictureRef], longest: u32) -> bool {
         let Some(&picture) = named.iter().find(|named| offer.digest == Some(named.digest)) else { return false };
         let Some(length) = offer.length.and_then(|length| u32::try_from(length).ok()) else { return false };
+        self.taken.retain(|_, blob| blob.picture.digest != picture.digest);
         let pixels = |picture: PictureRef| u64::from(picture.width) * u64::from(picture.height);
         let held = self.taken.values().map(|blob| pixels(blob.picture)).sum::<u64>();
         let taken = offer.media_type == "image/png"
             && length <= longest
             && picture.width.max(picture.height) <= MAX_SIDE
-            && held + pixels(picture) <= VIEW_PIXELS
-            && self.taken.values().all(|blob| blob.picture.digest != picture.digest);
+            && held + pixels(picture) <= VIEW_PIXELS;
         if taken {
             self.taken.insert(offer.resource, Blob { picture, length });
         }
