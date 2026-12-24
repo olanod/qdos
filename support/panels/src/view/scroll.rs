@@ -23,13 +23,18 @@
 //! another row of a list, or the list first shows, it moves as little as shows that row,
 //! unless the focus is on it. For what the user looks at nothing moves.
 //!
+//! A scroll that is to follow its end shows that as more comes, or its start, as in a chat or a log.
+//! It does until the user, or what moves to show the focus or a row, scrolls away from there, and
+//! again once it is back.
+//!
 //! Of a collection's items, the document may have only a [`Slice`]. It scrolls as if all
 //! were here, each as high as those that are on average, with bars where the others will
 //! be. Any scroll stays at the item it is at as what is above that changes. Once the items
 //! here before or after those that show are fewer than half as many, the app is told which
 //! show ([`Kept::report`]), for it to send a slice around them: before the user is past
-//! them, and not at each page. It is told of the same ones once, whatever it sends, so
-//! that a report and the slice it brings cannot follow each other for ever.
+//! them, and not at each page; and so it is once a scroll follows its edge no more, or again. It is
+//! told of the same ones once, whatever it sends, so that a report and the slice it brings cannot
+//! follow each other for ever.
 
 use std::{collections::BTreeSet, mem};
 
@@ -219,21 +224,29 @@ impl Layout {
         let rows = self.rows(scroll, item);
         let row = chosen.map(|at| [rows.top_of(at), rows.top_of(at.saturating_add(1))]);
         let shown = shown.map(|rects| rects.map(|[[_, from], [_, to]]| [from, to].map(f64::from)));
-        let mut offset = rows.top_of(was.item) - rows.top() + was.past;
+        let [before, after] = rows.beyond();
+        let [shows, all] = self.extent(scroll).map(|end| f64::from(end) + after - bottom);
+        let most = if shows > LEAST { all } else { shows };
+        // It is at the edge that it follows as long as nothing was past that.
+        let mut offset = match item.follows.filter(|&edge| !was.goes(edge)) {
+            Some(Way::Up) => -before,
+            Some(Way::Down) => most,
+            None => rows.top_of(was.item) - rows.top() + was.past,
+        };
         for [from, to] in shown.or(row.map(|row| [row; 2])).into_iter().flatten() {
             let [bottom_shows, top_shows] = [to + pill - bottom, from - pill - top];
             offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
         }
-        let [before, after] = rows.beyond();
-        let [shows, all] = self.extent(scroll).map(|end| f64::from(end) + after - bottom);
-        let most = if shows > LEAST { all } else { shows };
         offset = offset.min(most).max(-before);
         let (first, last) = (rows.at(top + offset + LEAST), rows.at(bottom + offset - LEAST));
         let past = offset - (rows.top_of(first) - rows.top());
-        let seen = item.slice.filter(|_| height > LEAST && rows.end_near(first, last));
-        let seen = seen.map(|Slice { node, epoch, .. }| Seen { node, epoch, first, last, offset: past / line });
-        let more = [offset + before > LEAST, shows - offset > LEAST];
-        (offset, Scrolled { item: first, past, more, seen, ..was })
+        let is = Scrolled { item: first, past, more: [offset + before > LEAST, shows - offset > LEAST], ..was };
+        let follow = item.follows.is_some_and(|edge| !is.goes(edge));
+        // Until it is told, the app takes it that a scroll follows as it says.
+        let known = is.told.as_ref().map_or(item.follows.is_some(), |(told, _)| told.follow);
+        let seen = item.slice.filter(|_| height > LEAST && (rows.end_near(first, last) || follow != known));
+        let seen = seen.map(|Slice { node, epoch, .. }| Seen { node, epoch, first, last, offset: past / line, follow });
+        (offset, Scrolled { seen, ..is })
     }
 
     /// What is right in the scroll `item`, `items[scroll]`.

@@ -53,7 +53,7 @@ use taffy::{
 };
 
 use crate::{
-    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way,
     commands::{self, Commands},
     cut, height, measure,
     over::{EDGE, Over},
@@ -716,6 +716,9 @@ pub(crate) struct Item {
     /// What the document has of the collection it scrolls, if it is a scroll of one: each
     /// item of the layout right in it is one of the collection's, in order.
     pub slice: Option<Slice>,
+    /// The edge it is kept at as what is in it changes, if it is a scroll that is, until the user
+    /// scrolls away from there.
+    pub follows: Option<Way>,
     /// The value of its node, which the user gives it: by the action of this name, and
     /// what it is in the document, if it has one yet. What is `on` in the item goes by it,
     /// and no more by that of an item around.
@@ -747,6 +750,7 @@ impl Item {
             over: None,
             press: None,
             slice: None,
+            follows: None,
             value: None,
             on: None,
             motion: None,

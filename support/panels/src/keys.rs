@@ -347,6 +347,7 @@ impl Layout {
         };
         if let Some(node) = scroll.node {
             kept.scroll_by(node, way, by);
+            kept.scrolled_by_key = Some(node);
         }
     }
 

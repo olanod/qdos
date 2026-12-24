@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, ScrollFollow, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -106,6 +106,61 @@ fn a_scroll_goes_on_only_for_what_shows() {
         view.scroll(&mut kept, [WIDTH / 2.0, LINE], (turned * LINE).into());
         assert_eq!(pills(&layout.draw(&mut kept)), [(Way::Up, true)]);
         assert!(near(scrolled(&layout, &kept, layout.items[0].node.unwrap()), at), "{rows} {turned}");
+    }
+}
+
+/// A scroll that follows its end shows it in each longer document, however many come; but not once the
+/// user scrolled away, be it by a hair and with a longer document before it was drawn so, nor once the
+/// focus took it away, until it is back there. One that was gone follows anew.
+#[test]
+fn a_scroll_follows_its_end() {
+    let log =
+        |count| laid_out(&document(more_lines(view::scroll().button("First", ()), count).follow(ScrollFollow::End)));
+    // The button is two lines high, and twelve show.
+    let end = |count: u32| count.saturating_sub(10) as f32;
+    let (mut kept, node) = (Kept::default(), log(0).items[0].node.unwrap());
+    let at = |kept: &mut Kept, count| {
+        let layout = log(count);
+        layout.draw(kept);
+        scrolled(&layout, kept, node)
+    };
+    for count in 1..40 {
+        assert!(near(at(&mut kept, count), end(count)), "{count}");
+    }
+    kept.scroll_by(node, Way::Up, 0.5);
+    for count in 40..50 {
+        assert!(near(at(&mut kept, count), end(39) - 0.5 / LINE) && kept.more(node, Way::Down), "{count}");
+    }
+    typed(&log(50), &mut kept, &[Key::End]);
+    assert!(near(at(&mut kept, 60), end(60)));
+    kept.focus_on(log(60).items.iter().find_map(Item::target));
+    assert_eq!([60, 70].map(|count| at(&mut kept, count)), [0.0; 2]);
+    laid_out(&document(view::column().text("Nothing yet"))).draw(&mut kept);
+    assert!(near(at(&mut kept, 70), end(70)));
+}
+
+/// The app is told once the scroll of a collection follows its end no more, though all that shows is
+/// here, and once it does again; and not that it does at first, as it said so.
+#[test]
+fn the_app_is_told_whether_a_scroll_follows() {
+    let log = |total: u64| {
+        let mut root = s4_rui::View::new(lines(60).follow(ScrollFollow::End)).into_protocol();
+        root.virtualization =
+            Some(VirtualizationSpec { start: total - 60, total, exact: true, estimated_item_extent: 1.0, epoch: 0 });
+        laid_out(&committed(root))
+    };
+    let (layout, mut kept) = (log(1000), Kept::default());
+    layout.draw(&mut kept);
+    assert_eq!(kept.report(), None);
+    for (key, layout, follows, shows) in
+        [(Key::PageUp, log(1000), false, 981..=993), (Key::End, log(1009), true, 997..=1008)]
+    {
+        typed(&layout, &mut kept, &[key]);
+        let told = kept.report().unwrap();
+        let UiEvent::Scrolled { follow, first, last, .. } = told else { panic!("{told:?}") };
+        assert_eq!((follow, first..=last), (follows, shows));
+        kept.sent(&told, 1, &layout);
+        assert_eq!(kept.report(), None);
     }
 }
 
