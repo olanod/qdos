@@ -20,6 +20,7 @@ use qdos_shell::{
     views::{Clipboard, Views, notice},
 };
 use rustix::time::ClockId;
+use s4_conduit::s4_protocol::Viewport;
 
 use crate::look::Look;
 
@@ -39,8 +40,8 @@ pub struct Front {
     /// What shows in place of the views, and on which panel.
     said: Option<(usize, Shown)>,
     look: Look,
-    /// The panels that show anything.
-    open: [bool; PANELS],
+    /// The panels that show anything, by their sizes.
+    open: [Option<Viewport>; PANELS],
     /// Where the pointer is in the window, from its top left, if it is; whether it pulls the
     /// ring; and until when a swipe holds it.
     pointer: Option<[f32; 2]>,
@@ -69,11 +70,13 @@ impl Front {
     /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
     /// a frame may be due for it. They copy to the `clipboard` and paste from it.
     pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
+        let (mut views, look) = (Views::for_window(wake, clipboard), Look::new(size));
+        views.have_side(look.side());
         Front {
-            views: Views::for_window(wake, clipboard),
+            views,
             said: None,
-            look: Look::new(size),
-            open: [false; PANELS],
+            look,
+            open: [None; PANELS],
             pointer: None,
             pulls: false,
             held: Instant::now(),
@@ -100,7 +103,7 @@ impl Front {
     /// Shows a line of `text` ahead, in place of the views, which are let go.
     pub fn say(&mut self, text: &str) {
         self.views = Views::default();
-        self.said = Some((self.look.panel, notice(self.look.panel, text)));
+        self.said = Some((self.look.panel, notice(self.look.panel, VIEWPORT, text)));
     }
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
@@ -130,6 +133,7 @@ impl Front {
 
     pub fn resize(&mut self, size: [u32; 2]) {
         self.look.resize(size);
+        self.views.have_side(self.look.side());
     }
 
     /// The window went out of sight, or came back.
@@ -149,9 +153,14 @@ impl Front {
     /// The pointer moved to `at`, or left the window.
     pub fn point(&mut self, at: Option<[f32; 2]>) {
         if let (true, Some([was, _]), Some([is, _])) = (self.pulls, self.pointer, at) {
-            self.look.pull((is - was) * self.look.grain(), self.open);
+            self.pull(is - was);
         }
         self.pointer = at;
+    }
+
+    /// Pulls the ring round by so many of the window's pixels, right or left.
+    fn pull(&mut self, right: f32) {
+        self.look.pull(right * self.look.grain(), self.open.map(|open| open.is_some()));
     }
 
     /// The pointer's button went down.
@@ -186,7 +195,7 @@ impl Front {
         if right.abs() <= down.abs() {
             self.turned -= f64::from(down * self.look.grain());
         } else {
-            self.look.pull(right * self.look.grain(), self.open);
+            self.pull(right);
             self.held = Instant::now() + HELD;
         }
     }
@@ -238,7 +247,8 @@ impl Front {
         self.turning = turns.then_some(now);
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
-        let scene = Scene { background: SKY, reticle: None, ..scene };
+        let [shift, shift_behind] = self.look.shifts();
+        let scene = Scene { background: SKY, reticle: None, shift, shift_behind, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
         self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
@@ -251,17 +261,21 @@ impl Front {
             Some((ahead, said)) => array::from_fn(|panel| (panel == *ahead).then(|| said.clone())),
             None => self.views.shown(),
         };
-        self.open = shown.each_ref().map(Option::is_some);
+        self.open = shown.each_ref().map(|shown| shown.as_ref()?.size());
+        // While nothing was shown there is nothing to go from.
+        let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.at_side);
+        self.look.stands(at_side.and_then(Shown::size), self.drawn.is_none());
         (0..).zip(&mut shown).for_each(|(panel, shown)| {
             shown.take_if(|_| !self.look.sees(panel));
         });
         shown
     }
 
-    /// The panel under the pointer, of those that show anything, and where on it.
+    /// The panel under the pointer, of those that show anything and are seen, and where on it.
     fn pointed(&self) -> Option<(usize, [f32; 2])> {
         let at = self.pointer?;
-        (0..PANELS).filter(|&panel| self.open[panel]).find_map(|panel| Some((panel, self.look.gaze(at, panel)?)))
+        let mut seen = (0..PANELS).filter(|&panel| self.look.sees(panel));
+        seen.find_map(|panel| Some((panel, self.look.gaze(at, panel, self.open[panel]?)?)))
     }
 }
 
@@ -283,7 +297,7 @@ pub(crate) mod tests {
     use qdos::{CONNECTION_FD, System};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
-        CLOSE,
+        CLOSE, Host,
         s4_rui::{self, App, Cx, ListItem, ViewContext, view},
     };
 
@@ -337,7 +351,8 @@ pub(crate) mod tests {
     /// Set if this process is that app, to what it does as its connection ends, or before.
     const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
 
-    /// This program as the app, which then `ends`, or `stays`; or which only `fails`.
+    /// This program as the app, which then `ends`, or `stays`; or which only `fails`; or which wants
+    /// to be `aside`.
     pub fn app(then: &str) -> Command {
         let mut app = Command::new(env::current_exe().unwrap());
         app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
@@ -354,8 +369,9 @@ pub(crate) mod tests {
             // SAFETY: `Apps` starts it with its connection there.
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
-            if let Ok(system) = System::connect(connection) {
-                let _ = s4_conduit::serve(system, "shell", Rows(Vec::new()));
+            if let Ok(host) = System::connect(connection).map_err(Into::into).and_then(Host::new) {
+                let host = if then == "aside" { host.at_side() } else { host };
+                let _ = host.serve("shell", Rows(Vec::new()));
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));
@@ -363,8 +379,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// As many of the app as there are `names`, in a window of `size`, once they show; when they
-    /// wake the window; and the rows that each says are pressed.
+    /// As many of the app as there are `names`, in a window of `size`, once they show, that named
+    /// "aside" at the side; when they wake the window; and the rows that each says are pressed.
     pub fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
         let wake = move || {
@@ -373,7 +389,7 @@ pub(crate) mod tests {
         let (mut front, mut apps) = (Front::new(size, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
-            let mut app = app("ends");
+            let mut app = app(if name == "aside" { name } else { "ends" });
             app.stdout(stdout);
             front.connect(name, apps.start(name, app, wake.clone()).unwrap());
             let (tell, told) = channel();
@@ -422,7 +438,7 @@ pub(crate) mod tests {
 
     /// Presses what is at `at` on `panel`, in a window of `size`.
     fn click(front: &mut Front, size: [u32; 2], panel: usize, at: [f32; 2]) {
-        front.point(Some(seen(&front.look, size, panel, at)));
+        front.point(Some(seen(&front.look, size, panel, VIEWPORT, at)));
         front.press();
         front.release();
     }
@@ -447,12 +463,50 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
     }
 
+    /// An app that wants to be at the side is clicked there, and below once the window is high, in
+    /// the panel of the size for that. The other shows once the ring is turned to it, in the middle.
+    #[test]
+    fn an_app_at_the_side_is_used_there() {
+        const HIGH: [u32; 2] = [400, 850];
+        let (mut front, woken, _apps, [pressed, other]) = rows(["aside", "other"], SIZE);
+        let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
+        for (size, nth) in [(SIZE, 1), (HIGH, 2), (SIZE, 4)] {
+            front.resize(size);
+            rest(&mut front, &woken);
+            assert_eq!(front.open[0], Some(front.look.side()));
+            assert!(front.seen()[beside].is_none(), "{size:?}");
+            front.point(Some(seen(&front.look, size, 0, front.look.side(), row(nth as f32))));
+            front.press();
+            front.release();
+            assert_eq!(pressed.recv_timeout(SOON), Ok(nth));
+        }
+        front.look.panel = beside;
+        rest(&mut front, &woken);
+        assert_eq!(front.look.shifts(), [[0.0; 2]; 2]);
+        click(&mut front, SIZE, beside, row(1.0));
+        assert_eq!(other.recv_timeout(SOON), Ok(1));
+    }
+
+    /// A click beside the panel at the side presses nothing of one that is hidden there.
+    #[test]
+    fn a_hidden_panel_is_not_pressed() {
+        const WIDER: [u32; 2] = [2560, 1080];
+        let (mut front, woken, _apps, [_, other]) = rows(["aside", "other"], WIDER);
+        rest(&mut front, &woken);
+        let at = seen(&front.look, WIDER, 1, VIEWPORT, [VIEWPORT.pixel_width as f32 - 50.0, row(1.0)[1]]);
+        assert!(front.open[1].is_some() && at[0] > 0.0, "{at:?}");
+        front.point(Some(at));
+        front.press();
+        front.release();
+        assert_eq!((front.look.panel, other.recv_timeout(QUIET)), (0, Err(RecvTimeoutError::Timeout)));
+    }
+
     /// Of two apps, a click on either is for that one, which turns to be ahead, and so are the
     /// keys from then on.
     #[test]
     fn the_app_clicked_has_the_keys() {
         let (mut front, _, _apps, pressed) = rows(["one", "two"], WIDE);
-        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         for (app, panel) in [(0, 0), (1, beside), (0, 0)] {
             click(&mut front, WIDE, panel, row(1.0));
             assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
@@ -462,7 +516,7 @@ pub(crate) mod tests {
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
             draw(&mut front);
-            let [x, _] = seen(&front.look, WIDE, panel, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
+            let [x, _] = seen(&front.look, WIDE, panel, VIEWPORT, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
             assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
         }
         assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
@@ -474,7 +528,7 @@ pub(crate) mod tests {
         let (mut front, woken, _apps, [_, pressed]) = rows(["one", "two"], WIDE);
         let now = Instant::now();
         assert!(front.close(now, |_| true), "no app has anything to settle");
-        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         click(&mut front, WIDE, beside, row(5.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(5));
         click(&mut front, WIDE, 0, row(1.0));
@@ -493,7 +547,7 @@ pub(crate) mod tests {
     #[test]
     fn an_app_out_of_sight_is_not_ended_unwarned() {
         let (mut front, woken, _apps, _) = rows(["one", "two"], SIZE);
-        let aside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        let aside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         for panel in [aside, 0] {
             front.look.panel = panel;
             draw(&mut front);
@@ -515,7 +569,7 @@ pub(crate) mod tests {
     fn nothing_is_drawn_at_rest() {
         let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
         rest(&mut front, &woken);
-        let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
+        let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, VIEWPORT, [x, y])));
         point(&mut front, 200.0, 100.0);
         assert_eq!(front.due(false), None);
         woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
@@ -566,7 +620,7 @@ pub(crate) mod tests {
     #[test]
     fn the_app_turned_to_is_faced() {
         let (mut front, _, _apps, _) = rows(["one", "two"], WIDE);
-        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         let now = Instant::now();
         assert!(faced(&front, now).is_empty(), "another window is in front");
         front.focused(true);
@@ -619,7 +673,7 @@ pub(crate) mod tests {
         assert_eq!(draw(&mut front), 1);
         click(&mut front, WIDE, 0, row(1.0));
         assert!(pressed.recv_timeout(QUIET).is_err());
-        assert_eq!(front.open.iter().filter(|&&open| open).count(), 1);
+        assert_eq!(front.open.iter().flatten().count(), 1);
     }
 
     /// What moves by itself is drawn on and on, though its app changes nothing.
