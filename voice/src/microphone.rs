@@ -9,7 +9,7 @@ use std::{
 
 use rusty_alsa::{Config, Error, Format, Recorder};
 
-use crate::{RATE, maths::dot};
+use crate::{PIECE, RATE, maths::dot};
 
 /// What the driver holds while the words of what was said are written.
 const HOLDS: Duration = Duration::from_secs(3);
@@ -24,7 +24,7 @@ pub struct Microphone {
     config: Config,
     filter: Filter,
     from: Instant,
-    /// Frames so far, and room for the next, which are half a second.
+    /// Frames so far, and room for the next.
     frames: u64,
     room: Vec<i16>,
 }
@@ -40,19 +40,20 @@ impl Microphone {
         let config = Config { buffer: HOLDS, ..Config::new(rate, *takes.channels.start(), Format::S16Le) };
         let mut recorder = Recorder::new(file, &config).map_err(io::Error::other)?;
         recorder.start().map_err(io::Error::other)?;
+        let every = rate as usize / RATE;
         Ok(Self {
             file: file.as_fd().try_clone_to_owned()?,
             recorder,
-            filter: Filter::new(rate as usize / RATE),
+            filter: Filter::new(every),
             from: Instant::now(),
             frames: 0,
-            room: vec![0; (rate / 2 * config.channels) as usize],
+            room: vec![0; PIECE * every * config.channels as usize],
             config,
         })
     }
 
     /// What it heard since the last call, [`RATE`] samples a second from −1 to 1, or the
-    /// first half second of it. Fails if the stream has gone, or gives less sound than there
+    /// first [`PIECE`] of it. Fails if the stream has gone, or gives less sound than there
     /// was time.
     pub fn read(&mut self) -> io::Result<Vec<f32>> {
         let channels = self.config.channels as usize;
@@ -108,7 +109,7 @@ impl Filter {
         let mut weights: Vec<f32> = (0..=2 * side).map(weight).collect();
         let sum: f32 = weights.iter().sum();
         weights.iter_mut().for_each(|weight| *weight /= sum);
-        Self { every, weights, past: vec![0.0; side] }
+        Self { every, weights, past: vec![0.0; 2 * side] }
     }
 
     fn some(&mut self, sound: impl Iterator<Item = f32>) -> Vec<f32> {
@@ -132,7 +133,7 @@ mod tests {
             let mut filter = Filter::new(rate / RATE);
             // In pieces that are no whole number of what it gives.
             let some: Vec<f32> = sound.chunks(1009).flat_map(|piece| filter.some(piece.iter().copied())).collect();
-            assert!((RATE - Filter::SIDE..=RATE).contains(&some.len()), "{}", some.len());
+            assert_eq!(some.len(), RATE);
             some[100..RATE - 100].iter().copied().fold(0.0, f32::max)
         };
         assert!((loudest(16_000, 1000.0) - 1.0).abs() < 0.01);

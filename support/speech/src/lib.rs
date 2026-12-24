@@ -37,8 +37,11 @@ pub const LINE_MAX: usize = 2048;
 /// What the shell asks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToVoice {
-    /// Listen now, until the speaker pauses.
+    /// Listen now, until the speaker pauses, or for 5 s if nobody speaks.
     Listen { id: u32, language: Language },
+    /// Stop now, and write what was said, as if the pause had come. Changes nothing if `id`
+    /// ended already or its text is being written.
+    Finish { id: u32 },
     /// Stop, and forget what was heard. Changes nothing if `id` ended already.
     Cancel { id: u32 },
 }
@@ -207,7 +210,8 @@ mod tests {
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
-        for message in [ToVoice::Listen { id: 7, language: Language::ENGLISH }, ToVoice::Cancel { id: 7 }] {
+        let listen = ToVoice::Listen { id: 7, language: Language::ENGLISH };
+        for message in [listen, ToVoice::Finish { id: 7 }, ToVoice::Cancel { id: 7 }] {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
     }

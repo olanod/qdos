@@ -12,6 +12,9 @@ use crate::{
 /// them, and of 900 Spanish ones (FLEURS) 3.7 %; for a pause of 0.8 s it is 7 and 8 %.
 pub const PAUSE: Duration = Duration::from_millis(1200);
 
+/// How long nobody speaks at first until it ends too: a stray press may have begun it.
+const NOBODY: Duration = Duration::from_secs(5);
+
 /// Frames of 16 ms with a voice in a row that are speech: 0.19 s, as a click or a bump
 /// can pass for a voice for up to 0.18 s, such as that of a key being pressed.
 const SPEECH: usize = 12;
@@ -22,13 +25,14 @@ pub struct Pause {
     rest: Vec<f32>,
     /// Frames in a row, up to now, with a voice.
     voice: usize,
-    /// Samples since the last speech, or `None` before the first.
-    quiet: Option<usize>,
+    /// Whether anyone spoke, and the samples since, or since the beginning.
+    spoke: bool,
+    quiet: usize,
 }
 
 impl Pause {
     pub fn new() -> Self {
-        Self { finder: Finder::new(), rest: Vec::new(), voice: 0, quiet: None }
+        Self { finder: Finder::new(), rest: Vec::new(), voice: 0, spoke: false, quiet: 0 }
     }
 
     pub fn heard(&mut self, sound: &[f32]) {
@@ -36,28 +40,28 @@ impl Pause {
         let (frames, rest) = self.rest.as_chunks::<FRAME>();
         for frame in frames {
             self.voice = if self.finder.finds(frame) { self.voice + 1 } else { 0 };
-            self.quiet = match self.quiet {
-                _ if self.voice >= SPEECH => Some(0),
-                quiet => quiet.map(|quiet| quiet + FRAME),
-            };
+            self.quiet += FRAME;
+            if self.voice >= SPEECH {
+                (self.spoke, self.quiet) = (true, 0);
+            }
         }
         self.rest = rest.to_vec();
     }
 
     /// Whether anyone spoke.
     pub fn spoke(&self) -> bool {
-        self.quiet.is_some()
+        self.spoke
     }
 
     /// Whether someone speaks now.
     pub fn speaks(&self) -> bool {
-        self.quiet == Some(0)
+        self.spoke && self.quiet == 0
     }
 
     /// Whether the pause is over that ends it. A voice that begins again just before may
     /// be speech, and is waited for.
     pub fn over(&self) -> bool {
-        self.voice == 0 && self.quiet.is_some_and(|quiet| quiet >= samples(PAUSE))
+        self.voice == 0 && self.quiet >= samples(if self.spoke { PAUSE } else { NOBODY })
     }
 }
 
@@ -93,6 +97,9 @@ mod tests {
         assert_eq!(over(&sound), None);
         sound[RATE..RATE + 40].fill(0.9);
         assert_eq!(over(&sound), None);
+        // It ends then as well, but not once someone speaks.
+        assert_eq!(over(&silence(6.0)), Some(500));
+        assert_eq!(over(&[silence(4.6), clip("en")].concat()), None);
     }
 
     /// Two sentences with a shorter pause between them are one.
