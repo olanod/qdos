@@ -3,7 +3,7 @@
 //! The variant of a crumb's button is dropped, and so is whether it expands.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, FlexDirection, FlexWrap, LengthPercentage, Style};
+use taffy::{AlignItems, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -13,14 +13,7 @@ use crate::{
 
 impl Tree {
     pub(super) fn breadcrumb(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let apart = APART * self.metrics.ch;
-        let style = Style {
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Wrap,
-            gap: gap(apart, apart),
-            align_items: Some(AlignItems::CENTER),
-            ..self.style(node.layout, at)
-        };
+        let style = Style { align_items: Some(AlignItems::CENTER), ..self.apart(node.layout, at) };
         let inside = self.add(Item::new(Some(node.id), ROOM), style, at)?;
         let last = node.children.last().map(|last| last.id);
         node.children.iter().try_for_each(|child| {
@@ -48,6 +41,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Breadcrumb, view};
 
+    use super::APART;
     use crate::{Role, view::testing::*};
 
     fn planets() -> Breadcrumb<u8> {
@@ -74,7 +68,7 @@ mod tests {
         let crumbs = view::breadcrumb("Sun", ()).crumb("Jupiter", ()).crumb("Io", ()).build();
         let layout = laid_out(&document(view::column().child(crumbs.width_units(16.0))));
         let [first, last] = ["Sun", "Io"].map(|name| around(&layout, name).rect);
-        assert!(near(last[0][1] - first[1][1], 0.5 * CH), "{first:?} {last:?}");
+        assert!(near(last[0][1] - first[1][1], APART * CH), "{first:?} {last:?}");
     }
 
     /// The crumbs and what is between them can be read.

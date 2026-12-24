@@ -1,14 +1,12 @@
 //! `s4.pagination`: the pages by number, the one shown chosen as in the other choices,
 //! between a ‹ and a ›. Of more than seven, the first, the last and those around the one
 //! shown are there, always as many and as wide, so that a › pressed again and again stays
-//! where it is; the "…" for the others has a ring while the page gone to is one of them. A gap
-//! that the app gives is dropped, as crumbs and steps drop theirs: there is as much between two,
-//! both ways, as the focus's ring needs.
+//! where it is; the "…" for the others has a ring while the page gone to is one of them.
 
 use std::ops::RangeInclusive;
 
 use s4_protocol::{LayoutSpec, WidgetInstance};
-use taffy::{Dimension, FlexDirection, FlexWrap, Style};
+use taffy::Dimension;
 
 use super::{Props, choice::Choice, looks::*};
 use crate::{
@@ -29,13 +27,7 @@ impl Tree {
         let last = pages.saturating_sub(1);
         let radius = CONTROL_RADIUS * line;
         let step = Step::count("page", last);
-        let style = Style {
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Wrap,
-            gap: gap(APART * ch, APART * ch),
-            ..self.style(node.layout, at)
-        };
-        let inside = self.add(choice.all(ROOM), style, at)?;
+        let inside = self.add(choice.all(ROOM), self.apart(node.layout, at), at)?;
         let mut style = self.control(LayoutSpec::default(), inside);
         let beside = NARROW_BESIDE * ch;
         style.padding = padding(beside, 0.0);
