@@ -12,6 +12,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
+use panels::MARGIN;
 use qdos_shell::scene::{self, PANELS, VIEWPORT, pixels, sized};
 use s4_conduit::s4_protocol::Viewport;
 
@@ -21,8 +22,8 @@ const AROUND: [f32; 2] = [32.0, 76.0];
 /// The size of the panel at the side of a wide window, and of that below in a high one.
 const SIDE: Viewport = sized([600, 960]);
 const BELOW: Viewport = sized([600, 700]);
-/// What is free around the first, of the window's height, and around the second, of its width; and
-/// how much of the height the second takes at most.
+/// What is free around the surface of the first, of the window's height, and of the second, of its
+/// width; and how much of the height the second takes at most.
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
@@ -112,7 +113,7 @@ impl Look {
     /// in the middle; or if it is at the side, as large as it may be there.
     fn fitted(&self) -> Fit {
         let ([width, height], middle) = (self.size, self.size.map(|side| side / 2.0));
-        let Some([across, down]) = self.aside.map(pixels) else {
+        let Some([across, down]) = self.aside.map(|size| pixels(size).map(|side| side + 2.0 * MARGIN)) else {
             let [across, down] = pixels(VIEWPORT);
             let scale = (width / (across + 2.0 * AROUND[0])).min(height / (down + 2.0 * AROUND[1]));
             return Fit { scale, middle, world: middle };
@@ -279,26 +280,32 @@ pub(crate) mod tests {
     }
 
     /// The panel at the side stands at the right of a wide window, and below in a high one, clear of
-    /// its edges, and leaves most of the first and nearly half of the second free; each corner of it
-    /// is under the pointer that is drawn over it.
+    /// its edges; the middle of what it leaves free is that of the world, and each corner of it is under
+    /// the pointer that is drawn over it.
     #[test]
     fn a_panel_stands_at_the_side_or_below() {
         for (size, [left, top, right, bottom]) in [
-            ([1280, 800], [786.0, 24.0, 1256.0, 776.0]),
-            ([400, 850], [8.0, 394.0, 392.0, 842.0]),
+            ([1280, 800], [772.5, 24.0, 1256.0, 776.0]),
+            ([400, 850], [8.0, 398.5, 392.0, 842.0]),
             // Not over all of the width, where that would take more of the height.
-            ([720, 1280], [58.0, 562.0, 662.0, 1266.0]),
-            ([3840, 1080], [3172.0, 32.0, 3808.0, 1048.0]),
+            ([720, 1280], [55.0, 561.5, 665.0, 1265.5]),
+            ([3840, 1080], [3155.0, 32.5, 3807.5, 1047.5]),
         ] {
             let mut look = Look::new(size);
             let side = look.side();
             look.stands(Some(side));
             assert!(look.rests() && !look.sees(1));
             let [across, down] = pixels(side);
-            for (at, shows) in [([1.0, 1.0], [left, top]), ([across - 1.0, down - 1.0], [right, bottom])] {
+            for (at, shows) in [([-MARGIN; 2], [left, top]), ([across + MARGIN, down + MARGIN], [right, bottom])] {
                 let is = seen(&look, size, 0, side, at);
-                assert!(is.iter().zip(shows).all(|(is, shows)| (is - shows).abs() < 2.0), "{size:?} {at:?}: {is:?}");
-                let gaze = look.gaze(is, 0, side).unwrap();
+                assert!(is.iter().zip(shows).all(|(is, shows)| (is - shows).abs() < 0.5), "{size:?}: {is:?}");
+            }
+            let free = if look.high { [size[0] as f32, top] } else { [left, size[1] as f32] };
+            let world = look.shifts()[1];
+            let world = [(1.0 + world[0]) * size[0] as f32, (1.0 - world[1]) * size[1] as f32];
+            assert!(world.iter().zip(free).all(|(is, free)| (is - free).abs() < 1.0), "{size:?}: {world:?}");
+            for at in [[1.0, 1.0], [across - 1.0, down - 1.0]] {
+                let gaze = look.gaze(seen(&look, size, 0, side, at), 0, side).unwrap();
                 assert!(gaze.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.1), "{size:?} {at:?}: {gaze:?}");
             }
         }

@@ -268,8 +268,8 @@ impl Client {
         self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
     }
 
-    /// Tells the app that its view now has `viewport`'s columns and lines, by which its next view
-    /// goes; not its pixels, as S4's event has none. Returns the event's sequence, as
+    /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
+    /// next view goes; not its pixels, as S4's event has none. Returns the event's sequence, as
     /// [`Client::try_send`] does, or none if there is no document yet, or no room: the shell then
     /// tells it again. Once it is acknowledged, the view is of that size: it is at no node, so no
     /// patch makes it stale.

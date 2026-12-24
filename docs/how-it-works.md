@@ -370,7 +370,11 @@ it out, as the VMs have no GPU it draws with.
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
+  into a field nor out of one: that takes a click or a key. An app that asks for it by
+  `Host::at_side` has its panel at the right of the window, or below once that is higher than
+  wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The app is told that
+  panel's size as it changes. The other panels show only as the ring is turned, and the name of the
+  app not at all. The glasses have no such place yet. Behind the panels is a world of a
   floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
   there is none, or the desktop has no GPU and draws with the processor: then a plain colour
   is there. The world is drawn first and without depth, so that it hides nothing. Its four

@@ -760,7 +760,8 @@ impl Viewer {
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
-            let reports = self.kept.is_due() || self.told_size != self.size_on(&client);
+            let resizes = client.drawing().is_some() && self.told_size != self.size_on(&client);
+            let reports = self.kept.is_due() || resizes;
             let report = reports.then(|| Instant::now() + RELAYOUT);
             let due = [self.lays_out_at(), draw, dwells, self.comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
@@ -1319,10 +1320,10 @@ fn line(text: &str, em: f32, [middle, top]: [f32; 2], role: Role) -> Vec<Quad> {
     plate.into_iter().chain(text).take(CHROME_QUADS).collect()
 }
 
-/// The chrome of a panel at the side, of this `size`, in its pixels: there is no room above it, so
-/// it is the `status` alone, if any, over the middle of its upper edge.
+/// The chrome of a panel at the side, of this `size`, in its pixels: there is little room above it,
+/// so it is the `status` alone, if any, on the upper edge of the panel's surface, in the middle.
 fn over_edge(size: Viewport, status: Option<&str>) -> Vec<Quad> {
-    let at = [pixels(size)[0] / 2.0, -panels::LINE_HEIGHT * CHROME / 2.0];
+    let at = [pixels(size)[0] / 2.0, -panels::MARGIN - panels::LINE_HEIGHT * CHROME / 2.0];
     status.map(|status| line(status, CHROME, at, Role::Text)).unwrap_or_default()
 }
 
