@@ -328,7 +328,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
   have one to speak, where the system can hear and not in a password. While it listens that key
   shows how loud the user is, and ends it. One beside it changes the language, which stays so for
-  all fields, and as they speak keeps their words and goes on in the other. Another takes the text
+  all fields, and as they speak keeps their words and goes on in the other: the app is told of
+  each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
+  these keys keep their place and only have the marker say why. Another takes the text
   back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
   that has the microphone. From the ask on, until that process says it is closed, the shell shows
   a marker over all else, which also says why there is no text. Where the marker can't be seen,
