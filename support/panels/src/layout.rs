@@ -38,8 +38,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
-    WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, PictureRef,
+    Viewport, WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -473,10 +473,13 @@ pub(crate) struct Disc {
     pub ring: Option<Role>,
 }
 
-/// A picture, its size where nothing else says one, in pixels, and what it shows in words.
+/// A picture, its size where nothing else says one, and the radius of its corners, on the page and on
+/// a plate, all in pixels; and what it shows in words.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picture {
+    pub of: PictureRef,
     pub size: [f32; 2],
+    pub radii: [f32; 2],
     pub alt: Text,
 }
 
