@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, ScrollFollow, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, ScrollAxis, ScrollFollow, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -137,6 +137,134 @@ fn a_scroll_follows_its_end() {
     assert_eq!([60, 70].map(|count| at(&mut kept, count)), [0.0; 2]);
     laid_out(&document(view::column().text("Nothing yet"))).draw(&mut kept);
     assert!(near(at(&mut kept, 70), end(70)));
+}
+
+/// Twelve buttons in a row, each wide enough for five to show, in a scroll across.
+fn strip() -> s4_rui::NodeBuilder<()> {
+    let button = |n: u32| view::button(format!("Bed {n}"), ()).build().width_units(20.0);
+    let beds = (0..12).fold(view::row().gap(2.0), |row, n| row.child(button(n)));
+    view::scroll().axis(ScrollAxis::Horizontal).child(beds)
+}
+
+/// The pills of the scroll `node` that show in `view`, to the left and to the right.
+fn sides(view: &View, node: NodeId) -> [Option<Rect>; 2] {
+    let shown = |way| view.targets().iter().find(|(at, _)| *at == Target { node, part: Part::Scroll(way) })?.1;
+    [Way::Up, Way::Down].map(shown)
+}
+
+/// A scroll across is as wide as there is room, wherever it is, and as high as what is in it, which
+/// keeps its width. Its pills are at its sides, in the middle, for a page each; what moves the focus shows
+/// it clear of them. ← and → go along it from elsewhere; PageDown and the wheel do not.
+#[test]
+fn a_scroll_across_goes_to_its_sides() {
+    let card = view::card().body(strip().build()).build();
+    let beside = view::row().text("Beds").child(view::column().child(strip().build()));
+    for page in [view::column().child(strip().build()), view::column().child(card), view::column().child(beside)] {
+        let layout = laid_out(&document(page));
+        let scroll = layout.items.iter().find(|item| item.what == What::Scroll).unwrap();
+        let (node, [[left, top], [right, bottom]]) = (scroll.node.unwrap(), scroll.rect);
+        assert!(right <= WIDTH && near(bottom - top, ROW), "{:?}", scroll.rect);
+        let beds = ["Bed 0", "Bed 11"].map(|bed| around(&layout, bed).rect);
+        assert!(
+            near(beds[0][1][0] - beds[0][0][0], 20.0 * CH) && near(beds[1][1][0] - left, (12 * 22 - 2) as f32 * CH)
+        );
+
+        let mut kept = Kept::default();
+        let view = layout.draw(&mut kept);
+        let [None, Some(pill)] = sides(&view, node) else { panic!() };
+        assert!(pill[1][0] <= right && pill[0][0] > right - 3.0 * LINE && near(pill[0][1] + pill[1][1], top + bottom));
+        view.scroll(&mut kept, [left + 1.0, top + 1.0], 50.0);
+        typed(&layout, &mut kept, &[Key::PageDown, Key::End]);
+        assert_eq!(scrolled(&layout, &kept, node), 0.0);
+        let along = |kept: &Kept| kept.scrolls[&node].past;
+        assert_eq!(along(&kept), 0.0);
+
+        layout.select(&view, &mut kept, Some(Target { node, part: Part::Scroll(Way::Down) }));
+        let view = layout.draw(&mut kept);
+        assert_eq!(along(&kept), layout.page(scroll));
+        assert!(sides(&view, node).iter().all(Option::is_some) && !view.cut());
+        kept.focus_on(None);
+        typed(&layout, &mut kept, &[Key::Left]);
+        assert!(along(&kept) < layout.page(scroll));
+
+        for bed in ["Bed 11", "Bed 6", "Bed 0"] {
+            let target = around(&layout, bed).target().unwrap();
+            kept.focus_on(Some(target));
+            let view = layout.draw(&mut kept);
+            let [[from, _], [to, _]] = view.targets().iter().find(|(at, _)| *at == target).unwrap().1.unwrap();
+            let clear = sides(&view, node);
+            assert!(near(to - from, 20.0 * CH), "{bed}");
+            assert!(clear[0].is_none_or(|pill| pill[1][0] <= from) && clear[1].is_none_or(|pill| to <= pill[0][0]));
+        }
+        assert_eq!(along(&kept), 0.0);
+    }
+}
+
+/// One in a scroll down goes to its sides wherever that is, and what opens in it is at what opened it,
+/// from whichever side that came into view, but no nearer to the panel's edge than anything opens.
+#[test]
+fn a_scroll_across_in_one_down() {
+    let menu = view::menu("More", vec![MenuItem::item("Water"), MenuItem::item("Weed")], |_| ());
+    let bed = |n: u32| view::button(format!("Bed {n}"), ()).build().width_units(20.0);
+    let beds = (0..4).fold(view::row(), |row, n| row.child(bed(n))).child(menu);
+    let beds = (4..8).fold(beds, |row, n| row.child(bed(n)));
+    let strip = view::scroll().axis(ScrollAxis::Horizontal).child(beds).build();
+    let layout = laid_out(&document(more_lines(more_lines(view::scroll(), 20).child(strip), 40)));
+    let [first, last, more, water] =
+        ["Bed 0", "Bed 7", "More", "Water"].map(|text| around(&layout, text).target().unwrap());
+    let scrolls: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).take(2).collect();
+    for from in [first, last] {
+        let mut kept = Kept::default();
+        kept.focus_on(Some(from));
+        layout.draw(&mut kept);
+        kept.focus_on(Some(more));
+        let view = typed(&layout, &mut kept, &[Key::Enter]);
+        assert!(scrolls.iter().all(|scroll| sides(&view, scroll.node.unwrap()).iter().all(Option::is_some)));
+        let shown = |of: Target| view.targets().iter().find(|(at, _)| *at == of).unwrap().1.unwrap();
+        let ([[left, _], [right, _]], [[water, _], [end, _]]) = (shown(more), shown(water));
+        assert!(0.0 < left && right < WIDTH && !view.cut());
+        if from == first {
+            assert!(water < left && right < end && end < WIDTH, "{left}..{right}, {water}..{end}");
+        } else {
+            assert!((left..left + LINE).contains(&water), "{left}..{right}, {water}..{end}");
+        }
+    }
+}
+
+/// One across may follow its end, and have scrolls down in it, each with its own pills and keys.
+#[test]
+fn a_scroll_across_around_ones_down() {
+    let down = |_| more_lines(view::scroll(), 40).build().width_units(50.0);
+    let lists = (0..3).map(down).fold(view::row().gap(2.0), |row, list| row.child(list));
+    let page = view::scroll().axis(ScrollAxis::Horizontal).follow(ScrollFollow::End).child(lists);
+    let layout = laid_out(&document(view::column().child(page)));
+    let scrolls: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).collect();
+    let [across, .., last] = scrolls.iter().map(|scroll| scroll.node.unwrap()).collect::<Vec<_>>()[..] else {
+        panic!()
+    };
+    let mut kept = Kept::default();
+    let view = layout.draw(&mut kept);
+    assert_in_panel(&view);
+    assert!(matches!(sides(&view, across), [Some(_), None]) && matches!(sides(&view, last), [None, Some(_)]));
+    assert!(!view.cut());
+    kept.focus_on(Some(Target { node: last, part: Part::Scroll(Way::Down) }));
+    let past = |kept: &Kept| [across, last].map(|node| kept.scrolls[&node].past);
+    let [end, _] = past(&kept);
+    typed(&layout, &mut kept, &[Key::PageDown]);
+    assert!(past(&kept)[0] == end && past(&kept)[1] > 0.0);
+    let down = past(&kept)[1];
+    typed(&layout, &mut kept, &[Key::Left]);
+    assert!(past(&kept)[0] < end && past(&kept)[1] == down);
+}
+
+/// A page with too much in it is cut at its end, and what is around a scroll across stays as high as that.
+#[test]
+fn nothing_lies_over_a_scroll_across() {
+    let card = view::card().body(strip().build()).build();
+    let page = more_lines(view::column().child(card).child(view::button("After", ())), 40);
+    let layout = laid_out(&document(page));
+    let [bed, after] = ["Bed 0", "After"].map(|text| around(&layout, text).rect);
+    assert!(near(bed[1][1] - bed[0][1], ROW) && bed[1][1] < after[0][1], "{bed:?} {after:?}");
 }
 
 /// The app is told once the scroll of a collection follows its end no more, though all that shows is
@@ -316,7 +444,7 @@ fn nested_pills_are_apart() {
         let (layout, mut kept, _) = shown(view::column().child(more_lines(scroll, 9).height_units(height)));
         // The innermost is the last.
         let outer = layout.items.iter().filter(|item| item.what == What::Scroll).nth_back(1).unwrap();
-        let (outer, page) = (outer.node.unwrap(), layout.page(outer.rect));
+        let (outer, page) = (outer.node.unwrap(), layout.page(outer));
         let most = (18.0 + inner - height) as f32;
         for (way, tenth) in [Way::Down, Way::Up].into_iter().flat_map(|way| (0..90).map(move |tenth| (way, tenth))) {
             let from = tenth as f32 / 10.0;

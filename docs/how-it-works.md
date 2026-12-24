@@ -315,8 +315,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do; of a long collection the app sends the part it is told shows, with
-  some around it, and bars show where the rest will be. An app may have a scroll follow its
+  PageDown do. A scroll across has them at its sides, and ← and → go along it. Of a long
+  collection the app sends the part it is told shows, with some around it, and bars show where
+  the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
   once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
   after the user last looked at its scroll or near it, unless they go by the keys there, and

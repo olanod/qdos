@@ -11,7 +11,8 @@
 //!   there, or with none around it, the first in the view that has. The focus stays. So do
 //!   ↑, ↓, Home and End, a step or to the end, where they leave the focus as it was: with
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
-//!   on past the rows that are here.
+//!   on past the rows that are here. All these are for scrolls down: ← and → do as ↑ and ↓, but
+//!   in scrolls across.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
 //! - **↑ and ↓** on a slider's − or + neither walk nor scroll, but take its value up and down.
 //! - **A field** with the focus takes what types first: characters, Space, Backspace, Delete,
@@ -70,6 +71,8 @@ const STEP: f32 = 2.0;
 #[derive(Clone, Copy)]
 enum By {
     Step,
+    /// A step across, in a scroll that goes so: all others are for those that go down.
+    Aside,
     Page,
     End,
 }
@@ -174,8 +177,8 @@ impl Layout {
             }
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
-            Key::Left => (self.walk(view, kept, Way::Up), None),
-            Key::Right => (self.walk(view, kept, Way::Down), None),
+            Key::Left => (self.walk(view, kept, Way::Up), Some((Way::Up, By::Aside))),
+            Key::Right => (self.walk(view, kept, Way::Down), Some((Way::Down, By::Aside))),
             Key::Up => (self.walk(view, kept, Way::Up), Some((Way::Up, By::Step))),
             Key::Down => (self.walk(view, kept, Way::Down), Some((Way::Down, By::Step))),
             Key::Home => (self.end(kept, Way::Up), Some((Way::Up, By::End))),
@@ -320,12 +323,15 @@ impl Layout {
         }
     }
 
-    /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has a
+    /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that goes so and has a
     /// pill there in `view`; or if none around it has any, the first that has, but for a
     /// focus in what is beside something. The focus stays.
     fn scroll_around(&self, view: &View, kept: &mut Kept, way: Way, by: By) {
-        let shows =
-            |item: &Item, way| item.node.is_some_and(|node| view.shows(Target { node, part: Part::Scroll(way) }));
+        let across = matches!(by, By::Aside);
+        let shows = |item: &Item, way| {
+            let node = item.node.filter(|_| item.across == across);
+            node.is_some_and(|node| view.shows(Target { node, part: Part::Scroll(way) }))
+        };
         let more = |item: &&Item| shows(item, way) && item.node.is_some_and(|node| kept.more(node, way));
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let around = || focus.into_iter().flat_map(|at| self.around(at));
@@ -341,8 +347,8 @@ impl Layout {
     /// Scrolls `scroll` that `way`, as far as `by` says, if it has more there.
     fn scroll(&self, kept: &mut Kept, scroll: &Item, way: Way, by: By) {
         let by = match by {
-            By::Step => f64::from(STEP * self.line),
-            By::Page => self.page(scroll.rect),
+            By::Step | By::Aside => f64::from(STEP * self.line),
+            By::Page => self.page(scroll),
             By::End => f64::MAX,
         };
         if let Some(node) = scroll.node {
