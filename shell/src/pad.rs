@@ -284,6 +284,7 @@ fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
     let lowest = height - highest;
     let under = bottom + off <= lowest;
     let y = if under { (bottom + CLEAR + off).min(lowest) } else { (top - CLEAR - off).max(highest) };
+    // Not `clamp`, which panics where the panel is narrower than they are: they begin at its left.
     [((left + right) / 2.0).min(width - HALF[0]).max(HALF[0]), y]
 }
 

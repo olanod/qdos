@@ -350,7 +350,9 @@ impl AppView {
             // Its thread is no more, which would say it.
             let says = closing(asked).unwrap_or("stopped");
             let shown = &mut lock(&self.shared).shown;
-            *shown = notice(panel, shown.size(), &format!("{} · {says}", self.app));
+            if let Some(size) = shown.size() {
+                *shown = notice(panel, size, &format!("{} · {says}", self.app));
+            }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
         }
@@ -1221,7 +1223,7 @@ pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
     let plate = plate([[left, top], [right, below]]);
     let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
     let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
-    let level = Level { panel, size, ink: placed(panel, size, &line), ..Level::default() };
+    let level = Level { ink: placed(panel, size, &line), ..Level::empty(panel, size) };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
@@ -1285,7 +1287,7 @@ pub(crate) mod tests {
         },
     };
 
-    /// The same on a panel that asks for nothing.
+    /// `levels`, on a panel that asks for nothing.
     fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
         super::levels(panel, VIEWPORT, app, view, status)
     }
