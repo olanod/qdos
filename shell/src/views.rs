@@ -3735,10 +3735,10 @@ pub(crate) mod tests {
     fn heard_so_far(words: &str) -> (Two, Ear) {
         let (mut two, mut ear) = spoken_in([|field| field; 2]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
-        two.taken();
-        let before = two.views.shown()[0].clone().unwrap();
         ear.hears(Heard::Words(Line::new(words).unwrap()));
-        two.until(|_, shown| !shown[0].as_ref().unwrap().is(&before));
+        // Their first letter, which is nowhere else.
+        let [first, _] = panels::quads(words, 1.0, [0.0; 2], [0; 4]).next().unwrap().uv;
+        two.until(|_, shown| levels_on(shown, 0).unwrap()[0].ink.iter().any(|vertex| vertex.uv == first));
         (two, ear)
     }
 
