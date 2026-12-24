@@ -12,6 +12,9 @@
 //! a new session, the app's state kept: the app's first message on it is the whole
 //! document.
 //!
+//! An app may ask for its view to stand at the side of what else the shell shows
+//! ([`Host::at_side`]), in a panel of another size, if the shell has a place there.
+//!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
 //!
@@ -41,7 +44,7 @@ use rustix::{
 };
 use s4_protocol::{
     Capabilities, DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError,
-    SessionState, StateError,
+    SessionState, StateError, TypeRef,
     spatial::{self, poses},
 };
 use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
@@ -60,7 +63,7 @@ mod server;
 mod tests;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app has no facility or resource. Its flows are pose flows, one for each of
+/// an app calls no facility and has no resource. Its flows are pose flows, one for each of
 /// at most 16 volumes, of the largest chunks they take.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
@@ -118,6 +121,17 @@ fn extension() -> Capabilities {
         flows: vec![spatial::pose_flow()],
         ..Capabilities::default()
     }
+}
+
+/// The facility that stands for a panel at the side of what else the shell shows. A shell that has
+/// one offers it, and an app that wants its view there takes it. It is never called.
+const SIDE: &str = "qdos.side";
+
+/// What a shell speaks that has a panel `at_side`, or an app that wants one, or either without.
+fn capabilities(at_side: bool) -> Result<Capabilities, Error> {
+    let side = Identifier::new(SIDE).ok().and_then(|id| TypeRef::new(id, 1).ok());
+    let side = side.ok_or(Error::Encode(EncodeError::Invalid("facility")))?;
+    Ok(Capabilities { facilities: at_side.then_some(side).into_iter().collect(), ..extension() })
 }
 
 /// One encoded message, a datagram.
@@ -368,6 +382,7 @@ pub struct Host {
     system: System,
     waker: Waker,
     files: Files,
+    at_side: bool,
 }
 
 /// Has the app of a [`Host`] look, if it is to be [`woken`]: from any thread, at any time.
@@ -402,7 +417,13 @@ impl Host {
     /// For the app that `system` connects, whose view [`serve`](Host::serve) runs.
     pub fn new(system: System) -> Result<Host, Error> {
         let wakes = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io)?;
-        Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()? })
+        Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()?, at_side: false })
+    }
+
+    /// Has the view stand at the side of what else the shell shows, in a panel of its own size, if
+    /// the shell has such a place, as [`Server::at_side`] says.
+    pub fn at_side(self) -> Host {
+        Host { at_side: true, ..self }
     }
 
     /// What a thread of the app keeps, to wake it by.
@@ -424,10 +445,13 @@ impl Host {
     /// the system for its files. An app that asks for another effect fails with
     /// [`Error::Effect`]. Fails once a session fails, or the connection to the system does.
     pub fn serve<A: App + Send>(self, shell: &str, app: A) -> Result<(), Error> {
-        let Host { system, waker: Waker(wakes), files } = self;
+        let Host { system, waker: Waker(wakes), files, at_side } = self;
         system.ready()?;
         // The app has asked for nothing yet that a reply could be to.
         let mut server = Server::new(conduit(&system, shell, |_| ())?, app)?.with(files);
+        if at_side {
+            server = server.at_side();
+        }
         loop {
             server.ask(&system)?;
             let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());

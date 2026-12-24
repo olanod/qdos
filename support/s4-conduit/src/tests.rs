@@ -259,7 +259,7 @@ const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_width: 640, p
 
 /// A shell over `socket`, its hello sent.
 fn shell(socket: OwnedFd) -> Client {
-    Client::connect(socket, VIEWPORT).unwrap()
+    Client::connect(socket, VIEWPORT, false).unwrap()
 }
 
 /// A shell and an app's view, connected, the shell's hello sent.
@@ -445,6 +445,27 @@ fn an_app_is_told_a_new_size_of_its_view() {
         client.try_recv().unwrap();
     }
     assert!(node(&client, "text", "40 by 12").is_some());
+}
+
+/// An app's view stands at the side if it wants to and the shell has such a place, over each conduit.
+#[test]
+fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
+    for (has_side, wants, is) in [(true, true, true), (true, false, false), (false, true, false)] {
+        let connect = |socket| Client::connect(socket, VIEWPORT, has_side).unwrap();
+        let (shell, view) = pair();
+        let (mut client, mut server) = (connect(shell), Server::new(view, Size).unwrap());
+        if wants {
+            server = server.at_side();
+        }
+        for _ in 0..2 {
+            turn(&mut server);
+            assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
+            assert_eq!(client.is_at_side(), is, "{has_side} {wants}");
+            let (shell, view) = pair();
+            client = connect(shell);
+            server.reconnect(view).unwrap();
+        }
+    }
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,

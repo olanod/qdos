@@ -688,7 +688,7 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
+        let mut client = Client::connect(socket, VIEWPORT, false).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
@@ -1683,7 +1683,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, its document taken but not laid out.
         fn connected_on(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT).unwrap());
+            let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT, false).unwrap());
             let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing: inputs().unwrap() };
             steps.settle();
             steps
