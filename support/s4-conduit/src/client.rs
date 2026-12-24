@@ -65,16 +65,16 @@ pub enum Received {
     Poses { volume: NodeId, poses: Vec<Pose> },
     /// The pose flow of the volume closed: its boxes are at rest.
     Rest(NodeId),
-    /// The `file` of a picture that the document named, or names, is here: of the hash in its name,
-    /// and not looked at otherwise.
-    Picture { picture: PictureRef, file: File },
+    /// The file of a picture that the document named, or names, is here: its `bytes` are of the hash
+    /// in its name, and not looked at otherwise.
+    Picture { picture: PictureRef, bytes: Bytes },
 }
 
 /// The bytes of a file, of which its `Debug` says only how many.
 #[derive(PartialEq)]
-pub struct File(pub Vec<u8>);
+pub struct Bytes(pub Vec<u8>);
 
-impl fmt::Debug for File {
+impl fmt::Debug for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} bytes", self.0.len())
     }
@@ -174,17 +174,17 @@ impl Client {
                 Ok(None)
             }
             (Observe::Apply, Message::FlowOffer(offer)) => self.offered(&offer).map(|()| None),
-            (Observe::Apply, Message::FlowData(data)) => match self.blobs.of(data.flow) {
-                Some(file) => match self.blobs.sent(file, &data) {
+            (Observe::Apply, Message::FlowData(data)) if self.blobs.comes_over(data.flow) => {
+                match self.blobs.sent(&data) {
                     Some(credit) => self.reply(&Message::FlowCredit(credit)).map(|()| None),
                     None => Ok(None),
-                },
-                None => Ok(self.poses(&data)),
-            },
-            (Observe::Apply, Message::FlowClose(close)) => Ok(match self.blobs.of(close.id) {
-                Some(file) => self.blobs.closed(file, &close),
-                None => self.closed(close.id),
-            }),
+                }
+            }
+            (Observe::Apply, Message::FlowData(data)) => Ok(self.poses(&data)),
+            (Observe::Apply, Message::FlowClose(close)) if self.blobs.comes_over(close.id) => {
+                Ok(self.blobs.closed(&close))
+            }
+            (Observe::Apply, Message::FlowClose(close)) => Ok(self.closed(close.id)),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
             (Observe::Apply, _) => Ok(None),
@@ -212,18 +212,19 @@ impl Client {
     fn takes(&mut self, offer: &ResourceOffer) -> bool {
         let document = self.link.state.documents().document();
         let named = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
+        // S4 offers no file longer than the most credit that a flow may have.
         self.blobs.offered(offer, &named, self.link.limits.max_flow_credit)
     }
 
     /// Answers `offer`, of a flow, as [`Client::try_recv`] says.
     fn offered(&mut self, offer: &FlowOffer) -> Result<(), Error> {
-        let selection = self.select(offer);
+        let selection = self.accept(offer);
         self.reply(&Message::FlowAccept(FlowAccept { flow: offer.flow, selection }))
     }
 
-    /// What the shell selects of `offer`, if it takes it: S4 lets the app offer flows of poses, and
-    /// of the bytes of a file taken, alone.
-    fn select(&mut self, offer: &FlowOffer) -> Option<FlowSelection> {
+    /// What the shell selects of `offer`, if it takes it, which it then keeps: S4 lets the app offer
+    /// flows of poses, and of the bytes of a file taken, alone.
+    fn accept(&mut self, offer: &FlowOffer) -> Option<FlowSelection> {
         let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?.try_into().ok()?;
         let initial_credit = if offer.spec.kind.as_str() == FILE_BYTES {
             self.blobs.opened(offer)?

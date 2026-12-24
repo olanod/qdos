@@ -28,12 +28,14 @@
 //! over a flow of its own beside the documents: an app's author does nothing for it. The shell takes
 //! only what the document names, and of that
 //!
-//! - PNGs of at most 1 MiB, each side at most [`MAX_SIDE`] pixels;
-//! - at most 32 at once: one more waits, and comes once the document names one of them no longer;
+//! - PNGs of at most `max_flow_credit` bytes ([`LIMITS`]), each side at most [`MAX_SIDE`] pixels;
+//! - at most `max_open_resources` at once: one more waits, and comes once the document names one of
+//!   them no longer;
 //! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
-//!   it, though another goes, and the app is not told.
+//!   it, though another goes, and the app is not told: the shell's log says so.
 //!
-//! Until a picture is there, and if it doesn't come, its image shows its alt.
+//! Until a picture is there, and if it doesn't come, its image shows its alt. The shell reads one at a
+//! time, of all apps in turn, so it may wait for another app's.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -60,7 +62,7 @@ use s4_protocol::{
 use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, Drawing, File, Received};
+pub use client::{Bytes, Client, Drawing, Received};
 pub use files::Files;
 pub use s4_protocol;
 pub use s4_rui;
@@ -131,20 +133,22 @@ pub const MAX_SIDE: u32 = 4096;
 /// names: about as many as there are on both displays of the glasses.
 pub const VIEW_PIXELS: u64 = 1 << 22;
 
-/// The kind of the flow of a file's bytes.
+/// S4's kinds of a file, and of the flow of its bytes.
+const FILE: &str = "s4.blob";
 const FILE_BYTES: &str = "s4.resource-bytes";
 
-/// A type of S4's, or of ours, of its first version.
-fn of(id: &str) -> Option<TypeRef> {
-    TypeRef::new(Identifier::new(id).ok()?, CORE_MAJOR).ok()
+/// The kind called `name`, of the version `major`. None if S4 takes no such name, which the tests of
+/// each would show, as neither side would then speak it.
+fn kind(name: &str, major: u16) -> Option<TypeRef> {
+    TypeRef::new(Identifier::new(name).ok()?, major).ok()
 }
 
 /// What both sides speak beside S4's own widgets: the spatial extension, whole, and pictures.
 fn extension() -> Capabilities {
     Capabilities {
         extensions: spatial::widget_types().to_vec(),
-        resources: of("s4.blob").into_iter().collect(),
-        flows: [Some(spatial::pose_flow()), of(FILE_BYTES)].into_iter().flatten().collect(),
+        resources: kind(FILE, CORE_MAJOR).into_iter().collect(),
+        flows: [Some(spatial::pose_flow()), kind(FILE_BYTES, CORE_MAJOR)].into_iter().flatten().collect(),
         ..Capabilities::default()
     }
 }
@@ -163,7 +167,7 @@ const SIDE: &str = "qdos.side";
 
 /// What a shell speaks that has a panel `at_side`, or an app that wants one, or either without.
 fn capabilities(at_side: bool) -> Capabilities {
-    Capabilities { facilities: at_side.then(|| of(SIDE)).flatten().into_iter().collect(), ..extension() }
+    Capabilities { facilities: kind(SIDE, 1).filter(|_| at_side).into_iter().collect(), ..extension() }
 }
 
 /// One encoded message, a datagram.
