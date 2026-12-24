@@ -2,7 +2,7 @@
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
 //! before its window is closed over one. It asks the user for a text file, and says how long
-//! that is. The page is laid out by the columns of its panel.
+//! that is.
 
 use std::{
     f64::consts::TAU,
@@ -32,10 +32,6 @@ const ITEMS: [&str; 12] =
 const EXTENT: [f32; 3] = [6.0, 4.0, 2.0];
 const SIDE: f32 = 1.0;
 const ORANGE: u32 = 0xe6_8c3c;
-/// The most columns the volume takes, and those it leaves to the list beside it: its longest name,
-/// the tick and the room around them.
-const VOLUME_COLUMNS: u32 = 40;
-const LIST_COLUMNS: u32 = 14;
 /// How far a press of ‹ or › moves the box, and the most steps it goes either
 /// way: its corners are at most √3/2 of its side from its middle, however it
 /// turns, so 2 units off the middle it stays within the extent, which goes 3.
@@ -87,13 +83,11 @@ fn cube_id() -> Id {
 impl App for Demo {
     type Message = Msg;
 
-    fn view(&self, context: &ViewContext) -> View<Msg> {
+    fn view(&self, _context: &ViewContext) -> View<Msg> {
         let items = ITEMS.iter().copied().map(ListItem::new).collect();
         let selected = ITEMS.get(self.selected as usize).unwrap_or(&"none");
         let cube = spatial::cuboid_at(cube_id(), [SIDE; 3], ORANGE);
-        let columns = context.columns().saturating_sub(LIST_COLUMNS).min(VOLUME_COLUMNS);
-        let volume = spatial::volume_at(volume_id(), EXTENT).width_units(columns.into()).cuboid(cube);
-        let volume = volume.fallback(view::text("A turning box"));
+        let volume = spatial::volume_at(volume_id(), EXTENT).cuboid(cube).fallback(view::text("A turning box"));
         let moves = view::row().gap(1.0).button("‹", Msg::Move(-1)).button("›", Msg::Move(1));
         let page = view::column()
             .text("qdos demo")
