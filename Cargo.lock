@@ -2619,6 +2619,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.4",
+ "tempfile",
+]
+
+[[package]]
 name = "qdboot"
 version = "0.1.0"
 dependencies = [
@@ -4228,6 +4236,7 @@ dependencies = [
  "claxon",
  "conduits",
  "libm",
+ "pulse",
  "qdos",
  "rustix 1.1.4",
  "rusty-alsa",
