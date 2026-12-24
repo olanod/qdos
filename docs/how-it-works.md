@@ -188,8 +188,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the time. One clip goes over into the next in 0.3 s, and one named meanwhile waits for that. What repeats begins
   at another moment for each thing. No world is made for it: the GPU has the corners of each part in the part's own
   frame, and each frame's buffer has where the parts are, an instance for each. As its place or its body changes,
-  and with that the world, a thing goes on from where it is, by its node. What is reckoned of a thing, its detail
-  and its shade, is as it rests, but how far it reaches is by all its clips.
+  and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
+  as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
+  its shade, is as it rests, but how far it reaches is by all its clips.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest

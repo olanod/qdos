@@ -74,7 +74,7 @@ impl Stands {
     }
 
     /// The things to show: each as it is named once all its files are there, and until then as its node
-    /// showed last, where it is to be now, in its clip if it has that. They are those given last, unless
+    /// showed last and in what it played, but where it is to be now. They are those given last, unless
     /// something differs but what they play.
     fn things(&mut self) -> Option<Things> {
         let World { floor, things } = self.named.as_ref()?;
@@ -89,9 +89,7 @@ impl Stands {
                 None => {
                     let last = self.shows.iter().find(|(shown, _)| shown.node == named.node);
                     let there = |((shown, last), pose): (&(Named, Thing), _)| {
-                        let has = named.plays.clip.as_ref().is_some_and(|clip| last.model.clip(clip).is_some());
-                        let plays = if has { &named.plays } else { &shown.plays };
-                        (Named { plays: plays.clone(), ..shown.clone() }, Thing { nth, pose, ..last.clone() })
+                        (shown.clone(), Thing { nth, pose, ..last.clone() })
                     };
                     shows.extend(last.zip(named.pose).map(there));
                 }
@@ -232,32 +230,38 @@ mod tests {
         assert!(!stands.named(without).unwrap().floor);
     }
 
-    /// They are the same things too as another clip is to play. While a thing waits for another body it goes on in
-    /// its last clip, unless its last body has the one that is named then.
+    /// They are the same things too as another clip is to play, which it does at once. But what is named with
+    /// another body begins with that: until it is whole the last one plays what it did, where the thing is now.
     #[test]
-    fn a_thing_plays_what_its_body_has() {
+    fn a_thing_plays_with_its_body() {
         let (mut model, group) = cube(Material::Satin, Detail::High);
         model.clips =
             ["wave", "nod"].map(|name| Clip { name: name.into(), length: 1, repeats: false, tracks: vec![] }).into();
         let old = model.files(&[&group]).unwrap();
         let new = files(Material::Metal);
-        let named = |files: &[Vec<u8>], clip: &str| {
-            let plays = Plays { clip: Some(clip.into()), ..Plays::default() };
-            world(vec![Named { plays, ..thing(7, files, 0.0) }])
+        let named = |files: &[Vec<u8>], right: f32, clip: &str, again: u64| {
+            let plays = Plays { clip: Some(clip.into()), then: None, again };
+            world(vec![Named { plays, ..thing(7, files, right) }])
         };
-        let clip = |things: &Things| (things.plays[0].0, things.plays[0].1.clip.clone().unwrap());
+        let plays = |things: &Things| {
+            let [(7, Plays { clip: Some(clip), again, .. })] = &things.plays[..] else { panic!("{:?}", things.plays) };
+            (things[0].model.groups[0].material, things[0].pose.at[0], clip.clone(), *again)
+        };
         let mut stands = Stands::default();
-        stands.named(named(&old, "wave"));
+        stands.named(named(&old, 0.0, "wave", 0));
         old.iter().for_each(|file| _ = came(&mut stands, file));
-        let waves = stands.named(named(&old, "wave")).unwrap();
-        let nods = stands.named(named(&old, "nod")).unwrap();
-        assert!(clip(&waves) == (7, "wave".into()) && clip(&nods) == (7, "nod".into()) && nods.are(&waves));
-        for (names, plays) in [("wave", "wave"), ("bow", "wave"), ("nod", "nod")] {
-            assert_eq!(clip(&stands.named(named(&new, names)).unwrap()), (7, plays.into()));
+        let waves = stands.named(named(&old, 0.0, "wave", 0)).unwrap();
+        let nods = stands.named(named(&old, 0.0, "nod", 1)).unwrap();
+        assert!(plays(&waves).2 == "wave" && nods.are(&waves));
+        let was = |right| (Material::Satin, right, "nod".to_owned(), 1);
+        assert_eq!(plays(&nods), was(0.0));
+        // Also what the last body has, and what comes while the files are on their way.
+        for (right, clip, again) in [(1.0, "wave", 1), (1.0, "nod", 2), (2.0, "bow", 3)] {
+            assert_eq!(plays(&stands.named(named(&new, right, clip, again)).unwrap()), was(right));
         }
-        stands.named(named(&new, "bow"));
-        new.iter().for_each(|file| _ = came(&mut stands, file));
-        assert_eq!(clip(stands.given.as_ref().unwrap()), (7, "bow".into()));
+        // Its group, which the last has too, is there.
+        came(&mut stands, &new[0]);
+        assert_eq!(plays(stands.given.as_ref().unwrap()), (Material::Metal, 2.0, "bow".to_owned(), 3));
     }
 
     /// One whose files are not a model and the groups that it names is not drawn, and the others are.

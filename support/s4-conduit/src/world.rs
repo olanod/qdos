@@ -100,6 +100,9 @@ impl<M> Thing<M> {
     /// It plays the clip of this name, from when it first shows. One that repeats goes on, and begins
     /// anywhere in it, so that things which play the same don't move as one; any other holds its last pose.
     /// With a name that its model doesn't have it rests, and the shell's log says so.
+    ///
+    /// Named together with another body it begins with that: until all files of that came, the last one goes on
+    /// in what it played.
     pub fn clip(self, name: &str) -> Self {
         self.says(CLIP, Value::Text(name.into()))
     }
