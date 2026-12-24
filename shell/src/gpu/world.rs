@@ -39,10 +39,13 @@ const SHADE: f32 = 0.6;
 const ALOFT: f32 = 1.5;
 /// How much of a sphere round the eye the glasses' view is, as a solid angle.
 const VIEW: f32 = 0.28;
-/// How many views the shades of a world cover at the most, all of them together. As they are blended,
-/// each is drawn in full, whatever is over it: one view of shade takes the A733's GPU 2.2 ms a frame.
-/// Reckoned by where the viewer is, not by where they look, so that none goes as they turn their head.
+/// How many views the shades of a world cover before they fade, all of them together: one thing near can
+/// have a shade as large as the view. As they are blended, each is drawn in full, whatever is over it: one
+/// view of shade takes the A733's GPU 2.3 ms a frame. Reckoned by where the viewer is, not by where they
+/// look, so that none goes as they turn their head.
 const SHADED: f32 = 1.0;
+/// How many more until none is left.
+const FADES: f32 = 0.1;
 /// How large a thing `looks` at the least to be drawn in high detail: about where the glasses stop
 /// showing the difference.
 const SMALL: f32 = 0.17;
@@ -137,13 +140,12 @@ impl Shade {
         (covers / VIEW).min(1.0)
     }
 
-    /// The same with so many views of shade `left`, less what it covers: over the last tenth of
-    /// `SHADED` it fades, and past that there is none, nor any after it.
-    /// A thing that comes down below `ALOFT` counts whole at once, as its shade costs, however faint:
-    /// it may take that of one after it.
+    /// The same with so many views of shade `left`, less what it covers: past those it fades
+    /// over `FADES`, and then there is none, nor any after it. A thing that comes down below
+    /// `ALOFT` counts whole at once, as its shade costs, however faint: it may take that of one after it.
     fn fitted(shade: [Shade; 4], left: &mut f32) -> Option<[Shade; 4]> {
         *left -= Shade::covers(&shade);
-        let part = (*left / (0.1 * SHADED)).min(1.0);
+        let part = (1.0 + *left / FADES).min(1.0);
         (part > 0.0).then(|| shade.map(|corner| Shade { dark: part * corner.dark, ..corner }))
     }
 }
@@ -616,22 +618,25 @@ pub(super) mod tests {
         assert!(covers(8.0, 0.0) == 1.0 && covers(100.0, 20.0) == 1.0);
     }
 
-    /// The shades of a world cover so much at the most: one that passes it goes, as do all after it,
-    /// and none goes at once.
+    /// The shades of a world cover so much at the most: one of the whole view is there in full, one that
+    /// passes it goes, as do all after it, and none goes at once.
     #[test]
     fn the_shades_are_bounded() {
-        let shade = |wide: f32| {
+        let shade = |wide: f32, away: f32| {
             [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|out: [f32; 2]| Shade {
-                at: [wide * out[0], FLOOR, wide * out[1] - 2.0],
+                at: [wide * out[0], FLOOR, wide * out[1] - away],
                 out,
                 dark: SHADE,
             })
         };
-        let dark = |left: &mut f32, wide| Shade::fitted(shade(wide), left).map_or(0.0, |shade| shade[0].dark);
+        let dark = |left: &mut f32, wide| Shade::fitted(shade(wide, 2.0), left).map_or(0.0, |shade| shade[0].dark);
+        // As that of an agent some 1.2 m away, which has the whole view and all of its shade.
+        let near = shade(0.8, 1.2);
+        assert!(Shade::covers(&near) == 1.0 && Shade::fitted(near, &mut { SHADED }).unwrap()[0].dark == SHADE);
         let mut left = SHADED;
         assert_eq!([8.0, 8.0, 0.1].map(|wide| dark(&mut left, wide)), [SHADE, 0.0, 0.0]);
-        let covers = Shade::covers(&shade(0.2));
-        let [whole, half, hardly] = [0.1, 0.05, 0.001].map(|over| dark(&mut (covers + over * SHADED), 0.2) / SHADE);
+        let covers = Shade::covers(&shade(0.2, 2.0));
+        let [whole, half, hardly] = [0.0, 0.5, 0.99].map(|past| dark(&mut (covers - past * FADES), 0.2) / SHADE);
         assert!(whole > 0.999 && (half - 0.5).abs() < 1e-3 && hardly > 0.0 && hardly < 0.02);
     }
 
