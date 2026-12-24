@@ -1,8 +1,9 @@
 //! `s4.segmented`: its options beside each other on one quiet surface, each as wide as the
 //! widest, or wider if there is room. Those there is none for go under the first, and none is
-//! wider than the control: a label of several words then takes more lines, and one word goes
-//! over the room beside it, and is cut at both ends past that. One that is disabled is faint and
-//! not pressed; it has a plain border if it is the chosen one. An option's `href` is dropped.
+//! wider than the control, but for the room beside its label, which it always has: a label of
+//! several words then takes more lines, and one word goes over that room, and is cut at both ends
+//! past it. One that is disabled is faint and not pressed; it has a plain border if it is the
+//! chosen one. An option's `href` is dropped.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AvailableSpace, Dimension, FlexDirection, FlexWrap, Style};
