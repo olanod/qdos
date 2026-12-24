@@ -139,10 +139,9 @@ struct Canvas {
 pub struct Target {
     canvas: Canvas,
     /// What a world behind its frames is drawn on, for a display that lays the frame over it: the
-    /// frame is then clear where it shows nothing. Without one the world is drawn in the frame.
-    behind: Option<Canvas>,
-    /// Whether that shows the background alone, since a frame without a world.
-    plain: bool,
+    /// frame is then clear where it shows nothing. Without one the world is drawn in the frame. And
+    /// the background that it shows alone, since a frame without a world.
+    behind: Option<(Canvas, Option<[f32; 4]>)>,
     /// The vertex buffer its frame reads: its boxes, then its quads' vertices. It is
     /// mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
@@ -327,6 +326,7 @@ impl Gpu {
 
     /// Has a world behind the frames of `target` drawn apart from them, into the display's
     /// buffer `dmabuf`, which is as `target` says of one, and may be smaller than the target's.
+    /// Without a world the background alone is drawn there, once.
     pub fn apart(
         &self,
         target: &mut Target,
@@ -336,7 +336,7 @@ impl Gpu {
         height: u32,
         pitch: u32,
     ) -> Result<()> {
-        (target.behind, target.plain) = (Some(self.canvas(dmabuf, size, width, height, pitch)?), false);
+        target.behind = Some((self.canvas(dmabuf, size, width, height, pitch)?, None));
         Ok(())
     }
 
@@ -442,7 +442,7 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            Ok(Target { canvas, behind: None, plain: false, buffer, boxes, vertices, commands, drawn, shown })
+            Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown })
         }
     }
 
@@ -558,17 +558,19 @@ impl Gpu {
             // The background, and before it the world, if any.
             let begin_behind = |on: &Canvas| {
                 begin(on, scene.background);
-                for (world, eye) in world.iter().flat_map(|world| eyes.iter().map(move |eye| (world, eye))) {
-                    view(eye, on);
-                    world.record(self, commands, eye, scene.time);
+                if let Some(world) = world {
+                    for eye in &eyes {
+                        view(eye, on);
+                        world.record(self, commands, eye, scene.time);
+                    }
                 }
             };
-            if let Some(behind) = &target.behind {
+            if let Some((behind, alone)) = &mut target.behind {
                 // The background alone stays as it was drawn.
-                if world.is_some() || !target.plain {
+                if world.is_some() || *alone != Some(scene.background) {
                     begin_behind(behind);
                     hand_over(behind);
-                    target.plain = world.is_none();
+                    *alone = world.is_none().then_some(scene.background);
                 }
                 begin(&target.canvas, [0.0; 4]);
             } else {
@@ -1184,7 +1186,10 @@ mod tests {
 
     use spatial::{Cuboid, VIEW_BOXES};
 
-    use crate::scene::{Level, PANELS, Shown, VIEWPORT, placed, tests::cuboid};
+    use crate::scene::{
+        Level, PANELS, Shown, VIEWPORT,
+        tests::{cuboid, placed},
+    };
 
     mod pictures;
     mod world;
@@ -1367,7 +1372,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
         shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();

@@ -108,17 +108,16 @@ impl Plane {
 /// A world apart from the panels: on the primary plane, drawn at half the width and height, a
 /// quarter of the work, and scaled up by the display; and the frame over it, on an overlay
 /// plane, blended by its alpha, which its colours are multiplied by, as planes take them. The
-/// planes stay so from the first world on, with the background alone where there is none: as the
-/// primary one goes back to its whole size, the A733's display reads past the end of the smaller
-/// buffer.
+/// planes stay parted, with the background alone where there is no world: as the primary one goes
+/// back to its whole size, the A733's display reads past the end of the smaller buffer.
 struct Apart {
     /// For each of the display's buffers, that one with its alpha, and the one that the world of
     /// its frame is drawn on, which its target has as a canvas: framebuffers.
     with_alpha: [u32; 2],
     behind: [u32; 2],
     overlay: Plane,
-    /// What sets the planes for it, until a commit did.
-    sets: Vec<Change>,
+    /// What parts the planes, until a commit did.
+    parting: Vec<Change>,
 }
 
 impl Apart {
@@ -144,7 +143,7 @@ impl Apart {
             }
         }
         let (overlay, at_overlay) = overlay.ok_or("the lease has no overlay plane for it")?;
-        let sets = sets(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
+        let parting = parted(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
         let overlay = Plane::new(overlay, &at_overlay)?;
         let [width, height] = size;
         let with_alpha = |buffer: &Buffer| {
@@ -159,9 +158,9 @@ impl Apart {
             Ok(fb)
         };
         let [first, second] = buffers;
-        let apart = Apart { with_alpha, behind: [behind(first)?, behind(second)?], overlay, sets };
+        let apart = Apart { with_alpha, behind: [behind(first)?, behind(second)?], overlay, parting };
         let shown = apart.shows(primary, 0, None);
-        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.sets[..], &shown].concat())
+        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.parting[..], &shown].concat())
             .map_err(failed("its two planes"))?;
         Ok(apart)
     }
@@ -177,7 +176,7 @@ impl Apart {
 /// primary one, whatever was set before, as far as it has the properties for that. Fails if the
 /// primary plane does not scale: one that says nothing of how, though a test commit passes, may
 /// show black, as the A733's did.
-fn sets(
+fn parted(
     crtc: u32,
     (primary, at_primary): (u32, &[Property]),
     (overlay, at_overlay): (u32, &[Property]),
@@ -187,17 +186,17 @@ fn sets(
     find(at_primary, "SCALING_FILTER")
         .map_err(|_| "its primary plane does not say that it scales (the A7Z: with `just display_modules`)")?;
     let half = size.map(|side| u64::from(side / 2) << 16);
-    let mut sets = vec![set(primary, at_primary, "SRC_W", half[0])?, set(primary, at_primary, "SRC_H", half[1])?];
-    sets.extend(whole(overlay, at_overlay, crtc, size)?);
+    let mut changes = vec![set(primary, at_primary, "SRC_W", half[0])?, set(primary, at_primary, "SRC_H", half[1])?];
+    changes.extend(whole(overlay, at_overlay, crtc, size)?);
     let blended = [("pixel blend mode", PREMULTIPLIED), ("alpha", OPAQUE)];
-    sets.extend(blended.into_iter().filter_map(|(name, value)| set(overlay, at_overlay, name, value).ok()));
+    changes.extend(blended.into_iter().filter_map(|(name, value)| set(overlay, at_overlay, name, value).ok()));
     let zpos = [at_primary, at_overlay].map(|properties| find(properties, "zpos"));
     if let [Ok(below), Ok(above)] = zpos
         && above.value <= below.value
     {
-        sets.push(set(overlay, at_overlay, "zpos", below.value + 1)?);
+        changes.push(set(overlay, at_overlay, "zpos", below.value + 1)?);
     }
-    Ok(sets)
+    Ok(changes)
 }
 
 /// The changes that have `plane`, of those properties, show a buffer of `size`, a mode's, all
@@ -307,20 +306,21 @@ impl Display {
     }
 
     /// Whether it can show a world behind the panels. It is asked once, and only once the display
-    /// is on, as a test commit says nothing before; if it can't, the log says why.
+    /// is on, as a test commit says nothing before; if it can't, the log says why. One that can has its
+    /// planes parted by its next frame, for good, whether a world is there by then or not.
     pub fn shows_worlds(&mut self, gpu: &Gpu) -> bool {
         if self.modeset.is_none() && self.apart.is_none() {
             let size = self.mode.size();
             match Apart::new(&self.lease, gpu, self.crtc, &self.primary, &mut self.buffers, size) {
                 Ok(apart) => self.apart = Some(Some(apart)),
-                Err(e) => self.refuses(&e),
+                Err(e) => self.shows_no_world(e),
             }
         }
         matches!(self.apart, Some(Some(_)))
     }
 
     /// It shows no world, as `why` says: all is in its frames again.
-    fn refuses(&mut self, why: &dyn std::fmt::Display) {
+    fn shows_no_world(&mut self, why: impl std::fmt::Display) {
         eprintln!("Display {} shows no world behind the panels: {why}", self.card);
         self.apart = Some(None);
         self.buffers.iter_mut().for_each(|buffer| buffer.target.whole());
@@ -336,7 +336,7 @@ impl Display {
         let apart = self.apart.as_mut().and_then(Option::as_mut);
         // A display that can't show a world apart shows none.
         let world = world.filter(|_| apart.is_some());
-        let Buffer { fb, target, .. } = &mut self.buffers[self.next];
+        let Buffer { fb, ref mut target, .. } = self.buffers[self.next];
         let frame = gpu.draw(target, scene, world)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
@@ -347,26 +347,25 @@ impl Display {
         let mut changes = self.modeset.take().unwrap_or_default();
         match &apart {
             Some(apart) => {
-                changes.extend(&apart.sets);
+                changes.extend(&apart.parting);
                 changes.extend(apart.shows(&self.primary, self.next, frame.as_ref()));
             }
-            None => changes.extend(self.primary.shows(*fb, frame.as_ref())),
+            None => changes.extend(self.primary.shows(fb, frame.as_ref())),
         }
-        let fb = *fb;
         let mut done = rusty_drm::commit(&self.lease, flags, &changes);
         if let Some(apart) = apart
-            && !apart.sets.is_empty()
+            && !apart.parting.is_empty()
         {
             match &done {
                 Ok(()) => {
-                    apart.sets.clear();
-                    eprintln!("Display {}: a world has a plane behind the panels", self.card);
+                    apart.parting.clear();
+                    eprintln!("Display {}: its planes are parted for a world behind the panels", self.card);
                 }
                 // Refused, though the test commit passed: the frame alone then, with the planes as
                 // they still are. The kernel has this error for what a display can't do, and others
                 // for what passes.
                 Err(e) if e.kind() == ErrorKind::InvalidInput => {
-                    self.refuses(e);
+                    self.shows_no_world(e);
                     let alone: Vec<_> = self.primary.shows(fb, frame.as_ref()).collect();
                     done = rusty_drm::commit(&self.lease, flags, &alone);
                 }
@@ -518,9 +517,9 @@ mod tests {
             (from..).zip(&names).map(|(id, &name)| Property { id, name: name.into(), value: 0 }).collect()
         };
         let (mut primary, mut overlay) = (plane(100), plane(200));
-        assert!(sets(3, (1, &primary), (2, &overlay), [3840, 1080]).is_err());
+        assert!(parted(3, (1, &primary), (2, &overlay), [3840, 1080]).is_err());
         primary.push(Property { id: 199, name: "SCALING_FILTER".into(), value: 0 });
-        let changes = sets(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
+        let changes = parted(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
         // The ids are from 100 and from 200 on, in the order of `names`.
         let told = |Change { object, property, value }: Change| (object, names[property as usize % 100], value);
         let changes: Vec<_> = changes.into_iter().map(told).collect();
@@ -531,11 +530,11 @@ mod tests {
         assert_eq!(changes, half.into_iter().chain(whole.map(|(name, value)| (2, name, value))).collect::<Vec<_>>());
         // Over the primary plane already, it stays where it is: 212 is its `zpos`.
         overlay[12].value = 1;
-        let changes = sets(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
+        let changes = parted(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
         assert!(changes.iter().all(|change| change.property != 212));
         // One that says nothing of blending or of `zpos` is set as far as it says: two changes of
         // the primary plane, and the nine that show it whole.
-        let changes = sets(3, (1, &primary), (2, &overlay[..10]), [3840, 1080]).unwrap();
+        let changes = parted(3, (1, &primary), (2, &overlay[..10]), [3840, 1080]).unwrap();
         assert_eq!(changes.len(), 11);
     }
 

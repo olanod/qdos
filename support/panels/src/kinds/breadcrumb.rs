@@ -13,13 +13,14 @@ use crate::{
 
 impl Tree {
     pub(super) fn breadcrumb(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let mut style = Style {
+        let apart = APART * self.metrics.ch;
+        let style = Style {
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Wrap,
+            gap: gap(apart, apart),
             align_items: Some(AlignItems::CENTER),
             ..self.style(node.layout, at)
         };
-        style.gap.width = LengthPercentage::length(APART * self.metrics.ch);
         let inside = self.add(Item::new(Some(node.id), ROOM), style, at)?;
         let last = node.children.last().map(|last| last.id);
         node.children.iter().try_for_each(|child| {
@@ -65,6 +66,15 @@ mod tests {
         assert_eq!(roles, [Role::Accent, Role::Accent, Role::Text]);
         assert_eq!(app.view().targets().len(), 3);
         assert_eq!([0, 1, 2].map(|crumb| app.press(crumb)), [Some(0), Some(1), Some(2)]);
+    }
+
+    /// Crumbs there is no room for go under the first, clear of those.
+    #[test]
+    fn crumbs_wrap_clear_of_each_other() {
+        let crumbs = view::breadcrumb("Sun", ()).crumb("Jupiter", ()).crumb("Io", ()).build();
+        let layout = laid_out(&document(view::column().child(crumbs.width_units(16.0))));
+        let [first, last] = ["Sun", "Io"].map(|name| around(&layout, name).rect);
+        assert!(near(last[0][1] - first[1][1], 0.5 * CH), "{first:?} {last:?}");
     }
 
     /// The crumbs and what is between them can be read.

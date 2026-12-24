@@ -61,7 +61,7 @@ impl Message for FromVoice {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    /// How loud it is, from 0 to 255, each [`LEVEL_EVERY`]. The first says that the
+    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`]. The first says that the
     /// microphone is open.
     Level(u8),
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
@@ -128,6 +128,7 @@ impl Line {
         let mut line = words.collect::<Vec<_>>().join(" ");
         // Longer than a model makes of what it may hear, so the cut can be inside a word.
         line.truncate(line.floor_char_boundary(LINE_MAX));
+        line.truncate(line.trim_end().len());
         Self::try_from(line).ok()
     }
 
@@ -140,8 +141,8 @@ impl TryFrom<String> for Line {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        // The joiners, and the space without width, are for between other characters.
-        let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}');
+        // The joiners, the filler of Korean and the selector of emoji show nothing by themselves.
+        let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{3164}' | '\u{fe0f}');
         if text.len() > LINE_MAX {
             Err("a line that is too long")
         } else if text.contains(is_hidden) {
@@ -211,7 +212,9 @@ mod tests {
         let text = |text: &str| decode::<Line>(&encode(&text).unwrap());
         assert_eq!(text("a line"), Ok(line("a line")));
         // Nothing to see, and what is hidden: `conduits` tests its whole list.
-        for bad in ["", " ", "\u{a0}", "\u{200d}", "two\nlines", "\u{1b}[2J", "a\u{2028}b", "\u{202e}abc", "a\u{e0061}"] {
+        for bad in
+            ["", " ", "\u{a0}", "\u{200d}", "two\nlines", "\u{1b}[2J", "a\u{2028}b", "\u{202e}abc", "a\u{e0061}"]
+        {
             assert!(text(bad).is_err(), "{bad:?}");
         }
         assert!(text(&"x".repeat(LINE_MAX)).is_ok());
@@ -229,8 +232,10 @@ mod tests {
         let made = |text: &str| Line::new(text).map(|line| line.as_str().to_owned());
         assert_eq!(made("  one\n two\u{2028}\tthree\u{202e} "), Some("one two three".to_owned()));
         assert_eq!(made(" \n\0 "), None);
-        assert_eq!(made("\u{200d}"), None);
+        assert_eq!(made("\u{200d} \u{3164}\u{fe0f}"), None);
         assert_eq!(made(&"eight888 ".repeat(300)), Some("eight888 ".repeat(300)[..LINE_MAX].to_owned()));
+        // The cut falls behind a space.
+        assert_eq!(made(&"sixteen bytes16 ".repeat(300)), Some("sixteen bytes16 ".repeat(128).trim_end().to_owned()));
         // Characters of three bytes, 682 of which fit.
         assert_eq!(made(&"時".repeat(1000)), Some("時".repeat(682)));
     }
