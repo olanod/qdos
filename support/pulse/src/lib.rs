@@ -15,8 +15,8 @@ mod wire;
 
 use std::{
     env,
-    io::{Error, ErrorKind, Read, Result, Write},
-    mem,
+    io::{Error, ErrorKind, IoSlice, Read, Result},
+    mem::{self, MaybeUninit},
     os::{
         fd::{AsFd, BorrowedFd},
         unix::net::UnixStream,
@@ -27,9 +27,14 @@ use std::{
 };
 
 use rustix::{
+    cmsg_space,
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
-    net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with},
+    net::{
+        AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
+        UCred, connect, sendmsg, socket_with,
+    },
+    process::{getgid, getpid, getuid},
 };
 
 use wire::{HEADER, Header, Values};
@@ -142,8 +147,16 @@ impl Recorder {
         until: Instant,
         takes: impl FnOnce(Values) -> Result<T>,
     ) -> Result<T> {
-        // It is far from as much as a socket holds.
-        self.socket.write_all(ask)?;
+        // The server knows its user by the credentials. The kernel would add them by itself, but not
+        // for a moment after the server accepts the connection.
+        let who = UCred { pid: getpid(), uid: getuid(), gid: getgid() };
+        let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
+        let mut with = SendAncillaryBuffer::new(&mut space);
+        with.push(SendAncillaryMessage::ScmCredentials(who));
+        // An ask is far from as much as a socket holds.
+        if sendmsg(&self.socket, &[IoSlice::new(ask)], &mut with, SendFlags::NOSIGNAL)? < ask.len() {
+            return Err(ErrorKind::WriteZero.into());
+        }
         loop {
             let left = until.checked_duration_since(Instant::now()).ok_or(ErrorKind::TimedOut)?;
             if let Some(message) = self.message()? {
@@ -205,7 +218,8 @@ fn socket(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg, sockopt::set_socket_passcred};
+    use std::{io::{IoSliceMut, Write}, os::unix::net::UnixListener};
 
     /// What a server says, or the sound it sends, with its header.
     fn message(channel: u32, bytes: &[u8]) -> Vec<u8> {
@@ -321,6 +335,21 @@ mod tests {
         let (recorder, mut socket, _) = start(yes());
         socket.write_all(&says(&[65, 1, 7])).unwrap();
         assert_eq!(recorder.unwrap().read(&mut [0; 4]).unwrap_err().kind(), ErrorKind::ConnectionAborted);
+    }
+
+    /// The server wants to know who asks only once the ask is there.
+    #[test]
+    fn an_ask_tells_whose_it_is() {
+        let (socket, server) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut recorder = Recorder { socket, channel: 0, message: None, part: Vec::new() };
+        assert!(recorder.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in).is_err());
+        set_socket_passcred(&server, true).unwrap();
+        let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
+        let mut with = RecvAncillaryBuffer::new(&mut space);
+        recvmsg(&server, &mut [IoSliceMut::new(&mut [0; 512])], &mut with, RecvFlags::empty()).unwrap();
+        let who = with.drain().next();
+        assert!(matches!(who, Some(RecvAncillaryMessage::ScmCredentials(who)) if who.uid == getuid()));
     }
 
     #[test]
