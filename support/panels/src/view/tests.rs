@@ -839,7 +839,7 @@ fn hostile_documents_are_bounded() {
     for (root, starves) in documents {
         let document = committed(root);
         for (viewport, starves) in [VIEWPORT, SHELL].into_iter().zip(starves) {
-            let (layout, Work { layouts, measured }) = Layout::with_work(&document, viewport);
+            let (layout, Work { layouts, measured }) = Layout::with_work(&document, viewport, &Kept::default());
             let most = (layout.items.len() * LAYOUTS_PER_ITEM).clamp(TREE_LAYOUTS.start, TREE_LAYOUTS.end);
             assert!(layouts <= most && measured <= MAX_MEASURED, "{layouts} layouts, {measured} bytes");
             assert_eq!(

@@ -1036,7 +1036,7 @@ impl Viewer {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let size = self.size_on(client);
-        let layout = Layout::new(document, size);
+        let layout = Layout::kept(document, size, &self.kept);
         self.input(client, inputs.take()?, Instant::now())?;
         (self.size, self.at_side) = (size, client.is_at_side());
         let (focus, gazed) = (self.kept.focus(), self.gazed());
@@ -1459,14 +1459,19 @@ impl Viewer {
     }
 
     /// Draws the view again if what is kept of it changed: whether it did, or the keys on the screen. It is
-    /// flat under those, and so drawn once more if they go with what it shows now.
+    /// flat under those, and so drawn once more if they go with what it shows now. It is laid out again
+    /// later if the user moved the line of a splitter.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
         loop {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
             self.kept.flatten(self.pad.is_some());
-            let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
+            let Some(shown) = &mut self.shown else { return drawn };
+            if !self.kept.changed() {
+                self.changed |= shown.layout.is_stale(&self.kept);
+                return drawn;
+            }
             shown.view = shown.layout.draw(&mut self.kept);
             drawn = true;
         }
@@ -2759,6 +2764,45 @@ pub(crate) mod tests {
         steps.settle();
         assert_eq!(switch.0.lock().unwrap().2, [true, true, false, true]);
         assert!(shown(&steps));
+    }
+
+    /// Two halves of a page, and the share of the first, which it takes from the user or not.
+    #[derive(Clone)]
+    struct Halves(f64, bool);
+
+    impl App for Halves {
+        type Message = f64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<f64> {
+            let [beds, notes] = ["Beds", "Notes"].map(view::text);
+            s4_rui::View::new(view::splitter(beds, notes, self.0, 0.1, |ratio| ratio).build())
+        }
+
+        fn update(&mut self, ratio: f64, _cx: &mut Cx<f64>) {
+            if self.1 {
+                self.0 = ratio;
+            }
+        }
+    }
+
+    /// The line of a splitter moves as its button is pressed, before the app answers. It stays there if
+    /// the app takes that, and goes back if not, though the app sends no document.
+    #[test]
+    fn a_line_moves_at_once() {
+        for takes in [true, false] {
+            let mut steps = Steps::new(Halves(0.5, takes));
+            let left = |steps: &Steps| steps.target(1).1[0];
+            let was = left(&steps);
+            steps.keys(&[Key::Tab, Key::Right, Key::Enter]);
+            assert!(steps.viewer.changed && left(&steps) == was);
+            steps.lay_out();
+            let moved = left(&steps);
+            assert!(moved > was && !steps.viewer.changed, "{moved} {was}");
+            steps.settle();
+            assert!(steps.viewer.changed);
+            steps.lay_out();
+            assert_eq!((left(&steps), steps.viewer.changed), (if takes { moved } else { was }, false));
+        }
     }
 
     /// A list is one stop, entered at its selected row; the arrows walk its rows,

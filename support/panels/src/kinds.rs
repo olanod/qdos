@@ -59,6 +59,7 @@ mod select;
 mod skeleton;
 mod slider;
 mod splitter;
+pub(crate) use splitter::RATIO;
 mod status_bar;
 mod stepper;
 mod steps;

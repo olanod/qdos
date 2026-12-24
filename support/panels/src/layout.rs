@@ -37,6 +37,7 @@
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
 use std::{
+    collections::BTreeMap,
     fmt, iter,
     ops::{Range, RangeInclusive},
     time::Duration,
@@ -94,8 +95,8 @@ const YIELDS: f32 = 1e6;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
 
-/// An app's document laid out in a panel, once for each revision of it, to be
-/// drawn ([`Layout::draw`]).
+/// An app's document laid out in a panel, once for each revision of it and each share the user
+/// gives a splitter's side, to be drawn ([`Layout::draw`]).
 #[derive(Debug, Default)]
 pub struct Layout {
     pub(crate) items: Vec<Item>,
@@ -109,6 +110,8 @@ pub struct Layout {
     /// Which document it is of, and the node that one puts the focus on, if any.
     pub(crate) version: Version,
     pub(crate) asked: Option<NodeId>,
+    /// The share that each splitter gives its first side here, as it was said: it may be out of bounds.
+    pub(crate) shares: Vec<(NodeId, f64)>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -144,7 +147,19 @@ impl Layout {
     /// `document` in a panel of `viewport`, its columns and lines and its size in
     /// pixels, the root filling it; empty if the viewport is.
     pub fn new(document: &Document, viewport: Viewport) -> Self {
-        Self::with_work(document, viewport).0
+        Self::kept(document, viewport, &Kept::default())
+    }
+
+    /// The same, with the lines of its splitters where the user moved them, as `kept` has it.
+    pub fn kept(document: &Document, viewport: Viewport, kept: &Kept) -> Self {
+        Self::with_work(document, viewport, kept).0
+    }
+
+    /// Whether the line of a splitter is to be elsewhere, as `kept` has it now: the layout is then to
+    /// be made again.
+    pub fn is_stale(&self, kept: &Kept) -> bool {
+        let moved = |&(node, share): &(NodeId, f64)| self.value(node, kept).is_some_and(|now| now != share);
+        self.shares.iter().any(moved)
     }
 
     /// The layout of no document in a panel of `viewport`: the panel alone.
@@ -154,7 +169,7 @@ impl Layout {
     }
 
     /// The layout of `document` in `viewport`, and what it took.
-    pub(crate) fn with_work(document: &Document, viewport: Viewport) -> (Self, Work) {
+    pub(crate) fn with_work(document: &Document, viewport: Viewport, kept: &Kept) -> (Self, Work) {
         let Some(metrics) = Metrics::new(viewport) else { return Default::default() };
         let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
         let mut tree = Tree {
@@ -163,6 +178,8 @@ impl Layout {
             unstyled: Style::DEFAULT,
             metrics,
             commands: commands::named(&document.root),
+            given: kept.shares(),
+            shares: Vec::new(),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -194,7 +211,7 @@ impl Layout {
             Size { width: AvailableSpace::Definite(metrics.width), height: AvailableSpace::Definite(metrics.height) };
         compute_root_layout(&mut tree, taffy::NodeId::from(0usize), available);
         tree.lay_out_overs();
-        let Tree { mut items, nodes, cut, work, .. } = tree;
+        let Tree { mut items, nodes, shares, cut, work, .. } = tree;
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
@@ -236,7 +253,7 @@ impl Layout {
         };
         let cut = cut + items.iter().enumerate().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
-        (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
+        (Self { items, version, asked: document.focus, shares, cut, starved, ..Self::empty(viewport) }, work)
     }
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
@@ -881,6 +898,9 @@ pub(crate) struct Tree {
     pub metrics: Metrics,
     /// Those not yet given to the first item of the node that names them.
     commands: Commands,
+    /// The share the user gave the first side of a splitter, and the one that each has here.
+    pub given: BTreeMap<NodeId, f64>,
+    pub shares: Vec<(NodeId, f64)>,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,
