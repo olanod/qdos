@@ -28,6 +28,8 @@ pub enum Part {
     Less,
     /// What takes it up, or on.
     More,
+    /// The field in it to type in which of its choices to show.
+    Search,
     /// All of it but the targets in it, as a card that runs a command.
     Around,
     /// What scrolls the node, a scroll, that way.
@@ -67,6 +69,8 @@ pub(crate) enum Does {
     Toggle,
     /// Opens what is over the rest beside it, or closes that: the app isn't told.
     Open,
+    /// Goes to the choices that are left by what is typed in it: the app isn't told.
+    Find,
     /// Asks the app to take its node away.
     Dismiss,
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
@@ -155,7 +159,7 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
-            (Does::Open, _) => None,
+            (Does::Open | Does::Find, _) => None,
             (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
             (Does::Run { by, command }, _) => {
                 Some(UiEvent::Invoke { node: *by, command: command.clone(), pressed: Some(node) })

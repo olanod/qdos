@@ -199,7 +199,7 @@ impl Kept {
             (self.focus, self.moved) = (to, true);
             self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
-                self.open = None;
+                self.shut();
             }
         }
     }
@@ -265,11 +265,28 @@ impl Kept {
         (self.open, self.redraw) = (Some(node), true);
     }
 
-    /// Closes what is open, if anything: the focus goes back from there to what opened it.
+    /// Forgets what is open, if anything, and what the user looked for there: which it was.
+    fn shut(&mut self) -> Option<NodeId> {
+        let node = self.open.take()?;
+        self.texts.remove(&node);
+        Some(node)
+    }
+
+    /// What is open, and the words that the user looks for there, if they do.
+    pub(crate) fn sought(&self) -> Option<(NodeId, Vec<String>)> {
+        let node = self.open?;
+        let text = self.texts.get(&node)?.value.to_lowercase();
+        let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+        Some((node, words.map(String::from).collect()))
+    }
+
+    /// Closes what is open, if anything: the focus goes back from there to what opened it, and the
+    /// user types there no more.
     pub(crate) fn close(&mut self) {
-        let Some(node) = self.open.take() else { return };
+        let Some(node) = self.shut() else { return };
         self.redraw = true;
         if self.focus.is_some_and(|focus| focus.node == node) {
+            self.set_typing(false);
             self.focus_on(Some(Target { node, part: Part::Whole }));
         }
     }
@@ -298,7 +315,8 @@ impl Kept {
         let (values, texts) = (&mut self.values, &mut self.texts);
         let count = values.len() + texts.len();
         values.retain(|&(node, _), given| given.stays(node, documents));
-        texts.retain(|&node, given| given.stays(node, documents));
+        // What the user looks for in what is open is no answer of the app's.
+        texts.retain(|&node, given| self.open == Some(node) || given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
         let node = self.focus.map(|focus| focus.node);
         let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
@@ -434,9 +452,15 @@ impl Kept {
     /// Whether there is anything to [`report`](Self::report).
     pub fn is_due(&self) -> bool {
         self.focus_is_due()
-            || self.texts.values().any(Given::is_due)
+            || self.text_due().is_some()
             || self.values.values().any(Given::is_due)
             || self.scrolls.values().any(|scroll| scroll.report().is_some())
+    }
+
+    /// A text that the app was not told, but not what the user looks for in what is open.
+    fn text_due(&self) -> Option<(NodeId, &Given<String>)> {
+        let mut texts = self.texts.iter().map(|(&node, given)| (node, given));
+        texts.find(|&(node, given)| given.is_due() && !self.opened(node))
     }
 
     fn focus_is_due(&self) -> bool {
@@ -447,8 +471,7 @@ impl Kept {
     /// node the focus is on, the value that a press there gave, and what shows of a collection
     /// it is to send more of.
     pub fn report(&self) -> Option<UiEvent> {
-        let text = self.texts.iter().find(|(_, given)| given.is_due());
-        let text = text.map(|(&node, given)| UiEvent::Input { node, value: given.value.clone() });
+        let text = self.text_due().map(|(node, given)| UiEvent::Input { node, value: given.value.clone() });
         let focus = || self.focus_is_due().then(|| UiEvent::Focus { node: self.focus.map(|target| target.node) });
         let value = || {
             let ((node, name), given) = self.values.iter().find(|(_, given)| given.is_due())?;
