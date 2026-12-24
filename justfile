@@ -34,9 +34,10 @@ build_musl board profile package:
     cargo build -p {{ package }} --profile {{ profile }} --target $target
 
 # Draw the shell's views as pictures, to look at, with this machine's GPU through its Vulkan `driver`;
-# and check that the world is behind them, and that a window goes on as it changes its size.
+# and check that the world is behind them, that a box hides one just within it, and that a window
+# goes on as it changes its size.
 pictures driver="/usr/lib/libvulkan_intel.so":
-    $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all
+    $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all a_box_hides_one_just_within_it
     cargo test -p qdos-shell a_window_changes_its_size -- --ignored
 
 # Show the view of `app`, an app of the workspace, in a window of this desktop.

@@ -78,8 +78,8 @@ pub const VIEW_BOXES: usize = 256;
 /// side by side, a few deep, is well within.
 const FILLS: f32 = 6.0;
 /// How far in front of its panel a volume's content stays at least, in metres.
-/// Depth is NEAR / d in 16 bits: at 2.5 m, NEAR being 0.1 m, a step of it is
-/// 2.5² / 0.1 / 65,535, about 1 mm, so the content is 5 steps before the panel.
+/// Depth, NEAR / d with NEAR 0.1 m, is of floats or 24 bits: a step of it at 2.5 m
+/// is less than a hundredth of a millimetre, so the content is well before the panel.
 const MARGIN: f32 = 0.005;
 /// The nearest a volume's content comes, in parts of its panel's distance.
 const NEAREST: f32 = 0.5;
