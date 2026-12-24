@@ -6,7 +6,7 @@
 //! silence, until the shell ends it or it can't go on, and gives what is said sentence by sentence:
 //! levels, the words so far, and the text as a [`Heard::Sentence`], in the order they were spoken. The
 //! microphone stays open meanwhile. [`Heard::Ended`] comes once, and nothing with that id after it.
-//! One `Listen` runs at a time: a newer one ends the older as [`NoText::Cancelled`].
+//! One `Listen` runs at a time: a newer one ends the older as [`Stopped::Cancelled`].
 //! There is no hello, as both ends come in one image.
 //!
 //! The process that hears runs a model over what a microphone picks up, so the shell
@@ -26,8 +26,6 @@ pub type ShellEnd = Conduit<ToVoice, FromVoice>;
 /// The end of the process that hears.
 pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
-/// The longest sentence: with no pause until then it ends in a gap before, and the next goes on there.
-pub const SENTENCE_MAX: Duration = Duration::from_secs(20);
 /// The least sound between two levels, and between two times the words so far. By the clock
 /// they can come later, and levels several at once, while words or the text are written.
 pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
@@ -77,8 +75,9 @@ pub enum Heard {
     /// processor leaves them out, as it does all later ones of a sentence once they take too long
     /// to write.
     Words(Line),
-    /// The sentence is over, and this is its text, which nothing changes any more, or none if no word
-    /// was made out. There is one for each that had `Words`, and what comes after it is of the next.
+    /// The sentence is over, by a pause or as it is too long, and this is its text, which nothing
+    /// changes any more, or none if no word was made out. There is one for each that had `Words`, and
+    /// what comes after it is of the next.
     Sentence(Option<Line>),
     /// The answer to a [`ToVoice::Next`]: the sentences said before it have all come, and what comes
     /// after this is of its language. Each has one, unless the `Listen` ends before.
@@ -86,12 +85,12 @@ pub enum Heard {
     /// The microphone is closed, and the last sentence is being written, which can take seconds.
     Closed,
     /// Nothing more comes, and the microphone is closed: as the shell had it finish, or why else.
-    Ended(Result<(), NoText>),
+    Ended(Result<(), Stopped>),
 }
 
-/// Why it ended before the shell had it finish.
+/// Why a `Listen` ended before the shell had it finish.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum NoText {
+pub enum Stopped {
     /// The shell cancelled it, or asked for another.
     Cancelled,
     /// There is no microphone, or it went away.
@@ -218,10 +217,10 @@ mod tests {
             Heard::Next,
             Heard::Closed,
             Heard::Ended(Ok(())),
-            Heard::Ended(Err(NoText::Cancelled)),
-            Heard::Ended(Err(NoText::NoMicrophone)),
-            Heard::Ended(Err(NoText::Behind)),
-            Heard::Ended(Err(NoText::NoModel)),
+            Heard::Ended(Err(Stopped::Cancelled)),
+            Heard::Ended(Err(Stopped::NoMicrophone)),
+            Heard::Ended(Err(Stopped::Behind)),
+            Heard::Ended(Err(Stopped::NoModel)),
         ];
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
