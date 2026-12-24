@@ -10,8 +10,8 @@ use s4_conduit::{
     Bytes,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
-        SortDirection, TableCell, TableRow, Tone, view,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture,
+        ScrollAxis, Side, SortDirection, TableCell, TableRow, TextVariant, Tone, view,
     },
 };
 
@@ -105,6 +105,10 @@ fn views_are_drawn_as_pictures() {
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
         ("images", images()),
+        ("images-across", among_others(None, &[])),
+        ("images-across-paged", among_others(Some(10), &[Key::Right; 3])),
+        ("images-searched", among_others(Some(0), &[Key::Enter, Key::Char('b'), Key::Char('e')])),
+        ("images-split", among_others(Some(5), &[Key::Enter])),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
@@ -718,6 +722,29 @@ fn images() -> Shown {
             row.child(view::image("The whole garden from above", &garden).width_units(24.0).height_units(6.0))
         });
     sent(drawn_as(page, None), &[beans, peas, leek, chard])
+}
+
+/// Pictures under what opens over them, in both sides of a splitter, and in a scroll across, whose arrows
+/// are over them: once `keys` were typed from the target at `focus`.
+fn among_others(focus: Option<usize>, keys: &[Key]) -> Shown {
+    let beds = [0.2, 0.5, 0.8].map(|red| painted([160, 90], move |[x, y]| [red, 0.3 + 0.5 * x, 0.6 * y, 1.0]));
+    let bed = |nth: usize| view::image("A bed", &beds[nth % 3]);
+    let card = |nth: usize| {
+        let what = view::column().gap(0.5).child(bed(nth).width_units(20.0).height_units(5.0));
+        view::card().body(what.button(format!("Bed {}", nth + 1), ())).build().width_units(24.0)
+    };
+    let side = |nth, field: Field<()>| {
+        let about = view::text("By the wall").variant(TextVariant::Strong);
+        view::column().gap(0.5).child(about).child(bed(nth).height_units(5.0)).child(field)
+    };
+    let [seeds, search] = [side(0, view::field("12", |_| ()).number()), side(1, view::search("Peas", |_| ()))];
+    let row = (0..9).fold(view::row().gap(1.0), |row, nth| row.child(card(nth)));
+    let page = view::column()
+        .gap(1.0)
+        .child(view::select(["Beans", "Beetroot", "Chard", "Cabbage", "Leek"], 0, true, |_| ()))
+        .child(view::splitter(seeds, search, 0.5, 0.1, |_| ()).build())
+        .child(view::scroll().axis(ScrollAxis::Horizontal).child(row));
+    sent(typed(page, focus, keys), &beds)
 }
 
 /// A PNG of so many pixels, each of the red, green, blue and alpha that `colour` has where that is, from

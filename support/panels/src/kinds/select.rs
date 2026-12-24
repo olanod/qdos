@@ -69,7 +69,7 @@ impl Layout {
         for item in &mut items {
             (item.parent, item.end) = (item.parent.map(now), now(item.end));
         }
-        Cow::Owned(Layout { items, ..*self })
+        Cow::Owned(Layout { items, shares: self.shares.clone(), ..*self })
     }
 }
 

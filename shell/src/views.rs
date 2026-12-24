@@ -948,11 +948,12 @@ impl Viewer {
         }
     }
 
-    /// When the document is to be laid out again, if it changed: once `RELAYOUT`, a press, and an app
-    /// that is to answer with a view of another size, all let it.
+    /// When the document is to be laid out again, if it changed, or the user moved the line of a splitter:
+    /// once `RELAYOUT`, a press, and an app that is to answer with a view of another size, all let it.
     fn lays_out_at(&self) -> Option<Instant> {
         let from = self.next_layout.max(self.lays_out_from);
-        self.changed.then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
+        let is_stale = || self.shown.as_ref().is_some_and(|shown| shown.layout.is_stale(&self.kept));
+        (self.changed || is_stale()).then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
     }
 
     /// The size of the panel that the view of `client`'s app is to be on: at the side, if it wants to.
@@ -1080,7 +1081,7 @@ impl Viewer {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let size = self.size_on(client);
-        let layout = Layout::new(document, size);
+        let layout = Layout::kept(document, size, &self.kept);
         self.input(client, inputs.take()?, Instant::now())?;
         (self.size, self.at_side) = (size, client.is_at_side());
         let (focus, gazed) = (self.kept.focus(), self.gazed());
@@ -1718,7 +1719,10 @@ impl Viewer {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
             self.kept.flatten(self.pad.is_some());
-            let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
+            let Some(shown) = &mut self.shown else { return drawn };
+            if !self.kept.changed() {
+                return drawn;
+            }
             shown.view = shown.layout.draw(&mut self.kept);
             drawn = true;
         }
@@ -2454,7 +2458,10 @@ pub(crate) mod tests {
             sent.unwrap().is_none()
         });
         assert!(full, "always room");
-        steps.viewer.input(&mut steps.client, [Input::Side { size: OTHER, named: true }], then).unwrap();
+        // One that comes as a layout is made is for the next.
+        assert!(steps.viewer.lays_out_at().is_none() && steps.typing.0.give(Input::Side { size: OTHER, named: true }));
+        steps.lay_out();
+        assert!(steps.viewer.lays_out_at().is_some());
         for told in [ONE, OTHER] {
             steps.viewer.resize(&mut steps.client, then).unwrap();
             assert_eq!(steps.viewer.told_size, told);
@@ -3011,6 +3018,48 @@ pub(crate) mod tests {
         steps.settle();
         assert_eq!(switch.0.lock().unwrap().2, [true, true, false, true]);
         assert!(shown(&steps));
+    }
+
+    /// Two halves of a page, and the share of the first, which it takes from the user or not.
+    #[derive(Clone)]
+    struct Halves(f64, bool);
+
+    impl App for Halves {
+        type Message = f64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<f64> {
+            let [beds, notes] = ["Beds", "Notes"].map(view::text);
+            s4_rui::View::new(view::splitter(beds, notes, self.0, 0.1, |ratio| ratio).build())
+        }
+
+        fn update(&mut self, ratio: f64, _cx: &mut Cx<f64>) {
+            if self.1 {
+                self.0 = ratio;
+            }
+        }
+    }
+
+    /// The line of a splitter moves as its button is pressed, before the app answers. It stays there if
+    /// the app takes that, and goes back if not, though the app sends no document. Each time one layout is
+    /// made, also if the user does something meanwhile.
+    #[test]
+    fn a_line_moves_at_once() {
+        for takes in [true, false] {
+            let mut steps = Steps::new(Halves(0.5, takes));
+            let left = |steps: &Steps| steps.target(1).1[0];
+            let is_due = |steps: &Steps| steps.viewer.lays_out_at().is_some();
+            let was = left(&steps);
+            steps.keys(&[Key::Tab, Key::Right, Key::Enter]);
+            assert!(is_due(&steps) && left(&steps) == was);
+            steps.type_meanwhile(&[Key::Left, Key::Right]);
+            steps.lay_out();
+            let moved = left(&steps);
+            assert!(moved > was && !is_due(&steps), "{moved} {was}");
+            steps.settle();
+            assert!(is_due(&steps));
+            steps.lay_out();
+            assert_eq!((left(&steps), is_due(&steps)), (if takes { moved } else { was }, false));
+        }
     }
 
     /// A list is one stop, entered at its selected row; the arrows walk its rows,

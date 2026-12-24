@@ -1,6 +1,7 @@
 //! What the renderer keeps of a view from one layout of its document to the next: where
 //! the user is in it. The layout is what the app says, and this is what the user does with
-//! it, which changes how the layout is drawn, never the layout.
+//! it, which changes how the layout is drawn. The layout itself goes by it only for where the lines
+//! of splitters are ([`Layout::is_stale`]).
 //!
 //! It is kept by node. A node's id is its place unless its app keys it, so after an item
 //! before it goes, it may name the next one: the focus's ring shows where the focus is.
@@ -22,6 +23,7 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
     Part, Target, Way,
+    kinds::RATIO,
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
@@ -317,6 +319,12 @@ impl Kept {
         }
         let given = self.values.iter().find(|((at, name), _)| *at == node && name.as_str() == by);
         Some(given.map_or(value, |(_, given)| number(&given.value)))
+    }
+
+    /// The share the user gave the first side of each splitter, until the app answers.
+    pub(crate) fn shares(&self) -> BTreeMap<NodeId, f64> {
+        let given = self.values.iter().filter(|((_, name), _)| name.as_str() == RATIO);
+        given.filter_map(|(&(node, _), given)| Some((node, number(&given.value)?))).collect()
     }
 
     /// Keeps the value that `event`, of a press in the document `given_in`, gives its node,
