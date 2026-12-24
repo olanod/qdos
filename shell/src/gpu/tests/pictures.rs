@@ -1115,7 +1115,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
     let mut panels = Panels::default();
-    panels[0] = Some(Shown { levels: levels.into(), boxes });
+    panels[0] = Some(Shown { levels: levels.into(), boxes, at_side: false });
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);

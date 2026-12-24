@@ -565,11 +565,13 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
 }
 
 /// What a panel shows, an app's view or a line of the shell's own, placed in the world:
-/// its levels, the nearest the viewer last, and the boxes of the view's volumes.
-#[derive(Clone, Debug)]
+/// its levels, the nearest the viewer last, and the boxes of the view's volumes; and whether that
+/// is for the panel at the side.
+#[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
+    pub at_side: bool,
 }
 
 impl Shown {
@@ -615,13 +617,14 @@ pub(crate) enum Kind<'a> {
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
 /// from `x` and `width` across, in pixels; where it is in the world; and what takes the
-/// world, and the head's frame, to its clip space.
+/// panels, the world behind them, and the head's frame, to its clip space.
 #[derive(Debug)]
 pub struct Eye {
     pub x: u32,
     pub width: u32,
     pub at: [f32; 3],
     pub world: Matrix,
+    pub world_behind: Matrix,
     pub on_head: Matrix,
 }
 
@@ -639,6 +642,10 @@ pub struct Scene<'a> {
     /// The size of a screen side by side, a half to each eye, if any: a screen of
     /// another size is one picture to both.
     pub stereo: Option<[u32; 2]>,
+    /// How far right of the middle and up, in halves of each eye's part of the screen, what is
+    /// straight ahead shows, as a lens shifts it: of the panels, and of the world behind them.
+    pub shift: [f32; 2],
+    pub shift_behind: [f32; 2],
     /// What each panel that shows anything shows.
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
@@ -714,6 +721,8 @@ impl<'a> Scene<'a> {
             steady: orientation,
             fov,
             stereo,
+            shift: [0.0; 2],
+            shift_behind: [0.0; 2],
             world,
             boxes,
             background: DARK,
@@ -793,9 +802,11 @@ impl Scene<'_> {
         let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
-            let [world, on_head] = self.clips(aside, width as f32 / height as f32);
+            let clips = self.clips(aside, width as f32 / height as f32);
+            let [world, on_head] = clips.map(|clip| shifted(clip, self.shift));
+            let world_behind = shifted(clips[0], self.shift_behind);
             let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
-            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, on_head }
+            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, world_behind, on_head }
         });
         eyes.collect()
     }
@@ -895,7 +906,7 @@ fn look_on(orientation: Quat, look: [f32; 3], panel: usize, size: Viewport) -> O
 }
 
 /// How many pixels `size` is across and down.
-pub(crate) fn pixels(size: Viewport) -> [f32; 2] {
+pub fn pixels(size: Viewport) -> [f32; 2] {
     [size.pixel_width as f32, size.pixel_height as f32]
 }
 
@@ -939,6 +950,11 @@ fn projection(fov: f32, aspect: f32) -> Matrix {
     let half_height = (fov / 2.0).tan() / (1.0 + aspect * aspect).sqrt();
     let (fy, fx) = (1.0 / half_height, 1.0 / (half_height * aspect));
     [[fx, 0.0, 0.0, 0.0], [0.0, fy, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, 0.0, NEAR, 0.0]]
+}
+
+/// `clip`, with all that it shows shifted so far right and up.
+fn shifted(clip: Matrix, [right, up]: [f32; 2]) -> Matrix {
+    clip.map(|[x, y, z, w]| [x + right * w, y + up * w, z, w])
 }
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
@@ -1095,6 +1111,24 @@ pub(crate) mod tests {
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
         assert!(near(shown(&on_head, [0.0, 0.0, -FAR]).0, [0.0, 0.0, 1.0]));
         assert_eq!(shown(&on_head, [0.2, -0.1, -FAR]).0[2], 1.0);
+    }
+
+    /// What is straight ahead shows as far from the middle as it is shifted, the panels and the
+    /// world behind them each by theirs, and all else moves with it.
+    #[test]
+    fn a_shift_moves_all_of_the_picture() {
+        let plain = one(Quat::IDENTITY);
+        assert_eq!(plain.world, plain.world_behind);
+        let (shift, shift_behind) = ([0.4, 0.0], [-0.3, 0.2]);
+        let eye = &Scene { shift, shift_behind, ..looking(Quat::IDENTITY) }.eyes([1280, 800])[0];
+        let plain = &looking(Quat::IDENTITY).eyes([1280, 800])[0];
+        for at in [[0.0, 0.0, -FAR], [0.7, -0.4, -1.5]] {
+            let ([x, y, _], _) = shown(&plain.world, at);
+            for (clip, [right, up]) in [(&eye.world, shift), (&eye.world_behind, shift_behind)] {
+                let ([is_x, is_y, _], ahead) = shown(clip, at);
+                assert!(ahead && close([is_x, is_y], [x + right, y + up]), "{at:?}: {is_x} {is_y}");
+            }
+        }
     }
 
     /// Side by side, each eye has its half of the screen, of the aspect one picture
@@ -1488,7 +1522,7 @@ pub(crate) mod tests {
     fn over(panel: usize, surfaces: Vec<(Rect, f32)>) -> [Option<Shown>; PANELS] {
         let mut shown: [Option<Shown>; PANELS] = Default::default();
         let level = Level { panel, surfaces, ..Level::default() };
-        shown[panel] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown[panel] = Some(Shown { levels: [level].into(), ..Shown::default() });
         shown
     }
 
@@ -1534,6 +1568,20 @@ pub(crate) mod tests {
         let levels = &mut two[0].as_mut().unwrap().levels;
         *levels = levels.iter().cloned().chain([dialog]).collect();
         assert!((settled(&mut Reticle::default(), point(750.0), 0, &two) - far(750.0, 5.0)).abs() < 1e-5);
+    }
+
+    /// The reticle is over what the look is on in the size that shows, and over nothing beside that.
+    #[test]
+    fn the_reticle_goes_by_the_size_that_shows() {
+        let (size, card) = (sized([600, 700]), [[0.0; 2], [100.0, 700.0]]);
+        let mut small = over(0, Vec::new());
+        small[0].as_mut().unwrap().levels = [Level { size, surfaces: vec![(card, 5.0)], ..Level::default() }].into();
+        for (x, is_on) in [(50.0, true), (-50.0, false)] {
+            let point = Quad { rect: [[x, 350.0]; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
+            let look = facing(super::placed(0, size, &[point])[0].at);
+            let far = settled(&mut Reticle::default(), look, 0, &over(0, vec![(WHOLE, 5.0)]));
+            assert_eq!(settled(&mut Reticle::default(), look, 0, &small), if is_on { far } else { FAR });
+        }
     }
 
     /// However far the reticle is, each eye sees it as large.
@@ -1654,7 +1702,7 @@ pub(crate) mod tests {
                 let level =
                     Level { panel, solid, counter: Some(KEYS), surfaces: vec![(rect, HIGH)], ..Level::default() };
                 let on = (0..2).all(|i| (-KEYS.half[i]..KEYS.half[i]).contains(&under[i]));
-                let shown_there = Shown { levels: [level.clone()].into(), boxes: Arc::default() };
+                let shown_there = Shown { levels: [level.clone()].into(), ..Shown::default() };
                 assert_eq!(shown_there.height(aim), if on { HIGH } else { 0.0 });
                 let parts = level.parts(false, Duration::ZERO, steady);
                 let ([a, _, b, ..], world) = (&parts[0][..], one(orientation).world) else { panic!() };
@@ -1888,7 +1936,7 @@ pub(crate) mod tests {
         let quad = |rect| Quad { rect, slant: [0.0; 2], uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let level = Level { panel: 2, solid: placed(2, &quads), ..Level::default() };
-        shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown[2] = Some(Shown { levels: [level].into(), ..Shown::default() });
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown);
         let [[Level { solid, .. }]] = scene.world[..] else { panic!("{:?}", scene.world) };
         assert_eq!(solid.len(), 6 * quads.len());

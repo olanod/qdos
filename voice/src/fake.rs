@@ -7,7 +7,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use speech::Language;
 
-use crate::{RATE, engine::Model, pinned::{Pinned, hex}, weights::Weights};
+use crate::{
+    RATE,
+    engine::Model,
+    pinned::{Pinned, hex},
+    weights::Weights,
+};
 
 /// A tensor's shape and numbers, by its name.
 pub type Tensors = BTreeMap<String, (Vec<usize>, Vec<f32>)>;

@@ -1330,7 +1330,7 @@ mod tests {
         mm::{MapFlags, ProtFlags, mmap},
     };
     use s4_conduit::s4_protocol::{Document, Route};
-    use std::{env, fs, sync::Arc};
+    use std::{env, fs};
 
     use spatial::{Cuboid, VIEW_BOXES};
 
@@ -1413,7 +1413,7 @@ mod tests {
             let word: Vec<_> = panels::quads("qdos", 48.0, [48.0; 2], [0, 0, 0, 255]).collect();
             let ink = if panel == 0 { placed(panel, &word) } else { Vec::new() };
             let levels = [Level { solid: placed(panel, &[ground]), ink, ..Level::default() }].into();
-            panels[panel] = Some(Shown { levels, boxes: Arc::default() });
+            panels[panel] = Some(Shown { levels, ..Shown::default() });
         }
         panels
     }
@@ -1522,7 +1522,7 @@ mod tests {
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
         let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
-        shown[0] = Some(Shown { levels, boxes: Arc::default() });
+        shown[0] = Some(Shown { levels, ..Shown::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();
         let dark = [r, g, b];
