@@ -18,15 +18,16 @@
 //! out: `Pad::point` goes there, and `Pad::level` back. Their surface goes `MARGIN` beyond the room.
 //!
 //! Over the keys are words that complete the one typed so far (`words`), but never in a
-//! password. Nor are there keys to speak there; elsewhere one for each language is beside Space, if
-//! the system can hear the user, and as they speak either ends that. What was said, or pasted, can be
-//! taken back by a key as long as it is what was typed last. What is typed, and which key is pressed, is
-//! never logged. An app may draw keys that look like these, and gains nothing by it: these type only in
-//! its own fields.
+//! password. Nor is there a key to speak there; elsewhere it is beside Space, if the system can hear
+//! the user, with one for the language. As they speak it shows how loud they are, as a `voice::Wave`
+//! drawn on it, which takes no layout, and a press on it ends that. What was said, or pasted, can be taken back
+//! by a key as long as it is what was typed last. What is typed, and which key is pressed, is never
+//! logged. An app may draw keys that look like these, and gains nothing by it: these type only in its
+//! own fields.
 
-use std::{mem, slice, time::Duration};
+use std::{mem, ops::Range, slice, time::Duration};
 
-use panels::{Kept, Key, Layout, Rect, Target, View};
+use panels::{Kept, Key, Layout, Rect, Role, Target, View};
 use rustix::time::ClockId;
 use s4_conduit::{
     s4_protocol::{CrossAlign, Document, Route, Viewport},
@@ -39,14 +40,15 @@ use crate::{
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
     views::Typed,
+    voice::{self, Stage, Voice, Wave},
     words,
 };
 
 /// The room for the keys, in pixels.
 const SIZE: [f32; 2] = [PAD.pixel_width as f32, PAD.pixel_height as f32];
-/// How wide a key is that types a character, one that has a name, Space without the keys to speak
-/// beside it, and a word, and how far they are apart, in `ch`; and how high a row is, and how far they
-/// are apart, in lines. `scene::PAD` is as wide as the widest row, and as high as five of them.
+/// How wide a key is that types a character, one that has a name, Space without the keys to speak and
+/// for the language beside it, and a word, and how far they are apart, in `ch`; and how high a row is,
+/// and how far they are apart, in lines. `scene::PAD` is as wide as the widest row, and as high as five of them.
 const KEY: f64 = 5.0;
 const NAMED: f64 = 7.75;
 const SPACE: f64 = 29.75;
@@ -79,7 +81,9 @@ enum Does {
     /// Shows the digits and signs, or the letters again.
     Signs,
     /// Has the user speak, or ends that.
-    Speaks(Language),
+    Speaks,
+    /// Has them speak in this language, now if they do already, or after the text if they are to then.
+    Turns(Language),
 }
 
 /// Which keys there are.
@@ -88,10 +92,12 @@ struct Page {
     keymap: Keymap,
     signs: bool,
     shift: bool,
-    /// Whether the user can speak in the field, the language they do in now, if any, and whether there is
-    /// a text to take back at once.
-    speech: bool,
-    speaks: Option<Language>,
+    /// The language that the user speaks in, if there is a key for that, as when they could as the keys
+    /// opened; and whether they can now, and do.
+    language: Option<Language>,
+    hears: bool,
+    speaks: bool,
+    /// Whether there is a text to take back at once.
     undoes: bool,
     /// The word typed so far, which those over the keys complete.
     typed: String,
@@ -103,6 +109,8 @@ struct Page {
 
 pub struct Pad {
     page: Page,
+    /// How loud the user was the last times, while they speak.
+    wave: Option<Wave>,
     /// Whether what was typed last is the space after a word that was completed, and it is still
     /// there.
     spaced: bool,
@@ -123,29 +131,32 @@ pub struct Pad {
 }
 
 impl Pad {
-    /// The letters of `keymap`, by the `field` in a view on a panel of this `size`; and with `speech`
-    /// the keys to speak there.
-    pub fn new(keymap: Keymap, field: Rect, size: Viewport, speech: bool) -> Pad {
-        let page = Page { keymap, speech, ..Page::default() };
+    /// The letters of `keymap`, by the `field` in a view on a panel of this `size`; and if the user can
+    /// speak there, in a `language`, the keys for that. No other key ever takes the place of those, or they
+    /// that of another: a press on its way would do something else.
+    pub fn new(keymap: Keymap, field: Rect, size: Viewport, language: Option<Language>) -> Pad {
+        let page = Page { keymap, language, hears: language.is_some(), ..Page::default() };
         let (does, layout) = page.keys();
         let mut kept = Kept::default();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
-        Pad { page, spaced: false, size, middle, since, aim: None, does, layout, kept, view, places: Vec::new() }
+        let (wave, spaced, aim, places) = (None, false, None, Vec::new());
+        Pad { page, wave, spaced, size, middle, since, aim, does, layout, kept, view, places }
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
     /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
-    /// last at once. While the user `speaks`, either key to speak ends that, and the one of that language
-    /// says so.
+    /// last at once. The one to speak shows the `wave` while the user does; without a `language` they can't
+    /// now. Whether what is on them changed.
     pub fn keep_up(
         &mut self,
         view: &View,
         field: Option<Rect>,
         typed: Option<&str>,
         undoes: bool,
-        speaks: Option<Language>,
-    ) {
+        language: Option<Language>,
+        wave: Option<Wave>,
+    ) -> bool {
         if let Some(field) = field.filter(|&field| self.covers(field)) {
             self.middle = beside(field, self.size);
         }
@@ -154,17 +165,22 @@ impl Pad {
         // Some fields take no space, and the caret may be elsewhere by now.
         self.spaced &= typed.ends_with(' ');
         let typed = words::last(typed).into();
-        self.show(Page { covered: field.is_none(), on, typed, undoes, speaks, ..self.page.clone() });
+        let (covered, hears, speaks) = (field.is_none(), language.is_some(), wave.is_some());
+        let language = self.page.language.map(|last| language.unwrap_or(last));
+        let moved = mem::replace(&mut self.wave, wave) != wave;
+        self.show(Page { covered, on, typed, undoes, language, hears, speaks, ..self.page.clone() }) || moved
     }
 
-    /// Shows the keys of `page`, if those are others.
-    fn show(&mut self, page: Page) {
-        if self.page != page {
+    /// Shows the keys of `page`, if those are others: whether they are.
+    fn show(&mut self, page: Page) -> bool {
+        let others = self.page != page;
+        if others {
             self.page = page;
             (self.does, self.layout) = self.page.keys();
             self.view = self.layout.draw(&mut self.kept);
             self.look(self.aim);
         }
+        others
     }
 
     /// Whether the surface ever covers any of `rect`, on the panel.
@@ -210,8 +226,9 @@ impl Pad {
         changed
     }
 
-    /// Presses the key the user looks at, if any, which is down until it is let go: what that types.
-    pub fn press(&mut self, aim: Aim) -> Vec<Typed> {
+    /// Presses the key the user looks at, if any, which is down until it is let go: what that types. The
+    /// one for the language sets that of `voice`, which the keys learn as they keep up.
+    pub fn press(&mut self, aim: Aim, voice: &Voice) -> Vec<Typed> {
         self.look(Some(aim));
         let Some(on) = self.kept.focus() else { return Vec::new() };
         let nth = self.view.targets().iter().position(|&(target, _)| target == on);
@@ -234,7 +251,11 @@ impl Pad {
                 typed.extend(rest.chars().chain([' ']).map(Key::Char).map(types));
                 self.spaced = true;
             }
-            Does::Speaks(language) => typed.push(Typed::Speak(language)),
+            Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
+            Does::Turns(language) => {
+                voice.speak_in(language);
+                typed.extend(self.wave.filter(|wave| wave.stage != Stage::Done).map(|_| Typed::Speak(language)));
+            }
             Does::Shift | Does::Signs => {}
         }
         let shift = match does {
@@ -273,12 +294,54 @@ impl Pad {
     fn drawn(&self) -> panels::Level {
         let on_panel = |at: [f32; 2]| std::array::from_fn(|i| at[i] + self.middle[i] - SIZE[i] / 2.0);
         let mut level = self.view.levels().first().cloned().unwrap_or_default();
+        self.waves(&mut level);
+        self.fades(&mut level);
         level.solid.iter_mut().chain(&mut level.ink).for_each(|quad| quad.rect = quad.rect.map(on_panel));
         level.rect = [[-MARGIN; 2], SIZE.map(|side| side + MARGIN)].map(on_panel);
         for raised in &mut level.raised {
             (raised.rect, raised.middle) = (raised.rect.map(on_panel), raised.middle.map(on_panel));
         }
         level
+    }
+
+    /// Draws the wave, if there is one, on its key in this `level`: as a part of that, which stands out and
+    /// goes down with it. The keys are in the ink in the order they are raised in, and none has anything else
+    /// that is told by its place there.
+    fn waves(&self, level: &mut panels::Level) {
+        let key = self.does.iter().position(|&does| does == Does::Speaks);
+        let target = key.and_then(|nth| self.view.targets().get(nth)).map(|&(target, _)| target);
+        let nth = level.raised.iter().position(|raised| target.is_some() && raised.target == target);
+        let Some(((on, after), wave)) =
+            nth.and_then(|nth| level.raised.get_mut(nth..)?.split_first_mut()).zip(self.wave)
+        else {
+            return;
+        };
+        let ([[left, top], [right, bottom]], at, had) = (on.rect, on.ink.end, level.ink.len());
+        level.ink.splice(at..at, wave.ink([(left + right) / 2.0, (top + bottom) / 2.0]));
+        let more = level.ink.len() - had;
+        on.ink.end += more;
+        for Range { start, end } in after.iter_mut().map(|raised| &mut raised.ink) {
+            (*start, *end) = (*start + more, *end + more);
+        }
+    }
+
+    /// Has the keys to speak look in this `level` as what is disabled does, while the user can't. They are
+    /// still pressed, for the marker to say why.
+    fn fades(&self, level: &mut panels::Level) {
+        let keys = self.does.iter().zip(self.view.targets()).filter(|&(&does, _)| does == Does::Speaks);
+        for &(target, _) in keys.filter(|_| !self.page.hears).map(|(_, key)| key) {
+            let Some(key) = level.raised.iter().find(|raised| raised.target == Some(target)) else { continue };
+            let solid = level.solid.get_mut(key.solid.clone()).into_iter().flatten();
+            for quad in solid.chain(level.ink.get_mut(key.ink.clone()).into_iter().flatten()) {
+                for (role, faded) in
+                    [(Role::Muted, Role::Surface), (Role::Raised, Role::Surface), (Role::Text, Role::Faint)]
+                {
+                    if quad.color == role.color() {
+                        quad.color = faded.color();
+                    }
+                }
+            }
+        }
     }
 
     /// The key nearest to where the user looks, or the one with the ring if it is about as
@@ -315,7 +378,7 @@ fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
 impl Page {
     /// What its keys do, and their layout.
     fn keys(&self) -> (Vec<Does>, Layout) {
-        let &Page { keymap, signs, shift, speech, speaks, undoes, ref typed, covered, on } = self;
+        let &Page { keymap, signs, shift, language, hears, speaks, undoes, ref typed, covered, on } = self;
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
@@ -347,14 +410,18 @@ impl Page {
             }
             rows = rows.child(keys);
         }
-        let languages: &[_] =
-            if speech { &[("Speak", "Stop", Language::ENGLISH), ("Hablar", "Parar", Language::SPANISH)] } else { &[] };
         let mut last = row().child(key(if signs { "abc" } else { "123" }, Does::Signs, NAMED));
-        for &(begins, ends, language) in languages {
-            let label = if speaks == Some(language) { ends } else { begins };
-            last = last.child(key(label, Does::Speaks(language), NAMED));
+        let mut space = SPACE;
+        if let Some(language) = language {
+            let (speak, other) = match language {
+                Language::SPANISH => ("Hablar", Language::ENGLISH),
+                _ => ("Speak", Language::SPANISH),
+            };
+            // The wave is there while they do.
+            last = last.child(key(if speaks { "" } else { speak }, Does::Speaks, NAMED));
+            last = last.child(key(&voice::tag(language), if hears { Does::Turns(other) } else { Does::Speaks }, KEY));
+            space -= NAMED + KEY + 2.0 * APART;
         }
-        let space = SPACE - languages.len() as f64 * (NAMED + APART);
         last = last
             .child(key("Space", Does::Types(Key::Char(' ')), space))
             .child(key("Enter", Does::Types(Key::Enter), NAMED))
@@ -368,8 +435,6 @@ impl Page {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use panels::Role;
-
     use super::*;
     use crate::scene::VIEWPORT;
 
@@ -399,8 +464,9 @@ pub(crate) mod tests {
             "Enter" => Does::Types(Key::Enter),
             "Done" => Does::Types(Key::Escape),
             "Space" => Does::Types(Key::Char(' ')),
-            "Speak" => Does::Speaks(Language::ENGLISH),
-            "Hablar" => Does::Speaks(Language::SPANISH),
+            "Speak" | "Hablar" => Does::Speaks,
+            "EN" => Does::Turns(Language::SPANISH),
+            "ES" => Does::Turns(Language::ENGLISH),
             "Undo" => Does::Types(Key::Undo),
             _ if label.chars().count() > 1 => {
                 let rests = rests(pad);
@@ -429,12 +495,12 @@ pub(crate) mod tests {
     /// The keys that a press on `pad` types.
     fn keys(pad: &mut Pad, aim: Aim) -> Vec<Key> {
         let key = |typed| if let Typed::Key { key, .. } = typed { key } else { panic!("it speaks") };
-        pad.press(aim).into_iter().map(key).collect()
+        pad.press(aim, &Voice::default()).into_iter().map(key).collect()
     }
 
     /// Has `pad` keep up with a `field` where this is `typed`.
     fn keep_up(pad: &mut Pad, field: Option<Rect>, typed: Option<&str>) {
-        pad.keep_up(&View::default(), field, typed, false, None);
+        pad.keep_up(&View::default(), field, typed, false, None, None);
     }
 
     /// A field a line high, its top at `top`.
@@ -443,7 +509,7 @@ pub(crate) mod tests {
     }
 
     fn pad(top: f32) -> Pad {
-        Pad::new(Keymap::default(), field(top), VIEWPORT, false)
+        Pad::new(Keymap::default(), field(top), VIEWPORT, Some(Language::ENGLISH))
     }
 
     /// On either page, of either layout, every key shows whole, none smaller than a button is
@@ -453,8 +519,10 @@ pub(crate) mod tests {
         for keymap in [Keymap::default(), Keymap::default().other()] {
             let mut typed = Vec::new();
             for (signs, shift) in [(false, false), (false, true), (true, false), (true, true)] {
-                // With the keys to speak on the shifted pages only, so that both ways are tried.
-                let page = Page { keymap, signs, shift, speech: shift, ..Page::default() };
+                // With the key to speak, in either language, on the shifted pages only, so that both ways
+                // are tried.
+                let language = shift.then_some(if signs { Language::ENGLISH } else { Language::SPANISH });
+                let page = Page { keymap, signs, shift, language, ..Page::default() };
                 let (does, layout) = page.keys();
                 let view = layout.draw(&mut Kept::default());
                 assert_eq!((view.cut(), view.levels().len(), view.targets().len()), (false, 1, does.len()));
@@ -469,6 +537,53 @@ pub(crate) mod tests {
                 }));
             }
             assert!((' '..='~').all(|c| typed.contains(&c)), "{typed:?}");
+        }
+    }
+
+    /// The wave goes up and down with its key, and nothing else does. No press of the key moves the others,
+    /// and there is room for all they draw.
+    #[test]
+    fn the_wave_is_on_its_key() {
+        let mut pad = pad(100.0);
+        let mut heard = |wave| {
+            // With as many keys as there are.
+            pad.keep_up(&View::default(), Some(field(100.0)), Some("g"), true, Some(Language::ENGLISH), wave);
+            (pad.drawn(), pad.view.targets().to_vec())
+        };
+        let wave = |level| Some(voice::tests::wave(level));
+        let ((none, keys), (loud, still)) = (heard(None), heard(wave(255)));
+        assert_eq!(keys, still);
+        let inks = |level: &panels::Level| -> Vec<_> {
+            level.raised.iter().map(|key| (key.target, key.rect, level.ink[key.ink.clone()].to_vec())).collect()
+        };
+        let (none, loud) = (inks(&none), inks(&loud));
+        let other: Vec<_> = none.iter().zip(&loud).filter(|(none, loud)| none != loud).collect();
+        let [(&(on, rect, _), (.., bars))] = other[..] else { panic!("{} keys", other.len()) };
+        assert_eq!(on, Some(keys[pad.does.iter().position(|&does| does == Does::Speaks).unwrap()].0));
+        let [[left, top], [right, bottom]] = rect;
+        let accent = bars.iter().filter(|quad| quad.color == Role::Accent.color());
+        let inside = |[x, y]: [f32; 2]| left + 8.0 < x && x < right - 8.0 && top + 8.0 < y && y < bottom - 8.0;
+        assert!(accent.clone().count() > 0 && accent.into_iter().all(|quad| quad.rect.map(inside) == [true; 2]));
+        let most = panels::max_quads(PAD);
+        assert!(pad.drawn().ink.len() + pad.drawn().solid.len() < most);
+    }
+
+    /// While the user can't speak, the keys for that look like none to press, and the others as ever.
+    #[test]
+    fn the_keys_to_speak_fade() {
+        let mut pad = pad(100.0);
+        let mut drawn = |language| {
+            pad.keep_up(&View::default(), Some(field(100.0)), None, false, language, None);
+            let level = pad.drawn();
+            let quads = |key: &panels::Raised| [&level.solid[key.solid.clone()], &level.ink[key.ink.clone()]].concat();
+            level.raised.iter().map(|key| (key.rect, quads(key))).collect::<Vec<_>>()
+        };
+        let (can, cannot) = (drawn(Some(Language::ENGLISH)), drawn(None));
+        let faded: Vec<_> = can.iter().zip(&cannot).filter(|(can, cannot)| can != cannot).collect();
+        assert_eq!(faded.len(), 2);
+        for ((at, _), (still, quads)) in faded {
+            assert_eq!(at, still);
+            assert!(![Role::Text, Role::Raised].iter().any(|role| quads.iter().any(|quad| quad.color == role.color())));
         }
     }
 
@@ -512,7 +627,7 @@ pub(crate) mod tests {
                 keep_up(&mut pad, Some(field(100.0)), Some("t"));
             }
             let (page, was) = (pad.page.clone(), at(&pad, label));
-            pad.press(was);
+            pad.press(was, &Voice::default());
             keep_up(&mut pad, Some(field(100.0)), Some(typed));
             assert!(pad.page != page);
             let is_down: Vec<_> = pad.view.levels()[0].raised.iter().filter(|key| key.is_down()).collect();
@@ -599,7 +714,7 @@ pub(crate) mod tests {
     #[test]
     fn a_near_miss_presses_nothing() {
         let mut pad = pad(100.0);
-        pad.press(at(&pad, "Shift"));
+        pad.press(at(&pad, "Shift"), &Voice::default());
         for (i, out) in [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)] {
             for (far, holds) in [(30.0, true), (77.0, true), (79.0, false)] {
                 let mut point = pad.middle;
@@ -615,7 +730,7 @@ pub(crate) mod tests {
     /// 1920 by 1080 pixels that an eye sees.
     #[test]
     fn all_the_keys_are_in_sight() {
-        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]], VIEWPORT, false);
+        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]], VIEWPORT, None);
         for x in (64..1228).step_by(20) {
             for y in (131..520).step_by(10) {
                 let point = pad.point([x as f32, y as f32].into());
