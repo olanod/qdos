@@ -238,6 +238,27 @@ fn a_world_comes_a_part_a_frame() {
     assert!(held.upgrade().is_none());
 }
 
+/// A world that is let go of while it is made leaves no thread that still has the driver at work; nor do
+/// things that come and go faster than worlds of them are made.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn no_world_is_made_past_its_end() {
+    let (_, gpu) = open();
+    let held = Arc::strong_count(&gpu.device);
+    let backdrop = Backdrop::begin(&gpu);
+    assert!(Arc::strong_count(&gpu.device) > held);
+    drop(backdrop);
+    assert_eq!(Arc::strong_count(&gpu.device), held);
+    let mut backdrop = Backdrop::begin(&gpu);
+    drop(made(&mut backdrop, &Things::default()));
+    for _ in 0..50 {
+        backdrop.world(Some(&Things::from([a_cube()])));
+        assert!(backdrop.world(None).is_none());
+    }
+    drop(backdrop);
+    assert_eq!(Arc::strong_count(&gpu.device), held);
+}
+
 /// Pictures of the marker, for someone to look at: as an eye behind the glasses sees it, over a panel
 /// and the room, and as a window shows it, over the world.
 #[test]
@@ -252,7 +273,7 @@ fn the_marker_is_drawn_as_pictures() {
         ("loud", Marker::Listens { language: Language::SPANISH, level: 160, hint: false }),
         ("writes", Marker::Writes { then: false }),
         ("writes-then", Marker::Writes { then: true }),
-        ("says", Marker::Says(Why::BrokeOff { heard: true })),
+        ("says", Marker::Says(Why::BrokeOff)),
     ];
     // About where a window of this size has it.
     let window_up = 480.0;

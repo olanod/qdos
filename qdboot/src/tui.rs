@@ -47,7 +47,9 @@ pub fn run() -> Result<ExitCode> {
         let Some(choice) = form.run(terminal)? else {
             return Ok(None);
         };
-        let build = Build { cargo_profile: PROFILE.into(), bundle_pub: choice.bundle_pub, signing: None };
+        let (cargo_profile, bundle_pub) = (PROFILE.into(), choice.bundle_pub);
+        // The screen is the form's.
+        let build = Build { cargo_profile, bundle_pub, signing: None, say: |_| () };
         let mut report = |update| terminal.draw(|frame| progress(frame, &update)).map(drop);
         build.install(&choice.board, &choice.distro, &choice.out, &mut report)?;
         Ok(Some(choice))

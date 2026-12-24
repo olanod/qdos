@@ -9,7 +9,7 @@ use object::{
 };
 use qdos::{apps, conduits::encode};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},
     iter::{once, successors},
@@ -23,6 +23,7 @@ use crate::{
     distro::{self, Distro},
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
     image::{self, SlotImage},
+    models::List,
     modules::{self, Pack, Selection},
 };
 
@@ -284,6 +285,8 @@ pub struct Build {
     pub bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
     /// With it, the update bundle of the image's slot is written next to the image.
     pub signing: Option<Signing>,
+    /// Takes what happens to each file pinned by its hash, which can be large, before it happens.
+    pub say: fn(String),
 }
 
 /// What `install` has just done, for a progress display.
@@ -357,7 +360,7 @@ impl Build {
             report(Update::File(path))?;
         }
 
-        let mirror = Mirror::default();
+        let mirror = Mirror::telling(&self.say);
         pack_packages(&board, profile, &lock, &mirror, &mut output, out_dir, report)?;
         if distro.app.values().any(|app| app.musl) {
             pack_libraries(&board, &lock, &mirror, library_files(&board)?, &mut output, report)?;
@@ -366,14 +369,32 @@ impl Build {
         output.finish()?;
 
         if let Some(boot) = &board.boot {
-            self.write_image(&board, boot, name, out_dir, report)?;
+            let mut models = BTreeMap::new();
+            for RelativePath(list) in distro.app.values().filter_map(|app| app.models.as_ref()) {
+                for (path, bytes) in List::load(list)?.read(&mirror)? {
+                    if models.get(&path).is_some_and(|other| *other != bytes) {
+                        return Err(eyre!("{path}: two lists of models have different files at this path"));
+                    }
+                    models.insert(path, bytes);
+                }
+            }
+            models.keys().try_for_each(|path| report(Update::File(Path::new("models").join(path))))?;
+            self.write_image(&board, boot, name, models, out_dir, report)?;
         }
         Ok(())
     }
 
-    /// Writes the disk image of `board` from the files in `out_dir`, the boot
+    /// Writes the disk image of `board` from the files in `out_dir`, with `models`, the boot
     /// command line its direct boot needs and, with a key, the update bundle.
-    fn write_image(&self, board: &Board, boot: &Boot, name: &str, out_dir: &Path, report: Report) -> Result<()> {
+    fn write_image(
+        &self,
+        board: &Board,
+        boot: &Boot,
+        name: &str,
+        models: BTreeMap<String, Vec<u8>>,
+        out_dir: &Path,
+        report: Report,
+    ) -> Result<()> {
         report(Update::File((&*boot.image).into()))?;
         let firmware = boot.firmware.as_ref().map(|f| fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset)));
         let firmware = firmware.transpose()?;
@@ -385,7 +406,7 @@ impl Build {
             let env = image::uboot_env::build(blob, env).map_err(|e| eyre!("{}: {e}", f.file.0.display()))?;
             files.push(("uboot.env", env));
         }
-        let root = image::create(&path, boot.first_partition, &slot, firmware, &files)?;
+        let root = image::create(&path, boot.first_partition, &slot, firmware, files, models)?;
         // What the boot script adds and QEMU's direct kernel boot does not.
         fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
         report(Update::File(DIRECT_CMDLINE.into()))?;

@@ -50,6 +50,8 @@ const KERNEL_RESTART: &str = "reboot: Restarting system";
 const KERNEL_PANIC: &str = "Kernel panic - not syncing: sysrq triggered crash";
 /// The supervisor's unmount of the root, before it ends the machine.
 const UNMOUNT_MARKER: &str = "Unmounted /qdos";
+/// The daemon's line on a disk without models: of the images, only the two-app one has some.
+const NO_MODELS: &str = "No models: the root's disk has no partition models";
 /// The supervisor's lines for a system process killed, and for how it ends the
 /// machine after a clean stop and after a failure.
 const KILLED: &str = "supervisor: system stopped by signal 9";
@@ -159,7 +161,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let (key, revoked) = (read_line(&log, KEY_A), read_line(&log, "No such device (os error 19)"));
     let stopped = "app: App test stopped";
     let ending = [&*key, &format!("{GOT}system stopping"), &revoked, LEASE_ENDED, stopped, UNMOUNT_MARKER, POWER_OFF];
-    vm.check_board(&[BOOT_MARKERS, &[HOTPLUG_MARKER]].concat(), &ending);
+    vm.check_board(&[BOOT_MARKERS, &[HOTPLUG_MARKER, NO_MODELS]].concat(), &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
     assert_eq!(log.matches("Mounted root").count(), 1, "a root was mounted from the hot-plugged copy");
@@ -169,7 +171,8 @@ fn boots_and_stops_on_ctrl_alt_del() {
 /// of its own, and only `granted` gets the display and input. The events of the
 /// system, its root and the network reach both. The two have a conduit between
 /// them: each gets its end, sends its name on it and reads the other's, and `other` is
-/// told that `granted` may show a world. Nothing else reaches `other`. The daemon waits
+/// told that `granted` may show a world. Both read what the image has at `/models`, which only
+/// `other` names. Nothing else reaches `other`. The daemon waits
 /// for the essential `granted` to be ready, not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -198,7 +201,11 @@ fn each_app_gets_only_what_it_was_granted() {
     let more = other.iter().filter(|&&line| !reaches_all(line) && line != opened);
     assert!(all_reached(&log) && more.count() == 0, "app other received {other:?}");
     assert!(!log.contains("Essential app other is ready"), "the optional app other was waited for");
-    let seen = [ready, "app: App granted stopped", "app: App other stopped"];
+    let licence = include_bytes!("../../voice/moonshine.LICENSE").len();
+    let read = |app| format!(" INFO app: {app}: read: /models/moonshine.LICENSE: {licence} bytes");
+    let (granted, other) = (read("granted"), read("other"));
+    let models = "Mounted vda7 at /models (read-only)";
+    let seen = [ready, models, &granted, &other, "app: App granted stopped", "app: App other stopped"];
     vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 

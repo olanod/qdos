@@ -1,0 +1,10 @@
+[package]
+name = "udisks"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+# UDisks2 over the system bus, synchronous: five crates, where zbus brings 25 or more.
+rustbus = "0.19"
+rustix = { workspace = true, features = ["fs"] }

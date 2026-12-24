@@ -228,7 +228,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. An app names an icon by S4's name for it, to be before a text or a label
+  on the glasses. A strong text is of the same glyphs, their edge a texel further out, and
+  a bit further apart. An app names an icon by S4's name for it, to be before a text or a label
   ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
   still gets its label from the app: that is its name, and it shows if the icon is not known.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
@@ -289,6 +290,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
   freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
   panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
+  A frame draws a level's text and shapes first, of all panels, then each picture once, for all places
+  of one size together; only something that goes over a picture, or a page with very many places to
+  compare, begins this anew ([rounds.rs](../support/panels/src/view/rounds.rs)). By a run on the A7Z each such step costs its GPU
+  some 15 µs, and nothing bounds them yet: one picture in 400 sizes may take 6 ms of each frame.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
@@ -312,10 +317,16 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own, and so does
-  what is typed in a field, which is never logged. While the user types, the keys stay
-  with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
-  which in a field of several lines begins one instead, or until Tab goes on from a
-  field to what is none; then they are for the panel the head faces again
+  what is typed in a field, which is never logged. The line of a splitter has a grip: a
+  press there takes the line, which alone goes with the look, by twentieths of the room,
+  over a page that stays as it is, and the next press sets it, wherever it is. Then the app
+  is told, once, and the page laid out again. With the keys, Enter takes and sets it, and the
+  arrows move it. It goes back by a press beside the panel, Escape, Tab, a dialog that comes,
+  or once its view, its app or the glasses go ([hand.rs](../support/panels/src/hand.rs)).
+  While the user types, the keys stay with that view, wherever the head turns, until
+  Escape, a select elsewhere, or Enter, which in a field of several lines begins one
+  instead, or until Tab goes on from a field to what is none; then they are for the panel
+  the head faces again
   ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
   Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
   select, or an Escape, which does nothing else then; and the line above the view ahead
@@ -332,37 +343,40 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do; of a long collection the app sends the part it is told shows, with
-  some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
-  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
-  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  PageDown do. A scroll across has them at its sides, and ← and → go along it. Of a long
+  collection the app sends the part it is told shows, with some around it, and bars show where
+  the rest will be. An app may have a scroll follow its
+  end, or its start: it stays there as more comes, until the user scrolls away, and again
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
+  after the user last looked at its scroll or near it, unless they go by the keys there, and
+  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
+  from elsewhere. The select at one that is not there yet presses nothing
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
   only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
   takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
-- **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
-  the other language goes on in that. The words so far show in the field. The user ends it with a
-  pause, or with the same keys again, and the app is told once, of the whole text
-  ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
-  after 20 s of speech; and any other key, or a select, ends it with the words that show, but
-  Escape drops them. The same keys while the text is still being written have the user speak on
-  once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
-  have one to speak, where the system can hear and not in a password. While it listens that key
-  shows how loud the user is, and ends it. One beside it changes the language, which stays so for
-  all fields, and as they speak keeps their words and goes on in the other: the app is told of
-  each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
-  these keys keep their place and only have the marker say why. Another takes the text
-  back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
-  that has the microphone. From the ask on, until that process says it is closed, the shell shows
-  a marker over all else, which also says why there is no text. Where the marker can't be seen,
-  with the display gone, or the window hidden or not in front, a dictation ends with the words
-  that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that
-  the user speaks, and nothing said is logged. In a window the same process hears, if the window's
-  `Settings` name it. It is started with `desktop` then, and takes the microphone that the user
-  chose for their desktop from its sound server, PulseAudio or PipeWire
+- **Dictation:** a text field that the user picks, by a press, a click or a key, listens
+  until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
+  nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
+  has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
+  so far show in the field, and at a pause the app is told of the whole sentence at once
+  ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
+  types meanwhile goes in after what they said by then. A press that sends the text or leaves
+  the field, as Enter, Tab or a button, closes the microphone and waits until their last words
+  are in, but 3 s at most; Escape drops those ([views.rs](../shell/src/views.rs)). With the
+  glasses alone, the keys on the panel have one to speak, where the system can hear and not
+  in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
+  which stays so for all fields. While they can't speak, as nothing hears any more, these keys
+  keep their place and only have the marker say why. Another takes the text back while there
+  is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
+  microphone. From the ask on, until that process says it is closed, the shell shows a marker
+  over all else, which also says so for some seconds if the listening ends by anything but the
+  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
+  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
+  app is told that the user speaks, and nothing said is logged. In a window the same process
+  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
+  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
@@ -485,12 +499,27 @@ external binary.
 | 2, 3 | `state1`, `state2` | raw: one 4 KiB copy of the boot state each |
 | 4, 5 | `slot-a`, `slot-b` | FAT32: `Image`, `initrd`, `dtb`, `cmdline` |
 | 6 | `data` | btrfs labelled `qdos`, mounted at `/qdos` |
+| 7 | `models` | FAT32, mounted read-only at `/models`: the models of a distro that names some, such as those that hear, and their licences |
 
 `boot` is 64 MiB, the slots 256 MiB each, and `data` the rest of a 1 GiB image; on the
-A7Z the partitions start at 16 MiB. Both slots get the same bytes. No partition
-is an EFI System Partition, and the state copies have a type GUID of their own, so
-U-Boot writes to neither of its own accord. qdboot writes the partition table once,
-and nothing on the device rewrites it.
+A7Z the partitions start at 16 MiB. `models` is there only if the distro names models:
+it follows `data`, which has the same place without it, and the image is 1.5 GiB. An update
+leaves it as it is, and each model lies in a folder named after it and its revision. Both
+slots get the same bytes. No partition is an EFI System Partition, and the state copies
+have a type GUID of their own, so U-Boot writes to neither of its own accord. Nothing on the
+device rewrites the partition table.
+
+`qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card has
+the image's `data`, of its type, place and size, and no partition the image doesn't have
+(`models` aside), `data` is left alone and all else is made the image's, table and state
+included. The order makes any break one that the next run mends: the first block of `boot`
+wiped, without which U-Boot finds nothing to start; the table's copy, then the table, so one
+of the two is always whole; the rest, which is read back; that block. Any other card, or one
+to be emptied, loses its table first and gets the image's last. The table's copy is at the end of the
+image, not of the card, and counts only behind a first sector that is still a GPT's: a card
+that a camera partitioned since is not taken for ours. After the answer the size, the table and
+the number that Linux gives each medium (`diskseq`) are read once more, so that no other card put
+into the reader meanwhile is written.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
@@ -532,7 +561,9 @@ faster.
    "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
    appears: the partition named `data` whose GUID, read from its disk's GPT within
    5 s, is the last `qd.root`. A candidate that fails gets four tries, 2, 4 and 6 s
-   apart. Once a root is mounted, no disk's GPT is read for one.
+   apart. Once a root is mounted, no disk's GPT is read for one. The partition `models` of
+   the root's disk goes to `/models`, for every app to read; without it the system goes on,
+   and dictation says that it isn't set up.
 
 The development loop (`just run`, `just smoke`) boots the kernel directly with only
 `qd.root` (`out/direct.cmdline`), so there is no slot to commit.
@@ -599,6 +630,8 @@ An update bundle is one file, read from the start of a disk:
   app that failed or was not ready) has its slot's
   hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
   A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
+  The slot's hash is checked for that, as a card written anew keeps the record but not the
+  slots.
   A boot that fell back from the other slot forgets what that slot held, so the
   bundle on a stick left in is offered again.
 - **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`

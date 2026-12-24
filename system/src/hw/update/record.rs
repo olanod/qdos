@@ -56,6 +56,12 @@ impl Record {
         self.holds[at(slot)] = bundle;
     }
 
+    /// `slot` does not hold what this says it does.
+    pub fn forget(&mut self, slot: Slot) {
+        self.set_holds(slot, None);
+        self.pending.take_if(|pending| pending.target == slot);
+    }
+
     /// Puts `id` on the failed list, dropping the oldest beyond its bound.
     pub fn fail(&mut self, id: [u8; 32]) {
         self.failed.retain(|failed| *failed != id);
@@ -337,6 +343,18 @@ mod tests {
         bad[target] = 1;
         assert_eq!(decode::<Record>(&bad).unwrap().pending.unwrap().target, B);
         assert_eq!(decode::<Record>(&[1, 0xff, 0xff, 0xff]), None);
+    }
+
+    /// A bundle that both slots had is offered until neither is said to hold it.
+    #[test]
+    fn a_bundle_the_slots_lost_is_installed_again() {
+        let now = now(A, state(1, A, A), false);
+        let mut record = Record { holds: [Some(X), None], ..pending(B, ARMED, 0) };
+        assert_eq!(offer(&record, &now, X), Offer::In(B));
+        record.forget(B);
+        assert_eq!(offer(&record, &now, X), Offer::In(A));
+        record.forget(A);
+        assert_eq!((offer(&record, &now, X), record), (Offer::Install(B), Record::default()));
     }
 
     #[test]

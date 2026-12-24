@@ -32,7 +32,7 @@ impl Tree {
         // The labels of those that expand line up.
         let justify = if chevron.is_some() { JustifyContent::FLEX_START } else { JustifyContent::CENTER };
         style.justify_content = style.justify_content.or(Some(justify));
-        if chevron.is_none() && label.text().is_some_and(Text::is_sign) {
+        if chevron.is_none() && label.text().is_some_and(Text::is_alone) {
             (style.padding.left, style.padding.right) = (LengthPercentage::length(0.0), LengthPercentage::length(0.0));
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
