@@ -9,7 +9,7 @@ use std::{
 
 use qdos::{
     Event, System, Update,
-    sound::{self, StreamInfo},
+    sound::{self, StreamInfo, Way},
     system,
 };
 use rustix::{
@@ -19,19 +19,20 @@ use rustix::{
 use speech::VoiceEnd;
 
 use crate::{
-    conversation::Conversation,
-    microphone::{self, LATE, Microphone},
+    conversation::{Conversation, LATE},
+    microphone::{self, Microphone},
 };
 
 /// The app that may hear what the microphone does, whoever else a distro gives a conduit.
 const SHELL: &str = "shell";
 
 /// Runs until the system stops, over `connection`, which the system gave the app. The models
-/// are in `folder`, each in one named after it.
+/// are in `folder`, each in one named after it. Fails as the connection does, or the conduit of a
+/// shell that runs.
 pub fn run(connection: OwnedFd, folder: PathBuf) -> Result<(), qdos::Error> {
     let system = System::connect(connection)?;
     system.ready()?;
-    let mut process = Process { folder, open: microphone::open, streams: Vec::new(), shell: None };
+    let mut process = Process { folder, open: microphone::open, streams: Vec::new(), conversation: None };
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -51,7 +52,7 @@ struct Process {
     /// The microphones there are, the best first.
     streams: Vec<(StreamInfo, OwnedFd)>,
     /// With the shell that runs now.
-    shell: Option<Conversation>,
+    conversation: Option<Conversation>,
 }
 
 type Open = fn(&OwnedFd) -> io::Result<Box<dyn Microphone>>;
@@ -59,13 +60,13 @@ type Open = fn(&OwnedFd) -> io::Result<Box<dyn Microphone>>;
 impl Process {
     /// Waits until there may be something to do.
     fn wait(&mut self, system: &impl AsFd) -> io::Result<()> {
-        let rests = self.shell.as_mut().and_then(Conversation::rest);
-        let microphone = self.shell.as_ref().and_then(Conversation::microphone);
+        let rests = self.conversation.as_mut().and_then(Conversation::rest);
+        let microphone = self.conversation.as_ref().and_then(Conversation::microphone);
         // A microphone that gives nothing wakes nobody, and is to be closed.
         let late = microphone.map(|_| LATE);
         let until = rests.into_iter().chain(late).min().and_then(|left| Timespec::try_from(left).ok());
         let mut on = vec![PollFd::new(system, PollFlags::IN)];
-        on.extend(self.shell.iter().map(|shell| PollFd::new(shell, PollFlags::IN)));
+        on.extend(self.conversation.iter().map(|conversation| PollFd::new(conversation, PollFlags::IN)));
         on.extend(microphone.iter().map(|microphone| PollFd::new(microphone, PollFlags::IN)));
         match poll(&mut on, until.as_ref()) {
             Ok(_) | Err(Errno::INTR) => Ok(()),
@@ -75,7 +76,7 @@ impl Process {
 
     fn update(&mut self, update: Update) {
         match update {
-            Update::Sound { info, fd } => {
+            Update::Sound { info, fd } if info.id.way == Way::Microphone => {
                 self.streams.retain(|(known, _)| known.id != info.id);
                 self.streams.push((info, fd));
                 // The glasses' first.
@@ -86,7 +87,7 @@ impl Process {
             Update::Lagged => self.streams.clear(),
             Update::Conduit { app, socket, .. } if &*app == SHELL => {
                 let shell = VoiceEnd::try_from(socket).inspect_err(|error| eprintln!("the conduit: {error}")).ok();
-                self.shell = shell.map(|shell| Conversation::new(shell, self.folder.clone()));
+                self.conversation = shell.map(|shell| Conversation::new(shell, self.folder.clone()));
             }
             _ => {}
         }
@@ -95,12 +96,12 @@ impl Process {
     /// Does all there is to do for the shell. Fails if its conduit does while the shell runs:
     /// there is another only once this process starts anew.
     fn go_on(&mut self) -> io::Result<()> {
-        let Some(shell) = &mut self.shell else { return Ok(()) };
-        match shell.go_on(|| first(&self.streams, self.open)) {
+        let Some(conversation) = &mut self.conversation else { return Ok(()) };
+        match conversation.go_on(|| first(&self.streams, self.open)) {
             Ok(()) => Ok(()),
             // The next one comes with a conduit of its own.
             Err(conduits::Error::Closed) => {
-                self.shell = None;
+                self.conversation = None;
                 Ok(())
             }
             Err(error) => Err(io::Error::other(format!("the shell's conduit: {error}"))),
@@ -121,7 +122,7 @@ mod tests {
     use qdos::{
         FromUser, SystemEnd, ToUser, VERSION,
         apps::Name,
-        sound::{StreamId, Way},
+        sound::StreamId,
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
@@ -145,6 +146,12 @@ mod tests {
         let (shell, socket) = sockets();
         let app = Name::try_from(app.to_owned()).unwrap();
         (Update::Conduit { app, world: false, socket }, ShellEnd::try_from(shell).unwrap())
+    }
+
+    /// What comes to it, or `None` if nothing does for long.
+    fn hears(shell: &ShellEnd) -> Result<Option<Heard>, conduits::Error> {
+        poll(&mut [PollFd::new(shell, PollFlags::IN)], Some(&Timespec { tv_sec: 10, tv_nsec: 0 })).unwrap();
+        Ok(shell.try_recv()?.map(|answer| answer.heard))
     }
 
     fn listen(id: u32) -> ToVoice {
@@ -179,7 +186,7 @@ mod tests {
     }
 
     fn process() -> Process {
-        Process { folder: PathBuf::new(), open: Stand::open, streams: Vec::new(), shell: None }
+        Process { folder: PathBuf::new(), open: Stand::open, streams: Vec::new(), conversation: None }
     }
 
     /// One with a model of the tests, and the shell's end.
@@ -187,7 +194,7 @@ mod tests {
         let (shell, voice) = ShellEnd::pair().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
-        (Process { shell: Some(Conversation::with(voice, engine)), ..process() }, shell, folder)
+        (Process { conversation: Some(Conversation::with(voice, engine)), ..process() }, shell, folder)
     }
 
     #[test]
@@ -206,10 +213,9 @@ mod tests {
             // Another app gets nothing, and takes nothing from the shell.
             let (update, notes) = conduit("notes");
             system.send(&ToUser::Update(update)).unwrap();
-            assert!(matches!(notes.recv(), Err(conduits::Error::Closed)));
+            assert!(matches!(hears(&notes), Err(conduits::Error::Closed)));
             shell.send(&listen(id)).unwrap();
-            let answer = shell.recv().unwrap();
-            assert_eq!((answer.id, answer.heard), (id, Heard::Ended(Err(NoText::NoModel))));
+            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(NoText::NoModel))));
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         assert!(process.join().unwrap().is_ok());
@@ -228,7 +234,7 @@ mod tests {
         process.go_on().unwrap();
         assert!(opened() && !opened());
         // The clip and the pause.
-        while process.shell.as_ref().is_some_and(|shell| shell.microphone().is_some()) {
+        while process.conversation.as_ref().and_then(Conversation::microphone).is_some() {
             send(&ours, &[0], SendFlags::empty()).unwrap();
             process.wait(&ours).unwrap();
             process.go_on().unwrap();
@@ -248,7 +254,7 @@ mod tests {
         let (mut process, shell, _folder) = with_a_shell();
         drop(shell);
         process.go_on().unwrap();
-        assert!(process.shell.is_none());
+        assert!(process.conversation.is_none());
         let (mut process, shell, _folder) = with_a_shell();
         // It reads no answer.
         let fails = (0..100_000).any(|id| {
@@ -265,6 +271,8 @@ mod tests {
         for (card, glasses) in [(2, None), (0, None), (3, Some("1-1")), (0, None)] {
             process.update(sound(card, glasses, no_stream()));
         }
+        let speaker = StreamId { card: 4, device: 0, way: Way::Speaker };
+        process.update(Update::Sound { info: StreamInfo { id: speaker, glasses: None }, fd: no_stream() });
         assert_eq!(cards(&process), [3, 0, 2]);
         let id = StreamId { card: 3, device: 0, way: Way::Microphone };
         process.update(Update::Event(Event::Sound(sound::Event::Removed(id))));

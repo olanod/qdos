@@ -11,7 +11,7 @@ use conduits::{Error, TrySend};
 use speech::{FromVoice, Heard, LEVEL_EVERY, LISTEN_MAX, Language, Line, NoText, ToVoice, VoiceEnd, WORDS_EVERY};
 
 use crate::{
-    AT_ONCE,
+    AT_ONCE, RATE,
     engine::Engine,
     microphone::Microphone,
     pause::{PAUSE, Pause},
@@ -25,14 +25,17 @@ const ASKS: usize = 8;
 /// the board those of 20 s take up to 2.5 s.
 const LAST: Duration = Duration::from_secs(3);
 
+/// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
+pub const LATE: Duration = Duration::from_secs(2);
+
 pub struct Conversation {
     /// The first field, so that its microphone is closed before the shell hears that it is over.
     listen: Option<Listen>,
     shell: VoiceEnd,
     /// Remembers sound only while there is a `listen`.
     engine: Engine,
-    /// An ask found while the model was at work.
-    next: Option<ToVoice>,
+    /// What the shell asked while the model was at work, or how its conduit failed then.
+    next: Result<Option<ToVoice>, Error>,
 }
 
 /// The `Listen` that runs.
@@ -41,6 +44,7 @@ struct Listen {
     language: Language,
     /// None before it is opened, and again as the text is written.
     microphone: Option<Box<dyn Microphone>>,
+    opened: Instant,
     pause: Pause,
     /// Samples so far, and how many there have to be for the next words.
     samples: usize,
@@ -58,12 +62,12 @@ struct Listen {
 impl Conversation {
     /// With the models in `folder`, each in one named after it.
     pub fn new(shell: VoiceEnd, folder: PathBuf) -> Self {
-        Self { listen: None, shell, engine: Engine::new(folder), next: None }
+        Self { listen: None, shell, engine: Engine::new(folder), next: Ok(None) }
     }
 
     #[cfg(test)]
     pub fn with(shell: VoiceEnd, engine: Engine) -> Self {
-        Self { listen: None, shell, engine, next: None }
+        Self { listen: None, shell, engine, next: Ok(None) }
     }
 
     /// Frees the model's memory if nothing was listened to for two minutes; else gives how
@@ -79,7 +83,8 @@ impl Conversation {
 
     /// Does all there is to do: what the shell asked and what was said since the last call,
     /// with a microphone that `open` gives. It can take seconds, while the text is written. An
-    /// error is the end of the conversation, [`Error::Closed`] as the shell went.
+    /// error is the end of the conversation, [`Error::Closed`] as the shell went; it is then to be
+    /// dropped, with its microphone.
     pub fn go_on(&mut self, open: impl Fn() -> Option<Box<dyn Microphone>>) -> Result<(), Error> {
         loop {
             self.asked()?;
@@ -89,11 +94,11 @@ impl Conversation {
                     self.no_model(&error)?;
                     continue;
                 }
-                listen.microphone = open();
+                (listen.microphone, listen.opened) = (open(), Instant::now());
             }
-            match listen.microphone.as_mut().map(|microphone| microphone.read()) {
-                Some(Ok(sound)) => self.heard(&sound)?,
-                Some(Err(error)) => {
+            match listen.sound() {
+                Ok(sound) => self.heard(&sound)?,
+                Err(error) => {
                     eprintln!("the microphone: {error}");
                     // What was said until then has a text.
                     listen.over = listen.pause.spoke();
@@ -101,7 +106,6 @@ impl Conversation {
                         self.end(Err(NoText::NoMicrophone))?;
                     }
                 }
-                None => self.end(Err(NoText::NoMicrophone))?,
             }
             if self.listen.as_ref().is_some_and(|listen| listen.over) {
                 self.write()?;
@@ -116,7 +120,7 @@ impl Conversation {
     /// Does what the shell asked.
     fn asked(&mut self) -> Result<(), Error> {
         for _ in 0..ASKS {
-            let ask = match self.next.take() {
+            let ask = match mem::replace(&mut self.next, Ok(None))? {
                 Some(ask) => Some(ask),
                 None => received(&self.shell)?,
             };
@@ -188,8 +192,8 @@ impl Conversation {
             return self.end(Err(NoText::NothingHeard));
         }
         send(&self.shell, listen.id, Heard::Closed)?;
-        // Without some quiet at its end the model takes a sentence to go on.
-        if listen.finish {
+        // To the model a sentence without some quiet at its end goes on, and it makes up how.
+        if !listen.pause.over() {
             listen.waiting.resize(listen.waiting.len() + samples(PAUSE), 0.0);
         }
         let model = match self.engine.model(true) {
@@ -234,7 +238,19 @@ impl Listen {
     fn new(id: u32, language: Language) -> Self {
         let (pause, level, waiting) = (Pause::new(), (0.0, 0), Vec::new());
         let (samples, words_at, finish, over) = (0, 0, false, false);
-        Self { id, language, microphone: None, pause, samples, words_at, level, waiting, finish, over }
+        let (microphone, opened) = (None, Instant::now());
+        Self { id, language, microphone, opened, pause, samples, words_at, level, waiting, finish, over }
+    }
+
+    /// What the microphone heard since the last call. Fails too if it has no more to give, and gave
+    /// less than there was time for.
+    fn sound(&mut self) -> io::Result<Vec<f32>> {
+        let sound = self.microphone.as_mut().ok_or(io::ErrorKind::NotFound)?.read()?;
+        let heard = Duration::from_secs_f64((self.samples + sound.len()) as f64 / RATE as f64);
+        if sound.len() < AT_ONCE && self.opened.elapsed() > heard + LATE {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(sound)
     }
 
     /// How loud it was since the last level, if that is due: 0 is −60 dB or less, and 255
@@ -251,19 +267,17 @@ impl Listen {
     }
 }
 
-/// Whether the shell asks for something that ends `listen`, or what is written of it so far: that
-/// is `next` then.
-fn stops(shell: &VoiceEnd, listen: &Listen, next: &mut Option<ToVoice>) -> impl FnMut() -> bool {
+/// Whether the shell asks for something that ends `listen`, or what is written of it so far, or
+/// its conduit failed: that is `next` then.
+fn stops(shell: &VoiceEnd, listen: &Listen, next: &mut Result<Option<ToVoice>, Error>) -> impl FnMut() -> bool {
     let (id, over) = (listen.id, listen.over);
     move || match received(shell) {
         Ok(Some(ToVoice::Cancel { id: other })) if other != id => false,
         Ok(Some(ToVoice::Finish { id: other })) if other != id || over => false,
-        Ok(ask) => {
+        ask => {
             *next = ask;
-            next.is_some()
+            !matches!(next, Ok(None))
         }
-        // `asked` meets it again.
-        Err(_) => true,
     }
 }
 
@@ -292,7 +306,7 @@ fn send(shell: &VoiceEnd, id: u32, heard: Heard) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RATE, fake};
+    use crate::fake;
     use speech::ShellEnd;
     use std::{cell::RefCell, collections::VecDeque, fs, fs::File, path::Path, rc::Rc, thread};
     use tempfile::TempDir;
@@ -553,7 +567,7 @@ mod tests {
     }
 
     /// Someone speaks up to the limit, or until the microphone fails: the text comes without its
-    /// last word, which may be cut.
+    /// last word, which may be cut, and of the same sound as after a `Finish`, with quiet after it.
     #[test]
     fn a_text_ends_with_no_half_word() {
         let mut test = Test::new(&["▁one", "▁two", "▁th"], false);
@@ -568,6 +582,21 @@ mod tests {
         test.hears(Err(io::ErrorKind::TimedOut.into()));
         let text = Did::Hears(2, Heard::Ended(Ok(line("one two"))));
         assert_eq!(test.did(), [Did::Closes, Did::Hears(2, Heard::Closed), text]);
+        // As this model has no end, its text is the longer the more it heard.
+        let mut test = Test::new(&["▁on"], true);
+        let [finished, failed] = [true, false].map(|finishes| {
+            test.listen(3);
+            test.hear(speech);
+            test.answers();
+            if finishes {
+                test.asks(&[ToVoice::Finish { id: 3 }]);
+            } else {
+                test.hears(Err(io::ErrorKind::TimedOut.into()));
+            }
+            let Some((3, Heard::Ended(Ok(text)))) = test.answers().pop() else { panic!("no text") };
+            text.as_str().split(' ').count()
+        });
+        assert_eq!(failed, finished - 1);
     }
 
     #[test]
@@ -653,6 +682,19 @@ mod tests {
         test.ask(3);
         test.hears(Err(io::ErrorKind::TimedOut.into()));
         assert_eq!(test.did(), [Did::Opens, Did::Closes, ended(3, NoText::NoMicrophone)]);
+        // One that gives what there was time for, but late, as the model was at work.
+        test.ask(3);
+        let back = |test: &mut Test, by| test.conversation.listen.as_mut().unwrap().opened -= by;
+        back(&mut test, 2 * LATE);
+        for _ in 0..8 {
+            test.hears(Ok(fake::silence(0.5)));
+        }
+        test.goes_on().unwrap();
+        assert_eq!(test.did(), [Did::Opens]);
+        // And no more.
+        back(&mut test, LATE);
+        test.goes_on().unwrap();
+        assert_eq!(test.did(), [Did::Closes, ended(3, NoText::NoMicrophone)]);
         test.room.borrow().shell.send(&listen(4)).unwrap();
         test.conversation.go_on(|| None).unwrap();
         assert_eq!(test.did(), [ended(4, NoText::NoMicrophone)]);

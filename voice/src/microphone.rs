@@ -4,7 +4,7 @@ use std::{
     f32::consts::{PI, TAU},
     io,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rusty_alsa::{Config, Error, Format, Recorder};
@@ -13,13 +13,11 @@ use crate::{AT_ONCE, RATE, maths::dot};
 
 /// What the driver holds while the words of what was said are written.
 const HOLDS: Duration = Duration::from_secs(3);
-/// How far the sound may fall behind the clock.
-pub const LATE: Duration = Duration::from_secs(2);
 
 /// One that is open, until it is dropped. There is something to read once its file is readable.
 pub trait Microphone: AsFd {
     /// What it heard since the last call, [`RATE`] samples a second from −1 to 1, or the
-    /// first [`AT_ONCE`] of it. Fails if it has gone, or gives less sound than there was time.
+    /// first [`AT_ONCE`] of it. Fails if it has gone.
     fn read(&mut self) -> io::Result<Vec<f32>>;
 }
 
@@ -30,11 +28,9 @@ pub fn open(file: &OwnedFd) -> io::Result<Box<dyn Microphone>> {
 
 struct Stream {
     recorder: Recorder,
-    config: Config,
+    channels: usize,
     filter: Filter,
-    from: Instant,
-    /// Frames so far, and room for the next.
-    frames: u64,
+    /// For the next frames.
     room: Vec<i16>,
 }
 
@@ -49,31 +45,18 @@ impl Stream {
         let mut recorder = Recorder::new(file, &config).map_err(io::Error::other)?;
         recorder.start().map_err(io::Error::other)?;
         let every = rate as usize / RATE;
-        Ok(Self {
-            recorder,
-            filter: Filter::new(every),
-            from: Instant::now(),
-            frames: 0,
-            room: vec![0; AT_ONCE * every * config.channels as usize],
-            config,
-        })
+        let channels = config.channels as usize;
+        Ok(Self { recorder, channels, filter: Filter::new(every), room: vec![0; AT_ONCE * every * channels] })
     }
 }
 
 impl Microphone for Stream {
     fn read(&mut self) -> io::Result<Vec<f32>> {
-        let channels = self.config.channels as usize;
         let read = match self.recorder.read(&mut self.room) {
             Err(Error::WouldBlock) => 0,
             read => read.map_err(io::Error::other)?,
         };
-        self.frames += read as u64;
-        let more = read * channels == self.room.len();
-        let heard = Duration::from_secs_f64(self.frames as f64 / f64::from(self.config.rate));
-        if !more && self.from.elapsed() > heard + LATE {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        let first = self.room.chunks_exact(channels).take(read).filter_map(|frame| frame.first());
+        let first = self.room.chunks_exact(self.channels).take(read).filter_map(|frame| frame.first());
         Ok(self.filter.some(first.map(|sample| f32::from(*sample) / 32768.0)))
     }
 }
@@ -130,6 +113,11 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_is_no_stream_is_no_microphone() {
+        assert!(open(&std::fs::File::open("/dev/null").unwrap().into()).is_err());
+    }
 
     #[test]
     fn what_is_too_high_is_left_out_and_the_rest_stays() {

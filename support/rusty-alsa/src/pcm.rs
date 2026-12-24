@@ -344,17 +344,17 @@ impl Player {
     }
 }
 
+/// A stream that records, from [`Recorder::start`] to [`Recorder::stop`]. Dropped without a
+/// stop, it ends at once if no copy of its file is open, or else once its buffer is full.
+#[derive(Debug)]
+pub struct Recorder(Stream);
+
 /// To wait on with other files: readable once there is a period to read, or the stream failed.
 impl AsFd for Recorder {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.file.as_fd()
     }
 }
-
-/// A stream that records, from [`Recorder::start`] to [`Recorder::stop`]. Dropped without a
-/// stop, it ends at once if no copy of its file is open, or else once its buffer is full.
-#[derive(Debug)]
-pub struct Recorder(Stream);
 
 impl Recorder {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other
