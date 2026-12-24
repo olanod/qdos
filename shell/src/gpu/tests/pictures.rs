@@ -16,7 +16,7 @@ use s4_conduit::{
 
 use super::*;
 use crate::{
-    scene::panel,
+    scene::tests::panel,
     views::{
         Views,
         tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
@@ -54,9 +54,11 @@ fn views_are_drawn_as_pictures() {
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
+        ("choices", drawn_as(choices(), None)),
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
+        ("controls-wrapped", drawn_as(narrow(), None)),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -185,7 +187,7 @@ fn the_keys_are_drawn_as_pictures() {
 fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, orientation: Quat, panels: &Panels) {
     let [width, height] = [1920, 1080];
     let (mut target, pixel) = buffer(card, gpu, width, height);
-    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[])).unwrap());
+    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[]), None).unwrap());
     write(name, [width, height], pixel);
 }
 
@@ -947,6 +949,31 @@ fn tabs() -> Node<()> {
         .into()
 }
 
+/// The controls that wrap, each with more than there is room for beside each other.
+fn narrow() -> Node<()> {
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    page("Watering")
+        .child(named("Day", view::segmented(days, 1, |_| ()).width_units(32.0)))
+        .child(named("Bed", view::pagination(248, 117, |_| ()).width_units(24.0)))
+        .child(view::steps(1).step("Bed", ()).step("Day", ()).step("Hour", ()).build().width_units(24.0))
+        .child(view::breadcrumb("Garden", ()).crumb("Beds", ()).crumb("By the wall", ()).build().width_units(16.0))
+        .into()
+}
+
+/// Things to choose from, more than there is room for in a row, and few.
+fn choices() -> Node<()> {
+    let row = |names: &[&'static str], chosen| {
+        let names = names.iter().map(|&name| view::button(name, ()).selected(name == chosen));
+        names.fold(view::row().wrap().gap(1.0), |row, name| row.child(name)).build()
+    };
+    let colors = ["Ochre", "Sage", "Porcelain", "Terracotta", "Petrol", "Graphite", "Slate", "Heather", "Oak"];
+    let choices = view::accordion()
+        .section("Color", true, row(&colors, "Oak"), ())
+        .section("Finish", true, row(&["Satin", "Matt", "Waxed"], "Satin"), ())
+        .section("Wood: Ash", false, view::text(""), ());
+    page("A bench").child(choices.build().width_units(56.0)).into()
+}
+
 fn accordion() -> Node<()> {
     let sharing = view::column()
         .gap(1.0)
@@ -1024,7 +1051,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     write(name, SIZE, pixel);
 }
 
@@ -1080,7 +1107,7 @@ fn eyes(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
     let (mut target, pixel) = buffer(card, gpu, size[0], size[1]);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
     let scene = Scene::new(SWING, Quat::IDENTITY, glasses::MODELS[0].fov, Some(size), &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     // Each eye has the panel that much aside.
     let ([width, height], [left, top], aside) = ([330, 300], [335, 300], 65);
     let seen = |x: u32, y: u32| {

@@ -113,14 +113,17 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
     time::ClockId,
 };
-use s4_conduit::{CLOSE, Client, Drawing, Error, Received, s4_protocol::UiEvent};
+use s4_conduit::{
+    CLOSE, Client, Drawing, Error, Received,
+    s4_protocol::{UiEvent, Viewport},
+};
 use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
     keymap::Keymap,
     pad::Pad,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -208,6 +211,8 @@ pub struct Views {
     /// Whether there was no view for a key, or no room for it or for a select: the next keys are
     /// for no view, until Escape or a select.
     lost: bool,
+    /// The app that may show a world.
+    world: Option<String>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -346,7 +351,10 @@ impl AppView {
         if self.ended() {
             // Its thread is no more, which would say it.
             let says = closing(asked).unwrap_or("stopped");
-            lock(&self.shared).shown = notice(panel, &format!("{} · {says}", self.app));
+            let shown = &mut lock(&self.shared).shown;
+            if let Some(size) = shown.size() {
+                *shown = notice(panel, size, &format!("{} · {says}", self.app));
+            }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
         }
@@ -378,7 +386,7 @@ impl Views {
             return;
         };
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
-        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, VIEWPORT, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -403,6 +411,21 @@ impl Views {
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
+    }
+
+    /// Has `app` alone show a world behind the panels.
+    pub fn allow_world(&mut self, app: &str) {
+        self.world = Some(app.into());
+    }
+
+    /// Has the `app` that ended show no world: another process may hold its conduit open still.
+    pub fn app_ended(&mut self, app: &str) {
+        self.world.take_if(|world| world == app);
+    }
+
+    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
+    pub fn wants_world(&self) -> bool {
+        self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
     }
 
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
@@ -553,7 +576,7 @@ impl Views {
     /// over, if it has a view; and with no view at all, on the first, that there is none.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
         // One for good, for a shell that draws only what changed.
-        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, "Nothing is open yet"));
+        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, VIEWPORT, "Nothing is open yet"));
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
             shown[0] = Some(NOTHING.clone());
@@ -581,6 +604,7 @@ impl Views {
 /// What a view's thread keeps.
 struct Viewer {
     panel: usize,
+    size: Viewport,
     app: String,
     shared: Arc<Shared>,
     /// As of the `Views`.
@@ -636,11 +660,12 @@ struct Laid {
 }
 
 impl Viewer {
-    /// The view of `app` on `panel`, connecting.
-    fn new(panel: usize, app: &str) -> Viewer {
-        let handover = Handover { shown: notice(panel, &format!("{app} is starting…")), ended: false };
+    /// The view of `app` on `panel`, of this `size`, connecting.
+    fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
+        let handover = Handover { shown: notice(panel, size, &format!("{app} is starting…")), ended: false };
         Viewer {
             panel,
+            size,
             app: app.into(),
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
@@ -688,7 +713,7 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let mut client = Client::connect(socket, VIEWPORT, false).map_err(|e| ended(&e))?;
+        let mut client = Client::connect(socket, self.size, false).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
@@ -775,7 +800,7 @@ impl Viewer {
     fn lay_out(&mut self, client: &mut Client, inputs: &Inputs) -> Result<(), &'static str> {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
-        let layout = Layout::new(document, VIEWPORT);
+        let layout = Layout::new(document, self.size);
         self.input(client, inputs.take()?, Instant::now())?;
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.kept.settle(client.documents());
@@ -851,7 +876,7 @@ impl Viewer {
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
-                        self.pad = keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line));
+                        self.pad = keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line, self.size));
                         drawn |= was.is_some() || self.pad.is_some();
                         self.draw();
                     }
@@ -1114,7 +1139,7 @@ impl Viewer {
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
-                let mut levels = levels(self.panel, &self.app, view, status);
+                let mut levels = levels(self.panel, self.size, &self.app, view, status);
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
                 if ended {
@@ -1124,7 +1149,7 @@ impl Viewer {
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
-            None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
+            None => notice(self.panel, self.size, &format!("{} stopped before it showed anything", self.app)),
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
@@ -1161,7 +1186,7 @@ impl Viewer {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
         let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
         let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
-        self.volumes.draw(&shown, &scene::panel(self.panel))
+        self.volumes.draw(&shown, &scene::panel(self.panel, self.size))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -1182,12 +1207,12 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
-/// chrome above it, saying `status`.
-fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, level)).collect();
+/// What `panel`, of this `size`, shows of `app`'s `view`, placed in the world, with on its first
+/// level the chrome above it, saying `status`.
+fn levels(panel: usize, size: Viewport, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
+    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, size, level)).collect();
     if let Some(first) = levels.first_mut() {
-        first.ink.extend(placed(panel, &chrome(app, status)));
+        first.ink.extend(placed(panel, size, &chrome(app, status)));
     }
     levels
 }
@@ -1205,17 +1230,17 @@ fn closing(asked: usize) -> Option<&'static str> {
     CLOSING.get(asked.checked_sub(1)?).copied()
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
-/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
-pub fn notice(panel: usize, text: &str) -> Shown {
-    let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+/// What `panel`, of this `size`, shows with no view drawn: a line of `text` alone, quiet, on its
+/// plate, in the panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
+pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
+    let [width, height] = pixels(size);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
     let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
     let plate = plate([[left, top], [right, below]]);
     let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
     let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
-    let level = Level { panel, ink: placed(panel, &line), ..Level::default() };
+    let level = Level { ink: placed(panel, size, &line), ..Level::empty(panel, size) };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
@@ -1273,8 +1298,16 @@ pub(crate) mod tests {
 
     use crate::{
         pad::tests::at,
-        scene::{Of, PAD, Scene, Went, tests::on},
+        scene::{
+            Of, PAD, Scene, Went,
+            tests::{on, placed},
+        },
     };
+
+    /// `levels`, on a panel that asks for nothing.
+    fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
+        super::levels(panel, VIEWPORT, app, view, status)
+    }
 
     /// A count, a + button, and a text of `long` bytes, if any.
     #[derive(Default)]
@@ -1483,7 +1516,7 @@ pub(crate) mod tests {
 
     /// Whether panel `panel` shows the notice `text`, and nothing else.
     fn notes(shown: &Frame, panel: usize, text: &str) -> bool {
-        levels_on(shown, panel) == Some(&notice(panel, text).levels[..])
+        levels_on(shown, panel) == Some(&notice(panel, VIEWPORT, text).levels[..])
     }
 
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
@@ -1530,10 +1563,32 @@ pub(crate) mod tests {
         assert!(notes(&views.shown(), 1, "demo is starting…"));
     }
 
+    /// A world is to show from the conduit of the app that may show one until that or the app
+    /// ends, whatever the others do.
+    #[test]
+    fn a_world_is_there_while_its_app_is() {
+        let mut views = Views::default();
+        let _other = connect(&mut views, "other", Counter::default());
+        assert!(!views.wants_world());
+        for held in [true, false] {
+            let demo = connect(&mut views, "demo", Counter::default());
+            views.allow_world("demo");
+            views.app_ended("other");
+            assert!(views.wants_world());
+            if held {
+                views.app_ended("demo");
+                assert!(!views.wants_world());
+            }
+            drop(demo);
+            until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
+            assert!(!views.wants_world());
+        }
+    }
+
     /// A notice is on its panel, above its middle and clear of the reticle there.
     #[test]
     fn a_notice_is_clear_of_the_reticle() {
-        let Shown { levels, boxes } = notice(0, "player stopped before it showed anything");
+        let Shown { levels, boxes } = notice(0, VIEWPORT, "player stopped before it showed anything");
         assert!(boxes.is_empty() && !levels[0].ink.is_empty());
         for vertex in &levels[0].ink {
             let [x, y, _] = vertex.at;
@@ -1684,7 +1739,8 @@ pub(crate) mod tests {
         fn connected_on(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
             let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT, false).unwrap());
-            let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing: inputs().unwrap() };
+            let mut steps =
+                Steps { viewer: Viewer::new(panel, VIEWPORT, "app"), client, server, typing: inputs().unwrap() };
             steps.settle();
             steps
         }
@@ -2141,7 +2197,7 @@ pub(crate) mod tests {
 
     /// A view on `panel` given its `inputs`, with no thread.
     fn unserved(panel: usize, inputs: Giver) -> AppView {
-        let shared = Viewer::new(panel, "app").shared;
+        let shared = Viewer::new(panel, VIEWPORT, "app").shared;
         AppView {
             app: "app".into(),
             shared,
@@ -3013,7 +3069,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Spinner::default());
         let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
         for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
-            let pad = Pad::new(Keymap::default(), field);
+            let pad = Pad::new(Keymap::default(), field, VIEWPORT);
             assert_eq!(pad.covers(volume), boxes == 0);
             steps.viewer.pad = Some(pad);
             assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);
@@ -4599,7 +4655,7 @@ pub(crate) mod tests {
         if !down {
             steps.viewer.come_up(Instant::now() + HELD);
         }
-        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0));
+        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0, VIEWPORT));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         let mut shown = lock(&steps.viewer.shared).shown.clone();
         let at_rest = |level: &Level| {
