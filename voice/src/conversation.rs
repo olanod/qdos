@@ -743,7 +743,9 @@ mod tests {
                 test.room.borrow_mut().sound.extend([Ok(some), Ok(more)]);
             }
             // Of one that ended before.
-            test.asks(&[ToVoice::Finish { id: 0 }, ToVoice::Finish { id: 1 }, ToVoice::Finish { id: 1 }, next(1)]);
+            test.asks(&[ToVoice::Finish { id: 0 }]);
+            assert!(test.listens());
+            test.asks(&[ToVoice::Finish { id: 1 }, ToVoice::Finish { id: 1 }, next(1)]);
             let did = test.ends();
             assert!(did.starts_with(&ends) && did.ends_with(&[FINISHED]) && did.len() == 5, "{did:?}");
             let Did::Hears(1, Heard::Sentence(Some(text))) = &did[3] else { panic!("{did:?}") };
