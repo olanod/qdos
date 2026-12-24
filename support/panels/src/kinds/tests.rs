@@ -1,8 +1,16 @@
 use s4_protocol::{CrossAlign, Document, MainAlign, Route, Value};
-use s4_rui::{Node, view};
+use s4_rui::{Node, TableCell, TableRow, TextVariant, view};
 
-use super::{looks::TITLE, *};
-use crate::{measure, view::testing::*};
+use super::{
+    looks::{SMALL, TITLE},
+    *,
+};
+use crate::{
+    Quad, Rect, Weight,
+    layout::{Layout, Text},
+    measure,
+    view::testing::*,
+};
 
 /// A column stacks its children and a row sets them across; a text is a line
 /// high, a button two, its label in its middle.
@@ -102,6 +110,94 @@ fn a_kind_that_is_not_s4_s_has_no_place() {
 fn text_can_be_read() {
     let page = view::column().child_in("header", view::text("Seeds")).unwrap();
     assert_readable(page.text("text").field("Buy twine", |_| ()));
+}
+
+/// A text's variant is how it looks: what is strong is so by its weight. One that is disabled is as
+/// faint in any, and a link stays in the accent.
+#[test]
+fn a_variant_is_a_look() {
+    let looks = |variant: Option<TextVariant>, disabled: bool| {
+        let node = |node: Node<()>| variant.into_iter().fold(node, |node, variant| node.variant(variant));
+        let page = view::column().child(node(view::text("Peas"))).child(node(view::link("Beans", "s4:/beans")));
+        let mut root = s4_rui::View::new(page).into_protocol();
+        root.children[0].props.insert("disabled".into(), Value::Bool(disabled));
+        assert_document_readable(&committed(root.clone()));
+        let layout = laid_out(&committed(root));
+        ["Peas", "Beans"].map(|text| {
+            let text = item(&layout, text).what.text().unwrap();
+            (text.size / EM, text.role, text.weight)
+        })
+    };
+    let (regular, strong) = (Weight::Regular, Weight::Strong);
+    for (variant, size, role, weight) in [
+        (None, 1.0, Role::Text, regular),
+        (Some(TextVariant::Strong), 1.0, Role::Text, strong),
+        (Some(TextVariant::Muted), 1.0, Role::Muted, regular),
+        (Some(TextVariant::Small), SMALL, Role::Muted, regular),
+        (Some(TextVariant::Accent), 1.0, Role::Accent, regular),
+    ] {
+        assert_eq!(looks(variant, false), [(size, role, weight), (size, Role::Accent, weight)]);
+        assert_eq!(looks(variant, true)[0], (size, Role::Faint, weight));
+    }
+}
+
+/// Each can be read on every ground there is: a chosen card, a chosen row, and an alert of each tone.
+#[test]
+fn a_variant_can_be_read_anywhere() {
+    use TextVariant::{Accent, Muted, Small, Strong};
+    for variant in [Strong, Muted, Small, Accent] {
+        let text = || view::text("Low").variant(variant);
+        let card = view::card().header(text()).body(text()).build().selected(true);
+        let alerts = TONES.map(|tone| view::alert(text()).title(text()).tone(tone).build());
+        let rows = vec![TableRow::new(vec![TableCell::text("Pump")]); 2];
+        let table = view::table(vec!["Work"], rows, |_| (), |_| ()).selected(1).build();
+        let page = alerts.into_iter().fold(view::column().child(card).child(table), |page, alert| page.child(alert));
+        let mut root = s4_rui::View::new(page).into_protocol();
+        for row in &mut root.children[1].children[0].children {
+            row.children[0].props.insert("variant".into(), Value::Text(variant.as_str().into()));
+        }
+        assert_document_readable(&committed(root));
+    }
+}
+
+/// A strong text is within its box, however narrow, its icon and the heavier strokes of each letter;
+/// as wide as that where there is room, as in a cell; and so is each of a sentence of texts that wraps.
+#[test]
+fn a_strong_text_is_in_its_box() {
+    let strong = |text: &str| view::text::<()>(text).variant(TextVariant::Strong);
+    let words = "Water the willows well, till all is filled";
+    let texts = |layout: &Layout| -> Vec<(Rect, Text)> {
+        layout.items.iter().filter_map(|item| Some((item.rect, item.what.text()?.clone()))).collect()
+    };
+    for wide in 6..40 {
+        let across = |rect: Rect| rect[0][0] >= 0.0 && rect[1][0] <= wide as f32 * CH + 0.1;
+        for text in [strong(words), strong(words).icon(s4_protocol::Icon::Bell)] {
+            let layout = laid_out(&document(view::column().child(text.width_units(wide.into()))));
+            let view = drawn(&layout, None);
+            let ink: Vec<_> = level(&view).ink.iter().filter(|quad| quad.uv[1][1] < 0.0).collect();
+            assert!(ink.len() > 30);
+            // The field reaches 6 of the 48 texels to an em beyond an edge, which is one further out, and
+            // a cell one more.
+            let beyond = 6.0 / 48.0 * EM;
+            let edges = |[from, to]: Rect| [[from[0] + beyond, from[1]], [to[0] - beyond, to[1]]];
+            assert!(ink.iter().all(|quad| across(edges(quad.rect))), "{wide}");
+        }
+        let row = [view::text("Water"), strong("all of the willows"), view::text("well,"), strong("twice")];
+        let row = row.into_iter().fold(view::row().wrap().gap(1.0), |row, text| row.child(text));
+        let layout = laid_out(&document(view::column().child(row.width_units(wide.into()))));
+        for (rect, text) in texts(&layout) {
+            assert!(across(rect) && text.widest <= rect[1][0] - rect[0][0] + 0.1, "{wide} {text:?}");
+        }
+    }
+    let cells = vec![TableRow::new(vec![TableCell::text(words)])];
+    let mut table =
+        s4_rui::View::new(view::row().child(view::table(vec!["Do"], cells, |_| (), |_| ()).build())).into_protocol();
+    table.children[0].children[0].children[0].children[0].props.insert("variant".into(), Value::Text("strong".into()));
+    for layout in [laid_out(&document(view::row().child(strong(words)))), laid_out(&committed(table))] {
+        let (rect, text) = texts(&layout).pop().unwrap();
+        assert!(text.weight == Weight::Strong && text.lines.len() == 1);
+        assert!(rect[1][0] - rect[0][0] >= Weight::Strong.measure(words) * EM - 0.1);
+    }
 }
 
 /// Each line of a text goes over the room it leaves, as its `align` says; there is none for a
