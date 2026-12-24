@@ -11,7 +11,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     Result,
-    rare::Rare,
+    rare::{self, Rare},
     scene::Eye,
     watch::{self, Watch},
 };
@@ -261,13 +261,8 @@ impl Backdrop {
             loop {
                 let now = Instant::now();
                 log.iter_mut().filter_map(|line| line.due(now)).for_each(|line| eprintln!("{line}"));
-                let first = match log.iter().filter_map(|line| line.after(now)).min() {
-                    Some(after) => asked.recv_timeout(after),
-                    None => asked.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                if matches!(first, Err(RecvTimeoutError::Disconnected)) {
-                    return;
-                }
+                let after = log.iter().filter_map(|line| line.after(now)).min();
+                let Ok(first) = rare::next(&asked, after) else { return };
                 // Only the one asked for last is waited for.
                 let mut last = None;
                 for one in first.into_iter().chain(asked.try_iter()) {

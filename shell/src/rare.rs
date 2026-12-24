@@ -2,7 +2,10 @@
 //! The system reads the shell's log slowly, so many lines would fill the pipe to it, and whoever writes the
 //! next would have to wait: the thread of the frames too.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc::{Receiver, RecvError, RecvTimeoutError},
+    time::{Duration, Instant},
+};
 
 /// How long after a line the next is written at the earliest.
 const APART: Duration = Duration::from_secs(5);
@@ -24,6 +27,11 @@ impl Rare {
         self.next = line.filter(|line| self.last.as_ref() != Some(line));
     }
 
+    /// The same with what happened rather than stays: it is written also if it was the last one.
+    pub fn happened(&mut self, line: String) {
+        self.next = Some(line);
+    }
+
     /// How long after `now` there is a line to write, if one waits.
     pub fn after(&self, now: Instant) -> Option<Duration> {
         self.next.as_ref().map(|_| self.at.map_or(Duration::ZERO, |at| (at + APART).saturating_duration_since(now)))
@@ -34,6 +42,17 @@ impl Rare {
         self.after(now).filter(Duration::is_zero)?;
         (self.at, self.last) = (Some(now), self.next.take());
         self.last.clone()
+    }
+}
+
+/// What a thread that writes such lines is `asked` next, or none if nothing came until one is to be written,
+/// `after` so long. Fails once nothing can ask it.
+pub fn next<T>(asked: &Receiver<T>, after: Option<Duration>) -> Result<Option<T>, RecvError> {
+    let Some(after) = after else { return asked.recv().map(Some) };
+    match asked.recv_timeout(after) {
+        Ok(one) => Ok(Some(one)),
+        Err(RecvTimeoutError::Timeout) => Ok(None),
+        Err(RecvTimeoutError::Disconnected) => Err(RecvError),
     }
 }
 
@@ -71,6 +90,8 @@ mod tests {
         let lines = written(&mut rare, 60, |nth| Some(if nth < 30 { format!("{nth}") } else { "stays".into() }));
         assert_eq!(lines, ["0", "stays"]);
         assert!(rare.after(Instant::now()).is_none());
+        rare.happened("stays".into());
+        assert_eq!(rare.due(Instant::now() + Duration::from_secs(90)).unwrap(), "stays");
         // It is news again once it was gone.
         rare.says(None);
         rare.says(Some("stays".into()));
