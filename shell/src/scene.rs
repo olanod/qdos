@@ -25,6 +25,7 @@ use std::{
     iter, mem,
     sync::{Arc, LazyLock},
     time::Duration,
+    vec,
 };
 
 use glasses::{NECK, Quat};
@@ -487,6 +488,40 @@ fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
     parts.len()
 }
 
+/// Parts of vertices, taken from the first on: each vertex is copied once at the most, however many cuts
+/// there are.
+struct Taken<'a> {
+    parts: vec::IntoIter<Cow<'a, [Vertex]>>,
+    /// The one being taken, and how many of it are.
+    part: Cow<'a, [Vertex]>,
+    at: usize,
+    /// How many are of all.
+    all: usize,
+}
+
+impl<'a> Taken<'a> {
+    fn new(parts: Vec<Cow<'a, [Vertex]>>) -> Taken<'a> {
+        Taken { parts: parts.into_iter(), part: Cow::default(), at: 0, all: 0 }
+    }
+
+    /// Takes what is left before the vertex `end`.
+    fn to(&mut self, end: usize) -> impl Iterator<Item = Cow<'a, [Vertex]>> {
+        iter::from_fn(move || {
+            let left = end.checked_sub(self.all).filter(|&left| left > 0)?;
+            if self.at == self.part.len() {
+                (self.part, self.at) = (self.parts.next()?, 0);
+            }
+            let from = self.at;
+            self.at = self.part.len().min(from + left);
+            self.all += self.at - from;
+            Some(match &self.part {
+                Cow::Borrowed(part) => Cow::Borrowed(&part[from..self.at]),
+                Cow::Owned(part) => Cow::Owned(part[from..self.at].to_vec()),
+            })
+        })
+    }
+}
+
 /// Moves `vertices` in front of `panel` to its right and down by so many of the pixels that they
 /// cover.
 fn shift(vertices: &mut [Vertex], panel: usize, [right, down]: [f32; 2]) {
@@ -768,30 +803,27 @@ impl Scene<'_> {
             runs.push(Run { kind: Kind::Solid, on_head: false, parts });
             let mut ink = Vec::new();
             for level in levels() {
-                let (mut parts, mut taken) = (level.parts(true, self.time, self.steady), 0);
+                let mut parts = Taken::new(level.parts(true, self.time, self.steady));
                 for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
-                    let [before, instead, itself] = [instead.start, instead.end, instead.end + 1].map(|quad| {
-                        let end = cut(&mut parts, (6 * quad).saturating_sub(taken));
-                        taken = taken.max(6 * quad);
-                        parts.drain(..end).collect::<Vec<_>>()
-                    });
-                    ink.extend(before);
-                    match picture.as_ref().filter(|picture| picture.is_there()) {
-                        Some(picture) => {
-                            let kind = Kind::Picture { picture, size: *size, radius: *radius };
-                            // Places of one picture with nothing between them are one run.
-                            match runs.last_mut().filter(|last| last.kind == kind) {
-                                Some(last) if ink.iter().all(|part| part.is_empty()) => last.parts.extend(itself),
-                                _ => {
-                                    runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
-                                    runs.push(Run { kind, on_head: false, parts: itself });
-                                }
-                            }
+                    let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
+                    let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
+                        ink.extend(parts.to(end));
+                        parts.to(after).for_each(drop);
+                        continue;
+                    };
+                    ink.extend(parts.to(start));
+                    parts.to(end).for_each(drop);
+                    let kind = Kind::Picture { picture, size: *size, radius: *radius };
+                    // Places of one picture with nothing between them are one run.
+                    match runs.last_mut().filter(|last| last.kind == kind) {
+                        Some(last) if ink.iter().all(|part| part.is_empty()) => last.parts.extend(parts.to(after)),
+                        _ => {
+                            runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
+                            runs.push(Run { kind, on_head: false, parts: parts.to(after).collect() });
                         }
-                        None => ink.extend(instead),
                     }
                 }
-                ink.extend(parts);
+                ink.extend(parts.to(usize::MAX));
             }
             runs.push(Run { kind: Kind::Ink, on_head: false, parts: ink });
         }
@@ -1678,6 +1710,13 @@ pub(crate) mod tests {
         let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
         let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
         assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
+        // Also where some of them are in what moves.
+        let moving = Moving { solid: 0..0, ink: 1..6, motion: Motion::Turns, left: 5.0, right: 5.0 };
+        let moves = [Level { moving: vec![(moving, Went::default())], ..level[0].clone() }];
+        let scene = Scene { world: vec![&moves], time: TURN / 3, ..scene };
+        let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
+        let all = moves[0].parts(true, scene.time, scene.steady).concat();
+        assert!(shown == [&all[..12], &all[18..36]].concat() && shown[6..] != placed(0, &quads[1..6])[..]);
         // In another order than their ink's, and past its end, they end no shell.
         let [first, second] =
             [0..2, 4..90].map(|instead| (Pictured { instead, ..level[0].pictures[0].0.clone() }, None));
