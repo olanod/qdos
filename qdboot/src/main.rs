@@ -52,7 +52,7 @@ fn main() -> Result<ExitCode> {
             let bundle_pub = bundle_pub.map(|path| installer::bundle_pub(&path)).transpose()?;
             let signing = signing(&mut args)?;
             finish(args)?;
-            let build = installer::Build { cargo_profile, bundle_pub, signing };
+            let build = installer::Build { cargo_profile, bundle_pub, signing, say: |line| println!("{line}") };
             build.install(&board, &distro, &out, &mut |_| Ok(()))?;
             println!("{} with {}: packed into {}", board.display(), distro.display(), out.display());
         }

@@ -285,6 +285,8 @@ pub struct Build {
     pub bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
     /// With it, the update bundle of the image's slot is written next to the image.
     pub signing: Option<Signing>,
+    /// Takes what happens to each file pinned by its hash, which can be large, before it happens.
+    pub say: fn(String),
 }
 
 /// What `install` has just done, for a progress display.
@@ -358,7 +360,7 @@ impl Build {
             report(Update::File(path))?;
         }
 
-        let mirror = Mirror::default();
+        let mirror = Mirror::telling(&self.say);
         pack_packages(&board, profile, &lock, &mirror, &mut output, out_dir, report)?;
         if distro.app.values().any(|app| app.musl) {
             pack_libraries(&board, &lock, &mirror, library_files(&board)?, &mut output, report)?;
@@ -369,7 +371,12 @@ impl Build {
         if let Some(boot) = &board.boot {
             let mut models = BTreeMap::new();
             for RelativePath(list) in distro.app.values().filter_map(|app| app.models.as_ref()) {
-                models.extend(List::load(list)?.read(&mirror)?);
+                for (path, bytes) in List::load(list)?.read(&mirror)? {
+                    if models.get(&path).is_some_and(|other| *other != bytes) {
+                        return Err(eyre!("{path}: two lists of models have another file at this path"));
+                    }
+                    models.insert(path, bytes);
+                }
             }
             models.keys().try_for_each(|path| report(Update::File(Path::new("models").join(path))))?;
             self.write_image(&board, boot, name, models, out_dir, report)?;

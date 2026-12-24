@@ -158,7 +158,10 @@ are files of this source tree it names in `licences`: the image carries each at
 The models an app reads, too large for the initrd, are in a list that it names in
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
 texts of their `licences`. The image has them on a partition of their own, 512 MiB at most,
-which every app can read at `/models`. A build downloads what the cache lacks.
+which every app can read at `/models`. A build downloads what the cache lacks. An update
+doesn't bring models: the card is written anew. The board's kernel needs FAT: `vfat`,
+`nls_cp437` and `nls_utf8` in `modules`, unless it has them built in. A distro that packs
+`voice` without this line builds, but dictation says that speech isn't set up.
 
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
 `bare` runs the base system alone. `shell` runs the shell, linked against musl to load

@@ -94,7 +94,7 @@ pub enum NoText {
     NoMicrophone,
     /// There is no model for the language, or its files are not the right ones.
     NoModel,
-    /// There is no model at all.
+    /// There is no model at all, or none of the revisions that are looked for.
     NotSetUp,
 }
 

@@ -398,6 +398,7 @@ mod tests {
         }
         #[derive(serde::Deserialize)]
         struct Listed {
+            url: String,
             path: String,
             size: usize,
             sha256: String,
@@ -409,6 +410,10 @@ mod tests {
                 .map(|(name, pinned)| (format!("{}/{name}", model.folder), pinned.len, pinned.sha256))
         });
         assert_eq!(listed, files.collect::<Vec<_>>());
+        for Listed { url, path, .. } in &list.file {
+            let revision = path.split('/').next().unwrap().rsplit('-').next().unwrap();
+            assert!(url.contains(&format!("/resolve/{revision}")), "{path} is not from {url}");
+        }
     }
 
     /// The real models, which `just hears` fetches.

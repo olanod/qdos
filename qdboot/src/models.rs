@@ -16,7 +16,7 @@ pub struct List {
     /// file name.
     #[serde(default)]
     pub licences: Vec<RelativePath>,
-    #[serde(rename = "file")]
+    #[serde(default, rename = "file")]
     pub files: Vec<File>,
 }
 
@@ -26,7 +26,7 @@ impl List {
         toml::from_str(&text).map_err(|e| eyre!("{}: {e}", path.display()))
     }
 
-    /// The licences and the files, from the cache or downloaded, each with its path.
+    /// Downloads what the cache lacks, and gives the licences and the files, each with its path.
     pub fn read(&self, mirror: &Mirror) -> Result<Vec<(String, Vec<u8>)>> {
         let mut all = vec![];
         for RelativePath(path) in &self.licences {
@@ -39,5 +39,18 @@ impl List {
             all.push((file.path.0.to_string_lossy().into(), bytes));
         }
         Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_of_what_hears_loads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let list = List::load(&root.join("voice/models.toml")).unwrap();
+        assert_eq!(list.files.len(), 4);
+        assert!(list.licences.iter().all(|licence| root.join(&licence.0).is_file()));
     }
 }
