@@ -792,10 +792,10 @@ mod tests {
     #[test]
     fn long_quiet_before_the_first_words_is_not_heard() {
         let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
-        let (long, none) = (fake::silence(4.0), Vec::new());
+        let (long, short) = (fake::silence(4.0), fake::silence(0.2));
         let (en, es) = (Language::ENGLISH, Language::SPANISH);
         for (language, before, whole) in
-            [(en, &long, false), (en, &click, false), (en, &none, true), (es, &long, true), (es, &click, true)]
+            [(en, &long, false), (en, &click, false), (en, &short, true), (es, &long, true), (es, &click, true)]
         {
             let (shell, voice) = ShellEnd::pair().unwrap();
             let folder = tempfile::tempdir().unwrap();

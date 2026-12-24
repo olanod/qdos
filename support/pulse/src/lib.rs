@@ -53,12 +53,15 @@ const COMES: Duration = Duration::from_millis(200);
 pub struct Recorder {
     socket: UnixStream,
     rate: u32,
-    /// The stream's number at the server, once it is open, and how much sound the server keeps of it.
+    /// The stream's number at the server, once it is open.
     channel: u32,
+    /// How much sound the server keeps of it.
     holds: Duration,
-    /// When all was read last, how many samples were since, and from when on some are missing.
+    /// When the socket was last read empty with nothing missing.
     all_read: Instant,
+    /// How many samples came since.
     since: usize,
+    /// Since when they do not cover that time.
     missing: Option<Instant>,
     /// The message that comes now, once its header is read.
     message: Option<Header>,
@@ -133,15 +136,15 @@ impl Recorder {
     /// Reads into `samples` what was recorded since the last call, without a wait, and gives how
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
-    /// the server sent what it should not, or some sound is lost, as more came than it
-    /// [holds](Self::holds); it is then only to be dropped.
+    /// the server sent what it should not, or some sound is missing, as it is once
+    /// more came between two reads than it [holds](Self::holds); it is then only to be dropped.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
         let all = room.len();
-        let mut left = true;
+        let mut more = true;
         while room.len() > 0 {
             let Some(message) = self.message()? else {
-                left = false;
+                more = false;
                 break;
             };
             if message.channel.is_none() {
@@ -163,19 +166,21 @@ impl Recorder {
             self.message = Some(Header { left: message.left - read, ..message }).filter(|message| message.left > 0);
             // Nor with sound that is none.
             if !came || read == 0 {
-                left = came;
+                more = came;
                 break;
             }
         }
         let read = all - room.len();
         self.since += read;
-        if !left {
-            // The server drops what it has no room for, and says nothing of it.
+        if !more {
+            // The server drops what it has no room for, and says nothing of it. None is lost while all
+            // was read less than `holds` ago. After longer, what came since has to cover that time, or
+            // does so in a moment, as the server may still be sending what it kept.
             let (now, took) = (Instant::now(), self.all_read.elapsed());
             if took <= self.holds || took <= self.time(self.since) + COMES {
                 (self.all_read, self.since, self.missing) = (now, 0, None);
             } else if self.missing.get_or_insert(now).elapsed() > COMES {
-                return Err(Error::other("more sound came than the sound server keeps"));
+                return Err(Error::other("some sound is missing that the sound server did not keep, or not send"));
             }
         }
         Ok(read)
