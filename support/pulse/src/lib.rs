@@ -67,9 +67,9 @@ impl AsFd for Recorder {
 
 impl Recorder {
     /// Starts to record `rate` samples a second, for a program with this `name`, by which the
-    /// desktop shows the user who records. The server is the one that `$PULSE_SERVER` names, if
-    /// that is a socket of this machine, or else the user's own in `$XDG_RUNTIME_DIR`. It has
-    /// 3 s to open the stream, for which this waits.
+    /// desktop shows the user who records. The server is the user's own in `$XDG_RUNTIME_DIR`, or
+    /// the one that `$PULSE_SERVER` names, which has to be a socket of this machine. It has 3 s
+    /// to open the stream, for which this waits.
     ///
     /// Fails as [`ErrorKind::NotFound`] or [`ErrorKind::ConnectionRefused`] if there is no server,
     /// the first also if it has no microphone, as [`ErrorKind::PermissionDenied`] if it does not
@@ -343,7 +343,8 @@ mod tests {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let mut recorder = Recorder { socket, channel: 0, message: None, part: Vec::new() };
-        assert!(recorder.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in).is_err());
+        let answer = recorder.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in);
+        assert_eq!(answer.unwrap_err().kind(), ErrorKind::TimedOut);
         set_socket_passcred(&server, true).unwrap();
         let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
         let mut with = RecvAncillaryBuffer::new(&mut space);

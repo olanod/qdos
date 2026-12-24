@@ -3,7 +3,7 @@
 //!
 //! PulseAudio writes the protocol down in its sources: the numbers in `native-common.h`, the
 //! letters in `tagstruct.h`, and the order of what [`record`] asks in
-//! `command_create_record_stream` of `protocol-native.c`. Their own names stand here in capitals.
+//! `command_create_record_stream` of `protocol-native.c`. The commands and the errors have their own names here.
 
 use std::io::{Error, ErrorKind, Result};
 
@@ -23,7 +23,7 @@ const VERSIONS: u32 = 0xffff;
 /// The channel of what is no sound.
 const WORDS: u32 = u32::MAX;
 
-/// `PA_COMMAND_…`: what a message is.
+// `PA_COMMAND_…`: what a message is.
 const ERROR: u32 = 0;
 const REPLY: u32 = 2;
 const CREATE_RECORD_STREAM: u32 = 5;
@@ -31,7 +31,7 @@ const AUTH: u32 = 8;
 const SET_CLIENT_NAME: u32 = 9;
 const RECORD_STREAM_KILLED: u32 = 65;
 
-/// `PA_ERR_…`: why the server says no.
+// `PA_ERR_…`: why the server says no.
 const ACCESS: u32 = 1;
 const NOENTITY: u32 = 5;
 
@@ -179,7 +179,7 @@ pub fn answer(said: &[u8], ask: u32) -> Result<Option<Values<'_>>> {
         return Ok(Some(values));
     }
     Err(match values.number()? {
-        ACCESS => Error::new(ErrorKind::PermissionDenied, "the sound server lets nobody in who shows no cookie"),
+        ACCESS => Error::new(ErrorKind::PermissionDenied, "the sound server refuses this program, without a cookie"),
         NOENTITY => Error::new(ErrorKind::NotFound, "the sound server has no microphone"),
         code => Error::other(format!("the sound server says no, with its error {code}")),
     })
