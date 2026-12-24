@@ -95,8 +95,8 @@ impl Kept {
     /// What is before the caret of the field of `layout` that the user is typing in, if it ends
     /// there, or a word may; nothing of a password, nor of what is selected.
     pub fn before_caret<'a>(&'a self, layout: &'a Layout) -> Option<&'a str> {
-        let node = self.focus()?.node;
-        let field = layout.field(node).filter(|field| field.holds != Holds::Secret)?;
+        let focus = self.focus()?;
+        let (node, field) = (focus.node, layout.field(focus).filter(|field| field.holds != Holds::Secret)?);
         let text = self.text(node, &field.value);
         let at = self.caret(node).filter(|caret| !caret.selected)?;
         let (before, after) = text.split_at_checked(caret(text, at.after))?;
@@ -200,6 +200,10 @@ impl Kept {
     fn typed(&mut self, node: NodeId, field: &Field, typed_in: Version, text: String, caret: Caret) {
         if text != self.text(node, &field.value) {
             self.texts.insert(node, Given::new(text, typed_in));
+            // What is left of the rows it searches shows from its first.
+            if let Some(rows) = self.scrolls.get_mut(&node) {
+                (rows.item, rows.past) = (0, 0.0);
+            }
         }
         (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);
     }

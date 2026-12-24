@@ -702,6 +702,11 @@ impl Layout {
     /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
     /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
+        self.searched(kept).drawn(kept)
+    }
+
+    /// The same, of all that is in it.
+    fn drawn(&self, kept: &mut Kept) -> View {
         kept.go_on(self);
         let area = area(self.panel);
         let around = inset(self.panel, -MARGIN);
@@ -1088,7 +1093,7 @@ fn inset([[left, top], [right, bottom]]: Rect, by: f32) -> Rect {
 }
 
 /// `rect` moved up by `up`.
-fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
+pub(crate) fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
     [[left, top - up], [right, bottom - up]]
 }
 

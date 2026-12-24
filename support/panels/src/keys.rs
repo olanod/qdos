@@ -22,6 +22,8 @@
 //!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
 //! - **Words heard so far** in a field, while the user speaks there, are kept as if typed by any
 //!   key, before it does what it does; only Escape takes them away, and does no more then.
+//! - **In a select that can be searched**, while it is open, a character goes to its field, wherever
+//!   in it the focus is, and Enter there goes to the rows that are left.
 //! - **A desktop's Ctrl+A** selects all of the text in such a field: the next that is typed takes
 //!   its place. Ctrl+C and Ctrl+X copy it, but not a password, and Ctrl+V puts a text at the
 //!   caret, as one that is typed at once. Ctrl+Z takes back the last text that came at once,
@@ -34,7 +36,7 @@
 //! or else its first. While it is open, a press on what is in it does what that does and
 //! closes it; one anywhere else only closes it, whatever is there; and the gaze that rests
 //! elsewhere leaves the focus in it. Escape closes it too, and so do a key that moves the
-//! focus out of it, and a dialog that comes over it.
+//! focus out of it, and a dialog that comes over it; but not before the user is done typing in it.
 //!
 //! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
 //! for those typed in a field that it came over: they go on there until the user is done, by
@@ -128,11 +130,22 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app, once it has all that
     /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        self.searched(kept).does(view, kept, key)
+    }
+
+    /// The same, in the layout that `view` shows.
+    fn does(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         kept.by_keys = key != Key::Select;
         if key == Key::Escape && self.said(kept, "") != Said::Nowhere {
             return None;
         }
         self.keep_heard(kept);
+        // What is typed on a row that is searched for is what to look for.
+        if let Key::Char(_) = key
+            && let Some(search) = self.presses(kept).iter().find(|press| press.does == Does::Find)
+        {
+            kept.focus_on(Some(search.target));
+        }
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
         match (self.typed_in(view, kept), key) {
@@ -187,7 +200,7 @@ impl Layout {
         if let Some((way, by)) = scrolls.filter(|_| to == focus) {
             self.scroll_around(view, kept, way, by);
         }
-        if to != focus && to.and_then(|to| self.field(to.node)).is_none() {
+        if to != focus && !to.is_some_and(|to| self.is_field(to)) {
             kept.set_typing(false);
         }
         kept.focus_on(to);
@@ -196,15 +209,15 @@ impl Layout {
 
     /// The field that has the focus, if it shows or the user is typing in it.
     fn typed_in(&self, view: &View, kept: &Kept) -> Option<(NodeId, &Field)> {
-        let Target { node, .. } = kept.focus().filter(|&target| kept.typing() || view.shows(target))?;
-        Some((node, self.field(node)?))
+        let focus = kept.focus().filter(|&target| kept.typing() || view.shows(target))?;
+        Some((focus.node, self.field(focus)?))
     }
 
     /// The text selected in the field with the focus, if there is any, which may be copied: none of
     /// a password.
     pub fn copied<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {
-        let node = kept.focus()?.node;
-        kept.copied(node, self.field(node)?)
+        let focus = kept.focus()?;
+        kept.copied(focus.node, self.field(focus)?)
     }
 
     /// Puts the `text`, if there is any, in the field with the focus, at once, as if typed there.
@@ -240,10 +253,10 @@ impl Layout {
     /// paste or a select in this view says the words heard so far itself, before it does anything;
     /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
-        let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
+        let focus = kept.focus().filter(|_| kept.typing.heard.is_some());
         // It may have become a password's since, or none.
-        let field = node.and_then(|node| self.field(node)).filter(|field| field.holds != Holds::Secret);
-        let Some((node, field)) = node.zip(field) else {
+        let field = focus.and_then(|focus| self.field(focus)).filter(|field| field.holds != Holds::Secret);
+        let Some((Target { node, .. }, field)) = focus.zip(field) else {
             kept.typing.heard = None;
             return Said::Nowhere;
         };
@@ -289,9 +302,14 @@ impl Layout {
         let node = press.target.node;
         kept.press(press.target);
         let event = press.event(self.value(node, kept));
-        if press.does == Does::Open && !kept.opened(node) {
+        let opens = press.does == Does::Open && !kept.opened(node);
+        if opens {
             kept.open(node);
-            let inside = first(self.presses(kept).into_iter().filter(|press| kept.holds(press.target)));
+        }
+        if opens || press.does == Does::Find {
+            // To what it holds, not to the field to search that.
+            let inside = |press: &&Press| kept.holds(press.target) && press.does != Does::Find;
+            let inside = first(self.presses(kept).into_iter().filter(inside));
             kept.focus_on(inside.or(Some(press.target)));
         } else {
             kept.close();

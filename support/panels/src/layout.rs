@@ -95,7 +95,7 @@ const LONG_WORD: f32 = 12.0;
 
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub(crate) items: Vec<Item>,
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
@@ -276,12 +276,12 @@ impl Layout {
 
     /// Whether what is typed with the focus on `target` goes in it.
     pub fn is_field(&self, target: Target) -> bool {
-        self.field(target.node).is_some()
+        self.field(target).is_some()
     }
 
     /// Whether `target` is a field for a password.
     pub fn is_password(&self, target: Target) -> bool {
-        self.field(target.node).is_some_and(|field| field.holds == Holds::Secret)
+        self.field(target).is_some_and(|field| field.holds == Holds::Secret)
     }
 
     /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
@@ -290,10 +290,12 @@ impl Layout {
         kept.typing() && !kept.focus().is_some_and(|focus| self.is_field(focus))
     }
 
-    /// The field that `node` is, if it is one.
-    pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
-        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
-            What::Field(field) => Some(field),
+    /// The field that `target` is the box of, if it is one's.
+    pub(crate) fn field(&self, target: Target) -> Option<&Field> {
+        let at = self.place(target)?;
+        let mut inside = self.items.iter().take(self.items.get(at)?.end).skip(at);
+        inside.find_map(|item| match &item.what {
+            What::Field(field) if item.parent == Some(at) => Some(field),
             _ => None,
         })
     }

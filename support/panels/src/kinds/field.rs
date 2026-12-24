@@ -10,7 +10,7 @@ use taffy::{AlignItems, Dimension, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
-    Part, Role,
+    Icon, Part, Role,
     layout::{At, Field, Holds, Item, Metrics, Surface, Tree, What},
     press::{Does, Press},
     typing::MAX_TYPED,
@@ -28,37 +28,49 @@ impl Tree {
             Some("textarea") => Holds::Lines,
             _ => Holds::Line,
         };
-        let Metrics { ch, line, em, .. } = self.metrics;
+        let line = self.metrics.line;
         let text = node.text("value").unwrap_or_default();
         let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
         // One cut, or too long, is not typed in: the app would be sent it without its end.
         if value != text || text.len() > MAX_TYPED {
             self.disable(node);
         }
-        let disabled = self.is_disabled(node);
+        let mut style = self.control(node.layout, at);
+        if holds == Holds::Lines {
+            style.align_items = Some(AlignItems::STRETCH);
+            style.min_size.height = Dimension::length((CONTROL_LINES - 1.0 + ROWS) * line);
+        }
+        let role = if self.is_disabled(node) { Role::Faint } else { Role::Text };
+        let field = Field { value, placeholder, size: self.metrics.em, role, holds, width: 0.0 };
+        self.typed_in(Press::new(node.id, Part::Whole, Does::Activate), None, field, style, at)
+    }
+
+    /// Adds a box, set by `style`, with an `icon`, if any, and `field`, which `press` is for.
+    pub(super) fn typed_in(
+        &mut self,
+        press: Press,
+        icon: Option<Icon>,
+        field: Field,
+        mut style: Style,
+        at: At,
+    ) -> Option<()> {
+        let Metrics { ch, line, em, .. } = self.metrics;
+        let (node, disabled) = (Some(press.target.node), field.role == Role::Faint);
         let surface = Surface {
             fill: Some(if disabled { Role::Surface } else { Role::Panel }),
             border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
             radius: ROW_RADIUS * line,
             ..Surface::default()
         };
-        let mut style = self.control(node.layout, at);
-        if holds == Holds::Lines {
-            style.align_items = Some(AlignItems::STRETCH);
-            style.min_size.height = Dimension::length((CONTROL_LINES - 1.0 + ROWS) * line);
-        }
         let inset = LengthPercentage::length(INSET * ch);
         (style.padding.left, style.padding.right) = (inset, inset);
-        let row = Item {
-            press: Some(Press::new(node.id, Part::Whole, Does::Activate)),
-            ..Item::new(Some(node.id), What::Box(surface))
-        };
-        let inside = self.add(row, style, at)?;
+        let inside = self.add(Item { press: Some(press), ..Item::new(node, What::Box(surface)) }, style, at)?;
+        if let Some(icon) = icon {
+            self.icon(What::Icon(icon, Role::Muted), em, inside)?;
+        }
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        let role = if disabled { Role::Faint } else { Role::Text };
-        let field = What::Field(Field { value, placeholder, size: em, role, holds, width: 0.0 });
-        self.add(Item::new(Some(node.id), field), style, inside).map(drop)
+        self.add(Item::new(node, What::Field(field)), style, inside).map(drop)
     }
 }
 
