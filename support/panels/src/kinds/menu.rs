@@ -2,13 +2,13 @@
 //! shortcut at its end, which only says what the app does with the keys. The items of a
 //! submenu show under its label, further in, for all to be a look and a press away.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Style};
 
 use super::{Props, looks::*};
 use crate::{
     Icon, Part, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Field, Holds, Item, Metrics, Surface, Tree, What},
     over::{Over, While},
     press::{Does, Press},
 };
@@ -22,17 +22,18 @@ const INDENT: f32 = 2.0;
 impl Tree {
     pub(super) fn menu(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let label = self.text(node.text("label").unwrap_or_default(), self.metrics.em, Role::Text);
-        let rows = self.opener(node, label, None, at)?;
+        let rows = self.opener(node, label, None, false, at)?;
         self.menu_items(node, node, &mut 0, 0.0, rows)
     }
 
     /// Adds a control that shows `label` and opens rows beside it, chosen by `value` if they
-    /// are: where they go, in a scroll.
+    /// are: where they go, in a scroll; under a field to search them, if one `searches`.
     pub(super) fn opener(
         &mut self,
         node: &WidgetInstance,
         label: What,
         value: Option<(&'static str, Option<f64>)>,
+        searches: bool,
         at: At,
     ) -> Option<At> {
         let Metrics { ch, line, em, .. } = self.metrics;
@@ -46,11 +47,18 @@ impl Tree {
         let style = Style {
             flex_direction: FlexDirection::Column,
             padding: padding(PADDING * line, PADDING * line),
+            gap: gap(0.0, PADDING * line),
             ..Style::default()
         };
         let what = What::Box(Surface { radius: (PADDING + ROW_RADIUS) * line, ..OVER });
         let over =
             self.add(Item { over: Some(Over::Beside(While::Open)), ..Item::new(Some(node.id), what) }, style, opener)?;
+        if searches {
+            let [value, placeholder] = [String::new(), String::new()];
+            let field = Field { value, placeholder, size: em, role: Role::Text, holds: Holds::Line, width: 0.0 };
+            let style = Style { flex_shrink: 0.0, ..self.control(LayoutSpec::default(), over) };
+            self.typed_in(Press::new(node.id, Part::Search, Does::Find), Some(Icon::Search), field, &[], style, over)?;
+        }
         let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         style.overflow.y = Overflow::Hidden;
         style.min_size.width = Dimension::length(WIDE * ch);

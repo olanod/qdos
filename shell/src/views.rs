@@ -1117,6 +1117,8 @@ impl Viewer {
                         drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
                             layout.select(view, kept, taken)
                         })?;
+                    } else {
+                        self.taken();
                     }
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
@@ -1430,7 +1432,7 @@ impl Viewer {
         let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| self.looked) else { return };
         let scrolls = view.levels().iter().flat_map(|level| &level.pills).map(|pill| pill.scroll).collect();
         let attended = layout.attended(view, &self.kept, self.looks_at());
-        if self.pills.watch(scrolls, &attended, now) {
+        if self.pills.watch(scrolls, &attended, self.kept.scrolled_by_key(), now) {
             self.hand_over(false);
         }
     }
@@ -5337,7 +5339,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The select at the pill of a menu that is open, but which is on its way back, leaves that open.
+    /// The select at a pill of an open menu, gone or on its way back, leaves the menu open, and is taken:
+    /// the next keys may be for another view.
     #[test]
     fn a_menu_stays_open_for_a_press_at_its_pill() {
         let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
@@ -5351,8 +5354,7 @@ pub(crate) mod tests {
         steps.gaze(Some(beside), after(0));
         assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
         let mut pills = |tenths| {
-            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(tenths) };
-            steps.viewer.input(&mut steps.client, [select], after(tenths)).unwrap();
+            steps.press_at(gaze_at(at_pill), after(tenths));
             steps.viewer.watch(after(tenths));
             lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
         };
@@ -5381,6 +5383,20 @@ pub(crate) mod tests {
             steps.dwell(after(20));
             assert_eq!([20, 21].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
         }
+    }
+
+    /// A key that scrolls from elsewhere shows the pills of what it scrolls, for as long as a look past
+    /// them does.
+    #[test]
+    fn pills_show_as_a_key_scrolls_from_elsewhere() {
+        let (mut steps, start) = (Steps::new(Terms), Instant::now());
+        let (_, beside) = steps.target(0);
+        let after = |seconds| start + Duration::from_secs(seconds);
+        steps.gaze(Some(beside), after(0));
+        assert_eq!([0, 1].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+        steps.keys(&[Key::PageDown]);
+        assert!(steps.is_scrolled());
+        assert_eq!([2, 3, 4].map(|seconds| steps.pill(after(seconds))), [(true, true), (false, true), (false, false)]);
     }
 
     /// A button, and beside it a text with more than shows.

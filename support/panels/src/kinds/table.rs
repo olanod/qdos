@@ -13,7 +13,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercen
 
 use super::{Props, icons, listbox::SPREAD, looks::*};
 use crate::{
-    Icon, Part, Role, glyph,
+    Icon, Part, Role, Weight,
     layout::{At, Item, Metrics, Surface, Tree, What, lead},
     press::{Does, Press},
 };
@@ -95,16 +95,17 @@ impl Tree {
         let sorted = sorted(table).map(|(column, _)| column);
         let widths = (0..).zip(table.texts("cols")).take(most).map(|(index, name)| {
             let chevron = if sorted == Some(index) { 1.0 + ICON_GAP } else { 0.0 };
-            (SMALL * wide(name) + chevron) * em
+            (SMALL * wide(name, Weight::Regular) + chevron) * em
         });
         let mut widths: Vec<f32> = widths.collect();
         for row in &rows.children {
             for (width, cell) in widths.iter_mut().zip(&row.children) {
                 let cell = if is_badge(cell) {
-                    self.badge_width(cell, wide(cell.text("label").unwrap_or_default()))
+                    self.badge_width(cell, wide(cell.text("label").unwrap_or_default(), Weight::Regular))
                 } else {
-                    let text = cell.text("text").unwrap_or_default();
-                    (lead(icons::of(cell), text) + wide(text)) * em
+                    let ((size, _, weight), text) =
+                        (varied(cell, em, Role::Text), cell.text("text").unwrap_or_default());
+                    (lead(icons::of(cell), text) + wide(text, weight)) * size
                 };
                 *width = width.max(cell);
             }
@@ -158,8 +159,8 @@ fn is_badge(cell: &WidgetInstance) -> bool {
 }
 
 /// How wide `text` is, in ems, as far as a column is made wide for it.
-fn wide(text: &str) -> f32 {
-    text.chars().take(WIDEST).map(|c| glyph(c).advance).sum()
+fn wide(text: &str, weight: Weight) -> f32 {
+    text.chars().take(WIDEST).map(|c| weight.glyph(c).advance).sum()
 }
 
 #[cfg(test)]

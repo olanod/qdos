@@ -211,7 +211,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. An app names an icon by S4's name for it, to be before a text or a label
+  on the glasses. A strong text is of the same glyphs, their edge a texel further out, and
+  a bit further apart. An app names an icon by S4's name for it, to be before a text or a label
   ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
   still gets its label from the app: that is its name, and it shows if the icon is not known.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
@@ -315,25 +316,28 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do; of a long collection the app sends the part it is told shows, with
-  some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
-  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
-  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  PageDown do. A scroll across has them at its sides, and ← and → go along it. Of a long
+  collection the app sends the part it is told shows, with some around it, and bars show where
+  the rest will be. An app may have a scroll follow its
+  end, or its start: it stays there as more comes, until the user scrolls away, and again
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
+  after the user last looked at its scroll or near it, unless they go by the keys there, and
+  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
+  from elsewhere. The select at one that is not there yet presses nothing
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
   only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
   takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
-  the other language goes on in that. The words so far show in the field. The user ends it with a
+  a password or a number, and Ctrl+Shift+Space does in Spanish instead of English; as they
+  speak, the one of the other language goes on in that. The words so far show in the field. The user ends it with a
   pause, or with the same keys again, and the app is told once, of the whole text
   ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
   after 20 s of speech; and any other key, or a select, ends it with the words that show, but
   Escape drops them. The same keys while the text is still being written have the user speak on
   once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
-  have one to speak, where the system can hear and not in a password. While it listens that key
+  have one to speak, where the system can hear and not in such a field. While it listens that key
   shows how loud the user is, and ends it. One beside it changes the language, which stays so for
   all fields, and as they speak keeps their words and goes on in the other: the app is told of
   each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
