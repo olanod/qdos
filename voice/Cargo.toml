@@ -11,6 +11,7 @@ description = "Hears what is said and writes it down"
 [dependencies]
 conduits = { path = "../support/conduits" }
 libm = "0.2"
+pulse = { path = "../support/pulse" }
 qdos = { path = "../qdos" }
 rustix = { workspace = true, features = ["event"] }
 rusty-alsa = { path = "../support/rusty-alsa" }

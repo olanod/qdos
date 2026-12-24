@@ -1,5 +1,6 @@
 //! The process: an app that the system starts, with the grant `microphone` and a conduit
-//! to the shell. Until the shell asks it waits, with no microphone open and no model in memory.
+//! to the shell, or that a desktop's window starts, with the conduit alone. Until the shell
+//! asks it waits, with no microphone open and no model in memory.
 
 use std::{
     io,
@@ -26,13 +27,27 @@ use crate::{
 /// The app that may hear what the microphone does, whoever else a distro gives a conduit.
 const SHELL: &str = "shell";
 
-/// Runs until the system stops, over `connection`, which the system gave the app. The models
-/// are in `folder`, each in one named after it. Fails as the connection does, or the conduit of a
-/// shell that runs.
-pub fn run(connection: OwnedFd, folder: PathBuf) -> Result<(), qdos::Error> {
+/// Whose microphones it hears with.
+pub enum Microphones {
+    /// Those that the system gives it, by its grant.
+    System,
+    /// The one that the user chose for their desktop, which its sound server has.
+    Desktop,
+}
+
+/// Runs until the system stops, over `connection`, which the system gave the app, or the window of
+/// a desktop in its place. The models are in `folder`, each in one named after it. Fails as the
+/// connection does, or the conduit of a shell that runs.
+pub fn run(connection: OwnedFd, folder: PathBuf, microphones: Microphones) -> Result<(), qdos::Error> {
     let system = System::connect(connection)?;
     system.ready()?;
-    let mut process = Process { folder, open: microphone::open, streams: Vec::new(), conversation: None };
+    let open: Open = match microphones {
+        Microphones::System => |streams| first(streams, microphone::open),
+        Microphones::Desktop => |_| {
+            microphone::of_desktop().inspect_err(|error| eprintln!("the desktop's microphone: {error}")).ok()
+        },
+    };
+    let mut process = Process { folder, open, streams: Vec::new(), conversation: None };
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -47,15 +62,16 @@ pub fn run(connection: OwnedFd, folder: PathBuf) -> Result<(), qdos::Error> {
 
 struct Process {
     folder: PathBuf,
-    /// What makes a stream a microphone.
+    /// What opens a microphone, of the `streams` if it is one of the system's.
     open: Open,
-    /// The microphones there are, the best first.
-    streams: Vec<(StreamInfo, OwnedFd)>,
+    /// The microphones that the system gave, the best first.
+    streams: Vec<Stream>,
     /// With the shell that runs now.
     conversation: Option<Conversation>,
 }
 
-type Open = fn(&OwnedFd) -> io::Result<Box<dyn Microphone>>;
+type Stream = (StreamInfo, OwnedFd);
+type Open = fn(&[Stream]) -> Option<Box<dyn Microphone>>;
 
 impl Process {
     /// Waits until there may be something to do.
@@ -97,7 +113,7 @@ impl Process {
     /// there is another only once this process starts anew.
     fn go_on(&mut self) -> io::Result<()> {
         let Some(conversation) = &mut self.conversation else { return Ok(()) };
-        match conversation.go_on(|| first(&self.streams, self.open)) {
+        match conversation.go_on(|| (self.open)(&self.streams)) {
             Ok(()) => Ok(()),
             // The next one comes with a conduit of its own.
             Err(conduits::Error::Closed) => {
@@ -110,7 +126,7 @@ impl Process {
 }
 
 /// The first of the `streams` that opens.
-fn first(streams: &[(StreamInfo, OwnedFd)], open: Open) -> Option<Box<dyn Microphone>> {
+fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Microphone>>) -> Option<Box<dyn Microphone>> {
     let say = |info: &StreamInfo, error: &io::Error| eprintln!("the microphone {}: {error}", info.id);
     streams.iter().find_map(|(info, file)| open(file).inspect_err(|error| say(info, error)).ok())
 }
@@ -118,7 +134,7 @@ fn first(streams: &[(StreamInfo, OwnedFd)], open: Open) -> Option<Box<dyn Microp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AT_ONCE, engine::Engine, fake};
+    use crate::{AT_ONCE, RATE, engine::Engine, fake, microphone::Desktop};
     use qdos::{
         FromUser, SystemEnd, ToUser, VERSION,
         apps::Name,
@@ -126,7 +142,16 @@ mod tests {
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
-    use std::{fs::File, os::fd::BorrowedFd, thread, time::Duration};
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::{
+            fd::BorrowedFd,
+            unix::net::{UnixListener, UnixStream},
+        },
+        thread,
+        time::Duration,
+    };
     use tempfile::TempDir;
 
     fn sockets() -> (OwnedFd, OwnedFd) {
@@ -190,7 +215,8 @@ mod tests {
     }
 
     fn process() -> Process {
-        Process { folder: PathBuf::new(), open: Stand::open, streams: Vec::new(), conversation: None }
+        let open: Open = |streams| first(streams, Stand::open);
+        Process { folder: PathBuf::new(), open, streams: Vec::new(), conversation: None }
     }
 
     /// One with a model of the tests, and the shell's end.
@@ -207,7 +233,7 @@ mod tests {
         let system = SystemEnd::try_from(system).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().into();
-        let process = thread::spawn(move || run(app, path));
+        let process = thread::spawn(move || run(app, path, Microphones::System));
         assert_eq!(system.recv().unwrap(), FromUser::Hello { version: VERSION });
         system.send(&ToUser::Hello { version: VERSION }).unwrap();
         assert_eq!(system.recv().unwrap(), FromUser::Ready);
@@ -250,6 +276,82 @@ mod tests {
         shell.send(&listen(2)).unwrap();
         process.go_on().unwrap();
         assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::NoMicrophone)));
+    }
+
+    /// What a desktop's sound server sends: words, or the sound of a stream.
+    fn message(channel: u32, bytes: &[u8]) -> Vec<u8> {
+        [&[bytes.len() as u32, channel, 0, 0, 0].map(u32::to_be_bytes).concat(), bytes].concat()
+    }
+
+    /// Lets the next program in at `server`, and opens its stream, the number 7, once `asked` is done.
+    fn opens(server: &UnixListener, asked: impl FnOnce()) -> UnixStream {
+        let (mut stream, _) = server.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let numbers = |numbers: &[u32]| -> Vec<u8> {
+            numbers.iter().flat_map(|number| [&b"L"[..], &number.to_be_bytes()].concat()).collect()
+        };
+        let ask = |stream: &mut UnixStream| {
+            let mut header = [0; 20];
+            stream.read_exact(&mut header).unwrap();
+            let length = u32::from_be_bytes(*header.first_chunk().unwrap());
+            stream.read_exact(&mut vec![0; length as usize]).unwrap();
+        };
+        for answer in [numbers(&[2, 0, 35]), numbers(&[2, 1])] {
+            ask(&mut stream);
+            stream.write_all(&message(u32::MAX, &answer)).unwrap();
+        }
+        ask(&mut stream);
+        asked();
+        // It keeps 2 s, of 16 000 samples a second.
+        let format = b"a\x03\x01\0\0\x3e\x80";
+        let answer = [&numbers(&[2, 2, 7, 1, 64_000, 640]), &format[..]].concat();
+        stream.write_all(&message(u32::MAX, &answer)).unwrap();
+        stream
+    }
+
+    /// A server of its own, never the one of who runs this.
+    #[test]
+    fn it_hears_with_the_desktops_microphone() {
+        let (process, shell, folder) = with_a_shell();
+        let path = folder.path().join("native");
+        let server = UnixListener::bind(&path).unwrap();
+        let open = || -> Option<Box<dyn Microphone>> {
+            Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
+        };
+        let sound: Vec<u8> = [fake::clip("en"), fake::silence(2.0)]
+            .concat()
+            .iter()
+            .flat_map(|sample| ((sample * 32768.0) as i16).to_le_bytes())
+            .collect();
+        thread::scope(|scope| {
+            // Should this fail, it closes the stream that the server's thread writes to.
+            let mut conversation = process.conversation.unwrap();
+            let stream = scope.spawn(|| {
+                let mut stream = opens(&server, || {});
+                // It is closed before the end of the quiet.
+                sound.chunks(640).take_while(|some| stream.write_all(&message(7, some)).is_ok()).count();
+                stream
+            });
+            shell.send(&listen(1)).unwrap();
+            conversation.go_on(open).unwrap();
+            assert_eq!(conversation.microphone().unwrap().holds(), Duration::from_secs(2));
+            while conversation.microphone().is_some() {
+                conversation.go_on(open).unwrap();
+            }
+            let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
+            assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+            stream.join().unwrap();
+            // The user cancels while the server takes its time to open the next one.
+            let stream = scope.spawn(|| opens(&server, || shell.send(&ToVoice::Cancel { id: 2 }).unwrap()));
+            shell.send(&listen(2)).unwrap();
+            conversation.go_on(open).unwrap();
+            let mut stream = stream.join().unwrap();
+            conversation.go_on(open).unwrap();
+            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::Cancelled)));
+            // It is closed already.
+            stream.set_nonblocking(true).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
     }
 
     /// The system makes a new conduit once one of its two ends starts anew.

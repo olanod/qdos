@@ -29,7 +29,8 @@ resolver 3).
   text on the processor, in safe Rust, with models it only reads if they are the pinned
   ones. The `shell` distro packs it, but not the models: `just hears` fetches them into
   `target/models/`, whose folders are to be copied by hand into `/qdos/models/`, which is
-  `models/` on the card's `data` partition.
+  `models/` on the card's `data` partition. `just window` hears with them too, if they
+  are there, by the desktop's microphone: Ctrl+Space in a text field.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
@@ -43,7 +44,8 @@ resolver 3).
   link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `speech` (what the shell and the process that hears say to each other),
-  `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
+  `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers), `pulse` (a
+  desktop's microphone, from its sound server).
 
 ## Build & run
 
@@ -65,6 +67,8 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
+| `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation once `just hears` has fetched the models |
+| `just hears` | fetch the models that hear, 286 MB, into `target/models/`, and test them on two clips |
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
 | `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |
