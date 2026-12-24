@@ -416,15 +416,17 @@ impl Ground {
 
     /// The meshes of the thing's shade on the `floor`, if there is one, and of the thing in high detail and
     /// in low, as far as it has them, with so much `left` for things and for shades, of which it takes what
-    /// is drawn at first. What is about the viewer has no shade.
+    /// is drawn at first. It is in high detail only if that leaves what the `others` take at the least. What is
+    /// about the viewer has no shade.
     fn meshes(
         &self,
         thing: &Thing,
         floor: bool,
         says: &mut Vec<String>,
         (left, unshaded): &mut ([usize; 3], f32),
+        others: [usize; 3],
     ) -> Result<(Weighs, [Option<Mesh>; 3])> {
-        let shapes = thing.placed(left)?;
+        let shapes = thing.placed(left, others)?;
         let corners = &shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.corners;
         let (under, about) = (Shade::under(corners), is_about(corners));
         let mut shade = None;
@@ -474,9 +476,11 @@ impl World {
             says.push(format!("{} things are given for the world: none past {GIVEN} is drawn", things.len()));
         }
         let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
-        for thing in things.iter().take(GIVEN) {
+        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
             let mut less = left;
-            match ground.meshes(thing, floor, &mut says, &mut less) {
+            let others = things.iter().take(GIVEN).skip(nth + 1).map(Thing::least);
+            let others = others.fold([0; 3], |all, one| [0, 1, 2].map(|n| all[n] + one[n]));
+            match ground.meshes(thing, floor, &mut says, &mut less, others) {
                 Ok((weighs, meshes)) => {
                     left = less;
                     weights.push(weighs);
@@ -656,11 +660,26 @@ impl Thing {
             && self.groups.iter().zip(&other.groups).all(same)
     }
 
+    /// How many things, corners and triangles it takes in high detail and in low.
+    fn takes(&self) -> [[usize; 3]; 2] {
+        [Detail::High, Detail::Low].map(|detail| {
+            self.groups_in(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
+                [things, corners + group.corners.len(), triangles + group.triangles.len()]
+            })
+        })
+    }
+
+    /// The same in the least that it can be drawn in.
+    fn least(&self) -> [usize; 3] {
+        let [high, low] = self.takes();
+        if low[2] > 0 { low } else { high }
+    }
+
     /// Its shape in high detail and in low, as far as it has them: only in low where it looks small, or
-    /// there is no room for more. With so many things, corners and triangles `left`, what the first of
-    /// these takes is gone. It is at rest. What there is no room for is refused before any of its corners
-    /// is placed.
-    fn placed(&self, left: &mut [usize; 3]) -> Result<[Option<Shape>; 2]> {
+    /// there is no room for more beside what the `others` take, which come after it. With so many things,
+    /// corners and triangles `left`, what the first of these takes is gone. It is at rest. What there is no
+    /// room for is refused before any of its corners is placed.
+    fn placed(&self, left: &mut [usize; 3], others: [usize; 3]) -> Result<[Option<Shape>; 2]> {
         self.model.check(&self.groups.iter().map(|group| &**group).collect::<Vec<_>>())?;
         let Pose { at, turn, scale } = self.pose;
         if !at.iter().all(|c| c.is_finite()) || !turn.iter().map(|c| c * c).sum::<f32>().is_normal() {
@@ -669,16 +688,15 @@ impl Thing {
         if !scale.iter().all(|scale| limits::SCALE.contains(scale)) {
             return Err("it is too small or too large".into());
         }
-        let takes = [Detail::High, Detail::Low].map(|detail| {
-            self.groups_in(detail).fold([1, 0, 0], |[things, corners, triangles], (_, group)| {
-                [things, corners + group.corners.len(), triangles + group.triangles.len()]
-            })
-        });
+        let takes = self.takes();
         if takes.iter().all(|[.., triangles]| *triangles == 0) {
             return Err("nothing of it is to be seen".into());
         }
-        let fits = |takes: [usize; 3]| takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left);
-        let [high, low] = takes.map(fits);
+        let fits =
+            |takes: [usize; 3], others: [usize; 3]| takes[2] > 0 && (0..3).all(|n| takes[n] + others[n] <= left[n]);
+        // One that has a single detail is drawn in that, whatever comes after it.
+        let low = fits(takes[1], [0; 3]);
+        let high = fits(takes[0], if low { others } else { [0; 3] });
         let low = low.then(|| self.in_detail(Detail::Low)).transpose()?;
         let small = low.as_ref().is_some_and(|low| looks(&low.corners) < SMALL);
         let high = (high && !small).then(|| self.in_detail(Detail::High)).transpose()?;
@@ -875,7 +893,7 @@ pub(crate) mod tests {
 
     /// A thing that has both details is drawn in high while it looks large, by its size as by its
     /// distance, and can then thin out; it is in low from further on, or where there is no room for the
-    /// high. One with a single detail is drawn in that.
+    /// high, also beside what comes after it. One with a single detail is drawn in that.
     #[test]
     fn a_thing_that_looks_small_is_in_low_detail() {
         let (high, group) = cube(Material::Satin, Detail::High);
@@ -883,15 +901,24 @@ pub(crate) mod tests {
         both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
         // The low one of a single triangle, so that it is told apart.
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
-        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize| {
+        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize, others: [usize; 3]| {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
-            let shapes = thing(model, groups, pose).placed(&mut [1, 100, room]).unwrap();
+            let shapes = thing(model, groups, pose).placed(&mut [2, 100, room], others).unwrap();
             shapes.map(|shape| shape.map_or(0, |shape| shape.triangles.len() / 3))
         };
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [[12, 1], [0, 1]]);
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12)), [[12, 1], [0, 1]]);
-        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11), [0, 1]);
-        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12), [12, 0]);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12, [0; 3])), [[12, 1], [0, 1]]);
+        assert_eq!(
+            [5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12, [0; 3])),
+            [[12, 1], [0, 1]]
+        );
+        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11, [0; 3]), [0, 1]);
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12, [0; 3]), [12, 0]);
+        // Room is left for one more, unless there is no other detail.
+        assert_eq!(
+            [12, 13].map(|room| triangles(&both, &[&group, &low], 5.0, 1.0, room, [1, 3, 1])),
+            [[0, 1], [12, 1]]
+        );
+        assert_eq!(triangles(&high, &[&group], 5.0, 1.0, 12, [1, 3, 1]), [12, 0]);
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
@@ -905,7 +932,7 @@ pub(crate) mod tests {
         let pose = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
         let cube = thing(&model, &[&group], pose);
         let mut left = [3, 60, 30];
-        let [None, Some(Shape { corners, triangles })] = cube.placed(&mut left).unwrap() else { panic!() };
+        let [None, Some(Shape { corners, triangles })] = cube.placed(&mut left, [0; 3]).unwrap() else { panic!() };
         assert_eq!((corners.len(), triangles.len(), left), (24, 36, [2, 36, 18]));
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
         for (corner, from) in corners.iter().zip(&group.corners) {
@@ -919,7 +946,7 @@ pub(crate) mod tests {
         }
         let refused = |thing: &Thing, mut left| {
             let before = left;
-            assert!(thing.placed(&mut left).is_err());
+            assert!(thing.placed(&mut left, [0; 3]).is_err());
             assert_eq!(left, before);
         };
         for left in [[0, 36, 18], [2, 23, 18], [2, 36, 11]] {
@@ -991,7 +1018,7 @@ pub(crate) mod tests {
         let (model, group) = cube(Material::Satin, Detail::High);
         let shade = |up| {
             let thing = thing(&model, &[&group], Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY });
-            Shade::under(&thing.placed(&mut MOST.clone()).unwrap()[0].as_ref().unwrap().corners)
+            Shade::under(&thing.placed(&mut MOST.clone(), [0; 3]).unwrap()[0].as_ref().unwrap().corners)
         };
         // Its underside is half a metre above the model's origin.
         let on_floor = shade(FLOOR - 0.5);
