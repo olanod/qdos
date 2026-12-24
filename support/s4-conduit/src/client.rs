@@ -261,6 +261,15 @@ impl Client {
         Ok((sent == TrySend::Sent).then_some(sequence))
     }
 
+    /// Tells the app that its view now has as many columns and lines as `viewport`, its hello's
+    /// until then: the app's next view goes by them. Whether it was told: not while there is no
+    /// document yet, or no room, and is then to be told again.
+    pub fn resize(&mut self, viewport: Viewport) -> Result<bool, Error> {
+        let Some(drawn) = self.drawing() else { return Ok(false) };
+        let resized = UiEvent::Viewport { width: viewport.columns, height: viewport.rows };
+        Ok(self.try_send(resized, drawn)?.is_some())
+    }
+
     /// Whether `node` may no longer be what was `drawn`, so that a press on it may mean another:
     /// it changed, it has gone, or one came or went around it. The app is asked this of the node
     /// that an event is at, and can't be of one that was pressed to run another node's command.
