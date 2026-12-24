@@ -120,9 +120,10 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
-/// The most pixels of a side of a picture, and of all those that the shell takes for a view: more
-/// than there are on both displays of the glasses.
+/// The most pixels of a side of a picture that the shell takes.
 pub const MAX_SIDE: u32 = 4096;
+/// The most pixels of all the pictures that the shell has for a view, by the sizes that its document
+/// names: about as many as there are on both displays of the glasses.
 pub const VIEW_PIXELS: u64 = 1 << 22;
 
 /// The kind of the flow of a file's bytes.
