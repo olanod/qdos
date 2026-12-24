@@ -115,7 +115,8 @@ struct Apart {
 
 impl Apart {
     /// How a display of `lease` shows a world, on `primary` and an overlay plane of the CRTC, in
-    /// a mode of `size`. Fails if it can't, as a test commit says.
+    /// a mode of `size`. Fails if it can't, as a test commit says: as it is asked once, what it
+    /// made until then is left to the end of the lease.
     fn new(
         lease: &OwnedFd,
         gpu: &Gpu,

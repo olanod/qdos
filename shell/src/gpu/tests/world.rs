@@ -62,15 +62,24 @@ fn the_world_is_behind_all() {
 }
 
 /// Drawn apart, at half the size, and the frame laid over it as planes do, all is as in one
-/// frame, for both eyes: where the panels are solid; and where the world shows, a pixel of it is
-/// as four of the frame's are on the whole, and more so than of those beside them.
+/// frame, for both eyes: where the panels are solid; where the world shows, a pixel of it being
+/// as four of the frame's are on the whole, and more so than of those beside them; and where it
+/// shows through what is before it, dark or light.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_apart_shows_as_in_one_frame() {
     let (card, gpu) = open();
     let world = World::new(&gpu, &Textures::compute()).unwrap();
     let [width, height] = [2560, 720];
-    let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
+    let mut shown = at_rest().0;
+    let veil = |left, color| {
+        let rect = [[left, 0.0], [left + 200.0, 400.0]];
+        panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color }
+    };
+    let veils = [veil(-500.0, [0, 0, 0, 90]), veil(-300.0, [255, 255, 255, 170])];
+    let veils = Level { ink: placed(0, &veils), ..Level::default() };
+    shown.levels = shown.levels.iter().cloned().chain([veils]).collect();
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
     let scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, Some([width, height]), &panels);
     let (dmabuf, frame, over) = dumb(&card, width, height);
     let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
@@ -100,6 +109,13 @@ fn the_world_apart_shows_as_in_one_frame() {
     let solid = || (0..over.len()).filter(|&at| over[at][3] == 255);
     let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
     assert!(solid().count() > 200_000 && solid().all(|at| near(rgb(over[at]), rgb(whole[at]))));
+    let through = || (0..over.len()).filter(|&at| (1..255).contains(&over[at][3]));
+    let as_whole = |at: usize| {
+        let [x, y] = [at as u32 % width, at as u32 / width];
+        let world = f64::from(behind(x / 2, y / 2)[1]) * (1.0 - f64::from(over[at][3]) / 255.0);
+        (f64::from(over[at][1]) + world - f64::from(whole[at][1])).abs() < 5.0
+    };
+    assert!(through().count() > 100_000 && through().all(as_whole));
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.
