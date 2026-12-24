@@ -438,13 +438,23 @@ impl<'a> Mirror<'a> {
         // By its hash: a file pinned so is the same whichever URL names it.
         let dir = self.cache.join("sha256");
         fs::create_dir_all(&dir)?;
+        // Until the end one run alone writes there: another could write on in a file that
+        // this one has checked.
+        let alone = fs::File::open(&dir)?;
+        if alone.try_lock().is_err() {
+            (self.say)(format!("{url}: another qdboot is downloading: waiting for it"));
+            alone.lock()?;
+        }
         let path = dir.join(&**sha256);
         if let Some(bytes) = from_cache(&path, check) {
             return bytes;
         }
         let part = path.with_extension("part");
-        self.complete(url, &fs::File::options().create(true).append(true).open(&part)?, size)?;
+        let file = fs::File::options().create(true).append(true).open(&part)?;
+        self.complete(url, &file, size)?;
         let bytes = check(fs::read(&part)?).or_else(|e| fs::remove_file(&part).and(Err(at(url)(e))))?;
+        // A file that has its name is whole after a power cut too.
+        file.sync_all()?;
         fs::rename(&part, &path)?;
         Ok(bytes)
     }
@@ -1001,6 +1011,34 @@ mod tests {
         let err = error(download(Files::from([(url.to_string(), b"firmwarf".to_vec())])));
         assert!(err.starts_with(&format!("{url}: SHA-256 is")) && err.ends_with(&format!("the pin says {}", &*pin)), "{err}");
         assert_eq!(fs::read_dir(cache.join("sha256")).unwrap().count(), 0);
+    }
+
+    /// Of two runs at once that lack a file, one downloads it, and the other waits for it.
+    #[test]
+    fn two_runs_download_a_file_once() {
+        use std::{
+            io::Write,
+            sync::atomic::{AtomicU32, Ordering::Relaxed},
+            thread,
+        };
+        let url = Url::try_from(format!("{PINNED}hello")).unwrap();
+        let pin = Sha256::try_from(sha256_hex(b"hello")).unwrap();
+        let (cache, times) = (scratch("two_runs"), AtomicU32::new(0));
+        let run = || {
+            let append = |_: &str, mut part: &fs::File, _: u64, _: u64| {
+                times.fetch_add(1, Relaxed);
+                thread::sleep(Duration::from_millis(100));
+                part.write_all(b"hello")
+            };
+            let get = |_: &str, _| unreachable!();
+            let mirror = Mirror { cache: cache.clone(), keys: KEYS, get: &get, append: &append, say: &|_| () };
+            assert_eq!(mirror.download(&url, 5, &pin).unwrap(), b"hello");
+        };
+        thread::scope(|scope| {
+            scope.spawn(run);
+            scope.spawn(run);
+        });
+        assert_eq!(times.into_inner(), 1);
     }
 
     /// A file is put where it is asked for, in place of one that is not it, and one that
