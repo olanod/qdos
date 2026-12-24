@@ -906,11 +906,12 @@ impl Viewer {
         }
     }
 
-    /// When the document is to be laid out again, if it changed: once `RELAYOUT`, a press, and an app
-    /// that is to answer with a view of another size, all let it.
+    /// When the document is to be laid out again, if it changed, or the user moved the line of a splitter:
+    /// once `RELAYOUT`, a press, and an app that is to answer with a view of another size, all let it.
     fn lays_out_at(&self) -> Option<Instant> {
         let from = self.next_layout.max(self.lays_out_from);
-        self.changed.then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
+        let is_stale = || self.shown.as_ref().is_some_and(|shown| shown.layout.is_stale(&self.kept));
+        (self.changed || is_stale()).then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
     }
 
     /// The size of the panel that the view of `client`'s app is to be on: at the side, if it wants to.
@@ -1459,8 +1460,7 @@ impl Viewer {
     }
 
     /// Draws the view again if what is kept of it changed: whether it did, or the keys on the screen. It is
-    /// flat under those, and so drawn once more if they go with what it shows now. It is laid out again
-    /// later if the user moved the line of a splitter.
+    /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
         loop {
@@ -1469,7 +1469,6 @@ impl Viewer {
             self.kept.flatten(self.pad.is_some());
             let Some(shown) = &mut self.shown else { return drawn };
             if !self.kept.changed() {
-                self.changed |= shown.layout.is_stale(&self.kept);
                 return drawn;
             }
             shown.view = shown.layout.draw(&mut self.kept);
@@ -2207,7 +2206,10 @@ pub(crate) mod tests {
             sent.unwrap().is_none()
         });
         assert!(full, "always room");
-        steps.viewer.input(&mut steps.client, [Input::Side { size: OTHER, named: true }], then).unwrap();
+        // One that comes as a layout is made is for the next.
+        assert!(steps.viewer.lays_out_at().is_none() && steps.typing.0.give(Input::Side { size: OTHER, named: true }));
+        steps.lay_out();
+        assert!(steps.viewer.lays_out_at().is_some());
         for told in [ONE, OTHER] {
             steps.viewer.resize(&mut steps.client, then).unwrap();
             assert_eq!(steps.viewer.told_size, told);
@@ -2786,22 +2788,25 @@ pub(crate) mod tests {
     }
 
     /// The line of a splitter moves as its button is pressed, before the app answers. It stays there if
-    /// the app takes that, and goes back if not, though the app sends no document.
+    /// the app takes that, and goes back if not, though the app sends no document. Each time one layout is
+    /// made, also if the user does something meanwhile.
     #[test]
     fn a_line_moves_at_once() {
         for takes in [true, false] {
             let mut steps = Steps::new(Halves(0.5, takes));
             let left = |steps: &Steps| steps.target(1).1[0];
+            let is_due = |steps: &Steps| steps.viewer.lays_out_at().is_some();
             let was = left(&steps);
             steps.keys(&[Key::Tab, Key::Right, Key::Enter]);
-            assert!(steps.viewer.changed && left(&steps) == was);
+            assert!(is_due(&steps) && left(&steps) == was);
+            steps.type_meanwhile(&[Key::Left, Key::Right]);
             steps.lay_out();
             let moved = left(&steps);
-            assert!(moved > was && !steps.viewer.changed, "{moved} {was}");
+            assert!(moved > was && !is_due(&steps), "{moved} {was}");
             steps.settle();
-            assert!(steps.viewer.changed);
+            assert!(is_due(&steps));
             steps.lay_out();
-            assert_eq!((left(&steps), steps.viewer.changed), (if takes { moved } else { was }, false));
+            assert_eq!((left(&steps), is_due(&steps)), (if takes { moved } else { was }, false));
         }
     }
 
