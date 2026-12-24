@@ -113,17 +113,17 @@ impl Kept {
     }
 
     /// Types `key` in `field`, the node `node`, which has the focus, in the document
-    /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing,
-    /// and else go past it; but a number they always take up or down.
+    /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing, and
+    /// take a number up or down; and else go past it.
     pub(crate) fn type_key(&mut self, node: NodeId, field: &Field, typed_in: Version, key: Key) -> bool {
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
         let after = match key {
             Key::Undo => self.at_once(node, field).map(|last| (last.was.clone(), last.caret)),
+            Key::Up | Key::Down if !self.typing.on => None,
             Key::Up | Key::Down if field.holds == Holds::Number => {
                 Some((counted(was, key == Key::Up).unwrap_or_else(|| was.into()), Caret::default()))
             }
-            Key::Up | Key::Down if !self.typing.on => None,
             _ => edited(was, self.typing.caret, width, key),
         };
         let Some((text, caret)) = after else { return false };

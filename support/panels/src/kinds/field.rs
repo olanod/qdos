@@ -5,10 +5,10 @@
 //! It is at least [`ROWS`] lines high, and higher if the app says so, however much is in it, so that
 //! no key asks for a layout.
 //!
-//! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are. S4 has no
-//! word for how far it may go, and any text may still be typed, for the app to check. A search has a
-//! magnifier, and a × that clears it. After a press on one of these the user doesn't type, as they
-//! picked no field.
+//! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are while the
+//! user types there. S4 has no word for how far it may go, and any text may still be typed, for the
+//! app to check. A search has a magnifier, and a × that clears it. After a press on one of these the
+//! user doesn't type, as they picked no field.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, LengthPercentage, Style};
@@ -729,7 +729,7 @@ mod tests {
     }
 
     /// The parts of a number take it one down or up from what was typed, with its decimals, and so do ↓
-    /// and ↑; what is no number stays. The app is sent the text, and the user types only after the keys.
+    /// and ↑ once the user types there, and not before; what is no number stays. The app is sent the text.
     #[test]
     fn a_number_goes_up_and_down() {
         for (text, up, down) in [
@@ -752,6 +752,8 @@ mod tests {
                 assert!(app.kept.focus() == Some(Target { part, ..field }) && !app.kept.typing());
                 let mut app = new();
                 app.kept.focus_on(Some(field));
+                assert_eq!(app.key(key), None);
+                assert_eq!(app.select(Some(field)), None);
                 assert_eq!(app.key(key), sent, "{text:?}");
                 assert!(app.kept.focus() == Some(field) && app.kept.typing());
             }
