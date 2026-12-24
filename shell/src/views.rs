@@ -102,6 +102,7 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
+    collections::BTreeSet,
     io, mem,
     os::fd::OwnedFd,
     sync::{
@@ -121,14 +122,15 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
-    s4_protocol::{UiEvent, Viewport},
+    Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PICTURES, VIEW_PIXELS,
+    s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
 use speech::Language;
 
 use crate::{
     clock,
+    gpu::Picture,
     keymap::Keymap,
     pad::Pad,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
@@ -320,6 +322,10 @@ enum Input {
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
 const INPUTS: usize = 256;
+
+/// The most bytes that a view's pictures have in files not read yet: those of no more than a pixel, which
+/// no frame has to draw, could be any number.
+const UNREAD: u64 = 16 << 20;
 
 /// The end of a view's inputs that the shell gives them at: a queue, and a pipe, a byte in
 /// it for each, for the thread to wait on with its conduit. Dropped, it stops the thread.
@@ -724,6 +730,10 @@ struct Viewer {
     clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
+    /// The pictures that the app sent, of those that its document names.
+    pictures: Vec<Arc<Picture>>,
+    /// Whether the log says that it has more of them than there is room for.
+    overfull: bool,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -798,6 +808,8 @@ impl Viewer {
             wake: None,
             clipboard: None,
             shown: None,
+            pictures: Vec::new(),
+            overfull: false,
             kept: Kept::default(),
             lost: false,
             says_lost: false,
@@ -916,6 +928,7 @@ impl Viewer {
     /// volumes are taken at once, and which is laid out later. A value the user gave that
     /// the app answered with no change is drawn as it was at once.
     fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        let mut pictured = false;
         for _ in 0..RECEIVES {
             match client.try_recv().map_err(|e| ended(&e))? {
                 None => break,
@@ -923,6 +936,12 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
+                    let named = named(client);
+                    // For the log. Each counts once.
+                    let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
+                    let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
+                    self.has_room(each.len(), pixels, 0);
+                    self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
                 }
@@ -934,13 +953,12 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
-                // Not drawn yet.
-                Some(Received::Picture { .. }) => {}
+                Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
             }
         }
         if !self.changed {
             self.settle(client);
-            if self.draw() {
+            if self.draw() || pictured && self.shown.is_some() {
                 self.hand_over(false);
             }
         }
@@ -956,6 +974,40 @@ impl Viewer {
             self.speaks = None;
             self.voice.says(Why::FieldChanged, Instant::now());
         }
+    }
+
+    /// Whether it has room for so many `pictures`, of so many `pixels`, and so many bytes `unread`. If
+    /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
+    fn has_room(&mut self, pictures: usize, pixels: u64, unread: u64) -> bool {
+        let over = [
+            (pictures as u64, VIEW_PICTURES.into(), "pictures"),
+            (pixels, VIEW_PIXELS, "pixels of pictures"),
+            (unread, UNREAD, "bytes of pictures not read yet"),
+        ];
+        let over = over.into_iter().find(|(all, room, _)| all > room);
+        if let Some((all, room, what)) = over
+            && !mem::replace(&mut self.overfull, true)
+        {
+            eprintln!("{}: it has {all} {what}, and a view has room for {room}", self.app);
+        }
+        over.is_none()
+    }
+
+    /// Keeps `file`, of the picture `of`, if the document of `client` still names that, and there is
+    /// room: an app may take back a file it sent, and send others. The conduit goes by the size that the
+    /// document names first with a hash, and this by the file's own. Whether it did.
+    fn keep(&mut self, client: &Client, of: PictureRef, file: Bytes) -> bool {
+        let Some(picture) = Picture::new(of, file) else { return false };
+        if !named(client).contains(&picture.of) || self.pictures.iter().any(|kept| kept.of == picture.of) {
+            return false;
+        }
+        let all = || self.pictures.iter().map(|kept| &**kept).chain([&picture]);
+        let (pixels, unread) = (all().map(Picture::pixels).sum(), all().map(Picture::unread).sum());
+        let keeps = self.has_room(all().count(), pixels, unread);
+        if keeps {
+            self.pictures.push(Arc::new(picture));
+        }
+        keeps
     }
 
     /// Lays out the document `client` has, if any, draws it and hands it over; the `inputs`
@@ -1413,6 +1465,9 @@ impl Viewer {
                 let mut levels = levels(self.panel, self.size, view, &chrome);
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
+                for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
+                    *picture = self.pictures.iter().find(|picture| picture.of == place.of).cloned();
+                }
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
@@ -1465,6 +1520,11 @@ impl Viewer {
     fn left_out(&self, drawn: &spatial::Drawn) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.view.cut() || drawn.cut)
     }
+}
+
+/// The pictures that the document of `client` names.
+fn named(client: &Client) -> Vec<PictureRef> {
+    client.documents().document().map(|document| PictureRef::all_in(&document.root)).unwrap_or_default()
 }
 
 /// What asks the app of `client` to close, if its document says that it has something to settle.
@@ -1578,8 +1638,8 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
-            view,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions,
+            ViewContext, view,
         },
     };
     use speech::{Heard, Line, NoText, ShellEnd, ToVoice};
@@ -2022,8 +2082,10 @@ pub(crate) mod tests {
     /// to tell is told once there is.
     #[test]
     fn a_view_waits_for_the_one_of_its_new_size() {
-        let (told, then) = (Told::default(), Instant::now() + RELAYOUT);
+        let told = Told::default();
         let mut steps = Steps::connecting(0, told.clone(), true);
+        // After the viewer's own, however long that took.
+        let then = Instant::now() + RELAYOUT;
         (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
         steps.settle();
         assert_eq!(*told.0.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
@@ -2224,6 +2286,152 @@ pub(crate) mod tests {
         fn acknowledged(&self) -> u64 {
             self.client.acknowledged()
         }
+    }
+
+    /// Shows a picture until its button is pressed.
+    struct Snapshot(Option<Picture>);
+
+    impl App for Snapshot {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().button("Put away", ());
+            s4_rui::View::new(match &self.0 {
+                Some(picture) => page.child(view::image("Beans", picture)),
+                None => page.text("Nothing here"),
+            })
+        }
+
+        fn update(&mut self, _put_away: (), _cx: &mut Cx<()>) {
+            self.0 = None;
+        }
+    }
+
+    /// A PNG of so many pixels, as far as anyone reads who does not show it.
+    fn png(width: u32, height: u32) -> Picture {
+        let sides = [width, height].map(u32::to_be_bytes).concat();
+        Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..], &[0; 9]].concat()).unwrap()
+    }
+
+    fn file(of: &Picture) -> Bytes {
+        Bytes(of.bytes().to_vec())
+    }
+
+    /// Names its picture as one of a single pixel, then as what it is.
+    struct Misnamed(Picture);
+
+    impl App for Misnamed {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let small = view::image_at::<()>(Id::root("small"), "Beans", &self.0);
+            let mut small = s4_rui::View::new(small).into_protocol();
+            small.props.insert("picture".into(), PictureRef { width: 1, height: 1, ..self.0.reference() }.into());
+            let small = s4_rui::Node::from_protocol(small);
+            s4_rui::View::new(view::column().child(small).child(view::image("Beans", &self.0)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// Names its pictures.
+    struct Several(Vec<Picture>);
+
+    impl App for Several {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let images = self.0.iter().map(|picture| view::image("Beans", picture));
+            s4_rui::View::new(images.fold(view::column(), |page, image| page.child(image)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A view keeps only so many pictures, however small, whatever the app sends; the log is for one that
+    /// names more.
+    #[test]
+    fn a_view_has_room_for_so_many_pictures() {
+        let most = u32::from(VIEW_PICTURES);
+        let app: Vec<_> = (1..=most + 1).map(|width| png(width, 1)).collect();
+        assert!(!Steps::connected(Several(app[1..].to_vec())).viewer.overfull);
+        let mut steps = Steps::connected(Several(app.clone()));
+        assert!(steps.viewer.overfull);
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
+        let (last, first) = app.split_last().unwrap();
+        assert!(first.iter().all(|picture| keep(&mut steps, picture)) && !keep(&mut steps, last));
+        steps.viewer.pictures.remove(0);
+        assert!(keep(&mut steps, last));
+    }
+
+    /// However small its pictures are, a view keeps only so many bytes of their files until they are read,
+    /// and one let go of leaves its room to another.
+    #[test]
+    fn a_view_has_room_for_so_many_bytes_not_read() {
+        let app = [1, 2, 3].map(|width| png(width, 1));
+        let mut steps = Steps::connected(Several(app.to_vec()));
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, picture: &Picture, bytes: u64| {
+            let mut file = file(picture);
+            file.0.resize(bytes as usize, 0);
+            steps.viewer.keep(&steps.client, picture.reference(), file)
+        };
+        assert!(keep(&mut steps, &app[0], UNREAD / 2) && keep(&mut steps, &app[1], UNREAD / 2));
+        assert!(!steps.viewer.overfull);
+        assert!(!keep(&mut steps, &app[2], 100) && steps.viewer.overfull);
+        steps.viewer.pictures.remove(0);
+        assert!(!keep(&mut steps, &app[2], UNREAD / 2 + 1) && keep(&mut steps, &app[2], UNREAD / 2));
+    }
+
+    /// The size a file says is the one that counts, whatever else its document names it with.
+    #[test]
+    fn a_picture_named_with_two_sizes_has_the_size_of_its_file() {
+        for (size, kept) in [([2048, 1024], true), ([4096, 4096], false)] {
+            let beans = png(size[0], size[1]);
+            let mut steps = Steps::connected(Misnamed(beans.clone()));
+            let named = named(&steps.client);
+            assert_eq!(named.iter().map(|of| of.width).collect::<Vec<_>>(), [1, size[0]]);
+            // Such a file comes only from an app that sends it by other means than S4's.
+            assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
+            let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
+            assert_eq!(pictures, if kept { vec![beans.reference()] } else { Vec::new() });
+            assert_eq!(steps.viewer.overfull, !kept);
+        }
+    }
+
+    /// A picture is handed over once its file came, and let go of as the document names it no more.
+    /// What came for one that is not named is not kept, nor what a view has no room for.
+    #[test]
+    fn a_view_keeps_the_pictures_its_document_names() {
+        let beans = png(300, 200);
+        let mut steps = Steps::connected(Snapshot(Some(beans.clone())));
+        steps.lay_out();
+        let handed = |steps: &Steps| {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            let [(place, picture)] = &shown.levels[0].pictures[..] else { panic!("{:?}", shown.levels[0].pictures) };
+            assert_eq!(place.of, beans.reference());
+            picture.clone()
+        };
+        steps.settle();
+        let picture = Arc::downgrade(&handed(&steps).unwrap());
+        assert_eq!(picture.upgrade().unwrap().of, beans.reference());
+        let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
+        assert!(!keep(&beans), "twice");
+        assert!(!keep(&png(301, 200)), "not named");
+        assert!(
+            !steps.viewer.keep(&steps.client, beans.reference(), file(&png(301, 200))),
+            "of another size than is named"
+        );
+        let large = png(4096, 1024);
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.reference(), file(&large)).unwrap());
+        assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&beans)), "no room");
+        steps.viewer.pictures.clear();
+        assert!(steps.viewer.keep(&steps.client, beans.reference(), file(&beans)));
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+        steps.lay_out();
+        assert!(steps.viewer.pictures.is_empty() && picture.upgrade().is_none());
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view

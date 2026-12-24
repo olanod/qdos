@@ -2,8 +2,9 @@
 //! that stretches it, gives the other by the picture's shape; with neither it is as wide as the
 //! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, and
 //! in a row it leaves room for what is beside it ([`layout`](crate::layout)); and then it is less high
-//! too. Its padding is dropped. Its alt is in its place until the picture is there, on a plain
-//! surface, if all of it has room; an image that names no picture is its alt, a text.
+//! too. Its padding is dropped. Its corners are round as a plate's, and on a plate as a row's. Its alt
+//! is in its place until the picture is there, on a plain surface, if all of it has room; an image that
+//! names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
 use taffy::Dimension;
@@ -17,7 +18,7 @@ use crate::{
 impl Tree {
     pub(super) fn image(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let alt = node.text("alt").unwrap_or_default();
-        let Some(PictureRef { width, height, .. }) = node.props.get("picture").and_then(PictureRef::from_value) else {
+        let Some(of) = node.props.get("picture").and_then(PictureRef::from_value) else {
             let alt = self.text(alt, at.size * self.metrics.em, at.role);
             return self.add(Item::new(Some(node.id), alt), self.style(node.layout, at), at).map(drop);
         };
@@ -29,7 +30,7 @@ impl Tree {
             return self.add(Item::new(Some(node.id), room), style, at).map(drop);
         }
         let alt = Text::new(self.bounded(alt), SMALL * self.metrics.em, Role::Muted, Some(CrossAlign::Center));
-        let [width, height] = [width, height].map(|side| side as f32);
+        let [width, height] = [of.width, of.height].map(|side| side as f32);
         let mut wide = width;
         // As one with both sides given would else be as wide as that.
         style.max_size.width = Dimension::percent(1.0);
@@ -48,7 +49,12 @@ impl Tree {
         }
         // Not wider than the panel, or a box with a large one would leave less to what is beside it.
         let wide = wide.clamp(1.0, self.metrics.width.max(1.0));
-        let picture = What::Picture(Picture { size: [wide, wide * height / width], alt });
+        let picture = What::Picture(Picture {
+            of,
+            size: [wide, wide * height / width],
+            radii: [PLATE_RADIUS, ROW_RADIUS].map(|lines| lines * self.metrics.line),
+            alt,
+        });
         self.add(Item::new(Some(node.id), picture), style, at).map(drop)
     }
 }
@@ -59,7 +65,7 @@ mod tests {
     use s4_rui::{Node, Picture as Png, view};
 
     use super::*;
-    use crate::{Rect, layout::Layout, view::testing::*};
+    use crate::{Pictured, Rect, layout::Layout, view::testing::*};
 
     const ALT: &str = "Beans climbing a pole";
 
@@ -242,6 +248,36 @@ mod tests {
         document.root.children[0].props.remove("picture");
         let layout = laid_out(&document);
         assert_eq!(marks(&layout), [Mark::Text(ALT, Role::Text)]);
+    }
+
+    /// A picture is the ink after what is in its place, cut where it is scrolled out of sight, and by
+    /// a third as bright under a dialog; round as what it is on.
+    #[test]
+    fn a_picture_is_the_ink_after_what_is_in_its_place() {
+        let pictured = |page: Node<()>| {
+            let (.., view) = shown(page);
+            assert_in_panel(&view);
+            let level = &view.levels()[0];
+            let [Pictured { instead, size, radius, .. }] = &level.pictures[..] else { panic!("{:?}", level.pictures) };
+            (level.ink[instead.end], *size, *radius)
+        };
+        let page = || view::column().child(image([320, 160]));
+        let (quad, size, radius) = pictured(page().into());
+        assert_eq!(
+            (quad.uv, quad.color, size, radius),
+            ([[0.0; 2], [1.0; 2]], [255; 4], [320.0, 160.0], PLATE_RADIUS * LINE)
+        );
+        assert_eq!(quad.rect[1][0] - quad.rect[0][0], 320.0);
+        let (_, _, radius) = pictured(view::card().body(image([320, 160])).build());
+        assert_eq!(radius, ROW_RADIUS * LINE);
+        let (_, _, radius) = pictured(view::column().child(image([320, 30])).into());
+        assert_eq!(radius, 5.0);
+        let high = HEIGHT as u32 * 2;
+        let (quad, size, _) = pictured(view::scroll().child(image([320, high])).build());
+        assert!(quad.uv[0] == [0.0; 2] && quad.uv[1][0] == 1.0 && near(quad.uv[1][1], 0.5), "{quad:?}");
+        assert_eq!(size, [320.0, high as f32]);
+        let (quad, ..) = pictured(page().child(view::dialog().body(view::text("Lend")).build()).into());
+        assert_eq!(quad.color, [85, 85, 85, 255]);
     }
 
     /// Whatever an app says of its size, an image is drawn as it can be.

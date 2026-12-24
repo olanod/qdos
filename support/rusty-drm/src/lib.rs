@@ -385,7 +385,10 @@ pub fn flips(mut events: &[u8]) -> usize {
 }
 
 /// When every fence of `sync_file` had signalled, on the monotonic clock, as the
-/// kernel noted each: none while one has not, or if one failed.
+/// kernel noted each: none while one has not, or if one failed. Of fences in a chain
+/// the kernel keeps only the last once the others have signalled, so this may be when
+/// that one had, before the others: as for a frame that copies and draws, where Mesa's
+/// driver of PowerVR GPUs puts the copy last.
 pub fn signalled_at(sync_file: impl AsFd) -> io::Result<Option<Duration>> {
     let mut info = SyncFileInfo::default();
     // SAFETY: no fences asked for, so no pointer: the kernel counts them.

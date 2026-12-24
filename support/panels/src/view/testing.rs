@@ -302,7 +302,10 @@ pub(crate) fn accented(view: &View) -> Rect {
 /// around it, and there are no more than `max_quads`; the solid ones are opaque.
 pub(crate) fn assert_in_panel(view: &View) {
     assert!(all(view).len() <= max_quads(VIEWPORT));
-    for (nth, Level { solid, ink, .. }) in view.levels().iter().enumerate() {
+    for (nth, Level { solid, ink, pictures, .. }) in view.levels().iter().enumerate() {
+        // Each is in the ink after what is in its place, which is all its own.
+        assert!(pictures.iter().all(|Pictured { instead, .. }| instead.start < instead.end && instead.end < ink.len()));
+        assert!(pictures.is_sorted_by(|last, next| last.instead.end < next.instead.start));
         assert!(solid.iter().all(|quad| quad.uv == [SOLID[0]; 2] && quad.color[3] == u8::MAX));
         for (quads, own) in [(solid, 3), (ink, 4)] {
             for (n, &Quad { rect, slant: [right, down], .. }) in quads.iter().enumerate() {

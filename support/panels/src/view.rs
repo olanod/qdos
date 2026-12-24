@@ -29,7 +29,7 @@ mod scroll;
 
 use std::{mem, ops::Range};
 
-use s4_protocol::NodeId;
+use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
@@ -38,6 +38,7 @@ use crate::{
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
+    role::dimmed,
     typing::{self, Caret},
 };
 
@@ -111,6 +112,8 @@ pub struct Level {
     pub moving: Vec<Moving>,
     /// Which of them stand out of it, those in others first.
     pub raised: Vec<Raised>,
+    /// The pictures in its ink, in the order they are in.
+    pub pictures: Vec<Pictured>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
@@ -130,6 +133,18 @@ pub struct Moving {
     pub left: f32,
     /// And from its right: how far to that side what goes over may come from.
     pub right: f32,
+}
+
+/// A picture of a level, which is not in the atlas: who draws the view draws the one or the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pictured {
+    pub of: PictureRef,
+    /// The ink in its place until it is there, by index. The quad after that is the picture itself,
+    /// whose `uv` goes from 0 to 1 across it and down, and whose colour the picture's is multiplied by.
+    pub instead: Range<usize>,
+    /// Its size, though less of it may show, and the radius of its corners, in pixels.
+    pub size: [f32; 2],
+    pub radius: f32,
 }
 
 /// A layout drawn.
@@ -213,6 +228,8 @@ struct Pen {
     over_ink: bool,
     /// Whether what is drawn is under what is over all else.
     dimmed: bool,
+    /// Whether it is on a plate.
+    plated: bool,
     /// The line drawn that the caret is on.
     caret: Option<Rect>,
     /// What stands out of the level and is not all drawn yet, each in those before it.
@@ -425,13 +442,35 @@ impl Pen {
         quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
     }
 
-    /// Draws the place of `picture`, `rect`, and its alt in the middle.
+    /// Draws `picture` at `rect`, and what is in its place until it is there, all of it ink: a
+    /// surface, and its alt in the middle. The focus's ring is around it, within `rect`.
     fn picture(&mut self, picture: &Picture, rect: Rect, ground: Role, focused: bool) -> Option<()> {
-        self.surface(rect, &Surface { fill: Some(Role::Raised), ..Surface::default() }, ground, focused)?;
-        let alt = &picture.alt;
-        let ([[left, top], [right, bottom]], high) = (rect, alt.lines.len() as f32 * alt.line_height());
-        let top = (top + bottom - high) / 2.0;
-        self.text(alt, [[left, top], [right, top + high]])
+        let &Picture { of, radii: [radius, plated], ref alt, .. } = picture;
+        let shorter = (rect[1][0] - rect[0][0]).min(rect[1][1] - rect[0][1]);
+        // A small one stays more square than round.
+        let radius = if self.plated { plated } else { radius }.min(shorter / 6.0);
+        self.surface(rect, &Surface { radius, ..Surface::default() }, ground, focused)?;
+        let ring = if focused { RING + RING_GAP } else { 0.0 };
+        let (rect, radius) = (inset(rect, ring), (radius - ring).max(0.0));
+        let [[left, top], [right, bottom]] = rect;
+        let instead = self.level.ink.len();
+        self.over_ink = true;
+        self.round(rect, radius, None, Role::Raised)?;
+        let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
+        self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
+        let color = if self.dimmed { dimmed([255; 4]) } else { [255; 4] };
+        let itself = Quad { rect, slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color };
+        let Some(itself) = clipped(itself, self.clip) else { return Some(()) };
+        // It covers no more than what is there instead of it.
+        self.left.spend(0.0, 0.0, self.floor)?;
+        self.level.pictures.push(Pictured {
+            of,
+            instead: instead..self.level.ink.len(),
+            size: [right - left, bottom - top],
+            radius,
+        });
+        self.level.ink.push(itself);
+        Some(())
     }
 
     /// Finds whether what is drawn next, in `rect`, is over ink.
@@ -579,6 +618,7 @@ struct Before {
     ink: usize,
     moving: usize,
     raised: usize,
+    pictures: usize,
     rising: usize,
     hits: usize,
     targets: usize,
@@ -586,12 +626,13 @@ struct Before {
 
 impl Before {
     fn now(pen: &Pen, view: &View) -> Before {
-        let Level { solid, ink, moving, raised, hits, .. } = &pen.level;
+        let Level { solid, ink, moving, raised, pictures, hits, .. } = &pen.level;
         Before {
             solid: solid.len(),
             ink: ink.len(),
             moving: moving.len(),
             raised: raised.len(),
+            pictures: pictures.len(),
             rising: pen.rising.len(),
             hits: hits.len(),
             targets: view.targets.len(),
@@ -604,6 +645,7 @@ impl Before {
         pen.level.ink.truncate(self.ink);
         pen.level.moving.truncate(self.moving);
         pen.level.raised.truncate(self.raised);
+        pen.level.pictures.truncate(self.pictures);
         pen.rising.truncate(self.rising);
         pen.level.hits.truncate(self.hits);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
@@ -633,6 +675,7 @@ impl Layout {
                 inked: Vec::new(),
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
+                plated: false,
                 caret: None,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
@@ -781,7 +824,7 @@ impl Drawing<'_> {
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
-                self.pen.clip = clip;
+                (self.pen.clip, self.pen.plated) = (clip, within.plated);
                 let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);
                 // One whose surface is drawn has its shade.
                 let shaded = match what {

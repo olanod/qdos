@@ -32,7 +32,9 @@
 //! - at most [`VIEW_PICTURES`] at once: one more waits, and comes once the document names one of them
 //!   no longer;
 //! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
-//!   it, though another goes, and the app is not told: the shell's log says so.
+//!   it, though another goes, and the app is not told: the shell's log says so;
+//! - at most 16 MiB of files that no frame had to draw yet, as of pictures scrolled out of sight: the
+//!   same goes for one past them.
 //!
 //! Until a picture is there, and if it doesn't come, its image shows its alt. The shell reads one at a
 //! time, of all apps in turn, so it may wait for another app's.
