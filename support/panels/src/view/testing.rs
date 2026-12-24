@@ -27,6 +27,12 @@ pub(crate) const TONES: [Tone; 5] = [Tone::Neutral, Tone::Info, Tone::Success, T
 /// text 24 pixels to an em.
 pub(crate) const SHELL: Viewport = Viewport { columns: 83, rows: 28, pixel_width: 1292, pixel_height: 861 };
 
+/// A picture `width` by `height` pixels large: the start of a PNG, which says so.
+pub(crate) fn png([width, height]: [u32; 2]) -> s4_rui::Picture {
+    let sides = [width, height].map(u32::to_be_bytes).concat();
+    s4_rui::Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..]].concat()).unwrap()
+}
+
 /// `root`, as the shell keeps it: committed by S4 under the shell's limits.
 pub(crate) fn committed(root: WidgetInstance) -> Document {
     let document =

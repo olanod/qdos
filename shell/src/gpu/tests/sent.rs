@@ -112,8 +112,8 @@ fn a_picture_fills_a_place_of_another_shape() {
     let colour = |along: f32| if (along - 0.5).abs() < 1.0 / 6.0 { [0.0, 1.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
     for png in [painted([600, 200], |[x, _]| colour(x)), painted([200, 600], |[_, y]| colour(y))] {
         let (_, at) = comes(&card, &gpu, &page(&png, [200.0; 2], 100.0, ground));
-        let edges = [[0.03, 0.5], [0.97, 0.5], [0.5, 0.03], [0.5, 0.97], [0.5, 0.5]].map(&at);
-        assert!(edges.iter().all(|&edge| near(edge, [0, 255, 0])), "{edges:?}");
+        let inside = [[0.03, 0.5], [0.97, 0.5], [0.5, 0.03], [0.5, 0.97], [0.5, 0.5]].map(&at);
+        assert!(inside.iter().all(|&pixel| near(pixel, [0, 255, 0])), "{inside:?}");
         let corners = [[0.9, 0.1], [0.9, 0.9], [0.1, 0.9]].map(&at);
         assert!(corners.iter().all(|&corner| near(corner, ground)), "{corners:?}");
     }

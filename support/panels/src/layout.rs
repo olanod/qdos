@@ -485,7 +485,7 @@ impl fmt::Debug for Field {
     }
 }
 
-/// A disc with a letter or two in its middle, or a photo all over it once that is there, and how it is
+/// A disc with a letter or two in its middle, or a photo in their place once that is there, and how it is
 /// ringed, if it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Disc {

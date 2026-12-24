@@ -3,8 +3,9 @@
 //! picture has pixels. A side that the app gives is not stretched, and with one of 0 the image is an
 //! empty box. It is no wider than its parent, and in a row it leaves room for what is beside it
 //! ([`layout`](crate::layout)); and then it is less high too. Its padding is dropped. Its corners are
-//! round as a plate's, and on a plate as a row's. Its alt is in its place until the picture is there, on
-//! a plain surface, if all of it has room; an image that names no picture is its alt, a text.
+//! round as a plate's, and on a plate as a row's. With the focus it fills what the ring leaves it, cut a
+//! little at two sides, not squeezed. Its alt is in its place until the picture is there, on a plain
+//! surface, if all of it has room; an image that names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
 use taffy::Dimension;
@@ -62,17 +63,16 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::MainAlign;
-    use s4_rui::{Node, Picture as Png, view};
+    use s4_rui::{Node, view};
 
     use super::*;
     use crate::{Pictured, Rect, layout::Layout, view::testing::*};
 
     const ALT: &str = "Beans climbing a pole";
 
-    /// An image of `width` by `height` pixels: the start of a PNG, which says so.
-    fn image([width, height]: [u32; 2]) -> Node<()> {
-        let sides = [width, height].map(u32::to_be_bytes).concat();
-        view::image(ALT, &Png::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..]].concat()).unwrap())
+    /// An image of a picture of so many pixels.
+    fn image(size: [u32; 2]) -> Node<()> {
+        view::image(ALT, &png(size))
     }
 
     /// The box of the first image in `layout`, where its picture is to be, and its alt's lines.
