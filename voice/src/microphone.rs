@@ -14,7 +14,7 @@ use crate::{RATE, maths::dot};
 /// What the driver holds while the words of what was said are written.
 const HOLDS: Duration = Duration::from_secs(3);
 /// How far the sound may fall behind the clock.
-const LATE: Duration = Duration::from_secs(2);
+pub const LATE: Duration = Duration::from_secs(2);
 
 /// A stream that records, until this is dropped.
 pub struct Microphone {

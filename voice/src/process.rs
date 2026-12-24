@@ -17,7 +17,10 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{conversation::Conversation, microphone::Microphone};
+use crate::{
+    conversation::Conversation,
+    microphone::{LATE, Microphone},
+};
 
 /// Runs until the system stops, over `connection`, which the system gave the app. The models
 /// are in `folder`, each in one named after it.
@@ -51,11 +54,13 @@ impl Process {
     /// Waits until there may be something to do.
     fn wait(&mut self, system: &System) -> Result<(), qdos::Error> {
         let rests = self.conversation.as_mut().and_then(Conversation::rest);
-        let rests = rests.and_then(|left| Timespec::try_from(left).ok());
+        // A microphone that gives nothing wakes nobody, and is to be closed.
+        let late = self.microphone.is_some().then_some(LATE);
+        let until = rests.into_iter().chain(late).min().and_then(|left| Timespec::try_from(left).ok());
         let mut on = vec![PollFd::new(system, PollFlags::IN)];
         on.extend(self.conversation.iter().map(|shell| PollFd::new(shell, PollFlags::IN)));
         on.extend(self.microphone.iter().map(|(_, microphone)| PollFd::new(microphone, PollFlags::IN)));
-        match poll(&mut on, rests.as_ref()) {
+        match poll(&mut on, until.as_ref()) {
             Ok(_) | Err(Errno::INTR) => Ok(()),
             Err(error) => Err(io::Error::from(error).into()),
         }
