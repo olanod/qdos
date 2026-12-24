@@ -388,7 +388,7 @@ fn cards_in_cards_are_drawn_whole() {
 /// all of it shows, wherever it goes, and no more than so many.
 #[test]
 fn what_moves_is_told() {
-    let page = || {
+    let page = move || {
         let page = view::column::<()>().text("Seeds").child(view::spinner()).child(view::progress(Some(0.4)));
         page.child(view::progress(None)).child(view::switch("Heater", true, |_| ()))
     };
@@ -956,12 +956,22 @@ fn a_volume_is_narrower_where_there_is_less_room() {
     fn wide(n: u64) -> s4_rui::spatial::Volume<()> {
         volume(n).width_units(40.0).height_units(14.0)
     }
+    fn small() -> Node<()> {
+        volume(0).width_units(10.0).height_units(14.0).build()
+    }
     const LONG: &str = "Beans climb, peas climb, and marrows creep along the ground beside them. ";
-    let pages: [(fn() -> Node<()>, _); 7] = [
+    let pages: [(fn() -> Node<()>, _); 12] = [
         (|| view::column().child(wide(0)).into(), 600.0),
         (|| view::row().child(wide(0)).into(), 600.0),
         (|| view::row().text(LONG).child(wide(0)).into(), 400.0),
-        (|| view::row().text(LONG).child(volume(0).width_units(10.0).height_units(14.0)).into(), 162.0),
+        (|| view::row().text(LONG).child(small()).into(), 162.0),
+        (|| view::row().text(LONG).child(volume(0).width_fraction(1.0).height_units(14.0)).into(), 400.0),
+        // As wide as it is to be in a row that is only as wide as what is in it, and with a padding.
+        (|| view::row().row(|row| row.text("Peas").child(small())).text("Beans").into(), 162.0),
+        (|| view::row().text("Peas").child(small().padding(1.0)).into(), 162.0),
+        // One that grows takes all there is, or its two thirds.
+        (|| view::row().child(small().grow(1.0)).into(), 600.0),
+        (|| view::row().text("Peas").child(small().grow(1.0)).into(), 400.0),
         (|| view::row().child(wide(0)).child(wide(1)).into(), 300.0),
         (|| view::row().wrap().text("Peas").child(wide(0)).into(), 600.0),
         // In a column of its own, beside others.
@@ -974,6 +984,25 @@ fn a_volume_is_narrower_where_there_is_less_room() {
         for (_, [from, to]) in view.volumes() {
             assert!((to[0] - from[0] - width).abs() < 1.0, "{i}: {from:?} to {to:?}");
             assert!(to[0] <= 601.0 && (to[1] - from[1] - 14.0 * LINE).abs() < 1.0, "{i}: {from:?} to {to:?}");
+        }
+    }
+}
+
+/// It does so however long the text beside it is, and whatever that leaves in rounding.
+#[test]
+fn a_volume_beside_a_text_of_any_length_shows_whole() {
+    for pixel_width in [600, 640, 1292] {
+        let viewport = Viewport { columns: pixel_width / 16, rows: 27, pixel_width, pixel_height: 861 };
+        for (times, wide) in (1..=30).flat_map(|times| [10, 84, 120].map(|wide| (times, wide))) {
+            let page = move || {
+                let volume = volume(0).width_units(f64::from(wide)).height_units(4.0);
+                view::row().text("Beans climb, peas creep. ".repeat(times)).child(volume).into()
+            };
+            let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
+            let [(_, [[left, _], [right, _]])] = view.volumes()[..] else {
+                panic!("{wide} columns beside {times} in {pixel_width}");
+            };
+            assert!(left > 0.0 && right <= pixel_width as f32, "{wide} beside {times}: {left} to {right}");
         }
     }
 }
