@@ -162,11 +162,11 @@ it out, as the VMs have no GPU it draws with.
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
   such an app all is nearly black, which glasses show as clear, and the frame is on the
   primary plane alone. A display shows no world, and the log says why, if it has no second
-  plane or does not take the two, as a world drawn at the frame's full size is too much for
-  the A733's GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's
-  scales only with our module, and without it shows black where a test commit says that all
-  is well. Once made, the world's pictures, 31 MB, and the display's two buffers for it stay
-  until the shell ends.
+  plane or refuses the two, by a test commit or as the world comes, as a world drawn at the
+  frame's full size is too much for the A733's GPU; or if its primary plane has no property
+  `SCALING_FILTER`: the A733's scales only with our module, and without it shows black where
+  a test commit says that all is well. Once made, the world's pictures, 31 MB, and the
+  display's two buffers for it stay until the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -227,7 +227,7 @@ it out, as the VMs have no GPU it draws with.
   what is to press on its own surface, stands out of the panel towards the viewer, with a
   weak shade around it and an edge that catches the light, and with the focus it comes
   nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
-  the press brings waits until it was down ([raised.rs](../support/panels/src/view/raised.rs)).
+  the press brings comes once it has been down ([raised.rs](../support/panels/src/view/raised.rs)).
   What opens over the rest, as a menu or a dialog, stands further in front. How far each is, is in
   [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its panel, a
   dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it is laid

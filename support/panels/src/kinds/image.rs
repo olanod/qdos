@@ -1,10 +1,10 @@
 //! `s4.image`: a picture, whole, in the middle of its box. One side that the app gives, or a parent
 //! that stretches it, gives the other by the picture's shape; with neither it is as wide as the
 //! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, and
-//! then less high too; in a row it gives way only once what is beside it has. Its padding is dropped.
-//! Its corners are round as a plate's, and on a plate as a row's. Its alt is in its place until the
-//! picture is there, on a plain surface, if all of it has room; an image that names no picture is its
-//! alt, a text.
+//! then less high too; in a row it gives way only once what is beside it has. A box that it is in
+//! shrinks there as any does. Its padding is dropped. Its corners are round as a plate's, and on a
+//! plate as a row's. Its alt is in its place until the picture is there, on a plain surface, if all of
+//! it has room; an image that names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
 use taffy::Dimension;
