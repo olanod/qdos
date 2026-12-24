@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     match voice::run(connection, MODELS.into()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("the system: {error}");
+            eprintln!("it ends: {error}");
             ExitCode::FAILURE
         }
     }
