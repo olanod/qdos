@@ -107,8 +107,8 @@ pub struct Gpu {
     pub name: String,
 }
 
-/// What `quads.wgsl` is told, as it lays it out: the clip, and of a picture its size and the radius of
-/// its corners, in a panel's pixels.
+/// What `quads.wgsl` is told, as it lays it out: the clip, and of a picture the size of its place and
+/// the radius of its corners, in a panel's pixels.
 #[repr(C)]
 struct Told {
     clip: Matrix,

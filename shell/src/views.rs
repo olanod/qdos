@@ -122,7 +122,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Beside, Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PICTURES, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_PICTURES, VIEW_PIXELS,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -177,9 +177,9 @@ const CHROME: f32 = 24.0;
 const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
-/// The app that hears what the user says. A name is enough, as no app names itself: the distro does, or
-/// the program that opens the window.
-const VOICE: &str = "voice";
+/// The app that hears what the user says. A name is enough: the distro names the apps, and a
+/// window lets none of its own have this one.
+pub const VOICE: &str = "voice";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 pub(crate) const NOTICE: f32 = 28.0;
@@ -505,7 +505,7 @@ impl Views {
     /// goes on.
     pub fn has_world(&self) -> bool {
         let mut views = self.views.iter().flatten();
-        views.any(|view| view.runs && !view.ended() && view.shared.has_world.load(Ordering::Relaxed))
+        views.any(|view| view.shared.has_world.load(Ordering::Relaxed) && view.runs && !view.ended())
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -850,8 +850,8 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let beside = Beside { side: self.side.is_some(), world: self.may_have_world };
-        let mut client = Client::connect(socket, self.size, beside).map_err(|e| ended(&e))?;
+        let offers = Offers { side: self.side.is_some(), world: self.may_have_world };
+        let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
@@ -1646,7 +1646,7 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
             ViewContext, view,
         },
         world,
@@ -1952,8 +1952,11 @@ pub(crate) mod tests {
             (tell, Server::new(view, Outside(told, false)).unwrap())
         };
         let (tell_other, mut other) = outside(&mut views, "other", false);
+        let page = |shown: &Frame| levels_on(shown, 0).map(|levels| levels[0].ink.len());
+        let inside = page(&until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None)));
         tell_other.send(true).unwrap();
-        until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None));
+        until(&views, &mut [&mut other], |shown| page(shown) != inside);
+        assert!(!views.has_world());
         for held in [true, false] {
             let (tell, mut demo) = outside(&mut views, "demo", true);
             views.app_ended("other");
@@ -2259,7 +2262,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent, which says whether it `has_side`.
         fn connecting(panel: usize, app: impl App + Send, has_side: bool) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, Beside { side: has_side, ..Beside::default() }).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -2326,7 +2329,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shows a picture until its button is pressed.
+    /// Shows a picture, as someone's photo, until its button is pressed.
     struct Snapshot(Option<Picture>);
 
     impl App for Snapshot {
@@ -2335,7 +2338,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().button("Put away", ());
             s4_rui::View::new(match &self.0 {
-                Some(picture) => page.child(view::image("Beans", picture)),
+                Some(photo) => page.child(view::avatar("Ada Moss", Tone::Neutral, Some(photo))),
                 None => page.text("Nothing here"),
             })
         }

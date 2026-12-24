@@ -278,7 +278,7 @@ const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_width: 640, p
 
 /// A shell over `socket`, its hello sent.
 fn shell(socket: OwnedFd) -> Client {
-    Client::connect(socket, VIEWPORT, Beside::default()).unwrap()
+    Client::connect(socket, VIEWPORT, Offers::default()).unwrap()
 }
 
 /// A shell and an app's view, connected, the shell's hello sent.
@@ -543,7 +543,7 @@ fn an_app_is_told_a_new_size_of_its_view() {
 fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
     for (has_side, wants, is) in [(true, true, true), (true, false, false), (false, true, false)] {
         let connect =
-            |socket| Client::connect(socket, VIEWPORT, Beside { side: has_side, ..Beside::default() }).unwrap();
+            |socket| Client::connect(socket, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
         let (shell, view) = pair();
         let (mut client, mut server) = (connect(shell), Server::new(view, Size).unwrap());
         if wants {
@@ -567,7 +567,7 @@ fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
 fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
     for may in [true, false] {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Beside { world: may, ..Beside::default() }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may, ..Offers::default() }).unwrap();
         let mut server = Server::new(view, Garden(false)).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.drawing().is_some());

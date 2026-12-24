@@ -18,7 +18,7 @@ use s4_protocol::{
 };
 
 use crate::{
-    Beside, CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, SIDE, capabilities, code, fatal, grants, world,
+    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, SIDE, capabilities, code, fatal, grants, world,
 };
 use blobs::Blobs;
 
@@ -100,8 +100,8 @@ impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
     /// spatial extension and pictures, with their flows granted for the session, and
     /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and what this app may have
-    /// `beside` that, if it wants to.
-    pub fn connect(socket: OwnedFd, viewport: Viewport, beside: Beside) -> Result<Self, Error> {
+    /// beside that, as the shell `offers` it.
+    pub fn connect(socket: OwnedFd, viewport: Viewport, offers: Offers) -> Result<Self, Error> {
         let mut client = Client {
             link: Link::new(socket, Peer::Client)?,
             flows: Vec::new(),
@@ -113,7 +113,7 @@ impl Client {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: capabilities(beside),
+            capabilities: capabilities(offers),
             grants: grants(),
             viewport,
             resume: None,

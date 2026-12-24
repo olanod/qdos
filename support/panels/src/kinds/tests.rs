@@ -68,7 +68,6 @@ fn other_widgets_fall_back_to_a_column() {
     assert_in_panel(&drawn(&layout, None));
 }
 
-/// Text, a heading, and a widget not drawn as itself can be read.
 /// A node of a kind that isn't S4's says something to the shell: the rest is laid out as without it,
 /// and it is not shown, be it the root.
 #[test]
@@ -98,6 +97,7 @@ fn a_kind_that_is_not_s4_s_has_no_place() {
     assert!(texts(&nothing).is_empty() && drawn(&nothing, None).targets().is_empty());
 }
 
+/// Text, a heading, and a widget not drawn as itself can be read.
 #[test]
 fn text_can_be_read() {
     let page = view::column().child_in("header", view::text("Seeds")).unwrap();

@@ -22,7 +22,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{Beside, CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, WOKEN, capabilities};
+use crate::{CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, Offers, WOKEN, capabilities};
 use blobs::{Blob, Sending};
 
 mod blobs;
@@ -280,7 +280,7 @@ impl Server {
         // S4 checked the hello's capabilities and grants.
         let bad = |_| Error::Protocol(StateError::BadHello);
         // An app that may have a world has one only once its view says so.
-        let wants = capabilities(Beside { side: self.at_side, world: true });
+        let wants = capabilities(Offers { side: self.at_side, world: true });
         let capabilities = Capabilities::negotiate(&hello.capabilities, &wants).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {

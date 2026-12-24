@@ -25,7 +25,7 @@ use crate::{
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, gap, padding, shown_as, square};
+use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, framed, gap, padding, shown_as, square};
 pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
@@ -142,18 +142,20 @@ impl Tree {
         }
     }
 
-    /// A column, or a row, of what is in `node`. One that names a command has a list's row's
-    /// corners, and the room around what is in it, for the focus's ring to be clear of that,
-    /// unless the app gives it a padding: one of zero is none given.
+    /// A column, or a row, of what is in `node`, framed if it is the chosen one of several. One that
+    /// may be that, or names a command, has a list's row's corners, and the room around what is in
+    /// it, for the focus's ring to be clear of that, unless the app gives it a padding: one of zero
+    /// is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
         let (mut surface, mut style) = (Surface::default(), self.directed(node.layout, direction, at));
-        if node.interaction.invoke.is_some() {
+        if node.interaction.invoke.is_some() || node.flag("selected").is_some() {
             let Metrics { ch, line, .. } = self.metrics;
             surface.radius = ROW_RADIUS * line;
             if node.layout.padding == Insets::default() {
                 style.padding = padding(BESIDE * ch, ABOVE * line);
             }
         }
+        framed(node, &mut surface, &mut style);
         let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
     }

@@ -2,7 +2,7 @@
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
 //! before its window is closed over one. It asks the user for a text file, and says how long
-//! that is. A switch has a world behind the panels, if the demo may have one.
+//! that is. A switch asks for a world behind the panels, if the demo may have one.
 
 use std::{
     f64::consts::TAU,

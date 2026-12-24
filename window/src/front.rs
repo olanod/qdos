@@ -323,8 +323,9 @@ pub(crate) mod tests {
     use qdos::{CONNECTION_FD, System};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
-        CLOSE, Host,
-        s4_rui::{self, App, Cx, ListItem, ViewContext, view},
+        CLOSE, Host, Server,
+        s4_rui::{self, App, Cx, ListItem, Subscriptions, ViewContext, view},
+        world,
     };
 
     use panels::Key;
@@ -634,18 +635,64 @@ pub(crate) mod tests {
         assert!(front.due(Some(again)).is_some_and(|at| at <= Instant::now()));
     }
 
-    /// An app's world comes and goes with a frame, though all else shows as before.
-    #[test]
-    fn an_apps_world_is_drawn_as_it_comes_and_goes() {
-        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
-        rest(&mut front, &woken);
-        for is in [true, false] {
-            // As the views say while an app of theirs has one.
-            front.world = is;
-            assert!(front.due(None).is_some_and(|at| at <= Instant::now()));
-            front.frame(|_, world| Ok(world == is)).unwrap();
-            assert_eq!(front.due(None), None, "{is}");
+    /// An app that says the same all along, with a world or without, as it was told last.
+    struct Outside(Receiver<bool>, bool);
+
+    impl App for Outside {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().text("a garden");
+            s4_rui::View::new(if self.1 { page.child(world().unwrap()) } else { page })
         }
+
+        fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
+            self.1 = self.0.try_iter().last().unwrap_or(self.1);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<()> {
+            Subscriptions::new().timer("look", 1, |_| ())
+        }
+    }
+
+    /// A world comes and goes with a frame as its app says, though all else shows as before, and goes
+    /// with the app.
+    #[test]
+    fn a_world_is_drawn_as_it_comes_and_goes() {
+        let (wake, woken) = channel();
+        let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("garden", shell, true);
+        let (tell, told) = channel();
+        let mut server = Some(Server::new(view, Outside(told, false)).unwrap());
+        let mut drawn = false;
+        // As the window draws: only what is due, and after it was woken.
+        let mut comes = |server: &mut Option<Server>, is| {
+            let deadline = Instant::now() + SOON;
+            while drawn != is {
+                assert!(Instant::now() < deadline, "{is}");
+                if let Some(server) = server {
+                    assert!(server.turn().unwrap().is_continue());
+                }
+                if woken.recv_timeout(Duration::from_millis(1)).is_err() {
+                    continue;
+                }
+                while let Some(at) = front.due(None) {
+                    thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let shown = front.frame(|_, world| {
+                        drawn = world;
+                        Ok(true)
+                    });
+                    shown.unwrap();
+                }
+            }
+        };
+        for is in [true, false, true] {
+            tell.send(is).unwrap();
+            comes(&mut server, is);
+        }
+        server = None;
+        comes(&mut server, false);
     }
 
     /// With no app, that is drawn once.
