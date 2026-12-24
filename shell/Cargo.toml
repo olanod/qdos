@@ -12,23 +12,25 @@ publish = false
 # against glibc.
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
+conduits = { path = "../support/conduits" }
 glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 pictures = { path = "../support/pictures" }
 libloading = "0.8"
 qdos = { path = "../qdos" }
-rustix = { workspace = true, features = ["event", "pipe", "time"] }
+rustix = { workspace = true, features = ["event", "net", "pipe", "time"] }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 rusty-usb = { path = "../support/rusty-usb" }
 s4-conduit = { path = "../support/s4-conduit" }
 scenery = { path = "../support/scenery" }
 spatial = { path = "../support/spatial" }
+speech = { path = "../support/speech" }
 
 [dev-dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded"] }
 png = "0.18"
-rustix = { workspace = true, features = ["mm", "net"] }
+rustix = { workspace = true, features = ["mm"] }
 
 [build-dependencies]
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
