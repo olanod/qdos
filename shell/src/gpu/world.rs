@@ -555,7 +555,7 @@ impl World {
     /// frames `took` the GPU so long.
     pub(super) fn gives_way(&self, step: usize, took: Duration) {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
-        // None if it has fewer than the last one had: nothing of it changes then.
+        // None if nothing can be left out of it.
         let Some(what) = self.steps.get(step.min(before)) else { return };
         if step > before {
             let bound = watch::BOUND.as_millis();

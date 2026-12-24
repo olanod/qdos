@@ -125,7 +125,8 @@ impl Watch {
         if self.step == 0 || !waited || 2 * known < frames || 100 * without > known {
             return None;
         }
-        self.goes(now, self.step - 1);
+        // Steps that this world doesn't have are not waited for.
+        self.goes(now, self.step.min(self.saved.len()).max(1) - 1);
         Some(mean)
     }
 
@@ -333,6 +334,18 @@ mod tests {
             // Of 36,000 in 10 minutes, half of them heavy.
             assert!(late.get() < 300, "{often}: {late:?}");
         }
+    }
+
+    /// A light world after a heavy one has its things back as soon as if it had been too much itself.
+    #[test]
+    fn a_light_world_waits_for_its_own_steps_only() {
+        let mut row = Row::new(10);
+        assert_eq!(row.goes(5.0, |_, _| Some(20.0)).len(), 10);
+        row.0.changed(3);
+        let back = row.goes(60.0, |_, _| Some(6.0));
+        let (steps, seconds) = apart(&back);
+        assert!(back[0].0 < 10_000, "{back:?}");
+        assert_eq!((steps, seconds), (vec![2, 1, 0], vec![5, 5]));
     }
 
     /// Another world goes on at the step of the last, also if it has fewer, and goes up within 10 s.
