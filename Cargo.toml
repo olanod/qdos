@@ -91,6 +91,11 @@ trim-paths = "object"
 [profile.release.package.voice]
 opt-level = 3
 
+# What is linked as one is optimised as its program asks: without this the sums would be made one
+# number at a time after all.
+[profile.release.package.qdos-voice]
+opt-level = 3
+
 [profile.release.package.sha2]
 opt-level = 3
 
