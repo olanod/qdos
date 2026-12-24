@@ -187,8 +187,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
   thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
-  under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay. With room again it takes a step back every 5 s at the most, and waits longer each time
-  that it was too soon. The log has a line for each step, and says which thing is gone and why.
+  under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay.
+  With room again it takes a step back every 5 s at the most, and waits longer each time that
+  it was too soon. The log has a line for each step, and says which thing is gone and why.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
