@@ -302,9 +302,9 @@ mod tests {
         }
         ask(&mut stream);
         asked();
-        // It keeps 3 s, of 16 000 samples a second.
+        // It keeps 2 s, of 16 000 samples a second.
         let format = b"a\x03\x01\0\0\x3e\x80";
-        let answer = [&numbers(&[2, 2, 7, 1, 96_000, 640]), &format[..]].concat();
+        let answer = [&numbers(&[2, 2, 7, 1, 64_000, 640]), &format[..]].concat();
         stream.write_all(&message(u32::MAX, &answer)).unwrap();
         stream
     }
@@ -318,7 +318,6 @@ mod tests {
         let open = || -> Option<Box<dyn Microphone>> {
             Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
         };
-        let closed = |mut stream: UnixStream| matches!(stream.read(&mut [0]), Ok(0));
         let sound: Vec<u8> = [fake::clip("en"), fake::silence(2.0)]
             .concat()
             .iter()
@@ -333,6 +332,7 @@ mod tests {
             });
             shell.send(&listen(1)).unwrap();
             conversation.go_on(open).unwrap();
+            assert_eq!(conversation.microphone().unwrap().holds(), Duration::from_secs(2));
             while conversation.microphone().is_some() {
                 conversation.go_on(open).unwrap();
             }
@@ -343,10 +343,12 @@ mod tests {
             let stream = scope.spawn(|| opens(&server, || shell.send(&ToVoice::Cancel { id: 2 }).unwrap()));
             shell.send(&listen(2)).unwrap();
             conversation.go_on(open).unwrap();
-            let stream = stream.join().unwrap();
+            let mut stream = stream.join().unwrap();
             conversation.go_on(open).unwrap();
             assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::Cancelled)));
-            assert!(closed(stream));
+            // It is closed already.
+            stream.set_nonblocking(true).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         });
     }
 

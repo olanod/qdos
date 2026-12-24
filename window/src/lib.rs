@@ -73,6 +73,7 @@ impl Settings {
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
 /// and the window says so once none is left. None can be named `voice`: `Settings::voice` hears.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+    let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
@@ -96,7 +97,6 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         }
     }
     for (name, app) in apps {
-        let name = named(name.as_ref())?;
         shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
@@ -197,7 +197,7 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        // The microphone closes before the marker goes with the window.
+        // The microphone is asked to close before the marker goes with the window.
         self.front.hidden(true);
         let Some(closing) = self.open.take() else { return };
         let window = &closing.window;

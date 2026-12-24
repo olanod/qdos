@@ -43,7 +43,8 @@ use wire::{HEADER, Header, Values};
 const OPENS: Duration = Duration::from_secs(3);
 /// How much sound comes at a time, at most.
 const AT_ONCE: Duration = Duration::from_millis(20);
-/// How much the server is asked to keep if it is not read.
+/// How much the server is asked to keep if it is not read. One that would keep more is not relied
+/// on for that.
 const HOLDS: Duration = Duration::from_secs(3);
 /// How long sound may be on its way, also what the server kept while the socket had no room.
 const COMES: Duration = Duration::from_millis(200);
@@ -113,7 +114,7 @@ impl Recorder {
         let bytes = |time: Duration| (time.as_millis() * u128::from(rate) / 1000 * 2) as u32;
         let record = wire::record(2, name, rate, bytes(AT_ONCE), bytes(HOLDS));
         let (channel, most) = recorder.ask(&record, 2, until, |answer| wire::channel(answer, rate))?;
-        (recorder.channel, recorder.holds) = (channel, recorder.time(most as usize / 2));
+        (recorder.channel, recorder.holds) = (channel, recorder.time(most as usize / 2).min(HOLDS));
         recorder.all_read = Instant::now();
         Ok(recorder)
     }
@@ -136,8 +137,10 @@ impl Recorder {
     /// Reads into `samples` what was recorded since the last call, without a wait, and gives how
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
-    /// the server sent what it should not, or some sound is missing, as it is once
-    /// more came between two reads than it [holds](Self::holds); it is then only to be dropped.
+    /// the server sent what it should not, or a fifth of a second of sound or more is
+    /// missing, as it is once more came between two reads than it [holds](Self::holds); it is then
+    /// only to be dropped. So it is to be read at least that often, with sound or without: a longer
+    /// silence of the server can't be told from a loss.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
         let all = room.len();
@@ -370,14 +373,19 @@ mod tests {
         assert_eq!(recorder.read(&mut room).unwrap_err().kind(), ErrorKind::UnexpectedEof);
     }
 
-    /// The server grants one second, in place of the three that are asked for.
+    /// A stream of which the server keeps `most` bytes.
+    fn keeps(most: u32) -> (Recorder, UnixStream) {
+        let [let_in, name, _] = yes();
+        let sizes = numbers(&[2, 2, 7, 50, most, 640]);
+        let answer = message(u32::MAX, &[&sizes[..], b"a\x03\x01\0\0\x3e\x80"].concat());
+        let (recorder, socket, _) = start([let_in, name, answer]);
+        (recorder.unwrap(), socket)
+    }
+
     #[test]
     fn sound_that_is_lost_ends_the_stream() {
-        let [let_in, name, _] = yes();
-        let sizes = numbers(&[2, 2, 7, 50, 32_000, 640]);
-        let short = message(u32::MAX, &[&sizes[..], b"a\x03\x01\0\0\x3e\x80"].concat());
-        let (recorder, mut socket, _) = start([let_in, name, short]);
-        let mut recorder = recorder.unwrap();
+        assert_eq!(keeps(u32::MAX).0.holds(), HOLDS);
+        let (mut recorder, mut socket) = keeps(32_000);
         let holds = recorder.holds();
         assert_eq!(holds, Duration::from_secs(1));
         // It was late, but all of the 2 s came, which the socket held; and with no time for a loss
@@ -389,12 +397,14 @@ mod tests {
             assert_eq!(read.iter().sum::<usize>(), samples);
         }
         // Here the second half comes a moment later, and then not at all.
+        let sound = message(7, &[0; 64_000]);
+        let (half, rest) = sound.split_at(sound.len() - 32_000);
         for comes in [true, false] {
-            socket.write_all(&message(7, &[0; 32_000])).unwrap();
+            socket.write_all(half).unwrap();
             recorder.all_read -= 2 * holds;
             assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
             if comes {
-                socket.write_all(&message(7, &[0; 32_000])).unwrap();
+                socket.write_all(rest).unwrap();
                 assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
             }
             thread::sleep(COMES);
