@@ -408,21 +408,21 @@ impl Level {
             if quads.is_empty() || (away == 0.0 && !raised.is_down()) {
                 continue;
             }
-            let [start, end] = [quads.start, quads.end].map(|quad| cut(&mut parts, 6 * quad));
+            let shade = if blended { raised.shade } else { 0 };
+            // In rising order, as a cut moves on only what comes after it.
+            let [start, shaded, end] =
+                [quads.start, quads.start + shade, quads.end].map(|quad| cut(&mut parts, 6 * quad));
             for part in parts.iter_mut().take(end).skip(start) {
                 lift(part.to_mut(), self.panel, self.size, away, raised.middle);
             }
             let out = raised.out + away;
             // As much of its shade as it stands out.
-            let shade = if blended { raised.shade } else { 0 };
-            let shaded = cut(&mut parts, 6 * (quads.start + shade));
             let share = (out / raised.most).clamp(0.0, 1.0);
             for Vertex { color, .. } in parts.iter_mut().take(shaded).skip(start).flat_map(|part| part.to_mut()) {
                 color[3] = (f32::from(color[3]) * share) as u8;
             }
             // And as light as it is down from where it rests.
             let light = LIGHT * ((raised.rest - out) / (raised.rest + DIP)).clamp(0.0, 1.0);
-            let end = cut(&mut parts, 6 * quads.end);
             for Vertex { color: [rgb @ .., _], .. } in
                 parts.iter_mut().take(end).skip(shaded).flat_map(|part| part.to_mut())
             {
