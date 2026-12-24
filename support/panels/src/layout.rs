@@ -54,12 +54,11 @@ use taffy::{
 };
 
 use crate::{
-    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way, Weight,
     commands::{self, Commands},
-    cut, height, measure,
+    height, measure,
     over::{EDGE, Over},
     press::{Does, Press},
-    widest_word, wrap,
 };
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
@@ -97,7 +96,7 @@ const LONG_WORD: f32 = 12.0;
 
 /// An app's document laid out in a panel, once for each revision of it and each share the user
 /// gives a splitter's side, to be drawn ([`Layout::draw`]).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub(crate) items: Vec<Item>,
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
@@ -190,7 +189,7 @@ impl Layout {
         let root = At {
             parent: None,
             depth: 0,
-            in_scroll: false,
+            in_scroll: [false; 2],
             vertical: true,
             aligned: false,
             group: None,
@@ -295,12 +294,12 @@ impl Layout {
 
     /// Whether what is typed with the focus on `target` goes in it.
     pub fn is_field(&self, target: Target) -> bool {
-        self.field(target.node).is_some()
+        self.field(target).is_some()
     }
 
     /// Whether `target` is a field for a password.
     pub fn is_password(&self, target: Target) -> bool {
-        self.field(target.node).is_some_and(|field| field.holds == Holds::Secret)
+        self.field(target).is_some_and(|field| field.holds == Holds::Secret)
     }
 
     /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
@@ -309,10 +308,12 @@ impl Layout {
         kept.typing() && !kept.focus().is_some_and(|focus| self.is_field(focus))
     }
 
-    /// The field that `node` is, if it is one.
-    pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
-        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
-            What::Field(field) => Some(field),
+    /// The field that `target` is the box of, if it is one's.
+    pub(crate) fn field(&self, target: Target) -> Option<&Field> {
+        let at = self.place(target)?;
+        let mut inside = self.items.iter().take(self.items.get(at)?.end).skip(at);
+        inside.find_map(|item| match &item.what {
+            What::Field(field) if item.parent == Some(at) => Some(field),
             _ => None,
         })
     }
@@ -379,6 +380,7 @@ pub(crate) struct Text {
     /// The icon before its first line, as high as its size. No character is one, so that a text
     /// that an app or the user gives can't have it.
     pub icon: Option<Icon>,
+    pub weight: Weight,
     pub text: String,
     pub size: f32,
     pub role: Role,
@@ -398,17 +400,27 @@ impl Text {
             Some(CrossAlign::Center) => 0.5,
             Some(CrossAlign::End) => 1.0,
         };
-        Text { icon: None, text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
+        Text {
+            icon: None,
+            weight: Weight::Regular,
+            text,
+            size,
+            role,
+            one_line: false,
+            before,
+            lines: Vec::new(),
+            widest: 0.0,
+        }
     }
 
     /// Whether it is an icon alone, or one character.
-    pub fn is_sign(&self) -> bool {
+    pub fn is_alone(&self) -> bool {
         self.text.chars().count() + usize::from(self.icon.is_some()) == 1
     }
 
-    /// How far into its line `line` the text starts, in ems.
-    pub fn lead(&self, line: usize) -> f32 {
-        if line == 0 { lead(self.icon, &self.text) } else { 0.0 }
+    /// How far into its first line the text starts, in ems.
+    pub fn lead(&self) -> f32 {
+        lead(self.icon, &self.text)
     }
 
     /// The height of one of its lines, in pixels.
@@ -426,13 +438,13 @@ impl Text {
     fn wrap(&mut self, width: f32) {
         let mut width = (width + SLACK) / self.size;
         if self.one_line {
-            if let Some(kept) = cut(&self.text, width - self.lead(0)) {
+            if let Some(kept) = self.weight.cut(&self.text, width - self.lead()) {
                 self.text = [kept, CUT].concat();
             }
             width = f32::INFINITY;
         }
         let start = self.text.as_ptr().addr();
-        let lines = wrap(&self.text, width, self.lead(0));
+        let lines = self.weight.wrap(&self.text, width, self.lead());
         let (lines, widest) = lines.fold((Vec::new(), 0.0f32), |(mut lines, widest), line| {
             let from = line.text.as_ptr().addr().saturating_sub(start);
             lines.push(from..from.saturating_add(line.text.len()));
@@ -445,14 +457,14 @@ impl Text {
     pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
-            AvailableSpace::MinContent => widest_word(&self.text, self.lead(0)).min(LONG_WORD) * self.size,
+            AvailableSpace::MinContent => self.weight.widest_word(&self.text, self.lead()).min(LONG_WORD) * self.size,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
         if self.one_line {
-            let whole = ((self.lead(0) + measure(&self.text)) * self.size).min(MAX_PIXELS);
+            let whole = ((self.lead() + self.weight.measure(&self.text)) * self.size).min(MAX_PIXELS);
             return Size { width: whole.min(width), height: self.line_height() };
         }
-        let lines = wrap(&self.text, (width + SLACK) / self.size, self.lead(0));
+        let lines = self.weight.wrap(&self.text, (width + SLACK) / self.size, self.lead());
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
         Size { width, height }
@@ -509,10 +521,20 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Holds {
     Line,
+    /// A line for a number, though any text may be in it.
+    Number,
     /// A line that shows a dot for each character.
     Secret,
     /// Lines, wrapped, and Enter begins one.
     Lines,
+}
+
+impl Holds {
+    /// Whether the user can speak there: a password is not to be heard, and what is said comes as words,
+    /// which are no number.
+    pub fn takes_speech(self) -> bool {
+        matches!(self, Holds::Line | Holds::Lines)
+    }
 }
 
 /// Without its text, which may be a password.
@@ -574,7 +596,9 @@ impl Picture {
         let [[left, top], [right, bottom]] = self.within(rect);
         let [width, height] = [right - left - line, bottom - top - line];
         self.alt.wrap(width.max(0.0));
-        if widest_word(&self.alt.text, 0.0) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
+        if self.alt.weight.widest_word(&self.alt.text, 0.0) * self.alt.size > width
+            || self.alt.lines.len() as f32 * line > height
+        {
             self.alt.lines.clear();
         }
     }
@@ -734,6 +758,11 @@ pub(crate) struct Item {
     /// What the document has of the collection it scrolls, if it is a scroll of one: each
     /// item of the layout right in it is one of the collection's, in order.
     pub slice: Option<Slice>,
+    /// Whether it scrolls across, and not down, if it is a scroll.
+    pub across: bool,
+    /// The edge it is kept at as what is in it changes, if it is a scroll that is, until the user
+    /// scrolls away from there.
+    pub follows: Option<Way>,
     /// The value of its node, which the user gives it: by the action of this name, and
     /// what it is in the document, if it has one yet. What is `on` in the item goes by it,
     /// and no more by that of an item around.
@@ -765,6 +794,8 @@ impl Item {
             over: None,
             press: None,
             slice: None,
+            across: false,
+            follows: None,
             value: None,
             on: None,
             motion: None,
@@ -788,6 +819,17 @@ impl Item {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
     }
 
+    /// Whether it is a scroll across, and whether one down.
+    pub fn scrolls(&self) -> [bool; 2] {
+        [true, false].map(|across| self.what == What::Scroll && self.across == across)
+    }
+
+    /// `rect` as it is to a scroll down, if this one scrolls across: turned over, so that what is along
+    /// it goes down; or back.
+    pub fn along(&self, rect: Rect) -> Rect {
+        if self.across { rect.map(|[x, y]| [y, x]) } else { rect }
+    }
+
     /// The target it is, if any.
     pub fn target(&self) -> Option<Target> {
         self.press.as_ref().map(|press| press.target)
@@ -802,16 +844,16 @@ impl Item {
     }
 }
 
-/// Where an item goes: the item it is in, how deep, whether in a scroll, at any depth,
-/// whether its parent sets its children down, and says how they are aligned, the node
-/// whose group what is pressed there is of, if not one of its own ([`Press::group`]), how
-/// text there looks, unless its widget says otherwise, and whether it is the control of a
-/// form's field that is invalid.
+/// Where an item goes: the item it is in, how deep, whether in a scroll across and in one
+/// down, at any depth, whether its parent sets its children down, and says how they are
+/// aligned, the node whose group what is pressed there is of, if not one of its own
+/// ([`Press::group`]), how text there looks, unless its widget says otherwise, and whether it
+/// is the control of a form's field that is invalid.
 #[derive(Clone, Copy)]
 pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
-    in_scroll: bool,
+    in_scroll: [bool; 2],
     pub vertical: bool,
     aligned: bool,
     pub group: Option<NodeId>,
@@ -841,7 +883,7 @@ impl At {
 
     /// Here, where a scroll takes the room there is, as if it were in none.
     pub fn unscrolled(self) -> Self {
-        At { in_scroll: false, ..self }
+        At { in_scroll: [false; 2], ..self }
     }
 
     /// `style` of an item across all the room there is, as its parts have shares of it.
@@ -946,10 +988,12 @@ impl Tree {
             return None;
         }
         let over = entry.over.is_some();
+        let [across, down] = at.in_scroll.map(|in_scroll| in_scroll && !over);
+        let is = entry.scrolls();
         let inside = At {
             parent: Some(item),
             depth: at.depth + 1,
-            in_scroll: at.in_scroll && !over || entry.what == What::Scroll,
+            in_scroll: [across || is[0], down || is[1]],
             vertical: style.flex_direction == FlexDirection::Column,
             aligned: style.align_items.is_some(),
             group: at.group.filter(|_| !over),
@@ -1026,22 +1070,32 @@ impl Tree {
         }
     }
 
-    /// Ends each item after the last in it, once all are added. A box with a scroll in
-    /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
-    /// more than the panel leaves it, however deep it is.
+    /// Ends each item after the last in it, once all are added. What has a scroll in it may
+    /// be smaller than what is in it, as the scroll may: so a scroll takes no more than the
+    /// panel leaves it, however deep it is. One across gives way in its width alone.
     fn close(&mut self) {
-        let mut scrolls = vec![false; self.items.len()];
+        // Whether there are scrolls across in each item, and scrolls down.
+        let mut scrolls = vec![[false; 2]; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
-            let scroll = holds || item.what == What::Scroll;
-            if let (What::Box(_) | What::Clip, true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
-                node.style.min_size = Size::from_lengths(0.0, 0.0);
+            let ([across, down], is) = (holds, item.scrolls());
+            let is_box = matches!(item.what, What::Box(_) | What::Clip);
+            if let Some(node) = self.nodes.get_mut(i).filter(|_| is_box || item.what == What::Scroll) {
+                let least = &mut node.style.min_size;
+                if across || down && is_box {
+                    least.width = Dimension::length(0.0);
+                }
+                if down {
+                    least.height = Dimension::length(0.0);
+                }
             }
             let Some(parent) = parent else { continue };
             if let (Some(item), Some(holds)) = (self.items.get_mut(parent), scrolls.get_mut(parent)) {
                 item.end = item.end.max(end);
-                *holds |= scroll && !over;
+                if !over {
+                    *holds = [holds[0] || across || is[0], holds[1] || down || is[1]];
+                }
             }
         }
     }
@@ -1082,8 +1136,9 @@ impl Tree {
     }
 
     /// `layout` as S4's native client has it: a column, its lengths in `ch`
-    /// across and lines down. In a scroll, what is set down does not shrink, but
-    /// what is set across does, so that it wraps.
+    /// across and lines down. In a scroll down, what is set down does not shrink, but
+    /// what is set across does, so that it wraps. In one across, what is set across does not
+    /// shrink.
     pub fn style(&self, layout: LayoutSpec, at: At) -> Style {
         let Metrics { ch, line, .. } = self.metrics;
         let units = |value: FiniteF64| (value.get() as f32).clamp(0.0, MAX_UNITS);
@@ -1093,10 +1148,11 @@ impl Tree {
             Length::Fraction(value) => Dimension::percent((value.get() as f32).clamp(0.0, 1.0)),
         };
         let padding = |value: FiniteF64, unit: f32| LengthPercentage::length(units(value) * unit);
+        let [across, down] = at.in_scroll;
         Style {
             flex_direction: FlexDirection::Column,
             flex_grow: units(layout.grow),
-            flex_shrink: if at.in_scroll && at.vertical { 0.0 } else { 1.0 },
+            flex_shrink: if (at.vertical && down) || (!at.vertical && across) { 0.0 } else { 1.0 },
             flex_wrap: if layout.wrap { FlexWrap::Wrap } else { FlexWrap::NoWrap },
             gap: Size { width: padding(layout.gap, ch), height: padding(layout.gap, line) },
             padding: taffy::Rect {

@@ -22,7 +22,7 @@ use crate::{
     weights::Weights,
 };
 
-/// How long a model stays in memory once nothing is heard any more.
+/// How long a model stays in memory while nobody speaks: far longer than a sentence and its text take.
 const REST: Duration = Duration::from_secs(120);
 
 /// The sound is worked on in pieces of this length: shorter ones cost more in all.
@@ -101,20 +101,36 @@ impl Engine {
         Self::of(folder, vec![model])
     }
 
-    /// Has the next load take so much longer, as one from a slow card.
+    /// Has the next load go on until what this gives is dropped, as one from a slow card.
     #[cfg(test)]
-    pub fn slow(&mut self, by: Duration) {
+    pub fn slow(&mut self) -> std::sync::mpsc::Sender<()> {
         let other = Language::try_from(*b"xx").unwrap();
+        let (slow, until) = std::sync::mpsc::channel();
         let load = thread::spawn(move || {
-            thread::sleep(by);
+            let _ = until.recv();
             Err(io::ErrorKind::Other.into())
         });
         (self.loading, self.loaded) = (Some((other, load)), None);
+        slow
     }
 
-    /// Begins to load the model for `language`, unless it was the last one asked for. The
-    /// model then has heard nothing. Fails if there is none, or its files are not there.
+    /// Whether the load that was begun has ended, well or not.
+    #[cfg(test)]
+    pub fn is_through(&self) -> bool {
+        self.loading.as_ref().is_none_or(|(_, load)| load.is_finished())
+    }
+
+    /// As if two minutes had passed.
+    #[cfg(test)]
+    pub fn unused(&mut self) {
+        self.used -= REST;
+    }
+
+    /// Begins to load the model for `language`, unless it was the last one asked for, and counts
+    /// as its use, for [`rest`](Self::rest). The model then has heard nothing. Fails if there is
+    /// none, or its files are not there.
     pub fn load(&mut self, language: Language) -> io::Result<()> {
+        self.used = Instant::now();
         // One that failed is begun again, if nobody waited for it any more.
         let _ = self.model(false);
         if self.loading.as_ref().is_some_and(|(is, _)| *is == language) {
@@ -148,7 +164,6 @@ impl Engine {
     /// The model asked for last, or `None` while it still loads, unless this is to `wait`
     /// for it. Fails once if it could not be loaded.
     pub fn model(&mut self, wait: bool) -> io::Result<Option<&mut Moonshine>> {
-        self.used = Instant::now();
         if let Some((language, load)) = self.loading.take_if(|(_, load)| wait || load.is_finished()) {
             let model = load.join().map_err(|_| io::Error::other("the load broke off"))??;
             self.loaded = Some((language, model));
@@ -163,7 +178,7 @@ impl Engine {
         }
     }
 
-    /// Frees the model's memory if it had nothing to do for two minutes; else gives how
+    /// Frees the model's memory if it was not asked for in two minutes; else gives how
     /// long that still takes, and `None` with no model in memory.
     pub fn rest(&mut self) -> Option<Duration> {
         if self.loading.is_none() && self.loaded.is_none() {
@@ -429,7 +444,7 @@ mod tests {
         assert_eq!(engine.rest(), None);
         engine.loads(Language::ENGLISH).unwrap();
         assert!(engine.rest().is_some_and(|left| left <= REST) && engine.loaded.is_some());
-        engine.used -= REST;
+        engine.unused();
         assert_eq!(engine.rest(), None);
         assert!(engine.loaded.is_none());
     }

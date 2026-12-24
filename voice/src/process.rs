@@ -141,7 +141,7 @@ mod tests {
         sound::StreamId,
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
-    use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
+    use speech::{Heard, Language, Stopped, ShellEnd, ToVoice};
     use std::{
         fs::File,
         io::{Read, Write},
@@ -179,6 +179,16 @@ mod tests {
         Ok(shell.try_recv()?.map(|answer| answer.heard))
     }
 
+    /// The last that came to it.
+    fn last(shell: &ShellEnd) -> Option<Heard> {
+        std::iter::from_fn(|| shell.try_recv().unwrap()).last().map(|answer| answer.heard)
+    }
+
+    /// Whether a sentence has come, up to now.
+    fn has_sentence(shell: &ShellEnd) -> bool {
+        std::iter::from_fn(|| shell.try_recv().unwrap()).any(|answer| matches!(answer.heard, Heard::Sentence(Some(_))))
+    }
+
     fn listen(id: u32) -> ToVoice {
         ToVoice::Listen { id, language: Language::ENGLISH }
     }
@@ -190,21 +200,17 @@ mod tests {
     impl Stand {
         fn open(file: &OwnedFd) -> io::Result<Box<dyn Microphone>> {
             send(file, &[0], SendFlags::empty())?;
-            Ok(Box::new(Self(file.try_clone()?, [fake::clip("en"), fake::silence(2.0)].concat())))
+            Ok(Box::new(Self(file.try_clone()?, [fake::clip("en"), fake::silence(4.0)].concat())))
         }
     }
 
     impl Microphone for Stand {
-        fn read(&mut self) -> io::Result<Vec<f32>> {
+        fn read(&mut self) -> Result<Vec<f32>, Stopped> {
             match recv(&self.0, &mut [0], RecvFlags::DONTWAIT) {
                 Ok(_) => Ok(self.1.drain(..AT_ONCE).collect()),
                 Err(Errno::AGAIN) => Ok(Vec::new()),
-                Err(error) => Err(error.into()),
+                Err(_) => Err(Stopped::NoMicrophone),
             }
-        }
-
-        fn holds(&self) -> Duration {
-            Duration::from_secs(2)
         }
     }
 
@@ -245,7 +251,7 @@ mod tests {
             system.send(&ToUser::Update(update)).unwrap();
             assert!(matches!(hears(&notes), Err(conduits::Error::Closed)));
             shell.send(&listen(id)).unwrap();
-            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(NoText::NoModel))));
+            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(Stopped::NoModel))));
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         assert!(process.join().unwrap().is_ok());
@@ -264,18 +270,19 @@ mod tests {
         process.go_on().unwrap();
         assert!(opened() && !opened());
         // The clip and the pause.
-        while process.conversation.as_ref().and_then(Conversation::microphone).is_some() {
+        while !has_sentence(&shell) {
             send(&ours, &[0], SendFlags::empty()).unwrap();
             process.wait(&ours).unwrap();
             process.go_on().unwrap();
         }
-        let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
-        assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+        shell.send(&ToVoice::Finish { id: 1 }).unwrap();
+        process.go_on().unwrap();
+        assert_eq!(last(&shell), Some(Heard::Ended(Ok(()))));
         // Without it only the other is left.
         process.streams.pop();
         shell.send(&listen(2)).unwrap();
         process.go_on().unwrap();
-        assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::NoMicrophone)));
+        assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(Stopped::NoMicrophone)));
     }
 
     /// What a desktop's sound server sends: words, or the sound of a stream.
@@ -318,7 +325,7 @@ mod tests {
         let open = || -> Option<Box<dyn Microphone>> {
             Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
         };
-        let sound: Vec<u8> = [fake::clip("en"), fake::silence(2.0)]
+        let sound: Vec<u8> = [fake::clip("en"), fake::silence(4.0)]
             .concat()
             .iter()
             .flat_map(|sample| ((sample * 32768.0) as i16).to_le_bytes())
@@ -328,18 +335,18 @@ mod tests {
             let mut conversation = process.conversation.unwrap();
             let stream = scope.spawn(|| {
                 let mut stream = opens(&server, || {});
-                // It is closed before the end of the quiet.
+                // It may be closed before the end of the quiet.
                 sound.chunks(640).take_while(|some| stream.write_all(&message(7, some)).is_ok()).count();
                 stream
             });
             shell.send(&listen(1)).unwrap();
             conversation.go_on(open).unwrap();
-            assert_eq!(conversation.microphone().unwrap().holds(), Duration::from_secs(2));
-            while conversation.microphone().is_some() {
+            while !has_sentence(&shell) {
                 conversation.go_on(open).unwrap();
             }
-            let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
-            assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+            shell.send(&ToVoice::Finish { id: 1 }).unwrap();
+            conversation.go_on(open).unwrap();
+            assert_eq!(last(&shell), Some(Heard::Ended(Ok(()))));
             stream.join().unwrap();
             // The user cancels while the server takes its time to open the next one.
             let stream = scope.spawn(|| opens(&server, || shell.send(&ToVoice::Cancel { id: 2 }).unwrap()));
@@ -347,7 +354,7 @@ mod tests {
             conversation.go_on(open).unwrap();
             let mut stream = stream.join().unwrap();
             conversation.go_on(open).unwrap();
-            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::Cancelled)));
+            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(Stopped::Cancelled)));
             // It is closed already.
             stream.set_nonblocking(true).unwrap();
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);

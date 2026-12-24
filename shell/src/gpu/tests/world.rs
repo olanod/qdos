@@ -1,13 +1,14 @@
 //! The world as a window shows it, behind the panels.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::{
+    f32::consts::{FRAC_PI_2, PI},
+    thread,
+};
 
-use scenery::Textures;
 use speech::Language;
 
 use super::{pictures::write, *};
 use crate::{
-    gpu::world::World,
     scene::MARKER_UP,
     views::{
         Views,
@@ -27,8 +28,23 @@ fn turned(left: f32) -> Quat {
     Quat::from_rotation_vector([0.0, left, 0.0])
 }
 
+/// A world, all of it on the GPU.
+fn world(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
+    let (mut backdrop, (mut target, _)) = (Backdrop::begin(gpu), buffer(card, gpu, 64, 64));
+    let scene = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &[const { None }; PANELS]);
+    loop {
+        let world = backdrop.world().cloned();
+        assert!(backdrop.again().is_some(), "none is made");
+        drawn(gpu.draw(&mut target, &scene, world.as_ref()).unwrap());
+        if let Some(world) = world.filter(|world| world.is_there()) {
+            return world;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// What the window shows of `scene`, before the `world`, if any: the colour of each pixel.
-fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> impl Fn(u32, u32) -> [u8; 3] {
+fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&Arc<World>>) -> impl Fn(u32, u32) -> [u8; 3] {
     let (mut target, pixel) = buffer(card, gpu, SIZE[0], SIZE[1]);
     drawn(gpu.draw(&mut target, scene, world).unwrap());
     pixel
@@ -40,7 +56,7 @@ fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> imp
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_behind_all() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = world(&card, &gpu);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
     let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], [200, 30, 30])];
     let boxes = [&boxes[..]];
@@ -72,7 +88,7 @@ fn the_world_is_behind_all() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_apart_shows_as_in_one_frame() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = world(&card, &gpu);
     let [width, height] = [2560, 720];
     let mut shown = at_rest().0;
     let veil = |left, color| {
@@ -135,13 +151,66 @@ fn the_world_apart_shows_as_in_one_frame() {
     assert!(whole == pixels());
 }
 
+/// A world is copied a part a frame, by whichever target draws, also if some frames go without it:
+/// until all of it is there the background shows alone, and then it is whole. It lasts as long as a
+/// frame uses it.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_comes_a_part_a_frame() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let there = world(&card, &gpu);
+    let whole = shown(&card, &gpu, &scene, Some(&there));
+    let mut backdrop = Backdrop::begin(&gpu);
+    while backdrop.world().is_none() {
+        assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut targets = [(); 2].map(|()| buffer(&card, &gpu, SIZE[0], SIZE[1]));
+    let mut frames = 0;
+    while backdrop.again() == Some(Duration::ZERO) {
+        let (target, pixel) = &mut targets[frames % 2];
+        let world = backdrop.world().filter(|_| frames % 5 != 4);
+        drawn(gpu.draw(target, &scene, world).unwrap());
+        assert!((0..SIZE[1]).all(|y| near(pixel(640, y), DARK)), "{frames}");
+        frames += 1;
+    }
+    // 31 MB, of at most 1 MB a frame, in four of five.
+    assert!((38..60).contains(&frames), "{frames}");
+    let held = Arc::downgrade(backdrop.world().unwrap());
+    let (target, pixel) = &mut targets[0];
+    let frame = gpu.draw(target, &scene, backdrop.world()).unwrap();
+    drop(backdrop);
+    drawn(frame);
+    assert!((0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))).all(|(x, y)| pixel(x, y) == whole(x, y)));
+    // The last frames that used it let go of it as the next are drawn.
+    assert!(held.upgrade().is_some());
+    for (target, _) in &mut targets {
+        drawn(gpu.draw(target, &scene, None).unwrap());
+    }
+    assert!(held.upgrade().is_none());
+}
+
+/// A world that is let go of while it is made leaves no thread that still has the driver at work.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn no_world_is_made_past_its_end() {
+    let (_, gpu) = open();
+    let held = Arc::strong_count(&gpu.device);
+    let backdrop = Backdrop::begin(&gpu);
+    assert!(Arc::strong_count(&gpu.device) > held);
+    drop(backdrop);
+    assert_eq!(Arc::strong_count(&gpu.device), held);
+}
+
 /// Pictures of the marker, for someone to look at: as an eye behind the glasses sees it, over a panel
 /// and the room, and as a window shows it, over the world.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_marker_is_drawn_as_pictures() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = world(&card, &gpu);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
     let markers = [
         ("opens", Marker::Opens),
@@ -149,7 +218,7 @@ fn the_marker_is_drawn_as_pictures() {
         ("loud", Marker::Listens { language: Language::SPANISH, level: 160, hint: false }),
         ("writes", Marker::Writes { then: false }),
         ("writes-then", Marker::Writes { then: true }),
-        ("says", Marker::Says(Why::BrokeOff { heard: true })),
+        ("says", Marker::Says(Why::BrokeOff)),
     ];
     // About where a window of this size has it.
     let window_up = 480.0;
@@ -172,7 +241,7 @@ fn the_marker_is_drawn_as_pictures() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_drawn_as_pictures() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = world(&card, &gpu);
     let nothing = Panels::default();
     let stopped = std::array::from_fn(|panel| (panel == 0).then(stopped));
     let empty = Views::default().shown();

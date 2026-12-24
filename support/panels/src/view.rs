@@ -25,6 +25,7 @@
 
 mod plot;
 mod raised;
+mod rounds;
 mod scroll;
 
 use std::{mem, ops::Range};
@@ -32,7 +33,7 @@ use std::{mem, ops::Range};
 use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, Weight, glyph, height,
     kinds::OVER,
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
@@ -118,13 +119,16 @@ pub struct Level {
     pub raised: Vec<Raised>,
     /// The pictures in its ink, in the order they are in.
     pub pictures: Vec<Pictured>,
+    /// Where in its ink something goes over a picture before it, or may: from one of these indexes
+    /// to the next, all other ink may be drawn before all pictures, whatever their order.
+    pub rounds: Vec<usize>,
     /// The pills of its scrolls, in the order they are in.
     pub pills: Vec<Pill>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
-    /// Where scrolls show that a wheel may turn, each after the one it is in.
-    scrolls: Vec<(Rect, NodeId)>,
+    /// Where scrolls show, each after the one it is in, and whether it goes across.
+    scrolls: Vec<(Rect, NodeId, bool)>,
 }
 
 /// Quads of a level that move together, by index: solid ones, and ink. They move in the box
@@ -201,16 +205,15 @@ impl View {
         hit.and_then(|&(_, target)| target)
     }
 
-    /// Scrolls the innermost scroll with more that way, where the user looks `at` the panel, `by`
+    /// Scrolls the innermost scroll down with more that way, where the user looks `at` the panel, `by`
     /// so many pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
     /// scrolls that is under an open menu, popover or dialog.
     pub fn scroll(&self, kept: &mut Kept, at: [f32; 2], by: f64) {
         let way = if by < 0.0 { Way::Up } else { Way::Down };
-        let scroll =
-            self.levels.iter().rev().find_map(|level| {
-                level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
-            });
-        if let Some(&(_, node)) = scroll {
+        let goes =
+            |(rect, node, across): &&(Rect, NodeId, bool)| !across && contains(rect, at) && kept.more(*node, way);
+        let scroll = self.levels.iter().rev().find_map(|level| level.scrolls.iter().rfind(goes));
+        if let Some(&(_, node, _)) = scroll {
             kept.scroll_by(node, way, by.abs());
         }
     }
@@ -298,7 +301,7 @@ impl Pen {
                 self.surface(rect, &Surface::default(), ground, focused)
             }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
-            What::Text(text) => self.text(text, content),
+            What::Text(text) => self.text(text, content, ground),
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Picture(picture) => self.picture(picture, rect, ground, focused),
@@ -334,7 +337,7 @@ impl Pen {
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
         let at = at.map(|at| measure(&masked(text.get(..at).unwrap_or_default())) * size);
         let shown = masked(shown);
-        let shown = match cut(&shown, field.width) {
+        let shown = match Weight::Regular.cut(&shown, field.width) {
             Some(kept) if at.is_none() => [kept, CUT].concat(),
             _ => shown,
         };
@@ -371,7 +374,7 @@ impl Pen {
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
-            let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
+            let kept = rest.and_then(|rest| Weight::Regular.cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
             self.line(shown, look, 0.0, before, marks, [[left, y], [right, y + high]])?;
         }
@@ -483,7 +486,7 @@ impl Pen {
         self.over_ink = true;
         self.round(rect, radius, None, Role::Raised)?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
-        self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
+        self.text(alt, [[left, top + aside], [right, bottom - aside]], Role::Raised)?;
         self.pictured(of, instead, picture.within(rect), radius)
     }
 
@@ -544,9 +547,15 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `text`'s lines down `rect`, each as far over in it as it is aligned: only the lines
-    /// and glyphs in the clip are made, walked up to its right. None once the view is full.
-    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect) -> Option<()> {
+    /// Draws `text`'s lines down `rect`, on what is filled with `ground`, its icon before the first,
+    /// each as far over in it as it is aligned: only the lines and glyphs in the clip are made, walked
+    /// up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect, ground: Role) -> Option<()> {
+        // On what is chosen neither could be read.
+        let role = match text.role {
+            Role::Muted | Role::Accent if ground == Role::Chosen => Role::Text,
+            role => role,
+        };
         let from = |wide: f32| left + text.before * (right - left - wide).max(0.0);
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
@@ -558,14 +567,15 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let (color, lead) = (self.color(text.role), text.lead(line) * text.size);
-            let left = from(lead + measure(at) * text.size);
-            if let Some(icon) = text.icon.filter(|_| line == 0) {
+            let (color, icon) = (self.color(role), text.icon.filter(|_| line == 0));
+            let lead = icon.map_or(0.0, |_| text.lead() * text.size);
+            let left = from(lead + text.weight.measure(at) * text.size);
+            if let Some(icon) = icon {
                 let above = line_top + (line_height - text.size) / 2.0;
                 let rect = [[left, above], [left + text.size, above + text.size]];
-                self.ink(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color })?;
+                self.ink(Quad { rect, slant: [0.0; 2], uv: text.weight.uv(icon.uv()), color })?;
             }
-            let glyphs = quads(at, text.size, [left + lead, line_top], color);
+            let glyphs = text.weight.quads(at, text.size, [left + lead, line_top], color);
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
@@ -618,16 +628,16 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
     (right - left) * (bottom - top)
 }
 
-/// How the items in an item are drawn: how far up they are moved, their clip, the room they have,
-/// past which nothing brings what is there, from where to where down the panel the pills of those
-/// around leave free, how high a pill in there is at most, what is behind them, the value they go
+/// How the items in an item are drawn: how far to the left and up they are moved, their clip, the
+/// room they have, past which nothing brings what is there, what the pills of those around leave free,
+/// how much of its scroll a pill in there takes at most, what is behind them, the value they go
 /// by, if any, what one presses there, if anything, and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
-    up: f32,
+    gone: [f32; 2],
     clip: Rect,
     room: Rect,
-    free: [f32; 2],
+    free: Rect,
     pill: f32,
     ground: Role,
     value: Option<f64>,
@@ -695,6 +705,11 @@ impl Layout {
     /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
     /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
+        self.searched(kept).drawn(kept)
+    }
+
+    /// The same, of all that is in it.
+    fn drawn(&self, kept: &mut Kept) -> View {
         kept.go_on(self);
         let area = area(self.panel);
         let around = inset(self.panel, -MARGIN);
@@ -771,7 +786,7 @@ impl Drawing<'_> {
         if let Some((at, item)) = stand.root.and_then(|at| Some((at, self.layout.items.get(at)?))) {
             let Some(place) = self.place(item) else { return };
             self.pen.level.node = item.node;
-            self.pen.level.rect = moved(item.rect, place.up);
+            self.pen.level.rect = shifted(item.rect, place.gone);
             // Its boxes may stand further out than the level, which an eye aside sees aside.
             let shows = inset(self.pen.level.rect, -self.layout.line);
             self.view.volumes.retain(|&(_, volume)| visible(intersect(volume, shows)).is_none());
@@ -780,6 +795,7 @@ impl Drawing<'_> {
         }
         self.items(stand, placed);
         let mut level = mem::take(&mut self.pen.level);
+        level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
         if stand.under {
             self.view.volumes.clear();
@@ -800,19 +816,21 @@ impl Drawing<'_> {
     fn place(&self, item: &Item) -> Option<Inside> {
         let Inside { clip, room, free, pill, target, .. } = self.on_panel();
         let on_panel = Inside { clip, room, free, pill, target, ..self.around(item) };
-        let Some(Over::Beside(_)) = item.over else { return Some(Inside { up: 0.0, ..on_panel }) };
-        let Inside { up, clip, .. } = (*self.inside.get(item.parent?)?)?;
-        let beside = moved(self.layout.items.get(item.parent?)?.rect, up);
-        let [[_, top], [_, bottom]] = visible(intersect(beside, clip)).map(|_| beside)?;
-        let [[_, from], [_, to]] = item.rect;
-        let [[_, least], [_, most]] = inset(self.layout.panel, EDGE * self.layout.line);
+        let Some(Over::Beside(_)) = item.over else { return Some(Inside { gone: [0.0; 2], ..on_panel }) };
+        let Inside { gone, clip, .. } = (*self.inside.get(item.parent?)?)?;
+        let beside = shifted(self.layout.items.get(item.parent?)?.rect, gone);
+        let [[left, top], [_, bottom]] = visible(intersect(beside, clip)).map(|_| beside)?;
+        let [[start, from], [end, to]] = item.rect;
+        let [[leftmost, least], [rightmost, most]] = inset(self.layout.panel, EDGE * self.layout.line);
+        // As `Over::place` has it in the layout, before any scroll.
+        let x = left.min(rightmost - (end - start)).max(leftmost.min(left));
         let (gap, high) = (GAP * self.layout.line, to - from);
         let y = match [bottom + gap, top - gap - high] {
             [under, _] if under + high <= most => under,
             [_, above] if above >= least => above,
             _ => most - high,
         };
-        Some(Inside { up: from - y, ..on_panel })
+        Some(Inside { gone: [start - x, from - y], ..on_panel })
     }
 
     /// How what is around `item` has it drawn.
@@ -823,10 +841,9 @@ impl Drawing<'_> {
     /// How what is in nothing is drawn.
     fn on_panel(&self) -> Inside {
         let clip = self.layout.panel;
-        let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
         let (_, ground) = self.layout.ground();
-        Inside { up: 0.0, clip, room: clip, free, pill, ground, value: None, target: None, plated: false }
+        Inside { gone: [0.0; 2], clip, room: clip, free: clip, pill, ground, value: None, target: None, plated: false }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.
@@ -839,12 +856,12 @@ impl Drawing<'_> {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
             let early = self.early.take_if(|&mut early| early == i).is_some();
-            let Inside { up, clip, room, ground, .. } = within;
+            let Inside { gone, clip, room, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
-            let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
+            let [rect, content] = [item.rect, item.content].map(|rect| shifted(rect, gone));
             // A disc and a picture are pressed where they show.
             let rect = match what {
                 What::Disc(_) => squared(rect),
@@ -916,7 +933,8 @@ impl Drawing<'_> {
                     open.push(i);
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
                     let inside = self.layout.within(item, offset, within, self.kept);
-                    self.pen.level.scrolls.extend(visible(inside.clip).zip(item.node));
+                    let shows = visible(inside.clip).zip(item.node);
+                    self.pen.level.scrolls.extend(shows.map(|(rect, node)| (rect, node, item.across)));
                     inside
                 }
                 (What::Clip, _) => within.cut_to(rect),
@@ -940,7 +958,7 @@ impl Drawing<'_> {
 
     /// Draws the surface of the one chosen of those in the `item` at `at`, if it is to go over
     /// from one to another: before them all, to pass under their labels, and apart from the
-    /// focus's ring, which stays.
+    /// focus's ring, which stays. One that does not show is left out, as anything is.
     fn chosen(&mut self, at: usize, item: &Item, within: Inside) {
         let Some(motion) = item.node.map(Motion::Goes) else { return };
         let items = self.layout.items.iter().enumerate().take(item.end).skip(at);
@@ -950,9 +968,12 @@ impl Drawing<'_> {
             _ => None,
         });
         let (Some((n, one, surface)), false) = (one, self.full) else { return };
+        let (mut rect, mut radius) = (shifted(one.rect, within.gone), surface.radius);
+        if visible(intersect(rect, within.clip)).is_none() {
+            return;
+        }
         self.early = Some(n);
         let before = Before::now(&self.pen, &self.view);
-        let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
         self.pen.clip = within.clip;
         let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
         let draw = || {
@@ -978,11 +999,11 @@ impl Drawing<'_> {
     /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
     /// `motion`, if it shows whole, and so does the box it is in, `within` its own. What comes
     /// over that box is ink, as it may be over what moves there.
-    fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { up, clip, .. }: Inside) {
+    fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { gone, clip, .. }: Inside) {
         let Some(around) = item.parent.and_then(|parent| self.layout.items.get(parent)) else { return };
         let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
-        let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
+        let [own, box_around] = [item.rect, around.rect].map(|rect| shifted(rect, gone));
         let whole = [own, box_around].iter().all(|&rect| is_whole(rect, clip));
         if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
@@ -1080,9 +1101,9 @@ fn inset([[left, top], [right, bottom]]: Rect, by: f32) -> Rect {
     [[left + by, top + by], [right - by, bottom - by]]
 }
 
-/// `rect` moved up by `up`.
-fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
-    [[left, top - up], [right, bottom - up]]
+/// `rect` moved to the left by `x` and up by `y`.
+pub(crate) fn shifted([[left, top], [right, bottom]]: Rect, [x, y]: [f32; 2]) -> Rect {
+    [[left - x, top - y], [right - x, bottom - y]]
 }
 
 #[cfg(test)]

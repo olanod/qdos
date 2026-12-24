@@ -26,10 +26,6 @@ use crate::look::Look;
 
 /// The colour behind the panels without a world, or until it is made: about its sky's.
 const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
-/// How long until the world behind the panels is drawn again. Its clouds drift, and the shade on
-/// its floor sways, by a pixel or two at most in that time, and their edges are soft. It is also
-/// how the world comes to show once its pictures are computed, which nothing else tells of.
-const WORLD: Duration = Duration::from_millis(100);
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
 /// How long until a view that could not be told where the pointer is, is told again.
@@ -227,9 +223,9 @@ impl Front {
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
-    /// the window shows changed; or later, if the world drawn last `goes_on`; or none while it is
-    /// hidden.
-    pub fn due(&mut self, goes_on: bool) -> Option<Instant> {
+    /// the window shows changed; or later, so long after the last frame as the `world` in that says; or
+    /// none while it is hidden.
+    pub fn due(&mut self, world: Option<Duration>) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
         let told = self.views.gaze(panel, gaze.map(Aim::from));
@@ -250,7 +246,7 @@ impl Front {
         };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
-        let world = self.drawn.as_ref().filter(|_| goes_on).map(|drawn| drawn.at + WORLD);
+        let world = self.drawn.as_ref().zip(world).map(|(drawn, again)| drawn.at + again);
         [changed, self.turns(now), again, world, self.views.marker_due(now)]
             .into_iter()
             .flatten()
@@ -334,7 +330,7 @@ pub(crate) mod tests {
 
     use panels::Key;
     use qdos_shell::voice::Why;
-    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
+    use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -450,7 +446,7 @@ pub(crate) mod tests {
     /// Draws each frame that is due, until none is: how many.
     fn draw(front: &mut Front) -> usize {
         let mut frames = 0;
-        while let Some(at) = front.due(false) {
+        while let Some(at) = front.due(None) {
             thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
             front.frame(|_, _| Ok(true)).unwrap();
             frames += 1;
@@ -489,7 +485,7 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
         front.wheel(12.0);
-        front.due(false);
+        front.due(None);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
         press(&mut front, Key::Down);
@@ -607,7 +603,7 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, VIEWPORT, [x, y])));
         point(&mut front, 200.0, 100.0);
-        assert_eq!(front.due(false), None);
+        assert_eq!(front.due(None), None);
         woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
@@ -629,13 +625,14 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         let start = Instant::now();
         front.frame(|_, _| Ok(true)).unwrap();
-        assert!(front.due(true).is_some_and(|at| at >= start + WORLD && at <= Instant::now() + WORLD));
+        let again = Duration::from_millis(100);
+        assert!(front.due(Some(again)).is_some_and(|at| at >= start + again && at <= Instant::now() + again));
         front.hidden(true);
         press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has the focus");
-        assert_eq!(front.due(true), None);
+        assert_eq!(front.due(Some(again)), None);
         front.hidden(false);
-        assert!(front.due(true).is_some_and(|at| at <= Instant::now()));
+        assert!(front.due(Some(again)).is_some_and(|at| at <= Instant::now()));
     }
 
     /// An app that says the same all along, with a world or without, as it was told last.
@@ -680,7 +677,7 @@ pub(crate) mod tests {
                 if woken.recv_timeout(Duration::from_millis(1)).is_err() {
                     continue;
                 }
-                while let Some(at) = front.due(false) {
+                while let Some(at) = front.due(None) {
                     thread::sleep(at.saturating_duration_since(Instant::now()));
                     let shown = front.frame(|_, world| {
                         drawn = world;
@@ -703,7 +700,7 @@ pub(crate) mod tests {
     fn a_window_with_no_app_rests() {
         let mut front = Front::new(SIZE, false, || (), Empty);
         front.frame(|_, _| Ok(true)).unwrap();
-        assert_eq!(front.due(false), None);
+        assert_eq!(front.due(None), None);
     }
 
     /// A press of `key`.
@@ -730,7 +727,6 @@ pub(crate) mod tests {
     fn the_marker_comes_and_goes_in_a_window_at_rest() {
         let (mut front, woken, _apps, ear) = with_voice();
         front.focused(true);
-        front.typed(Typed::speak(false));
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
         let marker = |front: &mut Front| {
             rest(front, &woken);
@@ -738,25 +734,35 @@ pub(crate) mod tests {
         };
         assert_eq!(marker(&mut front), Some(Marker::Opens));
         ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
-        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
-        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 80, hint: true }));
+        front.typed(Typed::speak(false));
+        assert!(matches!(ear.recv(), Ok(ToVoice::Finish { .. })));
+        ear.send(&FromVoice { id, heard: Heard::Closed }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: false }));
+        front.typed(Typed::speak(false));
+        assert_eq!(marker(&mut front), Some(Marker::Writes { then: true }));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(Stopped::NoMicrophone)) }).unwrap();
         woken.recv_timeout(SOON).unwrap();
         let mut shown = Vec::new();
-        while let Some(at) = front.due(false) {
+        while let Some(at) = front.due(None) {
             thread::sleep(at.saturating_duration_since(Instant::now()));
             front.frame(|_, _| Ok(true)).unwrap();
             shown.push(front.drawn.as_ref().unwrap().marker);
         }
         shown.dedup();
-        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
+        assert_eq!(shown, [Some(Marker::Says(Why::NoMicrophone)), None]);
     }
 
-    /// The user is heard only in a window that is in front and in sight.
+    /// The user is heard only in a window that is in front and in sight: the field that they picked listens as
+    /// it comes there, and no longer than it is.
     #[test]
     fn a_window_left_hears_nothing() {
         let (mut front, woken, _apps, ear) = with_voice();
         let is_not_heard = |front: &mut Front| {
-            front.typed(Typed::speak(false));
+            press(front, Key::Copy);
             rest(front, &woken);
             assert!(matches!(ear.try_recv(), Ok(None)));
         };
@@ -771,10 +777,10 @@ pub(crate) mod tests {
         front.hidden(false);
         let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
         for leave in leaves {
-            front.typed(Typed::speak(false));
-            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            let Ok(ToVoice::Listen { id, .. }) = ear.recv() else { panic!() };
             leave(&mut front, true);
-            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Finish { .. }))));
+            ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
             leave(&mut front, false);
         }
     }
@@ -855,7 +861,7 @@ pub(crate) mod tests {
         while frames < 20 {
             front.frame(|_, _| Ok(true)).unwrap();
             frames += 1;
-            if front.due(false).is_none() {
+            if front.due(None).is_none() {
                 woken.recv_timeout(SOON).expect("it turns");
                 frames = 0;
             }
@@ -894,7 +900,7 @@ pub(crate) mod tests {
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {
             front.point(points.next().map(|x| [x, 400.0]));
-            front.due(false).inspect(|_| front.frame(|_, _| Ok(true)).unwrap())
+            front.due(None).inspect(|_| front.frame(|_, _| Ok(true)).unwrap())
         };
         while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
             assert!(start.elapsed() < SOON);
@@ -910,7 +916,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         front.swipe([300.0, 0.0]);
         front.frame(|_, _| Ok(true)).unwrap();
-        assert!(front.due(false) >= Some(start + HELD));
+        assert!(front.due(None) >= Some(start + HELD));
         draw(&mut front);
         assert!(front.look.rests());
     }
