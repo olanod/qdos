@@ -190,9 +190,9 @@ impl View {
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
-    /// nothing over them, in the order of the tree, and where: for the shell to draw their
-    /// boxes. One that shows in part has none, as one scrolled out; one that is empty, or
-    /// that the panel cuts, not a scroll, is left out ([`View::cut`]).
+    /// nothing over them, in the order of the tree, and where, less what rounding leaves past the
+    /// edge: for the shell to draw their boxes. One that shows in part has none, as one scrolled out;
+    /// one that is empty, or that the panel cuts, not a scroll, is left out ([`View::cut`]).
     pub fn volumes(&self) -> &[(NodeId, Rect)] {
         &self.volumes
     }

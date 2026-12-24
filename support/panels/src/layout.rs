@@ -83,10 +83,10 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
-/// How narrow what is beside a volume or a picture may make it: as wide as so many lines are high. And
-/// how much of the panel's width it takes at most, with anything beside it: not of its row, which may
-/// be only as wide as what is in it.
+/// How narrow what is beside a volume or a picture may make it: as wide as so many lines are high.
 const NARROWEST: f32 = 2.0;
+/// How much of the panel's width it takes at most with anything beside it: not of its row, which
+/// may be only as wide as what is in it.
 const MOST: f32 = 2.0 / 3.0;
 /// How many times as fast as a volume or a picture what is beside it gives way. That has no small
 /// `flex_shrink` itself, as where those of a row sum to less than 1 they give way only in part.
@@ -609,7 +609,7 @@ pub(crate) enum What {
     Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
-    /// A volume, whose boxes the shell draws in 3D: how wide it is where there is room, or 0 if that
+    /// A volume, whose boxes the shell draws in 3D: how wide it asks to be, or 0 if that
     /// is a part of its parent's width.
     Volume(f32),
     Text(Text),
@@ -1008,8 +1008,9 @@ impl Tree {
         }
     }
 
-    /// Has a volume or a picture leave a part of its row to what is beside it there, which gives way
-    /// before it does. A row that wraps is left alone: what has no room there goes under the rest.
+    /// Keeps a volume or a picture to two thirds of the panel's width where anything is beside it in a
+    /// row, and has that give way before it does. A row that wraps is left alone: what has no room there
+    /// goes under the rest.
     fn share_rows(&mut self) {
         // How many are in each item, and whether one of them is such.
         let mut insides = vec![(0, false); self.items.len()];
@@ -1022,7 +1023,7 @@ impl Tree {
         let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
             (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
         };
-        let most = MOST * self.metrics.width;
+        let (least, most) = (NARROWEST * self.metrics.line, MOST * self.metrics.width);
         let shares = |((count, shares), node): (_, &Node)| count > 1 && shares && row(&node.style);
         let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
         for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
@@ -1030,7 +1031,13 @@ impl Tree {
                 continue;
             }
             match item.what {
-                What::Volume(_) | What::Picture(_) => node.style.max_size.width = Dimension::length(most),
+                What::Volume(own) | What::Picture(Picture { size: [own, _], .. }) => {
+                    node.style.max_size.width = Dimension::length(most);
+                    // A volume that is a part of the row has no width of its own to keep the least of.
+                    if own == 0.0 {
+                        node.style.min_size.width = Dimension::length(least);
+                    }
+                }
                 _ => node.style.flex_shrink *= YIELDS,
             }
         }
