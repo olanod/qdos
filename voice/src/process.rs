@@ -134,7 +134,7 @@ fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Microphone
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AT_ONCE, engine::Engine, fake};
+    use crate::{AT_ONCE, RATE, engine::Engine, fake, microphone::Desktop};
     use qdos::{
         FromUser, SystemEnd, ToUser, VERSION,
         apps::Name,
@@ -142,7 +142,16 @@ mod tests {
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
-    use std::{fs::File, os::fd::BorrowedFd, thread, time::Duration};
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::{
+            fd::BorrowedFd,
+            unix::net::{UnixListener, UnixStream},
+        },
+        thread,
+        time::Duration,
+    };
     use tempfile::TempDir;
 
     fn sockets() -> (OwnedFd, OwnedFd) {
@@ -267,6 +276,78 @@ mod tests {
         shell.send(&listen(2)).unwrap();
         process.go_on().unwrap();
         assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::NoMicrophone)));
+    }
+
+    /// What a desktop's sound server sends: words, or the sound of a stream.
+    fn message(channel: u32, bytes: &[u8]) -> Vec<u8> {
+        [&[bytes.len() as u32, channel, 0, 0, 0].map(u32::to_be_bytes).concat(), bytes].concat()
+    }
+
+    /// Lets the next program in at `server`, and opens its stream, the number 7, once `asked` is done.
+    fn opens(server: &UnixListener, asked: impl FnOnce()) -> UnixStream {
+        let (mut stream, _) = server.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let numbers = |numbers: &[u32]| -> Vec<u8> {
+            numbers.iter().flat_map(|number| [&b"L"[..], &number.to_be_bytes()].concat()).collect()
+        };
+        let ask = |stream: &mut UnixStream| {
+            let mut header = [0; 20];
+            stream.read_exact(&mut header).unwrap();
+            let length = u32::from_be_bytes(*header.first_chunk().unwrap());
+            stream.read_exact(&mut vec![0; length as usize]).unwrap();
+        };
+        for answer in [numbers(&[2, 0, 35]), numbers(&[2, 1])] {
+            ask(&mut stream);
+            stream.write_all(&message(u32::MAX, &answer)).unwrap();
+        }
+        ask(&mut stream);
+        asked();
+        // It keeps 3 s, of 16 000 samples a second.
+        let format = b"a\x03\x01\0\0\x3e\x80";
+        let answer = [&numbers(&[2, 2, 7, 1, 96_000, 640]), &format[..]].concat();
+        stream.write_all(&message(u32::MAX, &answer)).unwrap();
+        stream
+    }
+
+    /// A server of its own, never the one of who runs this.
+    #[test]
+    fn it_hears_with_the_desktops_microphone() {
+        let (process, shell, folder) = with_a_shell();
+        let (path, mut conversation) = (folder.path().join("native"), process.conversation.unwrap());
+        let server = UnixListener::bind(&path).unwrap();
+        let open = || -> Option<Box<dyn Microphone>> {
+            Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
+        };
+        let closed = |mut stream: UnixStream| matches!(stream.read(&mut [0]), Ok(0));
+        let sound: Vec<u8> = [fake::clip("en"), fake::silence(2.0)]
+            .concat()
+            .iter()
+            .flat_map(|sample| ((sample * 32768.0) as i16).to_le_bytes())
+            .collect();
+        thread::scope(|scope| {
+            let stream = scope.spawn(|| {
+                let mut stream = opens(&server, || {});
+                // It is closed before the end of the quiet.
+                sound.chunks(640).take_while(|some| stream.write_all(&message(7, some)).is_ok()).count();
+                stream
+            });
+            shell.send(&listen(1)).unwrap();
+            conversation.go_on(open).unwrap();
+            while conversation.microphone().is_some() {
+                conversation.go_on(open).unwrap();
+            }
+            let answers: Vec<_> = std::iter::from_fn(|| shell.try_recv().unwrap()).map(|answer| answer.heard).collect();
+            assert!(matches!(&answers[..], [.., Heard::Closed, Heard::Ended(Ok(_))]), "{answers:?}");
+            stream.join().unwrap();
+            // The user cancels while the server takes its time to open the next one.
+            let stream = scope.spawn(|| opens(&server, || shell.send(&ToVoice::Cancel { id: 2 }).unwrap()));
+            shell.send(&listen(2)).unwrap();
+            conversation.go_on(open).unwrap();
+            let stream = stream.join().unwrap();
+            conversation.go_on(open).unwrap();
+            assert_eq!(shell.recv().unwrap().heard, Heard::Ended(Err(NoText::Cancelled)));
+            assert!(closed(stream));
+        });
     }
 
     /// The system makes a new conduit once one of its two ends starts anew.

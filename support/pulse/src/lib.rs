@@ -43,15 +43,23 @@ use wire::{HEADER, Header, Values};
 const OPENS: Duration = Duration::from_secs(3);
 /// How much sound comes at a time, at most.
 const AT_ONCE: Duration = Duration::from_millis(20);
-/// How much the server keeps if it is not read. If more comes, some is lost, without a word.
-pub const HOLDS: Duration = Duration::from_secs(3);
+/// How much the server is asked to keep if it is not read.
+const HOLDS: Duration = Duration::from_secs(3);
+/// How long sound may be on its way, also what the server kept while the socket had no room.
+const COMES: Duration = Duration::from_millis(200);
 
 /// Records from the microphone that the user chose for their desktop until it is dropped, and
 /// from another one as soon as they choose that. The samples have 16 bit, in one channel.
 pub struct Recorder {
     socket: UnixStream,
-    /// The stream's number at the server, once it is open.
+    rate: u32,
+    /// The stream's number at the server, once it is open, and how much sound the server keeps of it.
     channel: u32,
+    holds: Duration,
+    /// When all was read last, how many samples were since, and from when on some are missing.
+    all_read: Instant,
+    since: usize,
+    missing: Option<Instant>,
     /// The message that comes now, once its header is read.
     message: Option<Header>,
     /// What came so far of what is read next: a header, what the server says, or some samples.
@@ -80,7 +88,8 @@ impl Recorder {
         Self::start_at(&socket(var).ok_or_else(no_server)?, name, rate)
     }
 
-    fn start_at(path: &Path, name: &str, rate: u32) -> Result<Self> {
+    /// The same, with the server that listens at `path`.
+    pub fn start_at(path: &Path, name: &str, rate: u32) -> Result<Self> {
         let until = Instant::now() + OPENS;
         let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
         let socket = UnixStream::from(socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?);
@@ -95,25 +104,46 @@ impl Recorder {
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let mut recorder = Self { socket, channel: 0, message: None, part: Vec::new() };
+        let mut recorder = Self::new(socket, rate);
         recorder.ask(&wire::let_in(0), 0, until, wire::is_let_in)?;
         recorder.ask(&wire::name(1, name), 1, until, |_| Ok(()))?;
         let bytes = |time: Duration| (time.as_millis() * u128::from(rate) / 1000 * 2) as u32;
         let record = wire::record(2, name, rate, bytes(AT_ONCE), bytes(HOLDS));
-        recorder.channel = recorder.ask(&record, 2, until, |answer| wire::channel(answer, rate))?;
+        let (channel, most) = recorder.ask(&record, 2, until, |answer| wire::channel(answer, rate))?;
+        (recorder.channel, recorder.holds) = (channel, recorder.time(most as usize / 2));
+        recorder.all_read = Instant::now();
         Ok(recorder)
+    }
+
+    fn new(socket: UnixStream, rate: u32) -> Self {
+        let (channel, holds, all_read, since) = (0, Duration::ZERO, Instant::now(), 0);
+        Self { socket, rate, channel, holds, all_read, since, missing: None, message: None, part: Vec::new() }
+    }
+
+    /// How much it holds between two reads, as the server granted it.
+    pub fn holds(&self) -> Duration {
+        self.holds
+    }
+
+    /// How long so many samples take.
+    fn time(&self, samples: usize) -> Duration {
+        Duration::from_secs_f64(samples as f64 / f64::from(self.rate))
     }
 
     /// Reads into `samples` what was recorded since the last call, without a wait, and gives how
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
-    /// the server sent what it should not; it is then only to be dropped.
+    /// the server sent what it should not, or some sound is lost, as more came than it
+    /// [holds](Self::holds); it is then only to be dropped.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
         let all = room.len();
-        while room.len() > 0
-            && let Some(message) = self.message()?
-        {
+        let mut left = true;
+        while room.len() > 0 {
+            let Some(message) = self.message()? else {
+                left = false;
+                break;
+            };
             if message.channel.is_none() {
                 let Some(said) = self.said()? else { break };
                 if wire::ended(&said)? {
@@ -133,10 +163,22 @@ impl Recorder {
             self.message = Some(Header { left: message.left - read, ..message }).filter(|message| message.left > 0);
             // Nor with sound that is none.
             if !came || read == 0 {
+                left = came;
                 break;
             }
         }
-        Ok(all - room.len())
+        let read = all - room.len();
+        self.since += read;
+        if !left {
+            // The server drops what it has no room for, and says nothing of it.
+            let (now, took) = (Instant::now(), self.all_read.elapsed());
+            if took <= self.holds || took <= self.time(self.since) + COMES {
+                (self.all_read, self.since, self.missing) = (now, 0, None);
+            } else if self.missing.get_or_insert(now).elapsed() > COMES {
+                return Err(Error::other("more sound came than the sound server keeps"));
+            }
+        }
+        Ok(read)
     }
 
     /// Asks the server `ask`, and gives what `takes` makes of its answer.
@@ -289,7 +331,8 @@ mod tests {
     #[test]
     fn it_asks_for_a_stream() {
         let (recorder, _, asks) = start(yes());
-        assert_eq!(recorder.unwrap().channel, 7);
+        let recorder = recorder.unwrap();
+        assert_eq!((recorder.channel, recorder.holds()), (7, HOLDS));
         let let_in = [&numbers(&[8, 0, 22])[..], b"x\0\0\x01\0", &[0; 256]].concat();
         assert_eq!(asks[0], let_in);
         assert_eq!(asks[1], b"L\0\0\0\x09L\0\0\0\x01Ptapplication.name\0L\0\0\0\x06x\0\0\0\x06a try\0N");
@@ -322,6 +365,38 @@ mod tests {
         assert_eq!(recorder.read(&mut room).unwrap_err().kind(), ErrorKind::UnexpectedEof);
     }
 
+    /// The server grants one second, in place of the three that are asked for.
+    #[test]
+    fn sound_that_is_lost_ends_the_stream() {
+        let [let_in, name, _] = yes();
+        let sizes = numbers(&[2, 2, 7, 50, 32_000, 640]);
+        let short = message(u32::MAX, &[&sizes[..], b"a\x03\x01\0\0\x3e\x80"].concat());
+        let (recorder, mut socket, _) = start([let_in, name, short]);
+        let mut recorder = recorder.unwrap();
+        let holds = recorder.holds();
+        assert_eq!(holds, Duration::from_secs(1));
+        // It was late, but all of the 2 s came, which the socket held; and with no time for a loss
+        // there may be none at all.
+        for (late, samples) in [(2 * holds, 32_000), (holds / 2, 0)] {
+            socket.write_all(&message(7, &vec![0; 2 * samples])).unwrap();
+            recorder.all_read -= late;
+            let read = [0; 5].map(|_| recorder.read(&mut [0; 8000]).unwrap());
+            assert_eq!(read.iter().sum::<usize>(), samples);
+        }
+        // Here the second half comes a moment later, and then not at all.
+        for comes in [true, false] {
+            socket.write_all(&message(7, &[0; 32_000])).unwrap();
+            recorder.all_read -= 2 * holds;
+            assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
+            if comes {
+                socket.write_all(&message(7, &[0; 32_000])).unwrap();
+                assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
+            }
+            thread::sleep(COMES);
+            assert_eq!(recorder.read(&mut [0; 4]).is_ok(), comes);
+        }
+    }
+
     #[test]
     fn a_server_can_say_no() {
         let [let_in, name, _] = yes();
@@ -342,7 +417,7 @@ mod tests {
     fn an_ask_tells_whose_it_is() {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let mut recorder = Recorder { socket, channel: 0, message: None, part: Vec::new() };
+        let mut recorder = Recorder::new(socket, 16_000);
         let answer = recorder.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in);
         assert_eq!(answer.unwrap_err().kind(), ErrorKind::TimedOut);
         set_socket_passcred(&server, true).unwrap();

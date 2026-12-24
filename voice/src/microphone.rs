@@ -21,7 +21,7 @@ pub trait Microphone: AsFd {
     /// first [`AT_ONCE`] of it. Fails if it has gone.
     fn read(&mut self) -> io::Result<Vec<f32>>;
 
-    /// How much it holds between two reads. If more came, a read fails, or some of it is lost.
+    /// How much it holds between two reads. A read fails if more came and some of it is lost.
     fn holds(&self) -> Duration;
 }
 
@@ -30,7 +30,7 @@ pub fn of_desktop() -> io::Result<Box<dyn Microphone>> {
     Ok(Box::new(Desktop(pulse::Recorder::start("Dictation", RATE as u32)?)))
 }
 
-struct Desktop(pulse::Recorder);
+pub struct Desktop(pub pulse::Recorder);
 
 impl Microphone for Desktop {
     fn read(&mut self) -> io::Result<Vec<f32>> {
@@ -40,7 +40,7 @@ impl Microphone for Desktop {
     }
 
     fn holds(&self) -> Duration {
-        pulse::HOLDS
+        self.0.holds()
     }
 }
 

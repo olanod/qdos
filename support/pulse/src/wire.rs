@@ -194,17 +194,15 @@ pub fn is_let_in(mut answer: Values) -> Result<()> {
     Ok(())
 }
 
-/// The channel of the stream that records `rate` samples a second.
-pub fn channel(mut answer: Values, rate: u32) -> Result<u32> {
-    let channel = answer.number()?;
-    // Its other number, and the sizes, which the server may have changed.
-    for _ in 0..3 {
-        answer.number()?;
-    }
+/// The channel of the stream that records `rate` samples a second, and how many bytes the server
+/// keeps of it, which may be others than it was asked for.
+pub fn channel(mut answer: Values, rate: u32) -> Result<(u32, u32)> {
+    // After the channel comes its other number, and last how much comes at once.
+    let (channel, _, most, _) = (answer.number()?, answer.number()?, answer.number()?, answer.number()?);
     if channel == WORDS || answer.next(b'a')? != sample_spec(rate) {
         return Err(wrong("a stream that is not the one asked for"));
     }
-    Ok(channel)
+    Ok((channel, most))
 }
 
 /// Whether the server says that the stream has ended.
