@@ -601,19 +601,21 @@ struct Viewer {
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
     deaf: Option<Instant>,
-    /// When what is down was pressed: it stays so for `HELD`. And when the first of quick presses
-    /// was down so long, which the next layout waits for: those after it hold none off.
+    /// When what is down was pressed: it comes up `HELD` later.
     pressed: Option<Instant>,
-    up: Instant,
+    /// Until when the next layout waits: `HELD` after a press, but not after one that comes within
+    /// that, so that quick presses hold no layout off.
+    lays_out_from: Instant,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
     /// The view's volumes, and whether its chrome says content was left out, as
     /// last handed over.
     volumes: Volumes,
     cut: bool,
-    /// Whether the document changed since it was last laid out; whether poses came
-    /// since the volumes were last drawn, and when they may be drawn next.
+    /// Whether the document changed since it was last laid out, and when it may be next; whether
+    /// poses came since the volumes were last drawn, and when they may be drawn next.
     changed: bool,
+    next_layout: Instant,
     posed: bool,
     next_draw: Instant,
 }
@@ -654,11 +656,12 @@ impl Viewer {
             pad: None,
             deaf: None,
             pressed: None,
-            up: Instant::now(),
+            lays_out_from: Instant::now(),
             places: Vec::new(),
             volumes: Volumes::default(),
             cut: false,
             changed: false,
+            next_layout: Instant::now(),
             posed: false,
             next_draw: Instant::now(),
         }
@@ -679,15 +682,13 @@ impl Viewer {
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
-        // When the document may be laid out next.
-        let mut next_layout = Instant::now();
         loop {
-            next_layout = next_layout.max(self.up);
-            let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
+            let draw = self.posed.then_some(self.next_draw);
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
             let comes_up = self.pressed.map(|at| at + HELD);
-            let due = [layout, draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
+            let due =
+                [self.lays_out_at(), draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -706,10 +707,11 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             // Before the page that a press brings, for the spring to go on in that.
-            self.come_up(Instant::now());
-            if self.changed && Instant::now() >= next_layout {
+            let now = Instant::now();
+            self.come_up(now);
+            if self.lays_out_at().is_some_and(|at| now >= at) {
                 self.lay_out(&mut client, inputs)?;
-                next_layout = Instant::now() + RELAYOUT;
+                self.next_layout = Instant::now() + RELAYOUT;
             }
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
@@ -719,6 +721,11 @@ impl Viewer {
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
+    }
+
+    /// When the document is to be laid out again, if it changed.
+    fn lays_out_at(&self) -> Option<Instant> {
+        self.changed.then_some(self.next_layout.max(self.lays_out_from))
     }
 
     /// Takes what the app sent, up to `RECEIVES` changes of what is drawn: poses
@@ -977,8 +984,8 @@ impl Viewer {
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
         if self.kept.pressed().is_some() {
             self.pressed = Some(now);
-            if now >= self.up {
-                self.up = now + HELD;
+            if now >= self.lays_out_from {
+                self.lays_out_from = now + HELD;
             }
         }
         self.lost = elsewhere && !self.kept.typing();
@@ -2771,7 +2778,7 @@ pub(crate) mod tests {
         let mut both = rising(&steps);
         both.sort();
         assert_eq!(both, [(false, false), (true, true)]);
-        assert!(steps.viewer.up <= start);
+        assert!(steps.viewer.lays_out_from <= start);
         steps.settle();
         steps.lay_out();
         assert!(shows(&steps, "ha") && rising(&steps).contains(&(true, true)));
@@ -4649,7 +4656,7 @@ pub(crate) mod tests {
         let first = start + 20 * HELD;
         for quick in [first, first + HELD / 3, first + HELD / 2] {
             steps.viewer.input(&mut steps.client, [faced(Key::Enter)], quick).unwrap();
-            assert!(down(&steps) && steps.viewer.up == first + HELD);
+            assert!(down(&steps) && steps.viewer.lays_out_from == first + HELD);
         }
         steps.keys(&[Key::Tab]);
         assert!(!down(&steps));
@@ -4662,6 +4669,7 @@ pub(crate) mod tests {
         let (start, (target, _)) = (Instant::now(), steps.target(0));
         steps.viewer.input(&mut steps.client, [Key::Tab, Key::Enter].map(faced), start).unwrap();
         steps.settle();
+        assert_eq!(steps.viewer.lays_out_at(), Some(start + HELD));
         steps.viewer.come_up(start + HELD);
         let springs = |steps: &Steps| {
             let place = steps.viewer.places.iter().find(|place| place.of == Of::Press(target)).unwrap();
