@@ -41,8 +41,8 @@ use wire::{HEADER, Header, Values};
 
 /// How long the server has to open the stream.
 const OPENS: Duration = Duration::from_secs(3);
-/// How much sound comes at a time, at most.
-const AT_ONCE: Duration = Duration::from_millis(20);
+/// How much sound comes at a time, at most: each time wakes who reads it.
+const AT_ONCE: Duration = Duration::from_millis(50);
 /// How much the server is asked to keep if it is not read. One that would keep more is not relied
 /// on for that.
 const HOLDS: Duration = Duration::from_secs(3);
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(asks[0], let_in);
         assert_eq!(asks[1], b"L\0\0\0\x09L\0\0\0\x01Ptapplication.name\0L\0\0\0\x06x\0\0\0\x06a try\0N");
         let record = b"L\0\0\0\x05L\0\0\0\x02a\x03\x01\0\0\x3e\x80m\x01\0L\xff\xff\xff\xfft@DEFAULT_SOURCE@\0\
-            L\0\x01\x77\x000L\0\0\x02\x80000000001Ptmedia.name\0L\0\0\0\x06x\0\0\0\x06a try\0N\
+            L\0\x01\x77\x000L\0\0\x06\x40000000001Ptmedia.name\0L\0\0\0\x06x\0\0\0\x06a try\0N\
             L\xff\xff\xff\xff000B\0v\x01\0\0\0\000000";
         assert_eq!(asks[2], record);
     }

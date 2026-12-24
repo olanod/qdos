@@ -15,6 +15,9 @@ use crate::{AT_ONCE, RATE, maths::dot};
 /// What the driver is to hold while the model hears a piece of sound: Linux lets one of USB hold no
 /// more.
 const HOLDS: Duration = Duration::from_secs(2);
+/// How often there is something to read, which goes on for as long as the microphone is open: each time
+/// wakes the processor.
+const EVERY: Duration = Duration::from_millis(50);
 
 /// One that is open, until it is dropped. There is something to read once its file is readable.
 pub trait Microphone: AsFd {
@@ -76,7 +79,7 @@ impl Stream {
         let (Some(rate), true) = (rate, takes.formats.contains(&Format::S16Le)) else {
             return Err(io::Error::other(format!("not one for speech: it takes {takes}")));
         };
-        let config = Config { buffer: HOLDS, ..Config::new(rate, *takes.channels.start(), Format::S16Le) };
+        let config = Config { period: EVERY, buffer: HOLDS, ..Config::new(rate, *takes.channels.start(), Format::S16Le) };
         let mut recorder = Recorder::new(file, &config).map_err(io::Error::other)?;
         recorder.start().map_err(io::Error::other)?;
         let every = rate as usize / RATE;
