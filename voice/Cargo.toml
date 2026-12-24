@@ -1,0 +1,21 @@
+[package]
+name = "voice"
+version = "0.1.0"
+edition = "2024"
+# The voice finder and its weights are `earshot`'s, under the second (src/finder.LICENSE), and
+# the clips of the tests are under the third (clips/CREDITS).
+license = "GPL-3.0-only AND MIT AND CC-BY-4.0"
+publish = false
+description = "Hears what is said and writes it down"
+
+[dependencies]
+conduits = { path = "../support/conduits" }
+libm = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+speech = { path = "../support/speech" }
+
+[dev-dependencies]
+claxon = "0.4"
+tempfile = "3"

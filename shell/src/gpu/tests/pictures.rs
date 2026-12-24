@@ -16,7 +16,7 @@ use s4_conduit::{
 
 use super::*;
 use crate::{
-    scene::panel,
+    scene::tests::panel,
     views::{
         Views,
         tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
@@ -187,7 +187,7 @@ fn the_keys_are_drawn_as_pictures() {
 fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, orientation: Quat, panels: &Panels) {
     let [width, height] = [1920, 1080];
     let (mut target, pixel) = buffer(card, gpu, width, height);
-    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[])).unwrap());
+    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[]), None).unwrap());
     write(name, [width, height], pixel);
 }
 
@@ -1047,11 +1047,11 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
     let mut panels = Panels::default();
-    panels[0] = Some(Shown { levels: levels.into(), boxes });
+    panels[0] = Some(Shown { levels: levels.into(), boxes, at_side: false });
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     write(name, SIZE, pixel);
 }
 
@@ -1107,7 +1107,7 @@ fn eyes(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
     let (mut target, pixel) = buffer(card, gpu, size[0], size[1]);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
     let scene = Scene::new(SWING, Quat::IDENTITY, glasses::MODELS[0].fov, Some(size), &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     // Each eye has the panel that much aside.
     let ([width, height], [left, top], aside) = ([330, 300], [335, 300], 65);
     let seen = |x: u32, y: u32| {

@@ -164,7 +164,7 @@ impl Drawing<'_> {
             return None;
         }
         // The boxes of a volume stand on the panel.
-        let has_volume = self.layout.items.get(at..item.end)?.iter().any(|item| item.what == What::Volume);
+        let has_volume = self.layout.items.get(at..item.end)?.iter().any(|item| matches!(item.what, What::Volume(_)));
         (!has_volume).then(|| Raised::new(rect, target, rest, lift, self.kept.pressed))
     }
 }
@@ -322,7 +322,7 @@ mod tests {
         }
     }
 
-    /// The pill of a scroll goes down as it is pressed.
+    /// The pill of a scroll goes down as it is pressed; one with no more that way isn't.
     #[test]
     fn a_pill_is_pressed() {
         let layout = laid_out(&document(more_lines(view::scroll(), 30)));
@@ -332,6 +332,13 @@ mod tests {
         assert_eq!(out(&view).last(), Some(&(Some(down), PLATE + PRESS)));
         layout.select(&view, &mut kept, Some(down));
         assert_eq!(out(&layout.draw(&mut kept)).last(), Some(&(Some(down), -DIP)));
+        // On to the end, where it stays while the user looks at it.
+        kept.look_at(Some(down));
+        for _ in 0..30 {
+            kept.release();
+            layout.select(&layout.draw(&mut kept), &mut kept, Some(down));
+        }
+        assert_eq!(out(&layout.draw(&mut kept)).last(), Some(&(Some(down), PLATE + PRESS + FOCUS)));
     }
 
     /// A shade goes from as dark at any part of the edge to nothing, and none of it is on what

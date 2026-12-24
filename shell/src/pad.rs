@@ -26,14 +26,14 @@ use std::{mem, slice, time::Duration};
 use panels::{Kept, Key, Layout, Rect, Target, View};
 use rustix::time::ClockId;
 use s4_conduit::{
-    s4_protocol::{CrossAlign, Document, Route},
+    s4_protocol::{CrossAlign, Document, Route, Viewport},
     s4_rui::{self, Node, view},
 };
 
 use crate::{
     clock,
     keymap::{Keymap, shifted},
-    scene::{Aim, Counter, Level, PAD, Place, VIEWPORT, Went, go},
+    scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
     words,
 };
 
@@ -94,7 +94,8 @@ pub struct Pad {
     /// Whether what was typed last is the space after a word that was completed, and it is still
     /// there.
     spaced: bool,
-    /// Where the room for the keys rests on the panel, its middle.
+    /// The panel's size, and where the room for the keys rests on it, its middle.
+    size: Viewport,
     middle: [f32; 2],
     /// When they opened.
     since: Duration,
@@ -110,21 +111,21 @@ pub struct Pad {
 }
 
 impl Pad {
-    /// The letters of `keymap`, by the `field` in a view.
-    pub fn new(keymap: Keymap, field: Rect) -> Pad {
+    /// The letters of `keymap`, by the `field` in a view on a panel of this `size`.
+    pub fn new(keymap: Keymap, field: Rect, size: Viewport) -> Pad {
         let page = Page { keymap, ..Page::default() };
         let (does, layout) = page.keys();
         let mut kept = Kept::default();
         let view = layout.draw(&mut kept);
-        let (middle, since) = (beside(field), clock(ClockId::Monotonic));
-        Pad { page, spaced: false, middle, since, aim: None, does, layout, kept, view, places: Vec::new() }
+        let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
+        Pad { page, spaced: false, size, middle, since, aim: None, does, layout, kept, view, places: Vec::new() }
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
     /// them complete the word that `typed` ends in, if any.
     pub fn keep_up(&mut self, view: &View, field: Option<Rect>, typed: Option<&str>) {
         if let Some(field) = field.filter(|&field| self.covers(field)) {
-            self.middle = beside(field);
+            self.middle = beside(field, self.size);
         }
         let on = view.levels().last().map_or(0.0, |level| level.height);
         let typed = typed.unwrap_or_default();
@@ -241,7 +242,7 @@ impl Pad {
     pub fn at_rest(&self, panel: usize) -> Level {
         let drawn = self.drawn();
         let rose = Went { from: -drawn.height, since: self.since };
-        Level { rose, counter: Some(self.counter()), ..Level::new(panel, &drawn) }
+        Level { rose, counter: Some(self.counter()), ..Level::new(panel, self.size, &drawn) }
     }
 
     /// The level they are drawn on, where it rests on the panel.
@@ -274,16 +275,17 @@ impl Pad {
 }
 
 /// Where the middle of the keys rests by `field`: under it, or above it if there is no room, as
-/// near its middle as the panel has it; so far that they never come over it, and that the look
-/// reaches all of them on the panel.
-fn beside([[left, top], [right, bottom]]: Rect) -> [f32; 2] {
-    let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+/// near its middle as the panel, of this `size`, has it. That is so far that they never come over it,
+/// and that the look reaches all of them on the panel, which is of the usual size wherever they are.
+fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
+    let [width, height] = pixels(size);
     let reach = Counter::reach(HALF)[1];
     let (off, highest) = (HALF[1] + reach, HALF[1] - reach);
     let lowest = height - highest;
     let under = bottom + off <= lowest;
     let y = if under { (bottom + CLEAR + off).min(lowest) } else { (top - CLEAR - off).max(highest) };
-    [((left + right) / 2.0).clamp(HALF[0], width - HALF[0]), y]
+    // Not `clamp`, which panics where the panel is narrower than they are: they begin at its left.
+    [((left + right) / 2.0).min(width - HALF[0]).max(HALF[0]), y]
 }
 
 impl Page {
@@ -337,6 +339,7 @@ pub(crate) mod tests {
     use panels::Role;
 
     use super::*;
+    use crate::scene::VIEWPORT;
 
     /// Where the user looks to have `point`, of the room for the keys, under the reticle.
     fn towards(pad: &Pad, point: [f32; 2]) -> Aim {
@@ -387,7 +390,7 @@ pub(crate) mod tests {
     }
 
     fn pad(top: f32) -> Pad {
-        Pad::new(Keymap::default(), field(top))
+        Pad::new(Keymap::default(), field(top), VIEWPORT)
     }
 
     /// On either page, of either layout, every key shows whole, none smaller than a button is
@@ -488,7 +491,7 @@ pub(crate) mod tests {
     /// them.
     #[test]
     fn the_keys_stand_by_the_field() {
-        let size = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+        let size = pixels(VIEWPORT);
         for top in (0..=(size[1] - 62.0) as usize).map(|top| top as f32) {
             let pad = pad(top);
             assert!(!pad.covers(field(top)), "{top}");
@@ -557,7 +560,7 @@ pub(crate) mod tests {
     /// 1920 by 1080 pixels that an eye sees.
     #[test]
     fn all_the_keys_are_in_sight() {
-        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]]);
+        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]], VIEWPORT);
         for x in (64..1228).step_by(20) {
             for y in (131..520).step_by(10) {
                 let point = pad.point([x as f32, y as f32].into());

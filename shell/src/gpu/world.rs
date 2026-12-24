@@ -6,6 +6,7 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
     ffi::CStr,
     mem,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -46,6 +47,39 @@ struct Told {
     horizon: [f32; 3],
     _pad: f32,
     sway: [f32; 2],
+}
+
+/// The world to come behind the panels: its pictures take a while, so a thread computes them.
+/// It is only a backdrop: if it can't be made, that is said, and all goes on without.
+pub struct Backdrop {
+    world: Option<World>,
+    textures: Option<JoinHandle<Textures>>,
+}
+
+impl Backdrop {
+    /// Begins to make it.
+    pub fn begin() -> Backdrop {
+        let textures = thread::Builder::new().name("backdrop".into()).spawn(Textures::compute);
+        let failed = |e: &_| eprintln!("no world behind the panels: no thread for its pictures: {e}");
+        Backdrop { world: None, textures: textures.inspect_err(failed).ok() }
+    }
+
+    /// Whether it is there, or will be.
+    pub fn goes_on(&self) -> bool {
+        self.world.is_some() || self.textures.is_some()
+    }
+
+    /// The world, of `gpu`, once its pictures are computed: then it uploads them.
+    pub fn world(&mut self, gpu: &Gpu) -> Option<&World> {
+        if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
+            let textures = textures.join().map_err(|_| "computing its pictures failed".into());
+            match textures.and_then(|textures| World::new(gpu, &textures)) {
+                Ok(world) => self.world = Some(world),
+                Err(e) => eprintln!("no world behind the panels: {e}"),
+            }
+        }
+        self.world.as_ref()
+    }
 }
 
 /// The world, ready to draw: its sky, then its floor.
@@ -131,7 +165,7 @@ impl Part {
 fn told(eye: &Eye, time: Duration) -> Told {
     let through = |period: Duration| time.div_duration_f64(period).fract() as f32;
     let sway = SWAYS.map(|period| SWAY * (TAU * through(period)).sin());
-    Told { clip: eye.world, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, _pad: 0.0, sway }
+    Told { clip: eye.world_behind, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, _pad: 0.0, sway }
 }
 
 /// The floor: rings round the viewer, closer together near by, as the haze is reckoned at their
@@ -185,7 +219,8 @@ mod tests {
     /// 5 mm of the floor and a fiftieth of a degree of the sky from a window's picture to its next.
     #[test]
     fn it_moves_slowly_and_smoothly() {
-        let eye = Eye { x: 0, width: 1, at: [0.0; 3], world: Default::default(), on_head: Default::default() };
+        let [world, world_behind, on_head] = Default::default();
+        let eye = Eye { x: 0, width: 1, at: [0.0; 3], world, world_behind, on_head };
         for start in [Duration::ZERO, Duration::from_secs(30 * 24 * 3600)] {
             for nth in 0..200 {
                 let [now, next] = [nth, nth + 1].map(|nth| told(&eye, start + nth * Duration::from_millis(100)));

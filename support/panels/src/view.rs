@@ -56,15 +56,15 @@ const PANELS_OF_PILLS: f32 = 0.25;
 /// rather than without what comes last in it. Half of its quads may, too.
 const PANELS_SHADED: f32 = 0.5;
 
-/// The panel's own surface, and how far beyond the panel it goes, so that a view that
-/// leaves no room around its text has it clear of the edge and of the round corners;
-/// how wide borders are, and the focus's ring and the gap in it; all in pixels. The
-/// ring is within its target's box, whose own surface is drawn smaller for it, so that
+/// How far beyond the panel its own surface goes, in pixels, so that a view that leaves no room
+/// around its text has it clear of the edge and of the round corners.
+pub const MARGIN: f32 = 24.0;
+/// The panel's own surface; how wide borders are, and the focus's ring and the gap in it; all in
+/// pixels. The ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 /// The same of one that is over another: that of what opens over the rest.
 const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
-const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
@@ -177,9 +177,9 @@ impl View {
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
-    /// nothing over them, in the order of the tree, and where: for the shell to draw their
-    /// boxes. One that shows in part has none, as one scrolled out; one that is empty, or
-    /// that the panel cuts, not a scroll, is left out ([`View::cut`]).
+    /// nothing over them, in the order of the tree, and where, less what rounding leaves past the
+    /// edge: for the shell to draw their boxes. One that shows in part has none, as one scrolled out;
+    /// one that is empty, or that the panel cuts, not a scroll, is left out ([`View::cut`]).
     pub fn volumes(&self) -> &[(NodeId, Rect)] {
         &self.volumes
     }
@@ -252,7 +252,7 @@ impl Pen {
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Clip | What::Scroll | What::Volume | What::Field(_) => {
+            What::Clip | What::Scroll | What::Volume(_) | What::Field(_) => {
                 self.surface(rect, &Surface::default(), ground, focused)
             }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
@@ -775,10 +775,10 @@ impl Drawing<'_> {
             }
             self.view.targets.extend(target.map(|target| (target, shown)));
             let inside = match (what, item.node) {
-                (What::Volume, Some(node)) => {
-                    let whole = |clip| visible(rect).is_some_and(|rect| intersect(rect, clip) == rect);
+                (What::Volume(_), Some(node)) => {
+                    let whole = |clip| visible(rect).is_some() && is_whole(rect, clip);
                     if !item.starved && whole(clip) && stand.root.is_none() {
-                        self.view.volumes.push((node, rect));
+                        self.view.volumes.push((node, intersect(rect, clip)));
                     } else if !whole(room) || stand.root.is_some() {
                         // Cut where no scroll brings it, or empty; or on a level that is in
                         // front, as a volume's boxes stand on the panel.
@@ -857,8 +857,7 @@ impl Drawing<'_> {
         let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
         let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
-        // But for what rounding leaves.
-        let whole = [own, box_around].map(|rect| inset(rect, 0.01)).iter().all(|&rect| intersect(rect, clip) == rect);
+        let whole = [own, box_around].iter().all(|&rect| is_whole(rect, clip));
         if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
         }
@@ -937,6 +936,12 @@ fn contains([[left, top], [right, bottom]]: &Rect, [x, y]: [f32; 2]) -> bool {
 
 fn intersect([[left, top], [right, bottom]]: Rect, [[clip_left, clip_top], [clip_right, clip_bottom]]: Rect) -> Rect {
     [[left.max(clip_left), top.max(clip_top)], [right.min(clip_right), bottom.min(clip_bottom)]]
+}
+
+/// Whether all of `rect` is in `clip`, but for what rounding leaves.
+fn is_whole(rect: Rect, clip: Rect) -> bool {
+    let rect = inset(rect, 0.01);
+    intersect(rect, clip) == rect
 }
 
 /// `rect` with each side `by` nearer its middle.
