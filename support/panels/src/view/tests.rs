@@ -81,6 +81,7 @@ fn a_surface_s_quads_are_its_shape() {
             level: Level::default(),
             clip: full,
             inked: Vec::new(),
+            all_ink: false,
             over_ink: false,
             dimmed: false,
             plated: false,

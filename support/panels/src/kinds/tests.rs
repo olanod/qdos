@@ -1,4 +1,4 @@
-use s4_protocol::CrossAlign;
+use s4_protocol::{CrossAlign, Document, MainAlign, Route, Value};
 use s4_rui::{Node, view};
 
 use super::{looks::TITLE, *};
@@ -68,6 +68,35 @@ fn other_widgets_fall_back_to_a_column() {
     assert_in_panel(&drawn(&layout, None));
 }
 
+/// A node of a kind that isn't S4's says something to the shell: the rest is laid out as without it,
+/// and it is not shown, be it the root.
+#[test]
+fn a_kind_that_is_not_s4_s_has_no_place() {
+    let as_committed = |root: WidgetInstance| {
+        let root = Box::new(root);
+        // As S4 commits it, once both sides said that they speak the kind.
+        laid_out(&Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None })
+    };
+    let page = |with: bool| {
+        let mut children = vec![text(2, "above"), text(3, "below")];
+        if with {
+            let mut other = WidgetInstance::leaf(4, kind("garden.weather"));
+            other.props.insert("label".into(), Value::Text("rain".into()));
+            other.children.push(text(5, "in it"));
+            children.insert(1, other);
+        }
+        let mut root = WidgetInstance::leaf(1, kind("s4.column"));
+        root.layout.gap = 1.0.try_into().unwrap();
+        root.children = children;
+        as_committed(root)
+    };
+    let (with, without) = (page(true), page(false));
+    assert_eq!(texts(&with), ["above", "below"]);
+    assert_eq!(rect_of(&with, "below"), rect_of(&without, "below"));
+    let nothing = as_committed(WidgetInstance::leaf(1, kind("garden.weather")));
+    assert!(texts(&nothing).is_empty() && drawn(&nothing, None).targets().is_empty());
+}
+
 /// Text, a heading, and a widget not drawn as itself can be read.
 #[test]
 fn text_can_be_read() {
@@ -100,14 +129,15 @@ fn a_text_s_lines_are_aligned() {
     }
 }
 
-/// What is drawn over lines that were moved hides them, as the pill of a scroll.
+/// What is drawn over lines that were moved hides them.
 #[test]
 fn aligned_lines_are_drawn_over() {
     let solid = |align| {
-        let scroll = (0..30).fold(view::scroll(), |scroll, _| scroll.child(view::text::<()>("Hay").align(align)));
-        level(&drawn(&laid_out(&document(scroll)), None)).solid.len()
+        let lines = view::column().child(view::text("Hay").align(align)).build().height_units(0.0);
+        let button = view::row().justify(MainAlign::Center).button("On", ());
+        level(&drawn(&laid_out(&document(view::column().child(lines).child(button))), None)).solid.len()
     };
-    // The pill is in the middle: over ink, it is all ink.
+    // The button is in the middle: over ink, it is all ink.
     assert!(solid(CrossAlign::Center) < solid(CrossAlign::Start));
 }
 

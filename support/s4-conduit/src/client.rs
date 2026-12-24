@@ -17,7 +17,9 @@ use s4_protocol::{
     },
 };
 
-use crate::{CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, SIDE, capabilities, code, fatal, grants};
+use crate::{
+    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, SIDE, capabilities, code, fatal, grants, world,
+};
 use blobs::Blobs;
 
 mod blobs;
@@ -97,9 +99,9 @@ struct PoseFlow {
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
     /// spatial extension and pictures, with their flows granted for the session, and
-    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and whether it `has_side`,
-    /// a place at the side for an app that wants its view there.
-    pub fn connect(socket: OwnedFd, viewport: Viewport, has_side: bool) -> Result<Self, Error> {
+    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and what this app may have
+    /// beside that, as the shell `offers` it.
+    pub fn connect(socket: OwnedFd, viewport: Viewport, offers: Offers) -> Result<Self, Error> {
         let mut client = Client {
             link: Link::new(socket, Peer::Client)?,
             flows: Vec::new(),
@@ -111,7 +113,7 @@ impl Client {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: capabilities(has_side),
+            capabilities: capabilities(offers),
             grants: grants(),
             viewport,
             resume: None,
@@ -332,6 +334,11 @@ impl Client {
     /// first document.
     pub fn is_at_side(&self) -> bool {
         self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
+    }
+
+    /// Whether the app has a world behind the panels now: never, unless it may.
+    pub fn has_world(&self) -> bool {
+        self.documents().document().is_some_and(|document| world::is_in(&document.root))
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its

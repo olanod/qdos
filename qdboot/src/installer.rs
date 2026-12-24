@@ -458,7 +458,7 @@ fn pack_packages(
     // and whether it is packed whole.
     let alpine = board.packages.iter().map(|p| (&**p, mirror.package(lock, p, ALPINE), true));
     let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (&**p, mirror.package(lock, p, DEBIAN), false));
-    let tarballs = board.tarballs.iter().map(|t| (&*t.url, mirror.download(&t.url, &t.sha256).map(Package::tarball), false));
+    let tarballs = board.tarballs.iter().map(|t| (&*t.url, mirror.download(&t.url, t.size, &t.sha256).map(Package::tarball), false));
     for (pkg, package, whole) in alpine.chain(debian).chain(tarballs) {
         let package = package?;
         let selection = match &board.modules {
@@ -540,7 +540,7 @@ fn pack_packages(
         })?;
     }
     for file in &board.files {
-        output.bytes(&file.path.0, &mirror.download(&file.url, &file.sha256)?)?;
+        output.bytes(&file.path.0, &mirror.download(&file.url, file.size, &file.sha256)?)?;
         report(Update::File(file.path.0.clone()))?;
     }
     Ok(())
@@ -990,10 +990,10 @@ mod tests {
         crate::apk::testing::member(&files)
     }
 
-    /// The `url` and `sha256` lines of a profile that pin `bytes` at `url` of the test
+    /// The `url`, `size` and `sha256` lines of a profile that pin `bytes` at `url` of the test
     /// mirror.
     fn pin(url: &str, bytes: &[u8]) -> String {
-        format!("url = \"{}{url}\"\nsha256 = \"{}\"\n", crate::lock::testing::PINNED, apk::sha256_hex(bytes))
+        format!("url = \"{}{url}\"\nsize = {}\nsha256 = \"{}\"\n", crate::lock::testing::PINNED, bytes.len(), apk::sha256_hex(bytes))
     }
 
     /// A board that loads btrfs, with `rest`.
