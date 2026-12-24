@@ -428,21 +428,21 @@ impl Text {
 }
 
 /// A rectangle with round corners behind what is in a box: what it is filled with,
-/// or else see-through; its border, if it has one, within it, and how much thicker that is than
-/// others; its corners' radius, as far as its size allows; and how it stands out of what it is on.
-/// Lengths are in pixels. What is in it keeps off its corners. None, by default.
+/// or else see-through; its border, if it has one, within it, and whether that is a
+/// frame, which is thicker; its corners' radius, in pixels, as far as its size allows; and how it
+/// stands out of what it is on. What is in it keeps off its corners. None, by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub fill: Option<Role>,
     pub border: Option<Role>,
-    pub thicker: f32,
+    pub framed: bool,
     pub radius: f32,
     pub stands: Stands,
 }
 
 impl Surface {
     /// The default, for constants.
-    pub const NONE: Surface = Surface { fill: None, border: None, thicker: 0.0, radius: 0.0, stands: Stands::Flat };
+    pub const NONE: Surface = Surface { fill: None, border: None, framed: false, radius: 0.0, stands: Stands::Flat };
 }
 
 /// How a surface stands out of what it is on (`height.rs`): not, as a plate, or as what is to

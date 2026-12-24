@@ -135,8 +135,8 @@ impl Tree {
 
     /// A column, or a row, of what is in `node`, framed if it is the chosen one of several. One that
     /// may be that, or names a command, has a list's row's corners, and the room around what is in
-    /// it, for the frame and the focus's ring to be clear of that, unless the app gives it a padding:
-    /// one of zero is none given.
+    /// it, for the focus's ring to be clear of that, unless the app gives it a padding: one of zero
+    /// is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
         let (mut surface, mut style) = (Surface::default(), self.directed(node.layout, direction, at));
         if node.interaction.invoke.is_some() || node.flag("selected").is_some() {

@@ -771,15 +771,15 @@ fn beds() -> Node<()> {
 }
 
 /// Cards that a press chooses, each a picture over a name, and rows, also with next to no room in
-/// them: the second of each is the chosen one. The last card is disabled.
+/// them: the second of each is the chosen one. The last card is disabled, which none shows.
 fn chosen(focus: Option<usize>) -> Shown {
-    let beds = |across: f32, down: f32| {
+    let plan = |across: f32, down: f32| {
         painted([480, 270], move |[x, y]| {
             let bed = (across * x).fract() > 0.15 && (down * y).fract() > 0.2;
             if bed { [0.25 + 0.2 * x, 0.35 + 0.35 * y, 0.2, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }
         })
     };
-    let plans = [beds(3.0, 2.0), beds(1.0, 4.0), beds(6.0, 3.0)];
+    let plans = [plan(3.0, 2.0), plan(1.0, 4.0), plan(6.0, 3.0)];
     let card = |nth: usize, name: &'static str, about: &'static str| {
         let plan = view::image(name, &plans[nth]).width_units(20.0).height_units(6.0);
         let card = view::card().media(plan).header(view::text(name)).body(view::text(about)).build();

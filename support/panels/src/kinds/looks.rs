@@ -9,7 +9,7 @@ use crate::{
     Icon, Part, Role,
     layout::{At, Item, Metrics, Stands, Surface, Tree, What},
     press::{Does, Press},
-    view::{FRAME, FRAMED},
+    view::FRAMED,
 };
 
 /// The sizes of headings, of the titles in a page, and of small text, in ems of the body's.
@@ -62,14 +62,14 @@ pub(super) const OVER_PADDING: f32 = 1.0;
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface::NONE);
 
-/// Puts `node`, a card, a row or a column, in a frame if it is the chosen one of several, with room
-/// for that whether it is or not, so that nothing moves as another is chosen. Its `surface` is not
-/// filled as that of other things chosen: what the app puts in it may be too faint to read there.
+/// Puts `node` in a frame if it says it is the chosen one of several, and gives it room for that if
+/// it says whether it is, so that nothing moves as another is chosen. Its `surface` is not filled as
+/// that of other things chosen: what the app puts in it may be too faint to read there.
 pub(super) fn framed(node: &WidgetInstance, surface: &mut Surface, style: &mut Style) {
     let Some(chosen) = node.flag("selected") else { return };
     style.padding = style.padding.map(|side| LengthPercentage::length(side.into_raw().value().max(FRAMED)));
     if chosen {
-        (surface.border, surface.thicker) = (Some(Role::Accent), FRAME);
+        (surface.border, surface.framed) = (Some(Role::Accent), true);
     }
 }
 

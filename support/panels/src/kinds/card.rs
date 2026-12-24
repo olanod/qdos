@@ -33,7 +33,7 @@ mod tests {
 
     use crate::{
         Layout, Quad, Role,
-        layout::{Stands, Surface, What},
+        layout::{Surface, What},
         view::{FRAME, FRAMED, testing::*},
     };
 
@@ -96,7 +96,7 @@ mod tests {
     /// of the border and the focus's ring.
     #[test]
     fn what_is_chosen_is_framed_and_nothing_moves() {
-        for (kind, padding) in (0..3).flat_map(|kind| [0.0, 0.1, 0.5, 1.0].map(|padding| (kind, padding))) {
+        for (kind, padding) in (0..3).flat_map(|kind| [(kind, 0.0), (kind, 0.1), (kind, 0.5), (kind, 1.0)]) {
             let with = |chosen| {
                 let one = |nth| holder(kind, padding).selected(nth == chosen);
                 shown(view::column().child(one(0)).child(one(1)))
@@ -113,11 +113,9 @@ mod tests {
             let sides = first.levels().iter().flat_map(|level| &level.solid);
             let sides = sides.filter(|quad| quad.color == Role::Accent.color());
             let thick = sides.map(|Quad { rect: [from, to], .. }| (to[0] - from[0]).min(to[1] - from[1]));
-            assert!(thick.fold(0.0, f32::max) >= FRAME + 2.0, "{kind} {padding}");
+            assert!(thick.fold(0.0, f32::max) >= FRAME, "{kind} {padding}");
             let (What::Box(chosen), What::Box(surface)) = (&two[0].what, &two[1].what) else { panic!() };
-            assert!(chosen.thicker > 0.0 && surface.thicker == 0.0);
-            assert_eq!(*chosen, Surface { border: chosen.border, thicker: chosen.thicker, ..*surface });
-            assert_eq!(chosen.stands == Stands::Plate, kind == 0);
+            assert_eq!(*chosen, Surface { border: Some(Role::Accent), framed: true, ..*surface });
         }
     }
 

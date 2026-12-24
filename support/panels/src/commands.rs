@@ -271,7 +271,7 @@ mod tests {
             || view::row().text("Bed").into(),
             || view::column().text("Bed").into(),
         ];
-        for (n, chosen) in (0..3).flat_map(|n| [None, Some(0), Some(2)].map(|chosen| (n, chosen))) {
+        for (n, chosen) in (0..3).flat_map(|n| [(n, None), (n, Some(0)), (n, Some(2))]) {
             let bed = |nth| kinds[n]().selected(chosen == Some(nth)).invoke("go").unwrap();
             let beds = (0..3).fold(view::row().command(command("go", ())).unwrap(), |beds, nth| beds.child(bed(nth)));
             let page = view::column().child(beds.navigation_composite("beds").unwrap());

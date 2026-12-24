@@ -226,7 +226,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   may, is one target around those in it
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box. What is a thing of its own, as a card or
+  with the focus has a brass ring within its box, and the chosen one of several cards or rows
+  a thick green frame. What is a thing of its own, as a card or
   what is to press on its own surface, stands out of the panel towards the viewer, with a
   weak shade around it and an edge that catches the light, and with the focus it comes
   nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
