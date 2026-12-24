@@ -116,9 +116,8 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn load(weights: &mut Weights) -> io::Result<Self> {
+    pub fn load(weights: &mut Weights, width: usize) -> io::Result<Self> {
         let name = |part| format!("model.encoder.embedder.{part}");
-        let width = weights.len(&name("linear.weight"))?;
         let layers = WINDOWS.iter().enumerate().map(|(i, window)| Layer::load(weights, width, i, *window));
         let layers = layers.collect::<io::Result<_>>()?;
         Ok(Self {
@@ -191,7 +190,7 @@ mod tests {
     #[test]
     fn frames_do_not_depend_on_the_pieces() {
         let tensors = fake::tensors(&[0; 3], fake::numbers());
-        let mut encoder = Encoder::load(&mut fake::weights(&tensors)).unwrap();
+        let mut encoder = Encoder::load(&mut fake::weights(&tensors), fake::WIDTH).unwrap();
         let sound = &fake::clip("en")[..16_123];
         let mut heard = |piece: usize| {
             encoder.reset();

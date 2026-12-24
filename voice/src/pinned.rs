@@ -1,6 +1,7 @@
 //! Files that are known by their hash, so that nobody else's is ever used: a file is read
-//! once, each part goes into the hash as it is read, and what it holds is used only once the
-//! hash is right.
+//! once, and each part goes into the hash as it is read. A model's numbers are parsed on the
+//! way, as there are too many for a second copy, but nothing comes of them unless the hash
+//! is right at the end.
 
 use std::{fs::File, io::{self, Read}, path::Path};
 
