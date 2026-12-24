@@ -16,12 +16,13 @@
 
 use std::iter;
 
+pub use height::DIP;
 pub use kept::Kept;
 pub use keys::Key;
 pub use layout::{GOES, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
-pub use view::{Level, Moving, View};
+pub use view::{Level, Moving, Raised, View};
 
 mod commands;
 mod height;
@@ -48,9 +49,10 @@ pub use font::SOLID;
 /// the height of a line, and the width of `0`.
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
 /// The disc: `ROUND`, whose quarters are a surface's corners, and `DISC_CELL`, that with the
-/// field around it, `SPREAD` times as wide; and the icons, each a square an em a side
+/// field around it, `SPREAD` times as wide, which goes from all to nothing between `FALL` of its
+/// radius within its edge and as far outside; and the icons, each a square an em a side
 /// (`build.rs`).
-use font::{DISC_CELL, Icon, ROUND, SPREAD};
+use font::{DISC_CELL, FALL, Icon, ROUND, SPREAD};
 /// The reticle: a ring, and its rim, a wider ring to draw under it, three quarters of its
 /// square across.
 pub use font::{RIM, RING};
@@ -79,6 +81,8 @@ pub static ATLAS: Atlas =
 /// slants has its bottom `slant[0]` further right than its top, and its right side
 /// `slant[1]` further down than its left, in pixels: `rect` is where it would be upright,
 /// which doesn't bound it, so it is cut to its clip before it is made.
+/// A soft one has its `uv` below zero, the atlas's with the other sign: it is as see-through as
+/// the field there says, with no edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,

@@ -44,7 +44,7 @@ impl Tree {
             };
             let surface = Surface { radius: CONTROL_RADIUS * line, ..surface };
             let step_at = self.pressed(step, index == current, surface, self.control(step.layout, at), at)?;
-            let what = What::Box(Surface { fill: None, border: Some(ring), radius: RING / 2.0 * em });
+            let what = What::Box(Surface { border: Some(ring), radius: RING / 2.0 * em, ..Surface::default() });
             let mark = self.add(Item::new(None, what), centred(RING * em), step_at)?;
             if index < current {
                 self.icon(What::Icon(Icon::Check, ring), em, mark)?;

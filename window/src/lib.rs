@@ -8,6 +8,7 @@ mod clipboard;
 mod front;
 mod keys;
 mod look;
+mod requests;
 mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
@@ -63,8 +64,9 @@ impl Settings {
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them, or all have ended. Should one have crashed, this
-/// then fails, and the window says so once none is left.
+/// window until it is closed, which ends them, or all have ended. It is not closed over what an app
+/// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
+/// and the window says so once none is left.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
@@ -122,42 +124,27 @@ impl ApplicationHandler for Shell {
     }
 
     fn window_event(&mut self, desktop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let (Some(open), front) = (&mut self.open, &mut self.front) else { return };
         match event {
-            WindowEvent::CloseRequested => desktop.exit(),
+            WindowEvent::CloseRequested => {
+                let closes = self.front.close(Instant::now(), |app| self.apps.runs(app));
+                if closes {
+                    desktop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = open.draw(front) {
+                if let Some(open) = &mut self.open
+                    && let Err(e) = open.draw(&mut self.front)
+                {
                     self.fail(desktop, e);
                 }
             }
-            WindowEvent::Resized(size) => front.resize(size.into()),
-            // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
-            // is out of sight.
-            WindowEvent::Occluded(hidden) => front.hidden(hidden),
-            // Of a button let go of elsewhere nothing is told.
-            WindowEvent::Focused(false) => front.release(),
-            WindowEvent::ModifiersChanged(held) => self.held = held.state(),
-            // Not one that was down as the window came to the front.
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                keys.into_iter().for_each(|key| front.key(key, event.repeat));
-            }
-            WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
-            WindowEvent::CursorLeft { .. } => front.point(None),
-            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                (MouseButton::Left, ElementState::Pressed) => front.press(),
-                (MouseButton::Right, ElementState::Pressed) => front.grab(),
-                (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
-                _ => {}
-            },
-            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, up), .. } => front.wheel(-NOTCH * up),
-            WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(by), .. } => front.swipe(by.into()),
-            _ => {}
+            event => self.told(event),
         }
     }
 
-    /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window that is minimised or has no size.
+    /// After whatever happened: closes the window once all apps ended, or those it waited for, or
+    /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
+    /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
@@ -165,6 +152,10 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
+        if self.apps.went().is_ok() && self.front.settled(Instant::now(), |app| self.apps.runs(app)) {
+            return desktop.exit();
+        }
+        self.apps.face(|app| self.front.faces(app, Instant::now()));
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
@@ -192,6 +183,35 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
+    /// What the user and the desktop do that the front is told of.
+    fn told(&mut self, event: WindowEvent) {
+        let front = &mut self.front;
+        match event {
+            WindowEvent::Resized(size) => front.resize(size.into()),
+            // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
+            // is out of sight.
+            WindowEvent::Occluded(hidden) => front.hidden(hidden),
+            WindowEvent::Focused(focused) => front.focused(focused),
+            WindowEvent::ModifiersChanged(held) => self.held = held.state(),
+            // Not one that was down as the window came to the front.
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+                let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
+                keys.into_iter().for_each(|key| front.key(key, event.repeat));
+            }
+            WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
+            WindowEvent::CursorLeft { .. } => front.point(None),
+            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                (MouseButton::Left, ElementState::Pressed) => front.press(),
+                (MouseButton::Right, ElementState::Pressed) => front.grab(),
+                (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, up), .. } => front.wheel(-NOTCH * up),
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(by), .. } => front.swipe(by.into()),
+            _ => {}
+        }
+    }
+
     fn fail(&mut self, desktop: &ActiveEventLoop, e: Box<dyn Error>) {
         self.failed = Some(e);
         desktop.exit();
@@ -231,6 +251,19 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use front::tests::{SIZE, rows};
+
+    /// The app ahead may ask the user only while the window is in front of others.
+    #[test]
+    fn a_window_in_front_has_an_app_that_is_faced() {
+        let (front, _, apps, _) = rows(["notes"], SIZE);
+        let settings = Settings::new("", "");
+        let mut shell = Shell { settings, front, apps, open: None, held: ModifiersState::empty(), failed: None };
+        for in_front in [true, false] {
+            shell.told(WindowEvent::Focused(in_front));
+            assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
+        }
+    }
 
     /// Whatever sizes are asked for, a window can have them, and is no smaller than its least.
     #[test]
