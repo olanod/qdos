@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn it_hears_with_the_desktops_microphone() {
         let (process, shell, folder) = with_a_shell();
-        let (path, mut conversation) = (folder.path().join("native"), process.conversation.unwrap());
+        let path = folder.path().join("native");
         let server = UnixListener::bind(&path).unwrap();
         let open = || -> Option<Box<dyn Microphone>> {
             Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
@@ -324,6 +324,8 @@ mod tests {
             .flat_map(|sample| ((sample * 32768.0) as i16).to_le_bytes())
             .collect();
         thread::scope(|scope| {
+            // Should this fail, it closes the stream that the server's thread writes to.
+            let mut conversation = process.conversation.unwrap();
             let stream = scope.spawn(|| {
                 let mut stream = opens(&server, || {});
                 // It is closed before the end of the quiet.
