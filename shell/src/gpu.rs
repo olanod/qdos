@@ -769,7 +769,8 @@ fn memory_type(memory: &vk::PhysicalDeviceMemoryProperties, types: u32, flags: v
 }
 
 /// A buffer of `size` bytes for `usage`, in memory the CPU writes and the GPU reads
-/// as written before each submission, and its memory, mapped at the address returned.
+/// as written before each submission, and its memory, mapped at the address returned. Nothing is left
+/// of it if that fails.
 ///
 /// # Safety
 /// `device` is valid, and `memory` its GPU's.
@@ -783,15 +784,18 @@ unsafe fn mapped(
     // SAFETY: as the caller ensures.
     unsafe {
         let buffer = device.create_buffer(&info, None).map_err(failed("creating a buffer"))?;
-        let needs = device.get_buffer_memory_requirements(buffer);
-        let shared = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-        let shared = memory_type(memory, needs.memory_type_bits, shared)?;
-        let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(shared);
-        let memory = device.allocate_memory(&allocation, None).map_err(failed("allocating a buffer"))?;
-        device.bind_buffer_memory(buffer, memory, 0).map_err(failed("binding a buffer"))?;
-        let flags = vk::MemoryMapFlags::empty();
-        let at = device.map_memory(memory, 0, vk::WHOLE_SIZE, flags).map_err(failed("mapping a buffer"))?;
-        Ok((buffer, memory, at.cast()))
+        let backed = || -> Result<_> {
+            let needs = device.get_buffer_memory_requirements(buffer);
+            let shared = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let shared = memory_type(memory, needs.memory_type_bits, shared)?;
+            let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(shared);
+            let memory = device.allocate_memory(&allocation, None).map_err(failed("allocating a buffer"))?;
+            let bound = device.bind_buffer_memory(buffer, memory, 0);
+            let at = bound.and_then(|()| device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()));
+            let at = at.inspect_err(|_| device.free_memory(memory, None)).map_err(failed("mapping a buffer"))?;
+            Ok((buffer, memory, at.cast()))
+        };
+        backed().inspect_err(|_| device.destroy_buffer(buffer, None))
     }
 }
 
@@ -818,7 +822,8 @@ unsafe fn mesh<V: Copy>(
 }
 
 /// An image of `format`, `extent` and `usage`, in memory of its own that is the
-/// GPU's, in the layout the GPU finds best, of so many `levels`; and that memory.
+/// GPU's, in the layout the GPU finds best, of so many `levels`; and that memory. Nothing is left of it
+/// if that fails.
 ///
 /// # Safety
 /// `device` is valid, and `memory` its GPU's.
@@ -843,12 +848,16 @@ unsafe fn local(
     // SAFETY: as the caller ensures.
     unsafe {
         let image = device.create_image(&info, None).map_err(failed("creating it"))?;
-        let needs = device.get_image_memory_requirements(image);
-        let local = memory_type(memory, needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
-        let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(local);
-        let backing = device.allocate_memory(&allocation, None).map_err(failed("allocating it"))?;
-        device.bind_image_memory(image, backing, 0).map_err(failed("binding it"))?;
-        Ok((image, backing))
+        let backed = || -> Result<_> {
+            let needs = device.get_image_memory_requirements(image);
+            let local = memory_type(memory, needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+            let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(local);
+            let backing = device.allocate_memory(&allocation, None).map_err(failed("allocating it"))?;
+            let bound = device.bind_image_memory(image, backing, 0);
+            bound.inspect_err(|_| device.free_memory(backing, None)).map_err(failed("binding it"))?;
+            Ok((image, backing))
+        };
+        backed().inspect_err(|_| device.destroy_image(image, None))
     }
 }
 
@@ -1023,12 +1032,12 @@ unsafe fn staged(
         let mut texture = Texture { device: device.clone(), image, memory: backing, view: vk::ImageView::null() };
         texture.view = view(device, image, format, vk::ImageSubresourceRange { level_count: count, ..COLOR })?;
         let (buffer, memory, at) = mapped(device, memory, size as usize, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        let staging =
+            Staging { device: device.clone(), buffer, memory, image, levels: count, parts, begun: false, recorded: 0 };
         let mut to = slice::from_raw_parts_mut(at, size as usize);
         for level in levels {
             to.split_off_mut(..level.len()).ok_or("a texture larger than it is")?.copy_from_slice(level);
         }
-        let staging =
-            Staging { device: device.clone(), buffer, memory, image, levels: count, parts, begun: false, recorded: 0 };
         Ok((texture, staging))
     }
 }
@@ -1103,7 +1112,7 @@ unsafe fn set_layout(
 }
 
 /// A set of `layout`, a `set_layout`, with the images of `views`, as many as that has; and the pool it
-/// is of, of its own.
+/// is of, of its own. Nothing is left of it if that fails.
 ///
 /// # Safety
 /// `device` is valid, and the rest its.
@@ -1125,7 +1134,8 @@ unsafe fn descriptor_set(
         let pool = device.create_descriptor_pool(&pool, None).map_err(failed("creating the descriptor pool"))?;
         let layouts = [layout];
         let set = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts);
-        let set = device.allocate_descriptor_sets(&set).map_err(failed("allocating the descriptor set"))?[0];
+        let set = device.allocate_descriptor_sets(&set).inspect_err(|_| device.destroy_descriptor_pool(pool, None));
+        let set = set.map_err(failed("allocating the descriptor set"))?[0];
         let write = vk::WriteDescriptorSet::default().dst_set(set).descriptor_type(image);
         let writes: Vec<_> = (0..).zip(&images).map(|(n, image)| write.dst_binding(n).image_info(image)).collect();
         device.update_descriptor_sets(&writes, &[]);
