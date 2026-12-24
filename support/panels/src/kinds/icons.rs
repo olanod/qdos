@@ -111,6 +111,7 @@ mod tests {
         }
         let page = view::column()
             .text("a text")
+            .child(view::alert("a body").icon(view::text("")))
             .child(view::link("a link", "s4:/link"))
             .button("a button", ())
             .child(view::list(vec![ListItem::new("a row")], |_| ()))
@@ -126,9 +127,10 @@ mod tests {
         name(&mut root, "no-such-icon");
         assert_eq!(texts(&laid_out(&committed(root.clone()))), texts(&plain));
         name(&mut root, "bell");
-        let bell = |text: &str| {
-            let bare = ["Menu", "Column", "1"].contains(&text);
-            if bare { text.into() } else { format!("{}\u{A0}{text}", Icon::Bell.sign()) }
+        let bell = |text: &str| match text {
+            "Menu" | "Column" | "1" => text.into(),
+            "" => Icon::Bell.sign().to_string(),
+            _ => format!("{}\u{A0}{text}", Icon::Bell.sign()),
         };
         let said: Vec<_> = texts(&plain).into_iter().map(bell).collect();
         assert_eq!(texts(&laid_out(&committed(root))), said);
