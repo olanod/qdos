@@ -38,7 +38,7 @@ pub(crate) const READS: Duration = speech::LEVEL_EVERY;
 const AT_ONCE: usize = 32;
 /// How many of the last levels show on the key to speak, and how loud is quiet there, and as loud as
 /// it shows.
-const LAST: usize = 7;
+const WAVE_BARS: usize = 7;
 const QUIET: u8 = 64;
 const LOUD: u8 = 200;
 /// How long the marker says why there is no text.
@@ -66,7 +66,7 @@ const WAVE_THICK: f32 = 6.0;
 const WAVE_NEXT: f32 = 10.0;
 const WAVE_STEP: f32 = 4.0;
 const WAVE_STEPS: u8 = 9;
-const WAVE_RESTS: [u8; LAST] = [0, 1, 2, 1, 3, 1, 0];
+const WAVE_RESTS: [u8; WAVE_BARS] = [0, 1, 2, 1, 3, 1, 0];
 
 /// What hears the user speak. Each clone is the same; with the last of them, the process that hears
 /// sees its conduit end, and closes the microphone.
@@ -105,7 +105,7 @@ struct Going {
     language: Language,
     microphone: Microphone,
     /// How loud it was the last times, the latest at the end.
-    levels: [u8; LAST],
+    levels: [u8; WAVE_BARS],
     /// Words were heard.
     worded: bool,
     /// The user has said all.
@@ -124,11 +124,21 @@ enum Microphone {
 
 /// How loud the user was the last times, for the key that ends that: a bar each, the latest at the
 /// right, by how many steps it is higher than the lowest. In a quiet room they rest, each at its own
-/// height. They have no colour once the user has said all, and lie flat unless they are to go on.
+/// height. They have no colour once the user has said all, and lie flat unless they are to speak on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wave {
-    highs: [u8; LAST],
-    listens: bool,
+    highs: [u8; WAVE_BARS],
+    pub stage: Stage,
+}
+
+/// How far a dictation is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stage {
+    Listens,
+    /// The user has said all.
+    Done,
+    /// They have, and are to speak on after its text.
+    Next,
 }
 
 /// What came of a dictation, for the field that it is for.
@@ -245,7 +255,7 @@ impl Voice {
             state.why = Some((Why::NoVoice, now + SAYS));
             return None;
         }
-        let (microphone, levels) = (Microphone::Asked, [0; LAST]);
+        let (microphone, levels) = (Microphone::Asked, [0; WAVE_BARS]);
         let begun = Going { since: now, language, microphone, levels, worded: false, done: false, cancelled: false };
         (state.id, state.going, state.next) = (id, Some(begun), None);
         (state.words, state.why) = (None, None);
@@ -315,7 +325,8 @@ impl Dictation {
 
     /// The language that they speak on in, if they do.
     pub fn next(&self) -> Option<Language> {
-        self.voice.lock().next
+        let state = self.voice.lock();
+        state.next.filter(|_| state.id == self.id)
     }
 
     /// Whether the user has said all, though its text may be still to come.
@@ -326,16 +337,17 @@ impl Dictation {
     /// How loud the user was the last times, for the key to speak.
     pub fn wave(&self) -> Wave {
         let mut state = self.voice.lock();
-        let goes_on = state.next.is_some();
+        let next = state.next.is_some();
         let Some(going) = state.going(self.id).filter(|going| !going.done) else {
-            return Wave { highs: if goes_on { WAVE_RESTS } else { [0; LAST] }, listens: false };
+            let (highs, stage) = if next { (WAVE_RESTS, Stage::Next) } else { ([0; WAVE_BARS], Stage::Done) };
+            return Wave { highs, stage };
         };
         let high = |level: u8| {
             let over = u16::from(level.clamp(QUIET, LOUD) - QUIET) * u16::from(WAVE_STEPS);
             (over / u16::from(LOUD - QUIET)) as u8
         };
         let highs = std::array::from_fn(|n| high(going.levels[n]).max(WAVE_RESTS[n]));
-        Wave { highs, listens: true }
+        Wave { highs, stage: Stage::Listens }
     }
 }
 
@@ -417,15 +429,10 @@ impl Marker {
 }
 
 impl Wave {
-    /// Whether the user speaks, or is to go on.
-    pub fn goes_on(self) -> bool {
-        self.highs != [0; LAST]
-    }
-
     /// Its ink, in a panel's pixels, around this `middle`.
     pub fn ink(self, [x, y]: [f32; 2]) -> impl Iterator<Item = Quad> {
-        let color = if self.listens { Role::Accent } else { Role::Muted }.color();
-        let left = x - (WAVE_NEXT * (LAST - 1) as f32 + WAVE_THICK) / 2.0;
+        let color = if self.stage == Stage::Listens { Role::Accent } else { Role::Muted }.color();
+        let left = x - (WAVE_NEXT * (WAVE_BARS - 1) as f32 + WAVE_THICK) / 2.0;
         self.highs.into_iter().enumerate().flat_map(move |(n, high)| {
             let (from, half) = (left + WAVE_NEXT * n as f32, (WAVE_THICK + WAVE_STEP * f32::from(high)) / 2.0);
             panels::plate([[from, y - half], [from + WAVE_THICK, y + half]], WAVE_THICK / 2.0, color)
@@ -468,7 +475,7 @@ impl State {
             Heard::Level(level) => {
                 going.microphone = Microphone::Open;
                 going.levels.rotate_left(1);
-                going.levels[LAST - 1] = level;
+                going.levels[WAVE_BARS - 1] = level;
                 self.close_unseen();
             }
             Heard::Closed => (going.microphone, going.done) = (Microphone::Closed, true),
@@ -479,9 +486,13 @@ impl State {
     }
 
     /// The dictation, if there is one, ended by `now` with this `text`. If the model made out no word
-    /// in the end, those it guessed before go; if it could not go on, they are what there is.
+    /// in the end, those it guessed before go; if it could not go on, they are what there is, and the user
+    /// does not speak on after that.
     fn ends(&mut self, text: Result<Line, NoText>, now: Instant) {
         let Some(going) = self.going.take().filter(|going| !going.cancelled) else { return };
+        if !matches!(text, Ok(_) | Err(NoText::NothingHeard)) {
+            self.next = None;
+        }
         let (words, why) = match text {
             Ok(text) => return self.words = Some(Words::All(text)),
             Err(NoText::NothingHeard) => (Words::Nothing, Why::NothingHeard),
@@ -634,7 +645,7 @@ pub(crate) mod tests {
         let voice = Voice::default();
         let ear = Ear::new(&voice, || ());
         let dictation = voice.listen(Language::ENGLISH, Instant::now()).unwrap();
-        for _ in 0..LAST {
+        for _ in 0..WAVE_BARS {
             voice.lock().takes(FromVoice { id: ear.id + 1, heard: Heard::Level(level) }, Instant::now());
         }
         dictation.wave()
@@ -708,11 +719,14 @@ pub(crate) mod tests {
             assert_eq!(hears(&played, level), rests);
         }
         let [_, loud, louder, quiet] = [100, 130, 180, 40].map(|level| hears(&played, level).highs);
-        assert!(loud[LAST - 1] < louder[LAST - 1] && loud[LAST - 1] == louder[LAST - 2], "{loud:?} {louder:?}");
-        assert_eq!((quiet[LAST - 1], quiet[LAST - 2]), (rests.highs[LAST - 1], louder[LAST - 1]));
+        assert!(
+            loud[WAVE_BARS - 1] < louder[WAVE_BARS - 1] && loud[WAVE_BARS - 1] == louder[WAVE_BARS - 2],
+            "{loud:?} {louder:?}"
+        );
+        assert_eq!((quiet[WAVE_BARS - 1], quiet[WAVE_BARS - 2]), (rests.highs[WAVE_BARS - 1], louder[WAVE_BARS - 1]));
         played.dictation.as_ref().unwrap().finish();
         let done = wave(&played);
-        assert!(!done.listens && done == hears(&played, 200));
+        assert!(done.stage == Stage::Done && done == hears(&played, 200));
     }
 
     /// What a process still has to say after another took its place ends no dictation of that one.
@@ -897,11 +911,15 @@ pub(crate) mod tests {
     }
 
     /// Another process that hears, as when the system started it again, takes the place of the last,
-    /// whose dictation breaks off, and whose end is not the end of the next.
+    /// whose dictation breaks off, with none after it, and whose end is not the end of the next.
     #[test]
     fn another_takes_the_place_of_the_last() {
         let mut played = Played::new();
         played.listens();
+        played.ear.hears(Heard::Closed);
+        played.shows(Some(Marker::Writes { then: false }));
+        played.dictation.as_ref().unwrap().go_on(Language::SPANISH);
+        assert_eq!(played.marker(), Some(Marker::Writes { then: true }));
         let ear = Ear::new(&played.voice, || ());
         played.shows(Some(Marker::Says(Why::BrokeOff { heard: false })));
         assert!(matches!(played.ear.asked(), Err(Error::Closed)));

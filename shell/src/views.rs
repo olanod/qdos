@@ -1162,7 +1162,7 @@ impl Viewer {
 
     /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does. If they do
     /// in another language, what was heard stays, and it goes on in this one. If the last text is still
-    /// written, they speak on after that, or not after all.
+    /// being written, they speak on after that, or not after all.
     fn speak(&mut self, language: Language, now: Instant) {
         self.voice.speak_in(language);
         // The last may be over by now.
@@ -1653,7 +1653,7 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
             ViewContext, view,
         },
     };
@@ -2303,7 +2303,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shows a picture until its button is pressed.
+    /// Shows a picture, as someone's photo, until its button is pressed.
     struct Snapshot(Option<Picture>);
 
     impl App for Snapshot {
@@ -2312,7 +2312,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().button("Put away", ());
             s4_rui::View::new(match &self.0 {
-                Some(picture) => page.child(view::image("Beans", picture)),
+                Some(photo) => page.child(view::avatar("Ada Moss", Tone::Neutral, Some(photo))),
                 None => page.text("Nothing here"),
             })
         }
@@ -3537,7 +3537,7 @@ pub(crate) mod tests {
 
     /// The user speaks in the language they chose last, by its key or a keyboard's, in whatever field. As
     /// they speak, what was heard stays, and it goes on in the other. Once they have said all, that is
-    /// still to come, and they speak on after it only by the other key.
+    /// still to come, and the key for the language alone does not have them speak on after it.
     #[test]
     fn the_language_is_the_one_chosen_last() {
         let joins = Joins::default();
@@ -4261,9 +4261,8 @@ pub(crate) mod tests {
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
         hears(&mut steps, &ear, Heard::Words(Line::new("Water").unwrap()));
         hears(&mut steps, &ear, Heard::Closed);
-        let writes = marker(&steps);
         press(&mut steps, Language::SPANISH);
-        assert_ne!(marker(&steps), writes);
+        assert_eq!(marker(&steps), Some(Marker::Writes { then: true }));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
         steps.settle();
         steps.lay_out();
@@ -4273,7 +4272,7 @@ pub(crate) mod tests {
         hears(&mut steps, &ear, Heard::Closed);
         press(&mut steps, Language::SPANISH);
         press(&mut steps, Language::SPANISH);
-        assert_eq!(marker(&steps), writes);
+        assert_eq!(marker(&steps), Some(Marker::Writes { then: false }));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("And the beans.").unwrap())));
         assert_eq!((marker(&steps), steps.viewer.speaks.is_none()), (None, true));
     }

@@ -36,8 +36,8 @@
 //! - at most 16 MiB of files that no frame had to draw yet, as of pictures scrolled out of sight: the
 //!   same goes for one past them.
 //!
-//! Until a picture is there, and if it doesn't come, its image shows its alt. The shell reads one at a
-//! time, of all apps in turn, so it may wait for another app's.
+//! Until a picture is there, and if it doesn't come, an image shows its alt, and an avatar its initials.
+//! The shell reads one at a time, of all apps in turn, so it may wait for another app's.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]

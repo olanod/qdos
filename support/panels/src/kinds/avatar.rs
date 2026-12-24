@@ -1,10 +1,10 @@
 //! `s4.avatar`: two initials at most on a disc, as large as fits in its box and in its
 //! middle, ringed in its tone's colour. The box is two lines a side if the app gives it no
 //! size, and as high as it is wide if it gives one side; its padding is dropped. To warn and
-//! to tell of danger look the same: what a tone means is for the text beside it to say. Its
-//! photo is dropped, as panels draw no pictures yet.
+//! to tell of danger look the same: what a tone means is for the text beside it to say. A photo
+//! fills the disc within the ring from its middle, cut to that; until it is there the initials show.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{PictureRef, WidgetInstance};
 use taffy::Style;
 
 use super::{Props, looks::*};
@@ -22,7 +22,8 @@ impl Tree {
             at.unstretched(Style { aspect_ratio: Some(1.0), ..own })
         };
         let initials = node.text("initials").unwrap_or_default().chars().take(2).collect();
-        let disc = What::Disc(Disc { initials, ring: tone(node).map(|(_, tone)| tone) });
+        let photo = node.props.get("photo").and_then(PictureRef::from_value);
+        let disc = What::Disc(Disc { initials, photo, ring: tone(node).map(|(_, tone)| tone) });
         self.add(Item::new(Some(node.id), disc), Style { flex_shrink: 0.0, ..style }, at).map(drop)
     }
 }
@@ -30,13 +31,24 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::CrossAlign;
-    use s4_rui::{Node, NodeBuilder, Tone, view};
+    use s4_rui::{Command, Node, NodeBuilder, Tone, view};
 
     use super::*;
-    use crate::{Rect, Role, measure, view::testing::*};
+    use crate::{Layout, Pictured, Rect, Role, Target, measure, view::testing::*};
 
     fn avatar() -> Node<()> {
         view::avatar("Ada Lovelace", Tone::Neutral, None)
+    }
+
+    const PHOTO: [u32; 2] = [7, 9];
+
+    /// An avatar with a photo, `sized` as that says, and what of it can have the focus.
+    fn with_photo(name: &str, tone: Tone, sized: impl Fn(Node<()>) -> Node<()>) -> (Layout, Target) {
+        let avatar = sized(view::avatar(name, tone, Some(&png(PHOTO)))).invoke("go").unwrap();
+        let go = Command::new("go", "Go", ()).unwrap();
+        let layout = laid_out(&document(view::column().command(go).unwrap().child(avatar)));
+        let target = layout.items.iter().find_map(|item| item.target()).unwrap();
+        (layout, target)
     }
 
     /// The box of the first avatar in `page`, its disc as drawn, and its initials.
@@ -105,12 +117,41 @@ mod tests {
         }
     }
 
-    /// An avatar in no room, or a huge one, is drawn as it can be.
+    /// An avatar in no room, or a huge one, is drawn as it can be, also with a photo, a ring and the focus.
     #[test]
     fn an_avatar_of_any_size_is_drawn() {
-        for [wide, high] in [[0.0, 0.0], [0.0, 3.0], [1e9, 1e9], [1e-9, 5.0]] {
+        for [wide, high] in [[0.0, 0.0], [0.0, 3.0], [1e9, 1e9], [1e-9, 5.0], [0.5, 0.5]] {
             let view = drawn(&laid_out(&document(avatar().width_units(wide).height_units(high))), None);
             assert_in_panel(&view);
+            let (layout, target) =
+                with_photo("Ada Lovelace", Tone::Success, |avatar| avatar.width_units(wide).height_units(high));
+            assert_in_panel(&drawn(&layout, Some(target)));
+        }
+    }
+
+    /// A photo is over the disc, within its ring, in place of its initials, if it has any; and an avatar
+    /// is no larger for it.
+    #[test]
+    fn a_photo_fills_the_disc_in_place_of_the_initials() {
+        // The tone's ring is 2 pixels wide, and the focus's 5 more, with its gap.
+        for (name, tone, focused, rim) in [
+            ("Ada Lovelace", Tone::Neutral, false, 0.0),
+            ("Ada Lovelace", Tone::Success, false, 2.0),
+            ("Ada Lovelace", Tone::Success, true, 7.0),
+            (" ", Tone::Neutral, false, 0.0),
+        ] {
+            let (layout, target) = with_photo(name, tone, |avatar| avatar);
+            let view = drawn(&layout, focused.then_some(target));
+            assert_in_panel(&view);
+            let level = &view.levels()[0];
+            let [Pictured { of, instead, size, radius }] = &level.pictures[..] else { panic!("{:?}", level.pictures) };
+            let side = 2.0 * LINE - 2.0 * rim;
+            assert_eq!((*of, *size, *radius), (png(PHOTO).reference(), [side; 2], side / 2.0));
+            assert_eq!(level.ink[instead.end].rect, [[rim; 2], [2.0 * LINE - rim; 2]]);
+            let instead = &level.ink[instead.clone()];
+            // An initial for each word.
+            assert_eq!(instead.len(), name.split_whitespace().count());
+            assert!(instead.iter().all(|quad| quad.color == Role::Text.color()));
         }
     }
 
