@@ -9,10 +9,14 @@ use crate::{
     samples,
 };
 
-/// The pause that ends one: long enough for the breaths and commas inside a sentence. Of
-/// 2000 English sentences read aloud (LibriSpeech), 1.0 % have a longer one within
-/// them, and of 900 Spanish ones (FLEURS) 3.7 %; for a pause of 0.8 s it is 7 and 8 %.
-pub const PAUSE: Duration = Duration::from_millis(1200);
+/// The pause that ends one, also for someone who speaks slowly and thinks in the middle of it. The
+/// model writes a full stop at the end of each, whether it is one or not.
+pub const PAUSE: Duration = Duration::from_secs(3);
+
+/// After so much of it all that was said is shown, as it is mostly over by then. Of 2000 English
+/// sentences read aloud (LibriSpeech), 1.0 % have a longer pause within them, and of 900 Spanish
+/// ones (FLEURS) 3.7 %.
+pub const BREATH: Duration = Duration::from_millis(1200);
 
 /// A sentence without that pause ends in a gap between two words, so that it fits the model and its
 /// text comes while the speaker goes on: once it is so long, in the first gap that is so long.
@@ -79,16 +83,16 @@ impl Pause {
         self.spoke() && self.quiet == 0
     }
 
-    /// Whether the last pause is over. A voice that begins again just before may be speech, and is
+    /// Whether nobody spoke for so long. A voice that begins again just before may be speech, and is
     /// waited for.
-    pub fn is_quiet(&self) -> bool {
-        self.voice == 0 && self.quiet >= samples(PAUSE)
+    pub fn quiet_for(&self, time: Duration) -> bool {
+        self.voice == 0 && self.quiet >= samples(time)
     }
 
     /// Whether the sentence is over.
     pub fn over(&self) -> bool {
         let Some(long) = self.spoke else { return false };
-        self.is_quiet() || GAPS.iter().any(|(from, gap)| long >= samples(*from) && self.gap >= samples(*gap))
+        self.quiet_for(PAUSE) || GAPS.iter().any(|(from, gap)| long >= samples(*from) && self.gap >= samples(*gap))
     }
 }
 
@@ -113,7 +117,7 @@ mod tests {
     fn a_pause_ends_a_sentence_and_not_before() {
         // When the last word of each ends, in seconds.
         for (name, spoken) in [("en", 2.5), ("es", 4.1)] {
-            let end = over(&[clip(name), silence(2.0)].concat()).unwrap() as f32 / 100.0;
+            let end = over(&[clip(name), silence(4.0)].concat()).unwrap() as f32 / 100.0;
             assert!((end - spoken - PAUSE.as_secs_f32()).abs() < 0.1, "{name}: {end}");
         }
     }
@@ -129,7 +133,7 @@ mod tests {
     #[test]
     fn a_shorter_pause_goes_on() {
         let en = clip("en");
-        let two = [&en[..], &silence(0.6), &en].concat();
+        let two = [&en[..], &silence(2.5), &en].concat();
         assert_eq!(over(&two), None);
     }
 }

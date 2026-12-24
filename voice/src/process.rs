@@ -200,7 +200,7 @@ mod tests {
     impl Stand {
         fn open(file: &OwnedFd) -> io::Result<Box<dyn Microphone>> {
             send(file, &[0], SendFlags::empty())?;
-            Ok(Box::new(Self(file.try_clone()?, [fake::clip("en"), fake::silence(2.0)].concat())))
+            Ok(Box::new(Self(file.try_clone()?, [fake::clip("en"), fake::silence(4.0)].concat())))
         }
     }
 
@@ -325,7 +325,7 @@ mod tests {
         let open = || -> Option<Box<dyn Microphone>> {
             Some(Box::new(Desktop(pulse::Recorder::start_at(&path, "a try", RATE as u32).unwrap())))
         };
-        let sound: Vec<u8> = [fake::clip("en"), fake::silence(2.0)]
+        let sound: Vec<u8> = [fake::clip("en"), fake::silence(4.0)]
             .concat()
             .iter()
             .flat_map(|sample| ((sample * 32768.0) as i16).to_le_bytes())

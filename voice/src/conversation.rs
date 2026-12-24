@@ -16,7 +16,7 @@ use crate::{
     engine::{Engine, Moonshine},
     finder::FRAME,
     microphone::Microphone,
-    pause::{PAUSE, Pause, QUIET},
+    pause::{BREATH, Pause, QUIET},
     samples,
 };
 
@@ -52,6 +52,8 @@ struct Listen {
     /// The sentence's samples since someone spoke, and how many there have to be for the next words.
     samples: usize,
     words_at: usize,
+    /// The words so far are all that was said.
+    all: bool,
     /// The sound of it that the model still has to hear, as nobody spoke yet or it loads.
     waiting: Vec<f32>,
 }
@@ -206,19 +208,25 @@ impl Conversation {
         // needs 0.15 s to hear a second.
         let much = listen.waiting.len() > RATE;
         listen.ear.tells(model, mem::take(&mut listen.waiting), &self.shell)?;
-        // Only while someone speaks: words begun in the quiet could still be written as the pause
-        // is over, and would hold up the text.
+        let speaks = listen.pause.speaks();
+        listen.all &= !speaks;
+        // In the quiet only once: they are all then.
+        let due = match speaks {
+            true => listen.samples >= listen.words_at,
+            false => !listen.all && listen.pause.quiet_for(BREATH),
+        };
         let now = listen.ear.came.is_empty() && listen.ear.closed().is_none();
-        if listen.pause.speaks() && listen.samples >= listen.words_at && now && !much {
+        if due && now && !much {
             let from = Instant::now();
             let ended = |ear: &Ear| ear.closed().is_some() || ear.came.iter().any(|came| matches!(came, Came::Next(_)));
-            let enough = |ear: &Ear| from.elapsed() > WORDS_MAX || ended(ear);
+            let enough = |ear: &Ear| speaks && from.elapsed() > WORDS_MAX || ended(ear);
             let words = model.words(attends(&mut listen.ear, &self.shell, &mut self.next, enough));
             let took = from.elapsed();
             // Later ones would take longer still. And at most half of the time goes into them, so
             // that the sound never falls behind.
             let next = if took > WORDS_MAX { SENTENCE_MAX } else { WORDS_EVERY.max(2 * took) };
             listen.words_at = listen.samples + samples(next);
+            listen.all = !speaks && words.is_some();
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, listen.ear.id, Heard::Words(words))?;
             }
@@ -240,8 +248,8 @@ impl Conversation {
             Err(error) => return self.no_model(&error).map(|()| true),
         };
         // To the model a sentence without some quiet at its end goes on, and it makes up how.
-        if !listen.pause.is_quiet() {
-            listen.waiting.resize(listen.waiting.len() + samples(PAUSE), 0.0);
+        if !listen.pause.quiet_for(BREATH) {
+            listen.waiting.resize(listen.waiting.len() + samples(BREATH), 0.0);
         }
         listen.ear.tells(model, mem::take(&mut listen.waiting), &self.shell)?;
         let Some(text) = model.text(attends(&mut listen.ear, &self.shell, &mut self.next, |_| false)) else {
@@ -284,7 +292,7 @@ impl Listen {
     fn new(id: u32, language: Language) -> Self {
         let (microphone, came, last) = (State::Wanted, VecDeque::new(), Instant::now());
         let ear = Ear { id, microphone, came, last, level: (0.0, 0), told: false };
-        Self { ear, language, pause: Pause::new(), samples: 0, words_at: 0, waiting: Vec::new() }
+        Self { ear, language, pause: Pause::new(), samples: 0, words_at: 0, all: false, waiting: Vec::new() }
     }
 
     /// Forgets all of what waits but the last `time`.
@@ -438,6 +446,7 @@ mod tests {
     use crate::{
         engine::{MODELS, Model},
         fake,
+        pause::PAUSE,
     };
     use speech::ShellEnd;
     use std::{cell::RefCell, fs, fs::File, path::Path, rc::Rc, thread};
@@ -613,6 +622,11 @@ mod tests {
         fake::clip("en")[RATE * 3 / 10..RATE * 5 / 2].iter().copied().cycle().take(seconds * RATE).collect()
     }
 
+    /// The quiet that ends a sentence.
+    fn pause() -> Vec<f32> {
+        fake::silence(PAUSE.as_secs_f32() + 0.1)
+    }
+
     const FINISHED: Did = Did::Hears(1, Heard::Ended(Ok(())));
     const CLOSED: Did = Did::Hears(1, Heard::Closed);
     const NEXT: Did = Did::Hears(1, Heard::Next);
@@ -655,9 +669,11 @@ mod tests {
         let words = test.did();
         assert!((1..=3).contains(&words.len()), "{words:?}");
         assert!(words.iter().all(|word| *word == Did::Hears(1, Heard::Words(line("hello")))));
-        // None are begun in the quiet before the pause is over.
+        // All of them once more after a breath, and not again.
         test.hear(&fake::silence(0.5));
-        assert!(test.did().is_empty() && test.listens());
+        assert_eq!(test.did(), []);
+        test.hear(&fake::silence(2.0));
+        assert_eq!(test.did(), words[..1]);
     }
 
     /// For as long as it takes, and of all that quiet little is kept.
@@ -724,7 +740,7 @@ mod tests {
         assert_eq!(test.ends(), [sentence("hello"), NEXT, NEXT]);
         assert!(test.listens());
         // Someone speaks on as the first text is written, and the shell asks in the middle of that.
-        test.hear(&[speech(1), fake::silence(1.1)].concat());
+        test.hear(&[speech(1), fake::silence(PAUSE.as_secs_f32() - 0.1)].concat());
         let said = [fake::silence(0.2), speech(2)].concat();
         test.room.borrow_mut().sound.extend(said.chunks(RATE / 20).map(|piece| Ok(piece.to_vec())));
         test.room.borrow_mut().later = Some((20, Box::new(|shell| shell.send(&next(1)).unwrap())));
@@ -747,7 +763,7 @@ mod tests {
         test.hear(&speech(1));
         test.asks(&[ToVoice::Next { id: 1, language: Language::SPANISH }]);
         assert_eq!(test.conversation.listen.as_ref().unwrap().language, Language::SPANISH);
-        test.hear(&[speech(1), fake::silence(2.0)].concat());
+        test.hear(&[speech(1), pause()].concat());
         // For which there is no model.
         test.conversation.engine.model(true).unwrap();
         test.goes_on().unwrap();
@@ -776,8 +792,9 @@ mod tests {
         test.conversation.engine.slow(Duration::from_secs(60));
         let said = speech(50);
         let (mut heard, mut long) = (Vec::new(), Vec::new());
-        for piece in said.chunks(RATE / 20) {
-            test.hears(Ok(piece.to_vec()));
+        for pieces in said.chunks(2 * AT_ONCE) {
+            test.room.borrow_mut().sound.extend(pieces.chunks(AT_ONCE).map(|piece| Ok(piece.to_vec())));
+            test.goes_on().unwrap();
             test.room.borrow_mut().did(None);
             let listen = test.conversation.listen.as_mut().unwrap();
             if listen.pause.over() {
@@ -801,7 +818,7 @@ mod tests {
     #[test]
     fn the_microphone_is_heard_while_the_model_is_at_work() {
         let mut test = Test::new(&["▁on"], true);
-        let said = [speech(3), fake::silence(1.3)].concat();
+        let said = [speech(3), pause()].concat();
         test.listen(1);
         test.hear(&said);
         let [one] = test.counts()[..] else { panic!("not one sentence") };
@@ -822,7 +839,7 @@ mod tests {
         for why in [NoText::NoMicrophone, NoText::Behind] {
             let mut test = Test::new(&["▁one", "▁two", "▁th"], false);
             test.listen(1);
-            test.hear(&[speech(1), fake::silence(1.3), speech(1)].concat());
+            test.hear(&[speech(1), pause(), speech(1)].concat());
             test.hears(Err(why));
             let texts = ["one two th", "one two"].map(sentence);
             let [whole, cut] = texts;
@@ -840,7 +857,7 @@ mod tests {
     fn a_model_that_makes_out_no_word_says_so() {
         let mut test = Test::new(&["<sign>"], false);
         test.listen(1);
-        test.hear(&[fake::clip("en"), fake::silence(2.0)].concat());
+        test.hear(&[fake::clip("en"), pause()].concat());
         assert_eq!(test.did(), [Did::Opens, Did::Hears(1, Heard::Sentence(None))]);
     }
 
@@ -882,13 +899,14 @@ mod tests {
     #[test]
     fn the_model_stops_for_the_shell() {
         // In the words so far, and in the text.
-        for (before, words) in [(speech(1), true), ([speech(2), fake::silence(1.0)].concat(), false)] {
+        let long = [speech(2), fake::silence(PAUSE.as_secs_f32() - 0.2)].concat();
+        for (before, words) in [(speech(1), true), (long, false)] {
             let at_work = |does: Later| {
                 let mut test = Test::new(&["▁on"], true);
                 test.listen(1);
                 test.conversation.listen.as_mut().unwrap().words_at = usize::MAX;
                 test.hear(&before);
-                assert_eq!(test.did(), [Did::Opens]);
+                assert_eq!(test.ends(), [Did::Opens]);
                 test.conversation.listen.as_mut().unwrap().words_at = if words { 0 } else { usize::MAX };
                 test.room.borrow().shell.send(&ToVoice::Cancel { id: 9 }).unwrap();
                 // What the model begins after, and what is read between two tokens.
@@ -955,7 +973,7 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         fs::write(&path, whole).unwrap();
         test.listen(1);
-        test.hear(&[speech(1), fake::silence(1.3)].concat());
+        test.hear(&[speech(1), pause()].concat());
         assert_eq!(test.ends().pop(), Some(sentence("hello")));
     }
 
@@ -963,7 +981,7 @@ mod tests {
     /// all of it if it ends before.
     #[test]
     fn what_is_said_before_the_model_is_there_is_heard() {
-        let said = [speech(2), fake::silence(1.3)].concat().repeat(3);
+        let said = [speech(2), pause()].concat().repeat(3);
         let mut counts = Vec::new();
         for by in [0, 500] {
             let mut test = Test::new(&["▁on"], true);
@@ -986,7 +1004,7 @@ mod tests {
         let mut test = Test::new(&["▁hello"], false);
         test.listen(1);
         test.conversation.engine.slow(Duration::from_millis(500));
-        let said = [speech(2), fake::silence(1.3)].concat();
+        let said = [speech(2), pause()].concat();
         test.hear(&said);
         for _ in 0..BEHIND.as_secs() / 5 + 1 {
             test.hear(&fake::silence(5.0));
@@ -1074,7 +1092,7 @@ mod tests {
             ("a cancel", &(|test: &mut Test| test.asks(&[ToVoice::Cancel { id: 1 }])) as &dyn Fn(&mut Test)),
             ("the microphone's end", &|test| test.hears(Err(NoText::NoMicrophone))),
             ("a text", &|test| test.asks(&[next(1)])),
-            ("a pause", &|test| test.hear(&fake::silence(2.0))),
+            ("a pause", &|test| test.hear(&pause())),
         ] {
             test.listen(1);
             test.hear(some);
