@@ -501,6 +501,14 @@ pub(crate) enum Holds {
     Lines,
 }
 
+impl Holds {
+    /// Whether the user can speak there: a password is not to be heard, and what is said comes as words,
+    /// which are no number.
+    pub fn takes_speech(self) -> bool {
+        matches!(self, Holds::Line | Holds::Lines)
+    }
+}
+
 /// Without its text, which may be a password.
 impl fmt::Debug for Field {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

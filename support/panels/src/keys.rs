@@ -60,7 +60,7 @@ use s4_protocol::{NodeId, UiEvent};
 use crate::{
     Kept, Layout, Part, Target, View, Way,
     kept::Given,
-    layout::{Field, Holds, Item, first},
+    layout::{Field, Item, first},
     over::Over,
     press::{Does, Press},
     typing::Said,
@@ -233,9 +233,9 @@ impl Layout {
     }
 
     /// Whether the user can speak in the field with the focus: not if there is none that shows or is
-    /// typed in, nor in one for a password.
+    /// typed in, nor in one for a password or a number.
     pub fn takes_speech(&self, view: &View, kept: &Kept) -> bool {
-        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
+        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds.takes_speech())
     }
 
     /// Takes it that the user speaks from now in the field with the focus, and so types there, if they
@@ -255,8 +255,8 @@ impl Layout {
     /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let focus = kept.focus().filter(|_| kept.typing.heard.is_some());
-        // It may have become a password's since, or none.
-        let field = focus.and_then(|focus| self.field(focus)).filter(|field| field.holds != Holds::Secret);
+        // It may have become one that takes none since, or none.
+        let field = focus.and_then(|focus| self.field(focus)).filter(|field| field.holds.takes_speech());
         let Some((Target { node, .. }, field)) = focus.zip(field) else {
             kept.typing.heard = None;
             return Said::Nowhere;

@@ -206,7 +206,7 @@ impl Kept {
     /// there is no room for more.
     pub(crate) fn shown<'a>(&'a self, node: NodeId, field: &'a Field) -> (Cow<'a, str>, Option<Caret>, Range<usize>) {
         let (text, caret) = (self.text(node, &field.value), self.caret(node));
-        match caret.zip(self.typing.heard.as_ref()).filter(|_| field.holds != Holds::Secret) {
+        match caret.zip(self.typing.heard.as_ref()).filter(|_| field.holds.takes_speech()) {
             Some((from, heard)) => {
                 let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT);
                 (text.into(), Some(caret), words)

@@ -494,11 +494,12 @@ mod tests {
         assert_eq!((kept.text(node, ""), kept.typing()), ("Beans and", false));
     }
 
-    /// The user speaks in no password, and in nothing that is not a field. What they say goes only
+    /// The user speaks in no password, in no number, and in nothing that is not a field. What they say goes only
     /// where they began: not to a field that took its place.
     #[test]
     fn speech_goes_only_where_it_began() {
-        for page in [view::column().child(field("").password()), view::column().button("Sow", ())] {
+        let fields = [field("").password(), field("").number()].map(|field| view::column().child(field));
+        for page in fields.into_iter().chain([view::column().button("Sow", ())]) {
             let (layout, mut kept, view) = shown(page);
             kept.focus_on(Some(view.targets()[0].0));
             assert!(!layout.listen(&view, &mut kept) && !kept.hears("peas"));
@@ -521,24 +522,28 @@ mod tests {
         assert_eq!(kept.text(node, ""), "");
     }
 
-    /// Nor does it go in a field that became a password's, whether what is kept was settled or not,
-    /// by what was said or by a key.
+    /// Nor does it go in a field that became a password's or a number's, whether what is kept was settled or
+    /// not, by what was said or by a key.
     #[test]
-    fn a_password_takes_nothing_that_was_heard() {
+    fn a_password_or_a_number_takes_nothing_that_was_heard() {
         let page = document(view::column().child(field("")));
-        let mut secret = document(view::column().child(field("").password()));
-        secret.root.children[0].id = page.root.children[0].id;
-        let (page, secret, node) = (laid_out(&page), laid_out(&secret), page.root.children[0].id);
-        for key in [None, Some(Key::Left), Some(Key::Escape)] {
+        let became = [field("").password(), field("").number()].map(|field| {
+            let mut became = document(view::column().child(field));
+            became.root.children[0].id = page.root.children[0].id;
+            laid_out(&became)
+        });
+        let (page, node) = (laid_out(&page), page.root.children[0].id);
+        let keys = [None, Some(Key::Left), Some(Key::Escape)];
+        for (became, key) in became.iter().flat_map(|became| keys.map(|key| (became, key))) {
             let mut kept = Kept::default();
             let view = page.draw(&mut kept);
             kept.focus_on(Some(view.targets()[0].0));
             assert!(page.listen(&view, &mut kept) && kept.hears("peas"));
-            let view = secret.draw(&mut kept);
+            let view = became.draw(&mut kept);
             assert!(glyphs(&view, Role::Muted).is_empty());
             match key {
-                Some(key) => assert_eq!(secret.key(&view, &mut kept, key), None),
-                None => assert_eq!(secret.said(&mut kept, "peas"), Said::Nowhere),
+                Some(key) => assert_eq!(became.key(&view, &mut kept, key), None),
+                None => assert_eq!(became.said(&mut kept, "peas"), Said::Nowhere),
             }
             assert!(!kept.listens() && kept.text(node, "").is_empty(), "{key:?}");
             assert!(!matches!(kept.report(), Some(UiEvent::Input { .. })), "{key:?}");
