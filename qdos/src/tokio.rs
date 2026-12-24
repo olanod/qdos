@@ -34,7 +34,7 @@ use crate::{
 /// sys.ready().await?;
 /// loop {
 ///     match sys.next().await? {
-///         Update::Conduit { app, socket } => {
+///         Update::Conduit { app, socket, .. } => {
 ///             // The two apps' own messages.
 ///             let conduit = AsyncFd::new(Conduit::<Greeting, Greeting>::try_from(socket)?)?;
 ///             conduits::tokio::send(&conduit, &Greeting("ui".into())).await?;

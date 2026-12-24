@@ -16,10 +16,10 @@ use s4_conduit::{
 
 use super::*;
 use crate::{
-    scene::panel,
+    scene::tests::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, keys_lost, stopped, typed, typing},
+        tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -54,9 +54,11 @@ fn views_are_drawn_as_pictures() {
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
+        ("choices", drawn_as(choices(), None)),
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
+        ("controls-wrapped", drawn_as(narrow(), None)),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -146,18 +148,46 @@ fn views_are_drawn_as_pictures() {
         picture(&card, &gpu, name, typed(page, Some(one), &[Key::Enter]), 0.03);
     }
     let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
-    seen(&card, &gpu, "seen-nothing", &Views::default().shown());
-    seen(&card, &gpu, "seen-buttons", &ahead(drawn_as(buttons(), None)));
-    seen(&card, &gpu, "seen-stopped", &ahead(stopped()));
-    seen(&card, &gpu, "seen-keys-lost", &ahead(keys_lost()));
+    let seen = |name, panels: &_| seen(&card, &gpu, name, Quat::IDENTITY, panels);
+    seen("seen-nothing", &Views::default().shown());
+    seen("seen-buttons", &ahead(drawn_as(buttons(), None)));
+    seen("seen-stopped", &ahead(stopped()));
+    seen("seen-keys-lost", &ahead(keys_lost()));
 }
 
-/// Writes what an eye of a wearer who faces the first panel sees of `panels` as the
+/// The keys on the screen as an eye sees them, each with the head turned so many degrees to the
+/// left and up, once these were pressed by a name, or by a password, and the last still down or not.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_keys_are_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let typed = ["Shift", "G", "r", "e"];
+    for (name, field, labels, down, [left, up]) in [
+        ("keys-open", 0, &[][..], false, [0.0, 4.0]),
+        ("keys-from-the-field", 0, &typed, false, [10.0, 4.0]),
+        ("keys-words", 0, &typed, false, [0.0, 1.0]),
+        ("keys-down", 0, &typed, true, [2.0, -1.0]),
+        ("keys-left", 0, &typed, false, [4.6, 0.0]),
+        ("keys-middle", 0, &typed, false, [0.0, -1.0]),
+        ("keys-right", 0, &typed, false, [-4.6, -1.0]),
+        ("keys-signs", 0, &["o", "123"], false, [1.0, 0.0]),
+        ("keys-password", 1, &["b"], false, [0.0, -1.5]),
+        ("keys-over-dialog", 1, &["b", "e"], false, [0.0, -1.5]),
+    ] {
+        let turn = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
+        let orientation = turn([0.0, left, 0.0]) * turn([up, 0.0, 0.0]);
+        let shown = tapped(field, labels, down, orientation);
+        let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+        seen(&card, &gpu, name, orientation, &panels);
+    }
+}
+
+/// Writes what an eye of a wearer whose head `orientation` turns sees of `panels` as the
 /// picture `name`.
-fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, panels: &Panels) {
+fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, orientation: Quat, panels: &Panels) {
     let [width, height] = [1920, 1080];
     let (mut target, pixel) = buffer(card, gpu, width, height);
-    drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, panels, &[])).unwrap());
+    drawn(gpu.draw(&mut target, &scene(orientation, None, panels, &[]), None).unwrap());
     write(name, [width, height], pixel);
 }
 
@@ -919,6 +949,31 @@ fn tabs() -> Node<()> {
         .into()
 }
 
+/// The controls that wrap, each with more than there is room for beside each other.
+fn narrow() -> Node<()> {
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    page("Watering")
+        .child(named("Day", view::segmented(days, 1, |_| ()).width_units(32.0)))
+        .child(named("Bed", view::pagination(248, 117, |_| ()).width_units(24.0)))
+        .child(view::steps(1).step("Bed", ()).step("Day", ()).step("Hour", ()).build().width_units(24.0))
+        .child(view::breadcrumb("Garden", ()).crumb("Beds", ()).crumb("By the wall", ()).build().width_units(16.0))
+        .into()
+}
+
+/// Things to choose from, more than there is room for in a row, and few.
+fn choices() -> Node<()> {
+    let row = |names: &[&'static str], chosen| {
+        let names = names.iter().map(|&name| view::button(name, ()).selected(name == chosen));
+        names.fold(view::row().wrap().gap(1.0), |row, name| row.child(name)).build()
+    };
+    let colors = ["Ochre", "Sage", "Porcelain", "Terracotta", "Petrol", "Graphite", "Slate", "Heather", "Oak"];
+    let choices = view::accordion()
+        .section("Color", true, row(&colors, "Oak"), ())
+        .section("Finish", true, row(&["Satin", "Matt", "Waxed"], "Satin"), ())
+        .section("Wood: Ash", false, view::text(""), ());
+    page("A bench").child(choices.build().width_units(56.0)).into()
+}
+
 fn accordion() -> Node<()> {
     let sharing = view::column()
         .gap(1.0)
@@ -996,7 +1051,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     write(name, SIZE, pixel);
 }
 
@@ -1052,7 +1107,7 @@ fn eyes(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
     let (mut target, pixel) = buffer(card, gpu, size[0], size[1]);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
     let scene = Scene::new(SWING, Quat::IDENTITY, glasses::MODELS[0].fov, Some(size), &panels);
-    drawn(gpu.draw(&mut target, &scene).unwrap());
+    drawn(gpu.draw(&mut target, &scene, None).unwrap());
     // Each eye has the panel that much aside.
     let ([width, height], [left, top], aside) = ([330, 300], [335, 300], 65);
     let seen = |x: u32, y: u32| {

@@ -1,9 +1,9 @@
 # The smoke tests' image of two apps, both the stand-in: only `granted` gets the
-# display and input, `other` is optional, so its end is never the system's, and the
-# two have a conduit between them.
+# display and input, and may show a world; `other` is optional, so its end is never the
+# system's; and the two have a conduit between them.
 [app.granted]
 package = "qdos-user-test"
-grants = ["display", "input", "power"]
+grants = ["display", "input", "power", "world"]
 conduits = ["other"]
 
 [app.other]

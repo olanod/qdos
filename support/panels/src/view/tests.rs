@@ -52,6 +52,16 @@ fn the_focus_is_a_ring_within_its_target() {
     assert_eq!(fills(&view), [Role::Panel, Role::Focus, Role::Panel].map(Role::color));
 }
 
+/// What is over another view has the surface and the edge of what opens over the rest, and what is
+/// on it goes by that.
+#[test]
+fn what_is_over_another_view_has_an_edge() {
+    let layout = laid_out(&document(view::column().button("On", ()))).over(0.0);
+    let view = drawn(&layout, around(&layout, "On").target());
+    let expected = [Role::Border, Role::Surface, Role::Focus, Role::Surface, Role::Muted, Role::Raised];
+    assert_eq!(fills(&view), expected.map(Role::color));
+}
+
 /// A round surface's quads are its shape, and nothing else: each point in it shows its
 /// border's colour near its edge, and its fill's further in, from a solid quad or from a
 /// quarter of the disc, which goes round the corner's centre. A border fills no more than
@@ -73,6 +83,7 @@ fn a_surface_s_quads_are_its_shape() {
             inked: Vec::new(),
             over_ink: false,
             dimmed: false,
+            caret: None,
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),

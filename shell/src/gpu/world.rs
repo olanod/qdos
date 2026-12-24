@@ -6,6 +6,7 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
     ffi::CStr,
     mem,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -46,6 +47,39 @@ struct Told {
     horizon: [f32; 3],
     _pad: f32,
     sway: [f32; 2],
+}
+
+/// The world to come behind the panels: its pictures take a while, so a thread computes them.
+/// It is only a backdrop: if it can't be made, that is said, and all goes on without.
+pub struct Backdrop {
+    world: Option<World>,
+    textures: Option<JoinHandle<Textures>>,
+}
+
+impl Backdrop {
+    /// Begins to make it.
+    pub fn begin() -> Backdrop {
+        let textures = thread::Builder::new().name("backdrop".into()).spawn(Textures::compute);
+        let failed = |e: &_| eprintln!("no world behind the panels: no thread for its pictures: {e}");
+        Backdrop { world: None, textures: textures.inspect_err(failed).ok() }
+    }
+
+    /// Whether it is there, or will be.
+    pub fn goes_on(&self) -> bool {
+        self.world.is_some() || self.textures.is_some()
+    }
+
+    /// The world, of `gpu`, once its pictures are computed: then it uploads them.
+    pub fn world(&mut self, gpu: &Gpu) -> Option<&World> {
+        if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
+            let textures = textures.join().map_err(|_| "computing its pictures failed".into());
+            match textures.and_then(|textures| World::new(gpu, &textures)) {
+                Ok(world) => self.world = Some(world),
+                Err(e) => eprintln!("no world behind the panels: {e}"),
+            }
+        }
+        self.world.as_ref()
+    }
 }
 
 /// The world, ready to draw: its sky, then its floor.
