@@ -204,6 +204,7 @@ impl Layout {
             match &mut item.what {
                 What::Text(text) => text.wrap(width),
                 What::Field(field) => field.width = (width + SLACK) / field.size,
+                What::Picture(picture) => picture.wrap(item.rect),
                 _ => {}
             }
         }
@@ -343,7 +344,7 @@ pub(crate) struct Text {
 }
 
 impl Text {
-    fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
+    pub fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
         let before = match align {
             None | Some(CrossAlign::Start | CrossAlign::Stretch) => 0.0,
             Some(CrossAlign::Center) => 0.5,
@@ -464,6 +465,46 @@ pub(crate) struct Disc {
     pub ring: Option<Role>,
 }
 
+/// A picture, its size in its own pixels, and what it shows in words, which is in its place until
+/// it is there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Picture {
+    pub size: [f32; 2],
+    pub alt: Text,
+}
+
+impl Picture {
+    /// How large it is where so much is `known` of that, in the width `available`.
+    fn measure(&self, known: Size<Option<f32>>, available: AvailableSpace) -> Size<f32> {
+        let [own, high] = self.size;
+        let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(match available {
+            AvailableSpace::Definite(room) => own.min(room.max(0.0)),
+            AvailableSpace::MinContent => 0.0,
+            AvailableSpace::MaxContent => own,
+        });
+        Size { width, height: known.height.unwrap_or(width * high / own) }.map(|side| side.min(MAX_PIXELS))
+    }
+
+    /// Where it is in `rect`: in the middle, as large as fits.
+    pub fn within(&self, [[left, top], [right, bottom]]: Rect) -> Rect {
+        let [width, height] = self.size;
+        let scale = ((right - left) / width).min((bottom - top) / height).max(0.0) / 2.0;
+        let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+        [[x - width * scale, y - height * scale], [x + width * scale, y + height * scale]]
+    }
+
+    /// Wraps its alt to where it is in `rect`, but for a margin, and leaves out the lines that have
+    /// no room there: all, if a word has none.
+    fn wrap(&mut self, rect: Rect) {
+        let line = self.alt.line_height();
+        let [[left, top], [right, bottom]] = self.within(rect);
+        let [width, height] = [right - left - line, bottom - top - line];
+        let fits = widest_word(&self.alt.text) * self.alt.size <= width;
+        self.alt.wrap(width.max(0.0));
+        self.alt.lines.truncate(if fits { (height / line) as usize } else { 0 });
+    }
+}
+
 /// The values of a chart.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plot {
@@ -539,6 +580,8 @@ pub(crate) enum What {
     Plot(Plot),
     /// A disc, as large as fits in its box, in its middle.
     Disc(Disc),
+    /// A picture, likewise.
+    Picture(Picture),
 }
 
 impl What {
@@ -553,7 +596,8 @@ impl What {
             | What::Field(_)
             | What::Icon(..)
             | What::Plot(_)
-            | What::Disc(_) => None,
+            | What::Disc(_)
+            | What::Picture(_) => None,
         }
     }
 }
@@ -969,9 +1013,13 @@ impl Tree {
         self.nodes.get_mut(usize::from(node))
     }
 
+    fn what(&self, node: taffy::NodeId) -> Option<&What> {
+        self.items.get(usize::from(node)).map(|item| &item.what)
+    }
+
     /// The text `node` is measured as, if it is a leaf of text.
     fn text_of(&self, node: taffy::NodeId) -> Option<&Text> {
-        self.items.get(usize::from(node))?.what.text()
+        self.what(node)?.text()
     }
 
     fn style_of(&self, node: taffy::NodeId) -> &Style {
@@ -992,10 +1040,15 @@ impl Tree {
         node.asked += 1;
         self.layouts_left = left.unwrap_or_default();
         self.work = Work { layouts: self.work.layouts + 1, measured };
-        if let (Some(Node { style, .. }), Some(text)) = (self.get(id), self.text_of(id)) {
-            return compute_leaf_layout(inputs, style, |_, _| 0.0, |_, available| text.measure(available.width));
+        let leaf = |measure: &dyn Fn(Size<Option<f32>>, AvailableSpace) -> Size<f32>| {
+            let measure = |known, available: Size<_>| measure(known, available.width);
+            compute_leaf_layout(inputs, self.style_of(id), |_, _| 0.0, measure)
+        };
+        match self.what(id) {
+            Some(What::Text(text)) => leaf(&|_, available| text.measure(available)),
+            Some(What::Picture(picture)) => leaf(&|known, available| picture.measure(known, available)),
+            _ => compute_flexbox_layout(self, id, inputs),
         }
-        compute_flexbox_layout(self, id, inputs)
     }
 }
 
