@@ -1886,8 +1886,10 @@ pub(crate) mod tests {
     /// to tell is told once there is.
     #[test]
     fn a_view_waits_for_the_one_of_its_new_size() {
-        let (told, then) = (Told::default(), Instant::now() + RELAYOUT);
+        let told = Told::default();
         let mut steps = Steps::connecting(0, told.clone(), true);
+        // After the viewer's own, however long that took.
+        let then = Instant::now() + RELAYOUT;
         (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
         steps.settle();
         assert_eq!(*told.0.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
