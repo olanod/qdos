@@ -23,7 +23,7 @@ use s4_protocol::{
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
-use crate::world::{Body, thing, world};
+use crate::world::{Body, thing, without_floor};
 
 mod blobs;
 mod files;
@@ -255,7 +255,7 @@ impl App for Size {
     fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
 }
 
-/// Whether it has a world, which it shows and tells, with a tree in it, and a button that changes that.
+/// Whether it has a world, which it shows and tells, without a floor and with a tree in it, and a button that changes that.
 struct Garden(bool);
 
 impl Garden {
@@ -293,7 +293,7 @@ impl App for Garden {
         let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
         let things = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
         View::new(if self.0 {
-            page.child(things.into_iter().fold(world().unwrap(), |world, thing| world.child(thing)))
+            page.child(things.into_iter().fold(without_floor().unwrap(), |world, thing| world.child(thing)))
         } else {
             page
         })
@@ -615,7 +615,8 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
             turn(&mut server);
             until(&mut client, |client| node(client, "text", &format!("outside: {outside}")).is_some());
             assert_eq!(client.world().is_some(), may && outside);
-            if let Some(things) = client.world() {
+            if let Some(world::World { floor, things }) = client.world() {
+                assert!(!floor);
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
                 assert_eq!(tree.files, files.iter().map(|file| models::name(file)).collect::<Vec<_>>());
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
@@ -659,7 +660,7 @@ fn a_world_is_only_in_the_root() {
     let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
     let column = |inside| node(kind("s4.column", 1).unwrap(), vec![inside]);
     let world = || node(world::kinds().next().unwrap(), Vec::new());
-    assert_eq!(world::of(&column(world())), Some(vec![]));
+    assert_eq!(world::of(&column(world())), Some(world::World { floor: true, things: vec![] }));
     assert!(world::of(&column(column(world()))).is_none() && world::of(&world()).is_none());
 }
 

@@ -12,6 +12,8 @@ pub const HORIZON: [f32; 3] = [0.90, 0.915, 0.865];
 /// How far up and down the sky's picture reaches, in radians.
 pub const LOWEST: f32 = -0.14;
 pub const HIGHEST: f32 = 1.2;
+/// How far up the hills in it reach at the most.
+pub const HILLS: f32 = 0.21;
 /// The columns of hexagons in the floor's picture, 1 m from middle to corner, and how many are
 /// in each; and so how wide and deep it is, in metres.
 const HEXAGONS: [i32; 2] = [8, 7];
@@ -199,7 +201,7 @@ fn leaves() -> impl Fn([f32; 2]) -> Rgba {
 /// horizon, hills in haze there; and, as its alpha, how much room it has for clouds.
 fn sky() -> impl Fn([f32; 2]) -> Rgba {
     // From the farthest ridge to the nearest, each lower, greener and less in haze. The farther
-    // two are mountains, with sharper tops, and the nearer have trees. None goes up to 0.21.
+    // two are mountains, with sharper tops, and the nearer have trees. None goes up to `HILLS`.
     let ridges = [
         (0, 4, 0.075, 0.150, [0.60, 0.76, 0.86]),
         (1, 7, 0.045, 0.110, [0.55, 0.73, 0.76]),
@@ -213,7 +215,7 @@ fn sky() -> impl Fn([f32; 2]) -> Rgba {
         let up = LOWEST + (1.0 - v) * (HIGHEST - LOWEST);
         let mut colour = mix(HORIZON, [0.67, 0.87, 0.91], smooth(0.0, 0.32, up));
         colour = mix(colour, [0.44, 0.77, 0.89], smooth(0.15, 1.1, up));
-        for (nth, shape, trees, base, high, green) in ridges.iter().filter(|_| up < 0.21) {
+        for (nth, shape, trees, base, high, green) in ridges.iter().filter(|_| up < HILLS) {
             let shape = shape.at([u, 0.0]);
             let top = if *nth < 2 {
                 base + 1.4 * high * (0.62 - (2.0 * shape - 1.0).abs())

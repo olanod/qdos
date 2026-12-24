@@ -3,7 +3,11 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use models::{Group, Model, Name};
-use s4_conduit::{Bytes, WORLD_BYTES, s4_protocol::NodeId, world::Named};
+use s4_conduit::{
+    Bytes, WORLD_BYTES,
+    s4_protocol::NodeId,
+    world::{Named, World},
+};
 
 use crate::gpu::{Thing, Things};
 
@@ -11,7 +15,7 @@ use crate::gpu::{Thing, Things};
 #[derive(Default)]
 pub struct Stands {
     /// As the document has it, if it has a world.
-    named: Option<Vec<Named>>,
+    named: Option<World>,
     /// Those that the document names, as they were read, and how many bytes each was.
     files: BTreeMap<Name, (File, usize)>,
     /// What each node shows.
@@ -30,18 +34,19 @@ enum File {
 
 impl Stands {
     /// Takes in what the document names now, or that it has no world: the things to show.
-    pub fn named(&mut self, named: Option<Vec<Named>>) -> Option<Things> {
+    pub fn named(&mut self, named: Option<World>) -> Option<Things> {
         if named.is_none() {
             *self = Stands::default();
         }
         self.named = named;
-        self.files.retain(|name, _| self.named.iter().flatten().any(|thing| thing.files.contains(name)));
+        let named = self.named.iter().flat_map(|world| &world.things);
+        self.files.retain(|name, _| named.clone().any(|thing| thing.files.contains(name)));
         self.things()
     }
 
     /// Takes in the file called `name`, if the document names it still: the things to show.
     pub fn came(&mut self, name: Name, Bytes(bytes): &Bytes) -> Option<Things> {
-        let mut named = self.named.iter().flatten();
+        let mut named = self.named.iter().flat_map(|world| &world.things);
         let is_model = named.clone().any(|thing| thing.files.first() == Some(&name));
         if is_model || named.any(|thing| thing.files.contains(&name)) {
             let held: usize = self.files.values().map(|(_, bytes)| bytes).sum();
@@ -61,8 +66,9 @@ impl Stands {
     /// The things to show: each as it is named once all its files are there, and until then as its node
     /// showed last, where it is to be now. They are those given last, unless something differs.
     fn things(&mut self) -> Option<Things> {
-        let (mut shows, mut refused) = (Vec::new(), Vec::new());
-        for (nth, named) in self.named.as_ref()?.iter().enumerate() {
+        let World { floor, things } = self.named.as_ref()?;
+        let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
+        for (nth, named) in things.iter().enumerate() {
             match self.whole(nth, named) {
                 Some(Ok(thing)) => shows.push((named.node, thing)),
                 Some(Err(e)) => refused.push(format!("thing {nth} of the world is not drawn: {e}")),
@@ -77,10 +83,11 @@ impl Stands {
         refused.iter().filter(|why| !self.refused.contains(why)).for_each(|why| eprintln!("{why}"));
         (self.shows, self.refused) = (shows, refused);
         let same = |given: &Things| {
-            given.len() == self.shows.len() && given.iter().zip(&self.shows).all(|(given, (_, thing))| given.is(thing))
+            let as_many = given.floor == floor && given.len() == self.shows.len();
+            as_many && given.iter().zip(&self.shows).all(|(given, (_, thing))| given.is(thing))
         };
         if !self.given.as_ref().is_some_and(same) {
-            self.given = Some(self.shows.iter().map(|(_, thing)| thing.clone()).collect());
+            self.given = Some(Things::new(floor, self.shows.iter().map(|(_, thing)| thing.clone())));
         }
         self.given.clone()
     }
@@ -132,6 +139,10 @@ mod tests {
         things.unwrap().iter().map(|thing| (thing.nth, thing.model.groups[0].material, thing.pose.at[0])).collect()
     }
 
+    fn world(things: Vec<Named>) -> Option<World> {
+        Some(World { floor: true, things })
+    }
+
     fn came(stands: &mut Stands, file: &[u8]) -> Vec<(usize, Material, f32)> {
         shows(stands.came(name(file), &Bytes(file.to_vec())))
     }
@@ -143,17 +154,17 @@ mod tests {
         use Material::{Metal, Satin};
         let [satin, metal] = [Satin, Metal].map(files);
         let mut stands = Stands::default();
-        assert!(shows(stands.named(Some(vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)]))).is_empty());
+        assert!(shows(stands.named(world(vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)]))).is_empty());
         assert!(came(&mut stands, &metal[1]).is_empty());
         assert_eq!(came(&mut stands, &metal[0]), [(1, Metal, 1.0)]);
         assert_eq!(came(&mut stands, &satin[0]), [(0, Satin, 0.0), (1, Metal, 1.0)]);
-        stands.named(Some(vec![thing(7, &satin, 0.0)]));
-        assert_eq!(shows(stands.named(Some(vec![thing(7, &metal, 2.0)]))), [(0, Satin, 2.0)]);
+        stands.named(world(vec![thing(7, &satin, 0.0)]));
+        assert_eq!(shows(stands.named(world(vec![thing(7, &metal, 2.0)]))), [(0, Satin, 2.0)]);
         assert_eq!(came(&mut stands, &metal[0]), [(0, Metal, 2.0)]);
         assert!(stands.named(None).is_none());
         // One that was on its way as the world went.
         assert!(stands.came(name(&metal[1]), &Bytes(metal[1].clone())).is_none());
-        assert!(shows(stands.named(Some(vec![thing(7, &metal, 2.0)]))).is_empty(), "nothing is kept of a world gone");
+        assert!(shows(stands.named(world(vec![thing(7, &metal, 2.0)]))).is_empty(), "nothing is kept of a world gone");
     }
 
     /// One that is nowhere for a while keeps its files, which no app sends again, and comes back as it is
@@ -165,10 +176,10 @@ mod tests {
         let nowhere = Named { pose: None, ..somewhere.clone() };
         for begins in [&somewhere, &nowhere] {
             let mut stands = Stands::default();
-            stands.named(Some(vec![begins.clone()]));
+            stands.named(world(vec![begins.clone()]));
             satin.iter().for_each(|file| _ = came(&mut stands, file));
-            assert!(shows(stands.named(Some(vec![nowhere.clone()]))).is_empty() && stands.refused.len() == 1);
-            assert_eq!(shows(stands.named(Some(vec![somewhere.clone()]))), [(0, Material::Satin, 1.0)]);
+            assert!(shows(stands.named(world(vec![nowhere.clone()]))).is_empty() && stands.refused.len() == 1);
+            assert_eq!(shows(stands.named(world(vec![somewhere.clone()]))), [(0, Material::Satin, 1.0)]);
         }
     }
 
@@ -177,14 +188,16 @@ mod tests {
     fn things_that_stay_are_the_same() {
         let satin = files(Material::Satin);
         let mut stands = Stands::default();
-        let named = |right| Some(vec![thing(7, &satin, right)]);
+        let named = |right| world(vec![thing(7, &satin, right)]);
         stands.named(named(0.0));
         stands.came(name(&satin[0]), &Bytes(satin[0].clone()));
         let first = stands.came(name(&satin[1]), &Bytes(satin[1].clone())).unwrap();
         // A file that nothing names, too.
         let other = stands.came([0; 32], &Bytes(vec![])).unwrap();
-        assert!(Arc::ptr_eq(&first, &stands.named(named(0.0)).unwrap()) && Arc::ptr_eq(&first, &other));
-        assert!(!Arc::ptr_eq(&first, &stands.named(named(0.1)).unwrap()));
+        assert!(first.are(&stands.named(named(0.0)).unwrap()) && first.are(&other));
+        assert!(!first.are(&stands.named(named(0.1)).unwrap()));
+        let without = named(0.1).map(|world| World { floor: false, ..world });
+        assert!(!stands.named(without).unwrap().floor);
     }
 
     /// One whose files are not a model and the groups that it names is not drawn, and the others are.
@@ -200,7 +213,7 @@ mod tests {
             (vec![vec![9; 10]], ""),
         ] {
             let mut stands = Stands::default();
-            let named = Some(vec![thing(1, &files, 0.0), thing(2, &metal, 0.0)]);
+            let named = world(vec![thing(1, &files, 0.0), thing(2, &metal, 0.0)]);
             stands.named(named.clone());
             for file in files.iter().chain(&metal) {
                 stands.came(name(file), &Bytes(file.clone()));
@@ -216,13 +229,13 @@ mod tests {
     fn a_world_has_room_for_so_many_bytes() {
         let satin = files(Material::Satin);
         let mut stands = Stands::default();
-        let named = Some(vec![thing(1, &satin, 0.0)]);
+        let named = world(vec![thing(1, &satin, 0.0)]);
         stands.named(named.clone());
         let model = File::Model(Arc::new(Model::read(&satin[0]).unwrap()));
         stands.files.insert(name(&satin[0]), (model, WORLD_BYTES as usize - satin[1].len() + 1));
         assert!(came(&mut stands, &satin[1]).is_empty());
         assert!(stands.refused[0].contains("bytes"));
-        stands.named(Some(vec![]));
+        stands.named(world(vec![]));
         stands.named(named);
         came(&mut stands, &satin[0]);
         assert_eq!(came(&mut stands, &satin[1]).len(), 1);

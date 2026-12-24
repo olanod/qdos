@@ -16,8 +16,15 @@ const MAJOR: u16 = 1;
 /// A thing's property, as a `Transform` of S4 is written. Its files are in S4's own.
 const POSE: &str = "pose";
 
+/// The world's, if it says so: whether the shell's floor is there.
+const HAS_FLOOR: &str = "floor";
+
 /// How high the shell's own floor is, in metres from the eye of who sees it.
 pub const FLOOR: f32 = -0.95;
+
+/// How far from the eye a thing may reach, in metres. Haze hides what is far, but lies low: at the height
+/// of the floor hardly anything is seen past 60 m, high in the sky almost all.
+pub const REACH: f32 = 200.0;
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
 /// floor and sky, and on it each [`thing`] that is its child. It takes no room in the view.
@@ -44,12 +51,22 @@ pub fn world<M>() -> Result<NodeBuilder<M>, BuildError> {
     extension::node(WORLD, MAJOR).map(NodeBuilder::optional)
 }
 
+/// A [`world`] without the shell's floor and the hills behind it, for an app that brings its own ground as
+/// things: from under the feet to its horizon, over which the sky fades into haze. Its things have no shade
+/// under them either, as that lies on the shell's floor.
+///
+/// Name the ground before what stands on it: there is room for so much in a world, and what is named first
+/// gets it. A model's own coordinates end 20 m from its middle: a larger ground needs a `scale`.
+pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
+    Ok(world()?.prop(HAS_FLOOR, Value::Bool(false)))
+}
+
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
 /// eye of who looks straight ahead, with x to the right, y up, and what is ahead towards -z.
 ///
 /// It shows once its files have come, and as another body's come it keeps the last until all are there. The
-/// shell doesn't draw one that is out of the bounds of [`models::limits`], reaches past the sky, or is too
-/// much beside the others, and its log says why.
+/// shell doesn't draw one that is out of the bounds of [`models::limits`], reaches further than [`REACH`],
+/// or is too much beside the others, and its log says why.
 pub fn thing<M>(body: &Body, pose: Pose) -> Result<NodeBuilder<M>, BuildError> {
     let Pose { at, turn, scale } = pose;
     let numbers = Transform { translation: at, rotation: turn, scale }.to_array();
@@ -71,6 +88,14 @@ impl Body {
     }
 }
 
+/// A world as the document has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct World {
+    /// Whether the shell's floor is there.
+    pub floor: bool,
+    pub things: Vec<Named>,
+}
+
 /// A thing as the document names it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
@@ -86,12 +111,13 @@ pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
     [WORLD, THING].into_iter().filter_map(|name| crate::kind(name, MAJOR))
 }
 
-/// The things in the world of the view whose `root` this is, if it has one. One of which the
-/// document names no files has none.
-pub(crate) fn of(root: &WidgetInstance) -> Option<Vec<Named>> {
+/// The world of the view whose `root` this is, if it has one. A thing of which the document names no
+/// files has none.
+pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
     let is = |node: &&WidgetInstance, kind| node.kind.as_str() == kind && node.kind.major() == MAJOR;
     let world = root.children.iter().find(|child| is(child, WORLD))?;
-    Some(world.children.iter().filter(|child| is(child, THING)).map(named).collect())
+    let things = world.children.iter().filter(|child| is(child, THING)).map(named).collect();
+    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), things })
 }
 
 fn named(node: &WidgetInstance) -> Named {

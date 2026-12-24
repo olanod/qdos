@@ -10,6 +10,9 @@ struct World {
     drift: f32,
     // The colour far things fade into.
     horizon: vec3<f32>,
+    // How far down the sky's picture shows, of its height. Below that it stays as it is there, and
+    // fades into the horizon.
+    sky_to: f32,
     // How far the leaves sway from where they rest, of their picture's size.
     sway: vec2<f32>,
 }
@@ -32,9 +35,12 @@ struct Corner {
 }
 
 // How much haze is before what is at `at`. It thickens faster and faster, and leaves an eighth of
-// what is 60 m away.
+// what is 60 m away; but it lies low, and every 4 m above the eye it is thinner by two thirds.
 fn hazed(at: vec3<f32>) -> f32 {
-    let far = 0.024 * length(at - world.eye);
+    let way = at - world.eye;
+    let up = max(way.y / 4.0, 0.001);
+    // How thick it is on the way there, on average.
+    let far = 0.024 * length(way) * (1.0 - exp(-up)) / up;
     return 1.0 - exp(-far * far);
 }
 
@@ -52,7 +58,9 @@ fn fs_floor(corner: Corner) -> @location(0) vec4<f32> {
 @vertex
 fn vs_sky(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
     let clouds = vec2(3.0 * uv.x + world.drift, 1.6 * uv.y);
-    return Corner(world.clip * vec4(world.eye + at, 1.0), uv, clouds, vec4(0.0));
+    let haze = smoothstep(world.sky_to - 0.1, world.sky_to + 0.2, uv.y);
+    let clear = vec2(uv.x, min(uv.y, world.sky_to));
+    return Corner(world.clip * vec4(world.eye + at, 1.0), clear, clouds, vec4(world.horizon, haze));
 }
 
 // The sky's alpha says how much room it has for clouds.
@@ -60,7 +68,8 @@ fn vs_sky(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
 fn fs_sky(corner: Corner) -> @location(0) vec4<f32> {
     let clear = textureSample(sky, repeated, corner.first);
     let cloud = textureSample(clouds, repeated, corner.second).r;
-    return vec4(mix(clear.rgb, vec3(0.97, 0.97, 0.94), cloud * clear.a), 1.0);
+    let clouded = mix(clear.rgb, vec3(0.97, 0.97, 0.94), cloud * clear.a);
+    return vec4(mix(clouded, corner.haze.rgb, corner.haze.a), 1.0);
 }
 
 struct Shaded {

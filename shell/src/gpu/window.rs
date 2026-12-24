@@ -154,8 +154,10 @@ impl Window {
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
-                if self.has_world && self.backdrop.is_none() {
-                    self.backdrop = Some(Backdrop::begin(&self.gpu));
+                if let Some(things) = things
+                    && self.backdrop.is_none()
+                {
+                    self.backdrop = Some(Backdrop::begin(&self.gpu, things));
                 }
                 let world = self.backdrop.as_mut().and_then(|backdrop| backdrop.world(things));
                 self.gpu.record(target, scene, world, layout, family)?;

@@ -217,7 +217,8 @@ impl Client {
     fn takes(&mut self, offer: &ResourceOffer) -> bool {
         let document = self.link.state.documents().document();
         let pictures = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
-        let files: Vec<_> = self.world().into_iter().flatten().flat_map(|thing| thing.files).collect();
+        let files: Vec<_> =
+            self.world().into_iter().flat_map(|world| world.things).flat_map(|thing| thing.files).collect();
         // S4 offers no file longer than the most credit that a flow may have.
         self.blobs.offered(offer, &pictures, &files, self.link.limits.max_flow_credit)
     }
@@ -341,7 +342,7 @@ impl Client {
     }
 
     /// What stands in the app's world, if it has one behind the panels now: never, unless it may.
-    pub fn world(&self) -> Option<Vec<world::Named>> {
+    pub fn world(&self) -> Option<world::World> {
         self.documents().document().and_then(|document| world::of(&document.root))
     }
 

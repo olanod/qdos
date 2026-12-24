@@ -1021,7 +1021,8 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
-                    let files: BTreeSet<_> = world.iter().flatten().flat_map(|thing| &thing.files).copied().collect();
+                    let files: BTreeSet<_> =
+                        world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
                     *self.shared.world() = self.stands.named(world);
                     let named = named(client);
                     // For the log. Each counts once.
@@ -2322,7 +2323,7 @@ pub(crate) mod tests {
                 tell.send(is).unwrap();
                 until(&views, &mut [&mut demo, &mut other], |_| views.world().is_some() == is);
             }
-            until(&views, &mut [&mut demo], |_| views.world().is_some_and(|things| things.len() == 1));
+            until(&views, &mut [&mut demo], |_| views.world().is_some_and(|things| things.floor && things.len() == 1));
             if held {
                 views.app_ended("demo");
                 assert!(views.world().is_none());

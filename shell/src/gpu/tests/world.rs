@@ -5,7 +5,8 @@ use std::{
     thread,
 };
 
-use models::{Detail, Material, Pose};
+use models::{Detail, Group, Material, Model, Part, Placed, Pose};
+use s4_conduit::world::FLOOR;
 use speech::Language;
 
 use super::{pictures::write, *};
@@ -35,14 +36,17 @@ fn turned(left: f32) -> Quat {
 
 /// The world without a thing, all of it on the GPU.
 fn world(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
-    there(card, gpu, made(&mut Backdrop::begin(gpu), &Things::default()))
+    begun(card, gpu, &Things::default())
 }
 
 /// The world with a cube in it, all of it on the GPU.
 fn with_a_cube(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
-    let (mut backdrop, things) = (Backdrop::begin(gpu), Things::from([a_cube()]));
-    let bare = made(&mut backdrop, &Things::default());
-    there(card, gpu, next(&mut backdrop, &things, &bare))
+    begun(card, gpu, &Things::new(true, [a_cube()]))
+}
+
+/// The world that begins with these things, all of it on the GPU.
+fn begun(card: &OwnedFd, gpu: &Gpu, things: &Things) -> Arc<World> {
+    there(card, gpu, made(&mut Backdrop::begin(gpu, things), things))
 }
 
 /// A cube half a metre wide that glows red: half a metre over the floor, and nearer than the first
@@ -207,8 +211,8 @@ fn a_world_comes_a_part_a_frame() {
     let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
     let there = world(&card, &gpu);
     let whole = shown(&card, &gpu, &scene, Some(&there));
-    let mut backdrop = Backdrop::begin(&gpu);
     let none = Things::default();
+    let mut backdrop = Backdrop::begin(&gpu, &none);
     while backdrop.world(Some(&none)).is_none() {
         assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
         thread::sleep(Duration::from_millis(1));
@@ -245,14 +249,15 @@ fn a_world_comes_a_part_a_frame() {
 fn no_world_is_made_past_its_end() {
     let (_, gpu) = open();
     let held = Arc::strong_count(&gpu.device);
-    let backdrop = Backdrop::begin(&gpu);
+    let none = Things::default();
+    let backdrop = Backdrop::begin(&gpu, &none);
     assert!(Arc::strong_count(&gpu.device) > held);
     drop(backdrop);
     assert_eq!(Arc::strong_count(&gpu.device), held);
-    let mut backdrop = Backdrop::begin(&gpu);
-    drop(made(&mut backdrop, &Things::default()));
+    let mut backdrop = Backdrop::begin(&gpu, &none);
+    drop(made(&mut backdrop, &none));
     for _ in 0..50 {
-        backdrop.world(Some(&Things::from([a_cube()])));
+        backdrop.world(Some(&Things::new(true, [a_cube()])));
         assert!(backdrop.world(None).is_none());
     }
     drop(backdrop);
@@ -359,7 +364,8 @@ fn a_world_changes_its_things_on_its_ground() {
         let pixel = shown(&card, &gpu, &scene, Some(world));
         (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))).map(|(x, y)| pixel(x, y)).collect::<Vec<_>>()
     };
-    let (mut backdrop, none, cube) = (Backdrop::begin(&gpu), Things::default(), Things::from([a_cube()]));
+    let (none, cube) = (Things::default(), Things::new(true, [a_cube()]));
+    let mut backdrop = Backdrop::begin(&gpu, &none);
     let bare = there(&card, &gpu, made(&mut backdrop, &none));
     let with_cube = next(&mut backdrop, &cube, &bare);
     assert!(with_cube.is_there());
@@ -373,7 +379,84 @@ fn a_world_changes_its_things_on_its_ground() {
     let gone = backdrop.world(Some(&none)).unwrap().clone();
     thread::sleep(Duration::from_millis(500));
     assert!(Arc::ptr_eq(backdrop.world(Some(&none)).unwrap(), &gone) && shows(&gone) == without);
+    // The floor goes at once, though the thing that is to be there without it is still to come; and it is
+    // back as that has gone.
+    let own = Things::new(false, [a_cube()]);
+    let floorless = shows(&begun(&card, &gpu, &Things::new(false, [])));
+    let begins = backdrop.world(Some(&own)).unwrap().clone();
+    assert!(shows(&begins) == floorless && floorless != without);
+    let then = next(&mut backdrop, &own, &begins);
+    assert!([&without, &with, &floorless].iter().all(|other| **other != shows(&then)));
+    assert!(shows(&next(&mut backdrop, &none, &then)) == without);
     // The last ones are let go of.
     let last = [bare, with_cube].map(|world| Arc::downgrade(&world));
     assert!(last.iter().all(|world| world.upgrade().is_none()));
+}
+
+/// A ball of `radius`, as far down as `angle` from its top, which is at the origin, in three colours by turns.
+fn ball(radius: f32, angle: f32) -> (Model, Group) {
+    let (rings, around) = (40u16, 100u16);
+    let corners = (0..=rings).flat_map(|ring| {
+        (0..=around).map(move |n| {
+            let (down, turned) =
+                (angle * f32::from(ring) / f32::from(rings), 2.0 * PI * f32::from(n) / f32::from(around));
+            let normal = [down.sin() * turned.cos(), down.cos(), down.sin() * turned.sin()];
+            let at = [radius * normal[0], radius * (normal[1] - 1.0), radius * normal[2]];
+            let color = [[120, 170, 110], [150, 190, 120], [200, 180, 130]][usize::from((ring / 2 + n / 5) % 3)];
+            models::Corner { at, normal, color, open: 255 }
+        })
+    });
+    let cells = (0..rings).flat_map(|ring| (0..around).map(move |n| ring * (around + 1) + n));
+    let triangles = cells.flat_map(|at| {
+        let below = at + around + 1;
+        [[at, at + 1, below + 1], [at, below + 1, below]]
+    });
+    let group = Group { corners: corners.collect(), triangles: triangles.collect() };
+    let placed = Placed {
+        group: models::name(&group.write().unwrap()),
+        part: 0,
+        material: Material::Glows,
+        detail: Detail::High,
+    };
+    let parts = vec![Part { parent: None, rest: Pose::IDENTITY, role: None }];
+    (Model { parts, groups: vec![placed], screens: vec![], clips: vec![] }, group)
+}
+
+/// An app's own ground, of 8,000 triangles, in place of the floor: it is round, with a cube on it and one
+/// behind its horizon, of which the top shows; and high over it is a ball far away, hardly hazed. Without a
+/// ground there is haze.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_has_a_ground_of_its_own() {
+    let (card, gpu) = open();
+    let thing = |(model, group): (Model, Group), at, size| {
+        let pose = Pose { at, scale: [size; 3], ..Pose::IDENTITY };
+        Thing { nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    };
+    let glows = || cube(Material::Glows, Detail::High);
+    let things = Things::new(
+        false,
+        [
+            thing(ball(20.0, 0.9), [0.0, FLOOR, 0.0], 2.0),
+            thing(glows(), [1.2, FLOOR - 0.35, -4.0], 0.5),
+            thing(glows(), [-2.0, FLOOR - 7.0, -20.0], 3.0),
+            thing(ball(4.0, PI), [20.0, 26.0, -70.0], 2.0),
+        ],
+    );
+    let nothing = Panels::default();
+    let seen = |left, up| {
+        let head = turned(left) * Quat::from_rotation_vector([up, 0.0, 0.0]);
+        Scene { reticle: None, ..Scene::new(Duration::ZERO, head, FOV, None, &nothing) }
+    };
+    let (bare, world) = (begun(&card, &gpu, &Things::new(false, [])), begun(&card, &gpu, &things));
+    let looks = [(0.0, -0.15), (-0.25, 0.15), (3.0, 0.0)];
+    for (nth, (left, up)) in looks.into_iter().enumerate() {
+        write(&format!("ground-{nth}"), SIZE, shown(&card, &gpu, &seen(left, up), Some(&world)));
+    }
+    let haze = scenery::HORIZON.map(|c| (255.0 * c).round() as u8);
+    // Under the feet all is ground, or without one haze.
+    let down = seen(0.0, -1.2);
+    let [below, ground] = [&bare, &world].map(|world| shown(&card, &gpu, &down, Some(world)));
+    let all = || (0..SIZE[1]).step_by(8).flat_map(|y| (0..SIZE[0]).step_by(8).map(move |x| (x, y)));
+    assert!(all().all(|(x, y)| near(below(x, y), haze) && !near(ground(x, y), haze)));
 }

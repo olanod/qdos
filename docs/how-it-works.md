@@ -158,7 +158,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([world.rs](../support/s4-conduit/src/world.rs)); a view of any other app is as if it had
   not said it. The world is the shell's own, a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), and on it the things that the app names there:
-  each a model, whose files S4 sends as it sends pictures, and where it stands. A thing shows
+  each a model, whose files S4 sends as it sends pictures, and where it stands. An app may
+  leave out the floor, and with it the hills and the shades, and bring its own ground as a
+  thing, from under the feet to its horizon and beyond. A thing shows
   once all its files are there ([things.rs](../shell/src/things.rs)). In our
   distro `shell` the demo has the grant, a switch for the world, and a globe in it. A frame
   then has two images, drawn in one go: the world at half the width and height, a quarter of the work, which the display
@@ -184,8 +186,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
-  thing, the shades, that detail too, then thing by thing, the heaviest first. Floor and sky
-  stay. With room again it takes a step back every 5 s at the most, and waits longer each time
+  thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
+  under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay. With room again it takes a step back every 5 s at the most, and waits longer each time
   that it was too soon. The log has a line for each step, and says which thing is gone and why.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8

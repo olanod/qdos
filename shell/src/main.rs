@@ -207,8 +207,10 @@ fn run(connection: OwnedFd) -> Result<End> {
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));
-            if things.is_some() && backdrop.is_none() {
-                backdrop = Some(Backdrop::begin(&gpu));
+            if let Some(things) = &things
+                && backdrop.is_none()
+            {
+                backdrop = Some(Backdrop::begin(&gpu, things));
             }
             let world = backdrop.as_mut().and_then(|backdrop| {
                 if things.is_some() {
