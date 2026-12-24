@@ -192,6 +192,18 @@ fn a_world_comes_a_part_a_frame() {
     assert!(held.upgrade().is_none());
 }
 
+/// A world that is let go of while it is made leaves no thread that still has the driver at work.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn no_world_is_made_past_its_end() {
+    let (_, gpu) = open();
+    let held = Arc::strong_count(&gpu.device);
+    let backdrop = Backdrop::begin(&gpu);
+    assert!(Arc::strong_count(&gpu.device) > held);
+    drop(backdrop);
+    assert_eq!(Arc::strong_count(&gpu.device), held);
+}
+
 /// Pictures of the marker, for someone to look at: as an eye behind the glasses sees it, over a panel
 /// and the room, and as a window shows it, over the world.
 #[test]

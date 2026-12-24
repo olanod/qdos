@@ -222,7 +222,7 @@ impl Gpu {
             ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr })
         };
         // SAFETY: every Vulkan call below gets valid handles and structures, and
-        // none of their objects is destroyed but by `upload`, once done with.
+        // none of their objects is destroyed but by `upload` and `pipeline`, once done with.
         unsafe {
             let app = vk::ApplicationInfo::default().application_name(c"qdos-shell").api_version(vk::API_VERSION_1_2);
             let instance = entry
@@ -1143,8 +1143,9 @@ unsafe fn set_layout(
         let mut bindings: Vec<_> = (0..images).map(image).collect();
         bindings.push(binding(images, vk::DescriptorType::SAMPLER).immutable_samplers(&samplers));
         let layout = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        let layout = device.create_descriptor_set_layout(&layout, None).map_err(failed("creating the set layout"))?;
-        Ok((layout, samplers[0]))
+        let layout = device.create_descriptor_set_layout(&layout, None);
+        let layout = layout.inspect_err(|_| device.destroy_sampler(samplers[0], None));
+        Ok((layout.map_err(failed("creating the set layout"))?, samplers[0]))
     }
 }
 
@@ -1376,7 +1377,9 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
         let module = device
             .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)
             .map_err(failed("loading the shaders"))?;
-        let layout = device.create_pipeline_layout(&layout, None).map_err(failed("creating the pipeline layout"))?;
+        let layout = device.create_pipeline_layout(&layout, None);
+        let layout = layout.inspect_err(|_| device.destroy_shader_module(module, None));
+        let layout = layout.map_err(failed("creating the pipeline layout"))?;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
@@ -1430,6 +1433,7 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             .render_pass(render_pass);
         let made = device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
         device.destroy_shader_module(module, None);
+        let made = made.inspect_err(|_| device.destroy_pipeline_layout(layout, None));
         let pipelines = made.map_err(|(_, result)| failed("creating the pipeline")(result))?;
         Ok(Pipeline { layout, handle: pipelines[0] })
     }
