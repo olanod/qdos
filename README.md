@@ -25,9 +25,9 @@ resolver 3).
   distro packs it as the app `test`, and the smoke tests read its report.
 - **`shell`** — the system's UI, which draws with the GPU through Mesa's Vulkan driver;
   the `shell` distro packs it.
-- **`voice`** — hears what is said and writes it down: speech to text on the processor, in
-  safe Rust, with models it only reads if they are the pinned ones (`just hears` fetches
-  them). Not in an image yet.
+- **`voice`** — hears what is said and writes it down for the shell, until a pause: speech to
+  text on the processor, in safe Rust, with models it only reads if they are the pinned
+  ones (`just hears` fetches them). Not in an image yet.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
