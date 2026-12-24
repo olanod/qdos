@@ -116,7 +116,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PICTURES, VIEW_PIXELS,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -860,8 +860,10 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let named = named(client);
-                    // For the log.
-                    self.has_room(Self::pixels(&named), VIEW_PIXELS, "pixels");
+                    // For the log. Each counts once.
+                    let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
+                    let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
+                    self.has_room(each.len(), pixels, 0);
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
@@ -886,19 +888,21 @@ impl Viewer {
         Ok(())
     }
 
-    /// How many pixels the pictures `named` have, each counted once.
-    fn pixels(named: &[PictureRef]) -> u64 {
-        let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
-        each.into_iter().map(|(_, width, height)| u64::from(width) * u64::from(height)).sum()
-    }
-
-    /// Whether its pictures have `room` for `all`, so many of `what`. If not, the log says so once: an
-    /// app's author has nothing else to find by why one doesn't show.
-    fn has_room(&mut self, all: u64, room: u64, what: &str) -> bool {
-        if all > room && !mem::replace(&mut self.overfull, true) {
-            eprintln!("{}: its pictures have {all} {what}, and a view has room for {room}", self.app);
+    /// Whether it has room for so many `pictures`, of so many `pixels`, and so many bytes `unread`. If
+    /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
+    fn has_room(&mut self, pictures: usize, pixels: u64, unread: u64) -> bool {
+        let over = [
+            (pictures as u64, VIEW_PICTURES.into(), "pictures"),
+            (pixels, VIEW_PIXELS, "pixels of pictures"),
+            (unread, UNREAD, "bytes of pictures not read yet"),
+        ];
+        let over = over.into_iter().find(|(all, room, _)| all > room);
+        if let Some((all, room, what)) = over
+            && !mem::replace(&mut self.overfull, true)
+        {
+            eprintln!("{}: it has {all} {what}, and a view has room for {room}", self.app);
         }
-        all <= room
+        over.is_none()
     }
 
     /// Keeps `file`, of the picture `of`, if the document of `client` still names that, and there is
@@ -911,7 +915,7 @@ impl Viewer {
         }
         let all = || self.pictures.iter().map(|kept| &**kept).chain([&picture]);
         let (pixels, unread) = (all().map(Picture::pixels).sum(), all().map(Picture::unread).sum());
-        let keeps = self.has_room(pixels, VIEW_PIXELS, "pixels") && self.has_room(unread, UNREAD, "bytes not read yet");
+        let keeps = self.has_room(all().count(), pixels, unread);
         if keeps {
             self.pictures.push(Arc::new(picture));
         }
@@ -2150,6 +2154,23 @@ pub(crate) mod tests {
         }
 
         fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A view keeps only so many pictures, however small, whatever the app sends; the log is for one that
+    /// names more.
+    #[test]
+    fn a_view_has_room_for_so_many_pictures() {
+        let most = u32::from(VIEW_PICTURES);
+        let app: Vec<_> = (1..=most + 1).map(|width| png(width, 1)).collect();
+        assert!(!Steps::connected(Several(app[1..].to_vec())).viewer.overfull);
+        let mut steps = Steps::connected(Several(app.clone()));
+        assert!(steps.viewer.overfull);
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
+        let (last, first) = app.split_last().unwrap();
+        assert!(first.iter().all(|picture| keep(&mut steps, picture)) && !keep(&mut steps, last));
+        steps.viewer.pictures.remove(0);
+        assert!(keep(&mut steps, last));
     }
 
     /// However small its pictures are, a view keeps only so many bytes of their files until they are read,

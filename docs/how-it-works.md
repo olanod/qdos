@@ -254,8 +254,8 @@ it out, as the VMs have no GPU it draws with.
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Pictures:** an app's image names a PNG by its hash and its size, and the file comes after
-  the page, at most 1 MiB, of 4 million pixels in all a view
-  ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a page names more. Until it is
+  the page, at most 1 MiB. A view has at most 64 of them, of 4 million pixels in all
+  ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a page names more. Until one is
   there its alt shows in its place.
   The first frame that is to draw it has a thread read it, which takes the panels in turn
   ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
