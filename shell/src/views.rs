@@ -397,9 +397,9 @@ impl Views {
     }
 
     /// Has the process at the other end of `socket` hear what the user says, in place of the last.
-    pub fn hear_by(&mut self, socket: OwnedFd) {
+    pub fn hear_by(&self, socket: OwnedFd) {
         let wake = self.wake.clone();
-        self.voice = Voice::new(socket, move || wake.iter().for_each(|wake| wake()));
+        self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or

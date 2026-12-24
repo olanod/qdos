@@ -632,7 +632,7 @@ pub(crate) mod tests {
         front.views.hear_by(rustix::io::dup(&shell).unwrap());
         drop(shell);
         draw(&mut front);
-        assert!(front.views.voice.listen(Language::ENGLISH, Instant::now()));
+        let _dictation = front.views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
         let shows = |front: &mut Front| {
             assert!(front.due(false).is_some_and(|at| at <= Instant::now()));
             let mut shown = None;

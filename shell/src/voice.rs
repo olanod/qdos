@@ -12,7 +12,7 @@
 
 use std::{
     os::fd::OwnedFd,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +30,6 @@ const READS: Duration = Duration::from_millis(100);
 const AT_ONCE: usize = 32;
 /// How long the marker says why there is no text.
 const SAYS: Duration = Duration::from_secs(4);
-const CANNOT: &str = "This system can't listen";
 /// The most quads the marker has: its surface over its edge, the picture, a line, and a bar over
 /// another.
 pub(crate) const MARKER_QUADS: usize = 64;
@@ -43,26 +42,32 @@ const GAP: f32 = 12.0;
 const EDGE: [f32; 2] = [20.0, 2.0];
 const LINE: f32 = 2.0;
 
-/// The process that hears, if there is one, and the dictation.
-#[derive(Default)]
-pub struct Voice {
-    conduit: Option<Arc<ShellEnd>>,
-    state: Arc<Mutex<State>>,
+/// What hears the user speak. Each clone is the same; with the last of them, the process that hears
+/// sees its conduit end, and closes the microphone.
+#[derive(Clone, Default)]
+pub struct Voice(Arc<Mutex<State>>);
+
+/// What the user says from now on, for one field. Dropped, it is cancelled: nothing more comes of it.
+pub struct Dictation {
+    voice: Voice,
+    id: u32,
 }
 
 #[derive(Default)]
 struct State {
+    /// The process that hears, if there is one.
+    conduit: Option<Arc<ShellEnd>>,
     /// The id of the dictation begun last.
     id: u32,
-    now: Option<Dictation>,
+    now: Option<Now>,
     /// What came of it since that was last asked for.
     said: Option<Said>,
     /// Why there is no text, and until when the marker says it.
     why: Option<(&'static str, Instant)>,
 }
 
-/// A dictation that the process that hears has not ended yet.
-struct Dictation {
+/// The dictation that the process that hears has not ended yet.
+struct Now {
     language: Language,
     microphone: Microphone,
     words: Option<Line>,
@@ -102,68 +107,41 @@ pub enum Marker {
 }
 
 impl Voice {
-    /// The process that hears, at the other end of `socket`. It `wakes` the shell when there may be
-    /// something new, from a thread of its own.
-    pub fn new(socket: OwnedFd, wakes: impl Fn() + Send + 'static) -> Voice {
-        let voice = ShellEnd::try_from(socket).map_err(|e| e.to_string()).and_then(|conduit| {
-            let voice = Voice { conduit: Some(Arc::new(conduit)), state: Arc::default() };
-            let (conduit, state) = (voice.conduit.clone(), voice.state.clone());
-            let read = move || conduit.iter().for_each(|conduit| read(conduit, &state, &wakes));
+    /// Has the process at the other end of `socket` hear the user, in place of the last, whose
+    /// dictation breaks off. It `wakes` the shell when there may be something new, from a thread of its
+    /// own.
+    pub fn hear_by(&self, socket: OwnedFd, wakes: impl Fn() + Send + 'static) {
+        let begun = ShellEnd::try_from(socket).map_err(|e| e.to_string()).and_then(|conduit| {
+            let (conduit, state) = (Arc::new(conduit), Arc::downgrade(&self.0));
+            let kept = conduit.clone();
+            let read = move || read(&conduit, &state, &wakes);
             thread::Builder::new().name("voice".into()).spawn(read).map_err(|e| e.to_string())?;
-            Ok(voice)
+            Ok(kept)
         });
-        voice.unwrap_or_else(|e| {
-            eprintln!("No dictation: {e}");
-            Voice::default()
-        })
+        let mut state = self.lock();
+        state.lets_go(Instant::now());
+        match begun {
+            Ok(conduit) => state.conduit = Some(conduit),
+            Err(e) => eprintln!("No dictation: {e}"),
+        }
     }
 
-    /// Begins a dictation in `language` at `now`, in place of the last: whether it did, and if not,
-    /// the marker says so.
-    pub fn listen(&mut self, language: Language, now: Instant) -> bool {
-        let mut state = lock(&self.state);
+    /// Begins a dictation in `language` at `now`, in place of the last. If it can't, the marker says so.
+    pub fn listen(&self, language: Language, now: Instant) -> Option<Dictation> {
+        let mut state = self.lock();
         let id = state.id.wrapping_add(1);
-        if !self.tell(ToVoice::Listen { id, language }) {
-            state.why = Some((CANNOT, now + SAYS));
-            return false;
+        if !state.tell(ToVoice::Listen { id, language }) {
+            state.why = Some(("This system can't listen", now + SAYS));
+            return None;
         }
-        let begun = Dictation { language, microphone: Microphone::Asked, words: None, cancelled: false };
-        *state = State { id, now: Some(begun), said: None, why: None };
-        true
-    }
-
-    /// Ends the dictation as a pause does: its text comes.
-    pub fn finish(&mut self) {
-        let state = lock(&self.state);
-        if state.now.is_some() {
-            self.tell(ToVoice::Finish { id: state.id });
-        }
-    }
-
-    /// Ends the dictation, of which nothing more comes. If the process that hears can't be told, the
-    /// marker stays, and the microphone closes by itself, as nobody speaks or it was open for long.
-    pub fn cancel(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(dictation) = &mut state.now {
-            dictation.cancelled = true;
-            state.said = None;
-            self.tell(ToVoice::Cancel { id: state.id });
-        }
-    }
-
-    /// Sends `ask`: whether it went. It never waits.
-    fn tell(&self, ask: ToVoice) -> bool {
-        self.conduit.as_ref().is_some_and(|conduit| matches!(conduit.try_send(&ask), Ok(TrySend::Sent)))
-    }
-
-    /// What came of the dictation since this was last called, if anything did.
-    pub fn said(&mut self) -> Option<Said> {
-        lock(&self.state).said.take()
+        let begun = Now { language, microphone: Microphone::Asked, words: None, cancelled: false };
+        (state.id, state.now, state.said, state.why) = (id, Some(begun), None, None);
+        Some(Dictation { voice: self.clone(), id })
     }
 
     /// What to show at `now`, if anything.
     pub fn marker(&self, now: Instant) -> Option<Marker> {
-        let state = lock(&self.state);
+        let state = self.lock();
         match &state.now {
             Some(dictation) => match dictation.microphone {
                 Microphone::Asked => Some(Marker::Opens),
@@ -176,8 +154,41 @@ impl Voice {
 
     /// When the marker goes by itself, if it does after `now`.
     pub fn due(&self, now: Instant) -> Option<Instant> {
-        let state = lock(&self.state);
+        let state = self.lock();
         state.why.map(|(_, until)| until).filter(|&until| state.now.is_none() && now < until)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Dictation {
+    /// What came of it since this was last called, if anything did.
+    pub fn said(&self) -> Option<Said> {
+        let mut state = self.voice.lock();
+        if state.id == self.id { state.said.take() } else { None }
+    }
+
+    /// Ends it as a pause does: its text comes.
+    pub fn finish(&self) {
+        self.voice.lock().tell(ToVoice::Finish { id: self.id });
+    }
+}
+
+impl Drop for Dictation {
+    /// If the process that hears can't be told, the marker stays, and the microphone closes by itself,
+    /// as nobody speaks or it was open for long.
+    fn drop(&mut self) {
+        let mut state = self.voice.lock();
+        if state.id != self.id {
+            return;
+        }
+        state.said = None;
+        if let Some(now) = &mut state.now {
+            now.cancelled = true;
+            state.tell(ToVoice::Cancel { id: self.id });
+        }
     }
 }
 
@@ -224,18 +235,12 @@ impl Marker {
     }
 }
 
-impl Drop for Voice {
-    /// No marker shows from now on, so the process that hears is to see its conduit end, which closes
-    /// the microphone, and the thread that reads it ends too.
-    fn drop(&mut self) {
-        if let Some(conduit) = &self.conduit {
-            // It fails only if the conduit has ended.
-            let _ = shutdown(conduit, Shutdown::Both);
-        }
-    }
-}
-
 impl State {
+    /// Sends `ask`: whether it went. It never waits.
+    fn tell(&self, ask: ToVoice) -> bool {
+        self.conduit.as_ref().is_some_and(|conduit| matches!(conduit.try_send(&ask), Ok(TrySend::Sent)))
+    }
+
     /// Takes in what the process that hears said by `now`.
     fn hears(&mut self, FromVoice { id, heard }: FromVoice, now: Instant) {
         let Some(dictation) = self.now.as_mut().filter(|_| id == self.id) else { return };
@@ -269,32 +274,52 @@ impl State {
         self.why = Some((why, now + SAYS));
         self.said = Some(Said::All(dictation.words.filter(|_| text != Err(NoText::NothingHeard))));
     }
+
+    /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
+    /// microphone. The thread that reads that ends too.
+    fn lets_go(&mut self, now: Instant) {
+        if let Some(conduit) = self.conduit.take() {
+            // It fails only if the conduit has ended.
+            let _ = shutdown(&conduit, Shutdown::Both);
+        }
+        self.ends(Err(NoText::Cancelled), now);
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.lets_go(Instant::now());
+    }
 }
 
 /// Reads what the process that hears sends over `conduit`, until that ends.
-fn read(conduit: &ShellEnd, state: &Mutex<State>, wakes: impl Fn()) {
+fn read(conduit: &Arc<ShellEnd>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
     loop {
         let first = conduit.recv().map(Some);
+        let Some(voice) = state.upgrade().map(Voice) else { return };
         let rest = (1..AT_ONCE).map(|_| conduit.try_recv());
         for sent in std::iter::once(first).chain(rest) {
             match sent {
-                Ok(Some(sent)) => lock(state).hears(sent, Instant::now()),
+                Ok(Some(sent)) => voice.lock().hears(sent, Instant::now()),
                 Ok(None) => break,
                 Err(Error::Closed | Error::Io(_)) => {
-                    lock(state).ends(Err(NoText::Cancelled), Instant::now());
+                    let mut state = voice.lock();
+                    // Unless another is in its place.
+                    if state.conduit.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, conduit)) {
+                        state.lets_go(Instant::now());
+                    }
+                    drop(state);
                     return wakes();
                 }
                 // That message alone is none.
                 Err(_) => {}
             }
         }
+        // Not kept while it waits: the last of the shell's ends it.
+        drop(voice);
         wakes();
         thread::sleep(READS);
     }
-}
-
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -317,6 +342,7 @@ mod tests {
     /// The process that hears, as the test plays it, with the shell's part, which it wakes.
     struct Played {
         voice: Voice,
+        dictation: Option<Dictation>,
         ear: VoiceEnd,
         woken: Receiver<()>,
         id: u32,
@@ -326,8 +352,9 @@ mod tests {
         fn new() -> Played {
             let (shell, ear) = ShellEnd::pair().unwrap();
             let (wakes, woken) = channel();
-            let voice = Voice::new(rustix::io::dup(&shell).unwrap(), move || wakes.send(()).unwrap_or_default());
-            Played { voice, ear, woken, id: 0 }
+            let voice = Voice::default();
+            voice.hear_by(rustix::io::dup(&shell).unwrap(), move || wakes.send(()).unwrap_or_default());
+            Played { voice, dictation: None, ear, woken, id: 0 }
         }
 
         /// What the shell asked for next, or how its conduit ended: within a while.
@@ -339,13 +366,17 @@ mod tests {
 
         /// Begins a dictation in English, which the process that hears is asked for.
         fn listens(&mut self) {
-            assert!(self.voice.listen(Language::ENGLISH, Instant::now()));
+            self.dictation = Some(self.voice.listen(Language::ENGLISH, Instant::now()).unwrap());
             let Ok(ToVoice::Listen { id, language: Language::ENGLISH }) = self.asked() else { panic!() };
             self.id = id;
         }
 
         fn hears(&self, heard: Heard) {
             self.ear.send(&FromVoice { id: self.id, heard }).unwrap();
+        }
+
+        fn said(&self) -> Option<Said> {
+            self.dictation.as_ref().unwrap().said()
         }
 
         fn marker(&self) -> Option<Marker> {
@@ -378,17 +409,17 @@ mod tests {
             played.hears(Heard::Words(line(words)));
             played.hears(Heard::Closed);
             played.shows(Some(Marker::Writes));
-            assert_eq!(played.voice.said(), Some(Said::SoFar(line(words))));
-            assert_eq!(played.voice.said(), None);
+            assert_eq!(played.said(), Some(Said::SoFar(line(words))));
+            assert_eq!(played.said(), None);
             // Were it to open again, that would show.
             played.hears(Heard::Level(90));
             played.shows(Some(LISTENS));
         }
-        played.voice.finish();
+        played.dictation.as_ref().unwrap().finish();
         assert_eq!(played.asked().unwrap(), ToVoice::Finish { id: played.id });
         played.hears(Heard::Ended(Ok(line("Water the peas."))));
         played.shows(None);
-        assert_eq!(played.voice.said(), Some(Said::All(Some(line("Water the peas.")))));
+        assert_eq!(played.said(), Some(Said::All(Some(line("Water the peas.")))));
     }
 
     /// Nothing more comes of a dictation that was cancelled, but it shows until the process that hears
@@ -401,14 +432,13 @@ mod tests {
             played.hears(Heard::Words(line("Water")));
             played.hears(Heard::Level(90));
             played.shows(Some(LISTENS));
-            played.voice.cancel();
+            played.dictation = None;
             assert_eq!(played.asked().unwrap(), ToVoice::Cancel { id: played.id });
             played.hears(Heard::Words(line("Water the")));
             played.hears(Heard::Level(91));
             played.shows(Some(Marker::Listens(Language::ENGLISH, 91)));
             played.hears(last);
             played.shows(None);
-            assert_eq!(played.voice.said(), None);
         }
     }
 
@@ -426,7 +456,7 @@ mod tests {
             }
         }
         played.woken.recv_timeout(SOON).unwrap();
-        assert_eq!((played.marker(), played.voice.said()), (Some(Marker::Opens), None));
+        assert_eq!((played.marker(), played.said()), (Some(Marker::Opens), None));
         played.hears(Heard::Level(90));
         played.shows(Some(LISTENS));
     }
@@ -449,7 +479,7 @@ mod tests {
                 None => played.ear = ShellEnd::pair().unwrap().1,
             }
             played.shows(Some(Marker::Says(why)));
-            assert_eq!(played.voice.said(), Some(Said::All(stays.then(|| line("Water the")))), "{why}");
+            assert_eq!(played.said(), Some(Said::All(stays.then(|| line("Water the")))), "{why}");
             let until = played.voice.due(Instant::now()).unwrap();
             assert!(until <= Instant::now() + SAYS);
             assert_eq!((played.voice.marker(until), played.voice.due(until)), (None, None));
@@ -462,10 +492,10 @@ mod tests {
         let mut gone = Played::new();
         gone.ear = ShellEnd::pair().unwrap().1;
         gone.woken.recv_timeout(SOON).unwrap();
-        for mut voice in [Voice::default(), gone.voice] {
+        for voice in [Voice::default(), gone.voice] {
             let now = Instant::now();
-            assert!(!voice.listen(Language::ENGLISH, now));
-            assert_eq!(voice.marker(now), Some(Marker::Says(CANNOT)));
+            assert!(voice.listen(Language::ENGLISH, now).is_none());
+            assert_eq!(voice.marker(now), Some(Marker::Says("This system can't listen")));
         }
     }
 
@@ -475,10 +505,16 @@ mod tests {
         let mut played = Played::new();
         played.listens();
         let from = Instant::now();
-        (0..100).for_each(|level| played.hears(Heard::Level(level)));
-        played.shows(Some(Marker::Listens(Language::ENGLISH, 99)));
+        for level in 0..100 {
+            played.hears(Heard::Level(level));
+            thread::sleep(Duration::from_millis(2));
+        }
+        while played.marker() != Some(Marker::Listens(Language::ENGLISH, 99)) {
+            assert!(from.elapsed() < SOON);
+            thread::sleep(READS);
+        }
         let most = from.elapsed().div_duration_f32(READS) as usize + 1;
-        assert!(played.woken.try_iter().count() <= most);
+        assert!((1..=most).contains(&played.woken.try_iter().count()));
     }
 
     /// A shell that shows no marker any more closes the microphone.
@@ -486,8 +522,25 @@ mod tests {
     fn the_conduit_ends_with_the_marker() {
         let mut played = Played::new();
         played.listens();
-        played.voice = Voice::default();
+        (played.voice, played.dictation) = (Voice::default(), None);
+        assert!(matches!(played.asked(), Ok(ToVoice::Cancel { .. })));
         assert!(matches!(played.asked(), Err(Error::Closed)));
+    }
+
+    /// Another process that hears, as when the system started it again, takes the place of the last,
+    /// whose dictation breaks off, and whose end is not the end of the next.
+    #[test]
+    fn another_takes_the_place_of_the_last() {
+        let mut played = Played::new();
+        played.listens();
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        played.voice.hear_by(rustix::io::dup(&shell).unwrap(), || ());
+        played.shows(Some(Marker::Says("The listening stopped")));
+        assert!(matches!(played.asked(), Err(Error::Closed)));
+        played.ear = ear;
+        played.listens();
+        played.woken.recv_timeout(SOON).unwrap();
+        assert_eq!(played.marker(), Some(Marker::Opens));
     }
 
     /// The marker has the microphone's picture for as long as it may be open, and then only; and there
