@@ -598,13 +598,14 @@ pub(crate) struct Run<'a> {
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
 /// from `x` and `width` across, in pixels; where it is in the world; and what takes the
-/// world, and the head's frame, to its clip space.
+/// panels, the world behind them, and the head's frame, to its clip space.
 #[derive(Debug)]
 pub struct Eye {
     pub x: u32,
     pub width: u32,
     pub at: [f32; 3],
     pub world: Matrix,
+    pub world_behind: Matrix,
     pub on_head: Matrix,
 }
 
@@ -622,6 +623,10 @@ pub struct Scene<'a> {
     /// The size of a screen side by side, a half to each eye, if any: a screen of
     /// another size is one picture to both.
     pub stereo: Option<[u32; 2]>,
+    /// How far right of the middle and up, in halves of each eye's part of the screen, what is
+    /// straight ahead shows, as a lens shifts it: of the panels, and of the world behind them.
+    pub shift: [f32; 2],
+    pub shift_behind: [f32; 2],
     /// What each panel that shows anything shows.
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
@@ -697,6 +702,8 @@ impl<'a> Scene<'a> {
             steady: orientation,
             fov,
             stereo,
+            shift: [0.0; 2],
+            shift_behind: [0.0; 2],
             world,
             boxes,
             background: DARK,
@@ -749,21 +756,24 @@ impl Scene<'_> {
         let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
-            let [world, on_head] = self.clips(aside, width as f32 / height as f32);
+            let clips = |shift| self.clips(aside, width as f32 / height as f32, shift);
+            let ([world, on_head], [world_behind, _]) = (clips(self.shift), clips(self.shift_behind));
             let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
-            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, on_head }
+            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, world_behind, on_head }
         });
         eyes.collect()
     }
 
     /// What takes the world, and what takes the head's frame, to the clip space of
     /// the eye `aside` along the head's x from the head's eye, on a part of the
-    /// screen `aspect` wide for 1 high: the head's at the nearest depth, 1, its
+    /// screen `aspect` wide for 1 high, `shift`ed: the head's at the nearest depth, 1, its
     /// depth its w, so that the reticle shows over all the world.
-    fn clips(&self, aside: f32, aspect: f32) -> [Matrix; 2] {
+    fn clips(&self, aside: f32, aspect: f32, shift: [f32; 2]) -> [Matrix; 2] {
         // The head's frame from the eye, then its perspective.
         let from_eye = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-aside, 0.0, 0.0, 1.0]];
-        let projection = multiply(&projection(self.fov, aspect), &from_eye);
+        let [right, up] = shift;
+        let shifted = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [right, up, 0.0, 1.0]];
+        let projection = multiply(&shifted, &multiply(&projection(self.fov, aspect), &from_eye));
         // The world from the head's eye, turned into the head's frame: by the
         // orientation's inverse, whose columns are its rows.
         let [x, y, z] = self.orientation.columns();
@@ -1050,6 +1060,24 @@ pub(crate) mod tests {
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
         assert!(near(shown(&on_head, [0.0, 0.0, -FAR]).0, [0.0, 0.0, 1.0]));
         assert_eq!(shown(&on_head, [0.2, -0.1, -FAR]).0[2], 1.0);
+    }
+
+    /// What is straight ahead shows as far from the middle as it is shifted, the panels and the
+    /// world behind them each by theirs, and all else moves with it.
+    #[test]
+    fn a_shift_moves_all_of_the_picture() {
+        let plain = one(Quat::IDENTITY);
+        assert_eq!(plain.world, plain.world_behind);
+        let (shift, shift_behind) = ([0.4, 0.0], [-0.3, 0.2]);
+        let eye = &Scene { shift, shift_behind, ..looking(Quat::IDENTITY) }.eyes([1280, 800])[0];
+        let plain = &looking(Quat::IDENTITY).eyes([1280, 800])[0];
+        for at in [[0.0, 0.0, -FAR], [0.7, -0.4, -1.5]] {
+            let ([x, y, _], _) = shown(&plain.world, at);
+            for (clip, [right, up]) in [(&eye.world, shift), (&eye.world_behind, shift_behind)] {
+                let ([is_x, is_y, _], ahead) = shown(clip, at);
+                assert!(ahead && close([is_x, is_y], [x + right, y + up]), "{at:?}: {is_x} {is_y}");
+            }
+        }
     }
 
     /// Side by side, each eye has its half of the screen, of the aspect one picture
