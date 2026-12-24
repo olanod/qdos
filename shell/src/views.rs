@@ -601,10 +601,10 @@ struct Viewer {
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
     deaf: Option<Instant>,
-    /// When what is down was pressed: it comes up `HELD` later.
-    pressed: Option<Instant>,
-    /// Until when the next layout waits: `HELD` after a press, but not after one that comes within
-    /// that, so that quick presses hold no layout off.
+    /// When what is down comes up: `HELD` after it was pressed.
+    comes_up: Option<Instant>,
+    /// Until when a press holds the next layout off: until it comes up. One before that holds it
+    /// off no longer, so that quick presses show what they do.
     lays_out_from: Instant,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
@@ -612,8 +612,9 @@ struct Viewer {
     /// last handed over.
     volumes: Volumes,
     cut: bool,
-    /// Whether the document changed since it was last laid out, and when it may be next; whether
-    /// poses came since the volumes were last drawn, and when they may be drawn next.
+    /// Whether the document changed since it was last laid out, and when `RELAYOUT` lets it be
+    /// laid out next; whether poses came since the volumes were last drawn, and when they may be
+    /// drawn next.
     changed: bool,
     next_layout: Instant,
     posed: bool,
@@ -655,7 +656,7 @@ impl Viewer {
             dwell: None,
             pad: None,
             deaf: None,
-            pressed: None,
+            comes_up: None,
             lays_out_from: Instant::now(),
             places: Vec::new(),
             volumes: Volumes::default(),
@@ -683,12 +684,10 @@ impl Viewer {
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
         loop {
-            let draw = self.posed.then_some(self.next_draw);
+            let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
-            let comes_up = self.pressed.map(|at| at + HELD);
-            let due =
-                [self.lays_out_at(), draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -723,7 +722,8 @@ impl Viewer {
         }
     }
 
-    /// When the document is to be laid out again, if it changed.
+    /// When the document is to be laid out again, if it changed: once `RELAYOUT` and a press both
+    /// let it.
     fn lays_out_at(&self) -> Option<Instant> {
         self.changed.then_some(self.next_layout.max(self.lays_out_from))
     }
@@ -913,7 +913,7 @@ impl Viewer {
             asks
         })?;
         // The key is down for `HELD`, which nothing waits for.
-        self.pressed = Some(now);
+        self.comes_up = Some(now + HELD);
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
     }
@@ -983,9 +983,10 @@ impl Viewer {
         self.kept.release();
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
         if self.kept.pressed().is_some() {
-            self.pressed = Some(now);
+            let up = now + HELD;
+            self.comes_up = Some(up);
             if now >= self.lays_out_from {
-                self.lays_out_from = now + HELD;
+                self.lays_out_from = up;
             }
         }
         self.lost = elsewhere && !self.kept.typing();
@@ -1026,7 +1027,7 @@ impl Viewer {
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
-        if self.pressed.take_if(|at| now >= *at + HELD).is_some() {
+        if self.comes_up.take_if(|at| now >= *at).is_some() {
             self.kept.release();
             let came_up = self.pad.as_mut().is_some_and(Pad::release);
             if self.draw() || came_up {
