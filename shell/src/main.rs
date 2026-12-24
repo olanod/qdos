@@ -42,7 +42,7 @@ use qdos::{
 };
 use qdos_shell::{
     Result, clock, failed,
-    gpu::{self, Backdrop, Gpu},
+    gpu::{self, Backdrop, Gpu, Things},
     scene::{self, Aim, PANELS, Reticle, Scene, Shown, VIEWPORT},
     views::Views,
 };
@@ -190,7 +190,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     let mut reticle = Reticle::default();
     // The world behind the panels, from when an app first has one, and kept from then on, for when it
     // has one again: the shell's own, as no app can say yet what is in it.
-    let mut backdrop = None::<Backdrop>;
+    let (mut backdrop, things) = (None::<Backdrop>, Things::default());
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
@@ -207,10 +207,14 @@ fn run(connection: OwnedFd) -> Result<End> {
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let wanted = views.has_world() && display.shows_worlds(&gpu);
-            let backdrop = wanted.then(|| backdrop.get_or_insert_with(|| Backdrop::begin(&gpu)));
-            let world = backdrop.and_then(|backdrop| {
-                backdrop.took(frame.time, took);
-                backdrop.world()
+            if wanted && backdrop.is_none() {
+                backdrop = Some(Backdrop::begin(&gpu));
+            }
+            let world = backdrop.as_mut().and_then(|backdrop| {
+                if wanted {
+                    backdrop.took(frame.time, took);
+                }
+                backdrop.world(wanted.then_some(&things))
             });
             display.show(&gpu, &frame, world)?;
             match &mut pace {

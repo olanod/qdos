@@ -10,7 +10,7 @@ use std::{
 use ash::{khr, vk};
 use panels::Atlas;
 
-use super::{Backdrop, Canvas, FORMAT, Gpu, Target};
+use super::{Backdrop, Canvas, FORMAT, Gpu, Target, Things};
 use crate::{Result, failed, scene::Scene};
 
 /// What the GPU needs to show in a window.
@@ -39,6 +39,8 @@ pub struct Window {
     /// does. Whether the last scene had it; and whether the GPU draws one at all.
     backdrop: Option<Backdrop>,
     has_world: bool,
+    /// What is in its world: nothing, as no app can say yet what is.
+    things: Things,
     draws_worlds: bool,
 }
 
@@ -98,6 +100,7 @@ impl Window {
                 next,
                 backdrop: None,
                 has_world: false,
+                things: Things::default(),
                 draws_worlds: is != vk::PhysicalDeviceType::CPU,
             })
         }
@@ -147,8 +150,11 @@ impl Window {
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
-                let backdrop = self.has_world.then(|| self.backdrop.get_or_insert_with(|| Backdrop::begin(&self.gpu)));
-                let world = backdrop.and_then(Backdrop::world);
+                if self.has_world && self.backdrop.is_none() {
+                    self.backdrop = Some(Backdrop::begin(&self.gpu));
+                }
+                let things = self.has_world.then_some(&self.things);
+                let world = self.backdrop.as_mut().and_then(|backdrop| backdrop.world(things));
                 self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
                 let present = vk::PresentInfoKHR::default()

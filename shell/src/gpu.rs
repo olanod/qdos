@@ -38,7 +38,7 @@ pub mod window;
 mod world;
 
 pub use picture::Picture;
-pub use world::{Backdrop, World};
+pub use world::{Backdrop, Things, World};
 
 use picture::{PART, Reader, Used};
 
