@@ -505,7 +505,7 @@ impl Views {
     /// goes on.
     pub fn has_world(&self) -> bool {
         let mut views = self.views.iter().flatten();
-        views.any(|view| view.runs && !view.ended() && view.shared.has_world.load(Ordering::Relaxed))
+        views.any(|view| view.shared.has_world.load(Ordering::Relaxed) && view.runs && !view.ended())
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -1950,8 +1950,11 @@ pub(crate) mod tests {
             (tell, Server::new(view, Outside(told, false)).unwrap())
         };
         let (tell_other, mut other) = outside(&mut views, "other", false);
+        let page = |shown: &Frame| levels_on(shown, 0).map(|levels| levels[0].ink.len());
+        let inside = page(&until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None)));
         tell_other.send(true).unwrap();
-        until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None));
+        until(&views, &mut [&mut other], |shown| page(shown) != inside);
+        assert!(!views.has_world());
         for held in [true, false] {
             let (tell, mut demo) = outside(&mut views, "demo", true);
             views.app_ended("other");
