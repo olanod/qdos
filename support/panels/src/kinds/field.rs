@@ -389,6 +389,18 @@ mod tests {
         }
     }
 
+    /// Of words without an end no more are kept than a field takes, up to a character's end.
+    #[test]
+    fn no_more_words_are_kept_than_a_field_takes() {
+        let (_, mut kept, _) = speaking(view::column().child(field("")));
+        for (words, len) in
+            [("é".repeat(MAX_TYPED), MAX_TYPED), ("x".to_owned() + &"é".repeat(MAX_TYPED), MAX_TYPED - 1)]
+        {
+            assert!(kept.hears(&words));
+            assert_eq!(kept.typing.heard.as_ref().map(|heard| heard.value.len()), Some(len));
+        }
+    }
+
     /// Escape takes the words heard away, and the user types on; before any other key, a paste or a
     /// select they are the text, as if typed. With none heard yet a key does what it does.
     #[test]

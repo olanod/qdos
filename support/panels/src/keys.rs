@@ -229,9 +229,9 @@ impl Layout {
     }
 
     /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
-    /// with nothing said, only takes those away. The user speaks no more then. A key, a paste or a
-    /// select in this view says the words heard so far itself, before it does anything; before the
-    /// user goes to another, or copies, the caller is to.
+    /// with nothing said, only takes those away. The user speaks no more then. A key but Escape, a
+    /// paste or a select in this view says the words heard so far itself, before it does anything;
+    /// before the user goes to another, or copies, the caller is to.
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
         // It may have become a password's since, or none.

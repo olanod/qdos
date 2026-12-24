@@ -53,7 +53,7 @@ pub(crate) struct AtOnce {
 /// What became of what the user said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// It is in the field.
+    /// All of it is in the field.
     Whole,
     /// The field is full: only as many of its words are in it as there was room for.
     Cut,
@@ -129,9 +129,7 @@ impl Kept {
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
     /// nothing, and are spaces where the field has one line. With no text in it, it is no paste.
     pub(crate) fn paste(&mut self, node: NodeId, field: &Field, typed_in: Version, text: &str) {
-        // No more of it than could fit, before any work on it.
-        let text = text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default();
-        let text: String = text
+        let text: String = at_most(text)
             .replace("\r\n", "\n")
             .chars()
             .filter_map(|c| match c {
@@ -154,10 +152,10 @@ impl Kept {
     }
 
     /// Shows the `words` heard so far at the caret, in place of those before them, if the user still
-    /// speaks there: whether they do.
+    /// speaks there: whether they do. No more of them are kept than a field takes.
     pub fn hears(&mut self, words: &str) -> bool {
         let Some(heard) = &mut self.typing.heard else { return false };
-        (heard.value, self.moved) = (words.into(), true);
+        (heard.value, self.moved) = (at_most(words).into(), true);
         true
     }
 
@@ -223,6 +221,11 @@ pub(crate) fn caret(text: &str, after: usize) -> usize {
 /// is selected.
 fn around(text: &str, from: Caret) -> (&str, &str) {
     text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default()
+}
+
+/// As much of `text` as a field could take, for no work on more than that.
+fn at_most(text: &str) -> &str {
+    text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default()
 }
 
 /// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of
