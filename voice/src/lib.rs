@@ -10,6 +10,25 @@
 //! One thread does all of it. It takes the longest over the text, up to a second or so,
 //! while the sound waits in the driver's buffer; between two words of it the shell's
 //! next ask is looked for.
+//!
+//! What is left to whoever opens the microphone:
+//! - The 20 s and the pause are counted in samples. A microphone that gives none needs a
+//!   clock beside them, or it stays open.
+//! - As the id that is listened to changes, what the driver still holds is of the time
+//!   before, and is dropped.
+//! - The microphone closes as the last text begins to be made, not once it is made.
+//!
+//! The way through the model: the sound comes in pieces (`engine`); the encoder makes a
+//! frame, a row of numbers, of each 20 ms (`encoder`); the decoder writes the text a token at
+//! a time, each the likeliest after those before it and the frames (`decoder`); and the
+//! tokens' pieces of words make the text (`engine`). Both are layers of the few operations in
+//! `maths`, on the numbers that `weights` reads from the model's file. The counts of layers
+//! and heads, the windows and the tokens that begin and end are those of the model's
+//! `config.json`, which is not read.
+//!
+//! It computes what `moonshine_streaming` in Hugging Face's `transformers` does. `just hears`
+//! tests it on the real models, while `just test` has only one of zeros: who changes the
+//! maths, the encoder or the decoder runs both.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -28,7 +47,7 @@ mod weights;
 use std::time::Duration;
 
 pub use conversation::Conversation;
-pub use engine::{Engine, MODELS, Model, Moonshine, Pinned};
+pub use engine::Engine;
 
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;

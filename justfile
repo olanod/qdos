@@ -94,6 +94,7 @@ test:
     cargo clippy -p models -- -D warnings
     cargo clippy -p speech -- -D warnings
     cargo clippy -p voice -- -D warnings
+    cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
@@ -119,7 +120,7 @@ words:
         | sort-by {|it| 0 - $it.often } | uniq-by --ignore-case word | each {|it| $"($it.word)\n" } | str join | save -f shell/words/en.txt
 
 # The models that hear, by the files that `voice` pins, and the test that needs them.
-# Fetch the models, 286 MB, unless they are there, and test that they hear two recorded clips.
+# Fetch the models, 286 MB, unless they are there, and test that they hear two recorded clips. A file that came wrong is to be deleted.
 hears:
     let from = [[model revision]; \
         [moonshine-streaming-tiny f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a] \
@@ -128,7 +129,7 @@ hears:
         let file = $"target/models/($it.model)/($name)"; \
         if not ($file | path exists) { \
             mkdir ($file | path dirname); \
-            http get --raw $"https://huggingface.co/moonshine-ai/($it.model)/resolve/($it.revision)/($name)" | save --raw $"($file).part"; \
+            http get --raw $"https://huggingface.co/moonshine-ai/($it.model)/resolve/($it.revision)/($name)" | save --raw --force $"($file).part"; \
             mv $"($file).part" $file \
         } \
     } }

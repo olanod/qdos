@@ -1,13 +1,13 @@
 //! For the tests: a model as small as can be, in files like the real ones, which takes
 //! any sound and says what it is told to; and the clips.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use speech::Language;
 
-use crate::{Model, Pinned, RATE};
+use crate::{RATE, engine::{Model, Pinned, hex}, weights::Weights};
 
 /// A tensor's shape and numbers, by its name.
 pub type Tensors = BTreeMap<String, (Vec<usize>, Vec<f32>)>;
@@ -72,6 +72,13 @@ pub fn safetensors(tensors: &Tensors) -> Vec<u8> {
     file(&Value::Object(header), &data)
 }
 
+/// The same, open to be read.
+pub fn weights(tensors: &Tensors) -> Weights {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&safetensors(tensors)).unwrap();
+    Weights::read(file).unwrap()
+}
+
 /// A file with that header.
 pub fn file(header: &Value, data: &[u8]) -> Vec<u8> {
     let header = header.to_string();
@@ -95,17 +102,19 @@ pub fn model(folder: &Path, pieces: &[&str], endless: bool) -> Model {
     all.extend(pieces);
     let vocab: BTreeMap<_, _> = all.iter().enumerate().map(|(token, piece)| (piece, token)).collect();
     fs::create_dir_all(folder.join("fake")).unwrap();
-    let pinned = |name: &str, bytes: Vec<u8>| {
-        fs::write(folder.join("fake").join(name), &bytes).unwrap();
-        let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        Pinned { len: bytes.len() as u64, sha256: sha256.leak() }
-    };
+    let vocab = json!({ "model": { "vocab": vocab } }).to_string();
     Model {
         language: Language::ENGLISH,
         folder: "fake",
-        weights: pinned("model.safetensors", safetensors(&tensors(&next, || 0.0))),
-        tokenizer: pinned("tokenizer.json", json!({ "model": { "vocab": vocab } }).to_string().into()),
+        weights: pinned(&folder.join("fake/model.safetensors"), &safetensors(&tensors(&next, || 0.0))),
+        tokenizer: pinned(&folder.join("fake/tokenizer.json"), vocab.as_bytes()),
     }
+}
+
+/// Writes the file `path`, which is then the one meant.
+pub fn pinned(path: &Path, bytes: &[u8]) -> Pinned {
+    fs::write(path, bytes).unwrap();
+    Pinned { len: bytes.len() as u64, sha256: hex(&Sha256::digest(bytes)).leak() }
 }
 
 /// The clip `clips/<name>.flac`.

@@ -16,7 +16,8 @@ const SLICES: usize = 4;
 /// How many frames each layer looks back and ahead.
 const WINDOWS: [(usize, usize); 6] = [(16, 4), (16, 4), (16, 0), (16, 0), (16, 4), (16, 4)];
 
-/// Makes a row of the last five, at every second row.
+/// Makes a row of the last five, at every second row. Each time but the last it is given an
+/// even number of rows.
 struct Conv {
     /// Its inputs are the five rows, one after the other.
     linear: Linear,
@@ -28,7 +29,7 @@ impl Conv {
     const ROWS: usize = 5;
     const STEP: usize = 2;
 
-    fn load(weights: &Weights, name: &str) -> io::Result<Self> {
+    fn load(weights: &mut Weights, name: &str) -> io::Result<Self> {
         // `[out, in, 5]`: for each output, the five weights of each input.
         let kernel = weights.rows(&format!("{name}.weight"))?;
         let constants = weights.rows(&format!("{name}.bias"))?;
@@ -53,6 +54,8 @@ impl Conv {
     }
 }
 
+/// Adds to a frame's row what it finds in the frames around it, then what two linear layers
+/// make of it.
 struct Layer {
     attention: Attention,
     attention_norm: Norm,
@@ -68,14 +71,14 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &Weights, i: usize, (back, ahead): (usize, usize)) -> io::Result<Self> {
+    fn load(weights: &mut Weights, i: usize, (back, ahead): (usize, usize)) -> io::Result<Self> {
         let name = |part| format!("model.encoder.layers.{i}.{part}");
         Ok(Self {
-            attention: Attention::load(weights, &name("self_attn"))?,
-            attention_norm: Norm::load(weights, &name("input_layernorm.gamma"), 1.0)?,
-            wide: Linear::load(weights, &name("mlp.fc1"))?,
-            narrow: Linear::load(weights, &name("mlp.fc2"))?,
-            linear_norm: Norm::load(weights, &name("post_attention_layernorm.gamma"), 1.0)?,
+            attention: weights.attention(&name("self_attn"))?,
+            attention_norm: weights.norm(&name("input_layernorm.gamma"), 1.0)?,
+            wide: weights.linear(&name("mlp.fc1"))?,
+            narrow: weights.linear(&name("mlp.fc2"))?,
+            linear_norm: weights.norm(&name("post_attention_layernorm.gamma"), 1.0)?,
             back,
             ahead,
             seen: Seen::default(),
@@ -112,16 +115,17 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn load(weights: &Weights) -> io::Result<Self> {
+    pub fn load(weights: &mut Weights) -> io::Result<Self> {
         let name = |part| format!("model.encoder.embedder.{part}");
         let layers = WINDOWS.iter().enumerate().map(|(i, window)| Layer::load(weights, i, *window));
+        let layers = layers.collect::<io::Result<_>>()?;
         Ok(Self {
             // One number.
             gain: weights.rows(&name("comp.log_k"))?.iter().flatten().sum::<f32>().exp(),
-            linear: Linear::load(weights, &name("linear"))?,
+            linear: weights.linear(&name("linear"))?,
             convs: [Conv::load(weights, &name("conv1"))?, Conv::load(weights, &name("conv2"))?],
-            layers: layers.collect::<io::Result<_>>()?,
-            norm: Norm::load(weights, "model.encoder.final_norm.gamma", 1.0)?,
+            layers,
+            norm: weights.norm("model.encoder.final_norm.gamma", 1.0)?,
             rest: Vec::new(),
         })
     }
@@ -163,15 +167,26 @@ impl Encoder {
 mod tests {
     use super::*;
     use crate::fake;
-    use std::io::Write;
+
+    /// A kernel has, for each output, the five weights of each input. A row made is the sum over
+    /// the last five rows, the newest by the last weight, at every second row.
+    #[test]
+    fn a_conv_weighs_the_last_five_rows() {
+        let kernel = [1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let tensors = [("c.weight", vec![1, 2, 5], kernel.to_vec()), ("c.bias", vec![1], vec![0.5])];
+        let tensors = tensors.map(|(name, shape, numbers)| (name.to_owned(), (shape, numbers)));
+        let mut conv = Conv::load(&mut fake::weights(&tensors.into()), "c").unwrap();
+        // The first row has a 1 for the first input, the second one for the second. The four rows
+        // before them are zero.
+        let made = conv.forward(Rows::new(2, vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(made.iter().flatten().copied().collect::<Vec<_>>(), [5.0 + 0.5, 3.0 + 40.0 + 0.5]);
+    }
 
     /// Whatever pieces the sound comes in, the frames are the same.
     #[test]
     fn frames_do_not_depend_on_the_pieces() {
-        let mut file = tempfile::tempfile().unwrap();
         let tensors = fake::tensors(&[0; 3], fake::numbers());
-        file.write_all(&fake::safetensors(&tensors)).unwrap();
-        let mut encoder = Encoder::load(&Weights::read(file).unwrap()).unwrap();
+        let mut encoder = Encoder::load(&mut fake::weights(&tensors)).unwrap();
         let sound = &fake::clip("en")[..16_123];
         let mut heard = |piece: usize| {
             encoder.reset();

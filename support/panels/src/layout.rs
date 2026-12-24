@@ -254,7 +254,8 @@ impl Layout {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
     }
 
-    /// The same, to be drawn over what is `on` so far in front of the panel, as a level says it.
+    /// The same, to be drawn over what is `on` so far in front of the panel, as a level says it: with
+    /// the surface and the edge of what opens over the rest.
     pub fn over(self, on: f32) -> Layout {
         Layout { height: height::MOST.min(on + height::KEYS), ..self }
     }

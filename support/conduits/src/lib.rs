@@ -472,6 +472,21 @@ impl<S, R> AsRawFd for Conduit<S, R> {
     }
 }
 
+/// Whether `c`, in a text from another process, does something else than show: to be refused or
+/// replaced where the text is shown, or goes on to who reads more than is seen. These are the
+/// control characters, those that end a line or turn the text around them (by which `txt.exe`
+/// reads as `exe.txt`), and those that nobody sees and whole texts can be written in. The
+/// joiners, which some scripts and emoji need, are none; the few flags made of tags are lost.
+pub fn is_hidden(c: char) -> bool {
+    let lines_and_turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}');
+    // Among them the turns U+2066 to U+2069, and the tags and selectors from U+E0000 on.
+    let unseen = matches!(
+        c,
+        '\u{ad}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}'
+    );
+    c.is_control() || lines_and_turns || unseen
+}
+
 pub mod fd;
 #[cfg(test)]
 mod tests;

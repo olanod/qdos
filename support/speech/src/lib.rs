@@ -2,10 +2,10 @@
 //! conduit: the shell asks it to listen, and gets what was said as text. The sound
 //! itself never crosses.
 //!
-//! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it. First
-//! come levels and the words so far, then one [`Heard::Text`] or [`Heard::Ended`], and
-//! nothing with that id after it. One `Listen` runs at a time: a newer one ends the
-//! older as [`Why::Cancelled`].
+//! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it: levels
+//! and the words so far, then one [`Heard::Ended`], and nothing with that id after it.
+//! One `Listen` runs at a time: a newer one ends the older as [`NoText::Cancelled`].
+//! There is no hello, as both ends come in one image.
 //!
 //! The process that hears runs a model over what a microphone picks up, so the shell
 //! trusts it no further than a device: each message is bounded, and its text checked
@@ -16,7 +16,7 @@
 
 use std::{fmt, time::Duration};
 
-use conduits::{Conduit, Message};
+use conduits::{Conduit, Message, is_hidden};
 use serde::{Deserialize, Serialize};
 
 /// The shell's end.
@@ -26,6 +26,9 @@ pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
 /// The longest one `Listen` hears: then it ends, with the text of what it has.
 pub const LISTEN_MAX: Duration = Duration::from_secs(20);
+/// Between two levels, and between two times the words so far, at least.
+pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
+pub const WORDS_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest [`Line`], in bytes: 20 s of quick speech are some 400.
 pub const LINE_MAX: usize = 2048;
@@ -52,27 +55,25 @@ pub struct FromVoice {
 }
 
 impl Message for FromVoice {
-    /// The longest, a line: an id of five bytes, a tag, and a length of two.
-    const MAX_LEN: usize = 5 + 1 + 2 + LINE_MAX;
+    /// The longest, a text: an id of five bytes, two tags, and a line with a length of two.
+    const MAX_LEN: usize = 5 + 2 + 2 + LINE_MAX;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    /// How loud it is, from 0 to 255: at most ten a second. The first says that the
+    /// How loud it is, from 0 to 255, each [`LEVEL_EVERY`]. The first says that the
     /// microphone is open.
     Level(u8),
-    /// The words so far, instead of those before: about once a second. Later ones may
-    /// change any of them, and a slow or busy processor leaves them out.
+    /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
+    /// later ones may change any of them, and a slow or busy processor leaves them out.
     Words(Line),
-    /// All that was said.
-    Text(Line),
-    /// Nothing more comes, and there is no text.
-    Ended(Why),
+    /// Nothing more comes: all that was said, or why there is no text.
+    Ended(Result<Line, NoText>),
 }
 
-/// Why a `Listen` ended without a text.
+/// Why there is no text.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Why {
+pub enum NoText {
     /// The shell cancelled it, or asked for another.
     Cancelled,
     /// Nobody spoke, or no word was made out.
@@ -86,7 +87,7 @@ pub enum Why {
 /// A language, by its two letters in ISO 639-1. Any two letters are one here: which
 /// have a model is for the process that hears to know, so a new one changes no
 /// message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "[u8; 2]")]
 pub struct Language([u8; 2]);
 
@@ -106,32 +107,27 @@ impl TryFrom<[u8; 2]> for Language {
     }
 }
 
-/// One line of text, not empty, of at most [`LINE_MAX`] bytes, with nothing in it that
-/// controls how text is laid out. Neither its `Debug` nor its error tells the text,
-/// so that no log does.
+impl fmt::Debug for Language {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.0.escape_ascii())
+    }
+}
+
+/// One line of text, of at most [`LINE_MAX`] bytes, with something to see in it and
+/// nothing hidden ([`is_hidden`]). Neither its `Debug` nor its error tells the text, so
+/// that no log does.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Line(String);
 
 impl Line {
-    /// The line that `text` makes: each run of blanks and refused characters is one
-    /// space, and what goes over the limit is left out, by whole words where there are
-    /// any. `None` if nothing is left.
+    /// The line that `text` makes: each run of blanks and hidden characters is one space,
+    /// and what goes over the limit is cut off. `None` if there is nothing to see.
     pub fn new(text: &str) -> Option<Self> {
-        let mut line = String::new();
-        for word in text.split(|c: char| c.is_whitespace() || refused(c)).filter(|word| !word.is_empty()) {
-            let space = usize::from(!line.is_empty());
-            if line.len() + space + word.len() > LINE_MAX {
-                if line.is_empty() {
-                    line.push_str(word.get(..word.floor_char_boundary(LINE_MAX))?);
-                }
-                break;
-            }
-            if space > 0 {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
+        let words = text.split(|c: char| c.is_whitespace() || is_hidden(c)).filter(|word| !word.is_empty());
+        let mut line = words.collect::<Vec<_>>().join(" ");
+        // Longer than a model makes of what it may hear, so the cut can be inside a word.
+        line.truncate(line.floor_char_boundary(LINE_MAX));
         Self::try_from(line).ok()
     }
 
@@ -144,11 +140,16 @@ impl TryFrom<String> for Line {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        match text.len() {
-            0 => Err("an empty line"),
-            1..=LINE_MAX if !text.contains(refused) => Ok(Self(text)),
-            1..=LINE_MAX => Err("a line with a control character"),
-            _ => Err("a line that is too long"),
+        // The joiners, and the space without width, are for between other characters.
+        let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}');
+        if text.len() > LINE_MAX {
+            Err("a line that is too long")
+        } else if text.contains(is_hidden) {
+            Err("a line with a hidden character")
+        } else if text.chars().all(blank) {
+            Err("a line with nothing to see")
+        } else {
+            Ok(Self(text))
         }
     }
 }
@@ -157,13 +158,6 @@ impl fmt::Debug for Line {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("Line(..)")
     }
-}
-
-/// Whether a line may not hold `c`: the control characters, which end a line or drive a
-/// terminal, the two separators that end one as well, and those that turn the direction
-/// of the text around them.
-fn refused(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -181,7 +175,7 @@ mod tests {
 
     #[test]
     fn the_longest_messages_are_the_limit() {
-        let longest = answer(Heard::Text(line(&"x".repeat(LINE_MAX))));
+        let longest = answer(Heard::Ended(Ok(line(&"x".repeat(LINE_MAX)))));
         assert_eq!(encode(&longest).unwrap().len(), FromVoice::MAX_LEN);
         assert!(Datagram::new(&longest).is_ok());
         let longest = ToVoice::Listen { id: u32::MAX, language: Language::SPANISH };
@@ -195,11 +189,11 @@ mod tests {
         let heard = [
             Heard::Level(255),
             Heard::Words(text.clone()),
-            Heard::Text(text),
-            Heard::Ended(Why::Cancelled),
-            Heard::Ended(Why::NothingHeard),
-            Heard::Ended(Why::NoMicrophone),
-            Heard::Ended(Why::NoModel),
+            Heard::Ended(Ok(text)),
+            Heard::Ended(Err(NoText::Cancelled)),
+            Heard::Ended(Err(NoText::NothingHeard)),
+            Heard::Ended(Err(NoText::NoMicrophone)),
+            Heard::Ended(Err(NoText::NoModel)),
         ];
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
@@ -216,13 +210,15 @@ mod tests {
         // As `Line` and `Language` encode, but with nothing checked.
         let text = |text: &str| decode::<Line>(&encode(&text).unwrap());
         assert_eq!(text("a line"), Ok(line("a line")));
-        for bad in ["", "two\nlines", "\u{1b}[2J", "nul\0", "\u{85}", "a\u{2028}b", "\u{202e}abc", "\u{2066}abc"] {
+        // Nothing to see, and what is hidden: `conduits` tests its whole list.
+        for bad in ["", " ", "\u{a0}", "\u{200d}", "two\nlines", "\u{1b}[2J", "a\u{2028}b", "\u{202e}abc", "a\u{e0061}"] {
             assert!(text(bad).is_err(), "{bad:?}");
         }
         assert!(text(&"x".repeat(LINE_MAX)).is_ok());
         assert!(text(&"x".repeat(LINE_MAX + 1)).is_err());
         assert!(decode::<Line>(&[2, 0xc3, 0x28]).is_err(), "not UTF-8");
         assert_eq!(decode(b"en"), Ok(Language::ENGLISH));
+        assert_eq!(format!("{:?}", Language::ENGLISH), "en");
         for bad in [b"EN", b"e ", b"\0\0", b"\xc3\xb1"] {
             assert!(decode::<Language>(bad).is_err(), "{bad:?}");
         }
@@ -233,15 +229,15 @@ mod tests {
         let made = |text: &str| Line::new(text).map(|line| line.as_str().to_owned());
         assert_eq!(made("  one\n two\u{2028}\tthree\u{202e} "), Some("one two three".to_owned()));
         assert_eq!(made(" \n\0 "), None);
-        // Whole words, 2047 bytes of them: the next does not fit.
-        assert_eq!(made(&"seven77 ".repeat(300)), Some("seven77 ".repeat(256).trim_end().to_owned()));
-        // One word of characters of three bytes, 682 of which fit.
+        assert_eq!(made("\u{200d}"), None);
+        assert_eq!(made(&"eight888 ".repeat(300)), Some("eight888 ".repeat(300)[..LINE_MAX].to_owned()));
+        // Characters of three bytes, 682 of which fit.
         assert_eq!(made(&"時".repeat(1000)), Some("時".repeat(682)));
     }
 
     #[test]
     fn a_text_is_told_to_no_log() {
-        let message = answer(Heard::Text(line("secret")));
+        let message = answer(Heard::Ended(Ok(line("secret"))));
         assert!(!format!("{message:?}").contains("secret"));
         let error = decode::<Line>(&encode(&"secret\n").unwrap()).unwrap_err();
         assert!(!format!("{error:?} {error}").contains("secret"));

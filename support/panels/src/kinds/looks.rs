@@ -54,7 +54,7 @@ const PLATE_BESIDE: f32 = 1.5;
 
 /// The surface of what opens over the rest, but for its radius; and its radius and what is
 /// around what is in it, in lines, but for lists of rows and what is only read.
-pub(super) const OVER: Surface = Surface { border: Some(Role::Border), ..QUIET };
+pub(crate) const OVER: Surface = Surface { border: Some(Role::Border), ..QUIET };
 const OVER_RADIUS: f32 = 0.8;
 pub(super) const OVER_PADDING: f32 = 1.0;
 
