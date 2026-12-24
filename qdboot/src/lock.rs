@@ -438,6 +438,11 @@ impl<'a> Mirror<'a> {
         // By its hash: a file pinned so is the same whichever URL names it.
         let dir = self.cache.join("sha256");
         fs::create_dir_all(&dir)?;
+        let path = dir.join(&**sha256);
+        // What is there waits for no other run.
+        if let Ok(bytes) = sha256.read(&path) {
+            return Ok(bytes);
+        }
         // Until the end one run alone writes there: another could write on in a file that
         // this one has checked.
         let alone = fs::File::open(&dir)?;
@@ -445,7 +450,6 @@ impl<'a> Mirror<'a> {
             (self.say)(format!("{url}: another qdboot is downloading: waiting for it"));
             alone.lock()?;
         }
-        let path = dir.join(&**sha256);
         if let Some(bytes) = from_cache(&path, check) {
             return bytes;
         }
@@ -1013,7 +1017,8 @@ mod tests {
         assert_eq!(fs::read_dir(cache.join("sha256")).unwrap().count(), 0);
     }
 
-    /// Of two runs at once that lack a file, one downloads it, and the other waits for it.
+    /// Of two runs at once that lack a file, one downloads it, and the other waits for it. What is
+    /// there is had while another run downloads.
     #[test]
     fn two_runs_download_a_file_once() {
         use std::{
@@ -1038,6 +1043,9 @@ mod tests {
             scope.spawn(run);
             scope.spawn(run);
         });
+        let other = fs::File::open(cache.join("sha256")).unwrap();
+        other.lock().unwrap();
+        run();
         assert_eq!(times.into_inner(), 1);
     }
 
