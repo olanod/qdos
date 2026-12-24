@@ -208,6 +208,8 @@ pub struct Views {
     /// Whether there was no view for a key, or no room for it or for a select: the next keys are
     /// for no view, until Escape or a select.
     lost: bool,
+    /// The app that may show a world.
+    world: Option<String>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -403,6 +405,21 @@ impl Views {
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
+    }
+
+    /// Has `app` alone show a world behind the panels.
+    pub fn allow_world(&mut self, app: &str) {
+        self.world = Some(app.into());
+    }
+
+    /// Has the `app` that ended show no world: another process may hold its conduit open still.
+    pub fn app_ended(&mut self, app: &str) {
+        self.world.take_if(|world| world == app);
+    }
+
+    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
+    pub fn wants_world(&self) -> bool {
+        self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
     }
 
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
@@ -1528,6 +1545,28 @@ pub(crate) mod tests {
         assert!(says(&shown, 1, "demo", None));
         let _new = connect(&mut views, "demo", Counter::default());
         assert!(notes(&views.shown(), 1, "demo is starting…"));
+    }
+
+    /// A world is to show from the conduit of the app that may show one until that or the app
+    /// ends, whatever the others do.
+    #[test]
+    fn a_world_is_there_while_its_app_is() {
+        let mut views = Views::default();
+        let _other = connect(&mut views, "other", Counter::default());
+        assert!(!views.wants_world());
+        for held in [true, false] {
+            let demo = connect(&mut views, "demo", Counter::default());
+            views.allow_world("demo");
+            views.app_ended("other");
+            assert!(views.wants_world());
+            if held {
+                views.app_ended("demo");
+                assert!(!views.wants_world());
+            }
+            drop(demo);
+            until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
+            assert!(!views.wants_world());
+        }
     }
 
     /// A notice is on its panel, above its middle and clear of the reticle there.
