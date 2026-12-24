@@ -8,7 +8,7 @@ use s4_protocol::{
 use s4_rui::Picture;
 
 use super::*;
-use crate::VIEW_PIXELS;
+use crate::{VIEW_PICTURES, VIEW_PIXELS};
 
 /// A PNG's start, which says how large it is, and bytes up to `length`, as `seed` has them.
 fn file([width, height]: [u32; 2], length: usize, seed: u8) -> Vec<u8> {
@@ -119,15 +119,16 @@ fn a_picture_that_goes_meanwhile_harms_nothing() {
     }
 }
 
-/// Past the 32 pictures that the shell takes at once, one comes as another goes.
+/// Past the pictures that the shell takes at once, one comes as another goes.
 #[test]
 fn a_picture_that_goes_gives_its_place_to_another() {
-    let all: Vec<_> = (0..34).map(|seed| file([64, 48], 90, seed)).collect();
+    let most = usize::from(VIEW_PICTURES);
+    let all: Vec<_> = (0..).take(most + 2).map(|seed| file([64, 48], 90, seed)).collect();
     let picture = |file: &Vec<u8>| Picture::png(file).unwrap();
     let names = ["a bean", "a pea"].into_iter().chain(iter::repeat("a leek"));
     let (mut client, mut server) = connect(Album(names.zip(all.iter().map(picture)).collect()));
-    assert!(files(&mut client, &mut server) == all[..32]);
-    for (name, next) in [("a bean", 32), ("a pea", 33)] {
+    assert!(files(&mut client, &mut server) == all[..most]);
+    for (name, next) in [("a bean", most), ("a pea", most + 1)] {
         press(&mut client, name);
         assert!(files(&mut client, &mut server) == all[next..=next]);
     }

@@ -29,8 +29,8 @@
 //! only what the document names, and of that
 //!
 //! - PNGs of at most `max_flow_credit` bytes ([`LIMITS`]), each side at most [`MAX_SIDE`] pixels;
-//! - at most `max_open_resources` at once: one more waits, and comes once the document names one of
-//!   them no longer;
+//! - at most [`VIEW_PICTURES`] at once: one more waits, and comes once the document names one of them
+//!   no longer;
 //! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
 //!   it, though another goes, and the app is not told: the shell's log says so.
 //!
@@ -89,7 +89,7 @@ pub const LIMITS: Limits = Limits {
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
     max_pending_calls: 0,
-    max_open_resources: 32,
+    max_open_resources: VIEW_PICTURES,
     max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
     // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
     max_flow_chunk: 32 << 10,
@@ -127,6 +127,8 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
+/// The most pictures that the shell has for a view.
+pub const VIEW_PICTURES: u16 = 64;
 /// The most pixels of a side of a picture that the shell takes.
 pub const MAX_SIDE: u32 = 4096;
 /// The most pixels of all the pictures that the shell has for a view, by the sizes that its document
