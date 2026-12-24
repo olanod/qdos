@@ -1,0 +1,20 @@
+[package]
+name = "qdos-voice"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only AND MIT"
+publish = false
+
+# The app that hears, for a distro to declare with the grant `microphone` and a conduit to
+# the shell. Linked with eyra, so `just test` leaves it out of its workspace run; its logic
+# is the `voice` crate's.
+[[bin]]
+name = "qdos-voice"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"] }
+qdos = { path = "../../qdos" }
+rustix = { workspace = true, features = ["process"] }
+voice = { path = ".." }

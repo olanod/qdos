@@ -199,7 +199,8 @@ impl AsFd for Conversation {
 
 impl Listen {
     fn new(id: u32, language: Language) -> Self {
-        Self { id, language, pause: Pause::new(), samples: 0, words_at: 0, level: (0.0, 0), waiting: Vec::new(), over: false }
+        let (pause, level, waiting) = (Pause::new(), (0.0, 0), Vec::new());
+        Self { id, language, pause, samples: 0, words_at: 0, level, waiting, over: false }
     }
 
     /// How loud it was since the last level, if that is due: 0 is −60 dB or less, and 255

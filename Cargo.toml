@@ -35,6 +35,7 @@ members = [
   "firmware/app",
   "user-test",
   "voice",
+  "voice/bin",
   "demo",
   "stress",
   "shell",

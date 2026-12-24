@@ -45,13 +45,15 @@ mod engine;
 mod fake;
 mod finder;
 mod maths;
+mod microphone;
 mod pause;
 mod pinned;
+mod process;
 mod weights;
 
 use std::time::Duration;
 
-pub use conversation::Conversation;
+pub use process::run;
 
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;
