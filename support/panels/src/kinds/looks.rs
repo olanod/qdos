@@ -9,6 +9,7 @@ use crate::{
     Icon, Part, Role,
     layout::{At, Item, Metrics, Stands, Surface, Tree, What},
     press::{Does, Press},
+    view::{FRAME, FRAMED},
 };
 
 /// The sizes of headings, of the titles in a page, and of small text, in ems of the body's.
@@ -61,6 +62,17 @@ pub(super) const OVER_PADDING: f32 = 1.0;
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface::NONE);
 
+/// Puts `node`, a card, a row or a column, in a frame if it is the chosen one of several, with room
+/// for that whether it is or not, so that nothing moves as another is chosen. Its `surface` is not
+/// filled as that of other things chosen: what the app puts in it may be too faint to read there.
+pub(super) fn framed(node: &WidgetInstance, surface: &mut Surface, style: &mut Style) {
+    let Some(chosen) = node.flag("selected") else { return };
+    style.padding = style.padding.map(|side| LengthPercentage::length(side.into_raw().value().max(FRAMED)));
+    if chosen {
+        (surface.border, surface.thicker) = (Some(Role::Accent), FRAME);
+    }
+}
+
 impl Tree {
     /// What opens over the rest, but for lists of rows, and its style, with so many lines of
     /// `padding` around what is in it.
@@ -110,8 +122,8 @@ impl Tree {
     }
 
     /// Adds the plate `node` is, set by `style`, padded as a plate if the app does not say how,
-    /// and no wider than its parent. Its corners are only as round as its padding keeps what
-    /// is in it clear of them.
+    /// no wider than its parent, and framed if it is chosen. Its corners are only as round as its
+    /// padding keeps what is in it clear of them.
     pub(super) fn plate(&mut self, node: &WidgetInstance, mut style: Style, at: At) -> Option<At> {
         let Metrics { ch, line, .. } = self.metrics;
         let Insets { top, right, bottom, left } = node.layout.padding;
@@ -123,7 +135,9 @@ impl Tree {
             radius = radius.min((beside * ch).max(above * line));
         }
         style.max_size.width = Dimension::percent(1.0);
-        self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
+        let mut surface = Surface { radius, ..PLATE };
+        framed(node, &mut surface, &mut style);
+        self.add(Item::new(Some(node.id), What::Box(surface)), style, at)
     }
 
     /// Adds `node`, a button, on `surface`: to press, and where the keys enter its group if it is

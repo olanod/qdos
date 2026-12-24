@@ -9,13 +9,16 @@ use std::collections::BTreeMap;
 
 use s4_protocol::{CoreWidget, Identifier, NodeId, Value, WidgetInstance};
 
-use crate::{layout::MAX_DEPTH, press::Does};
+use crate::{
+    layout::MAX_DEPTH,
+    press::{Does, Part, Press},
+};
 
-/// What pressing a node does, for those that name a command; or None for one whose command is
+/// The press of a node, for those that name a command; or None for one whose command is
 /// disabled, or that is disabled itself, whether it names one or not: by the document, or by its
 /// kind (`Tree::disable`). While only its command is disabled, a field is still typed in, and a
 /// link with an address followed.
-pub(crate) type Commands = BTreeMap<NodeId, Option<Does>>;
+pub(crate) type Commands = BTreeMap<NodeId, Option<Press>>;
 
 /// The commands named in `root`.
 pub(crate) fn named(root: &WidgetInstance) -> Commands {
@@ -37,11 +40,11 @@ fn walk<'a>(
     }
     let own = node.interaction.commands.iter().filter(|command| command.enabled);
     let outer: Vec<_> = own.map(|command| (&command.id, enabled.insert(&command.id, node.id))).collect();
-    let runs = node
-        .interaction
-        .invoke
-        .as_ref()
-        .map(|command| enabled.get(command).map(|&by| Does::Run { by, command: command.clone() }));
+    let is = |flag: &str| node.props.get(flag) == Some(&Value::Bool(true));
+    let runs = node.interaction.invoke.as_ref().map(|command| {
+        let does = Does::Run { by: *enabled.get(command)?, command: command.clone() };
+        Some(Press::new(node.id, Part::Around, does).selected(is("selected")))
+    });
     // Whether its own press, to activate, does more than tell the app: it keeps that while only
     // its command is disabled.
     let has_own = match CoreWidget::from_type(&node.kind) {
@@ -50,7 +53,7 @@ fn walk<'a>(
         _ => false,
     };
     match runs {
-        _ if node.props.get("disabled") == Some(&Value::Bool(true)) => {
+        _ if is("disabled") => {
             commands.insert(node.id, None);
         }
         None => {}
@@ -258,6 +261,24 @@ mod tests {
         let left = |name| rect_of(&layout, name)[0][0];
         assert!(left("Beans") > left("Peas") && left("Peas") > 0.0);
         assert_eq!(rect_of(&layout, "Beans")[0], [2.0 * WIDTH / 40.0, LINE / 2.0]);
+    }
+
+    /// The keys enter several cards, rows or columns at the chosen one, and else at the first.
+    #[test]
+    fn the_keys_go_to_the_chosen_one() {
+        let kinds: [fn() -> Node<()>; 3] = [
+            || view::card().body(view::text("Bed")).build(),
+            || view::row().text("Bed").into(),
+            || view::column().text("Bed").into(),
+        ];
+        for (n, chosen) in (0..3).flat_map(|n| [None, Some(0), Some(2)].map(|chosen| (n, chosen))) {
+            let bed = |nth| kinds[n]().selected(chosen == Some(nth)).invoke("go").unwrap();
+            let beds = (0..3).fold(view::row().command(command("go", ())).unwrap(), |beds, nth| beds.child(bed(nth)));
+            let page = view::column().child(beds.navigation_composite("beds").unwrap());
+            let (layout, mut kept, view) = shown(page);
+            layout.key(&view, &mut kept, Key::Tab);
+            assert_eq!(kept.focus(), Some(view.targets()[chosen.unwrap_or(0)].0), "{n} {chosen:?}");
+        }
     }
 
     /// An avatar is pressed on its disc, not beside that in a wider box.

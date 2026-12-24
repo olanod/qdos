@@ -57,6 +57,11 @@ fn views_are_drawn_as_pictures() {
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
         ("choices", drawn_as(choices(), None)),
+        ("chosen", chosen(None)),
+        ("chosen-focused", chosen(Some(1))),
+        ("chosen-beside-focused", chosen(Some(0))),
+        ("chosen-row-focused", chosen(Some(3))),
+        ("chosen-tight-focused", chosen(Some(5))),
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
@@ -763,6 +768,34 @@ fn beds() -> Node<()> {
         .child(view::text("All that was sown").invoke("open").unwrap())
         .child(view::text("All that was eaten").invoke("closed").unwrap())
         .into()
+}
+
+/// Cards that a press chooses, each a picture over a name, and rows, also with next to no room in
+/// them: the second of each is the chosen one. The last card is disabled.
+fn chosen(focus: Option<usize>) -> Shown {
+    let beds = |across: f32, down: f32| {
+        painted([480, 270], move |[x, y]| {
+            let bed = (across * x).fract() > 0.15 && (down * y).fract() > 0.2;
+            if bed { [0.25 + 0.2 * x, 0.35 + 0.35 * y, 0.2, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }
+        })
+    };
+    let plans = [beds(3.0, 2.0), beds(1.0, 4.0), beds(6.0, 3.0)];
+    let card = |nth: usize, name: &'static str, about: &'static str| {
+        let plan = view::image(name, &plans[nth]).width_units(20.0).height_units(6.0);
+        let card = view::card().media(plan).header(view::text(name)).body(view::text(about)).build();
+        card.selected(nth == 1).invoke(if nth == 2 { "closed" } else { "open" }).unwrap()
+    };
+    let row = |name: &'static str, on, padding| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center).padding(padding).selected(on).invoke("open").unwrap();
+        let about = if on { "Has the key" } else { "Asked for it on Monday" };
+        row.child(view::avatar(name, Tone::Neutral, None)).column(|column| column.text(name).text(about))
+    };
+    let rows = |padding| view::column().child(row("Ada Moss", false, padding)).child(row("Nina Brook", true, padding));
+    let command = |id: &str, on| Command::new(id, id, ()).unwrap().enabled(on);
+    let page = page("Which garden?").command(command("open", true)).unwrap().command(command("closed", false)).unwrap();
+    let cards = view::row().gap(1.5).child(card(0, "Six beds", "For herbs")).child(card(1, "Four rows", "For beans"));
+    let page = page.child(cards.child(card(2, "Many small ones", "For salad")));
+    sent(drawn_as(page.child(view::row().gap(4.0).child(rows(0.0)).child(rows(0.1))), focus), &plans)
 }
 
 /// Bars with their values, bars below zero, and more than there is room for the values of.

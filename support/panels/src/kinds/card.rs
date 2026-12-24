@@ -29,9 +29,13 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::CrossAlign;
-    use s4_rui::{ButtonVariant, Node, Tone, view};
+    use s4_rui::{ButtonVariant, Command, Node, NodeBuilder, Tone, view};
 
-    use crate::{Layout, Role, view::testing::*};
+    use crate::{
+        Layout, Quad, Role,
+        layout::{Stands, Surface, What},
+        view::{FRAME, FRAMED, testing::*},
+    };
 
     /// A card's parts go down in it, whatever order they come in, clear of its edges, its
     /// header larger than the rest.
@@ -74,6 +78,61 @@ mod tests {
         let layout = Layout::new(&document(view::column().align(CrossAlign::Center).child(card(nested))), SHELL);
         let view = drawn(&layout, None);
         assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()), "{:?}", view.targets());
+    }
+
+    /// A card, a row or a column, by `kind`, of a text, a line and a button, with so much `padding`.
+    fn holder(kind: usize, padding: f64) -> Node<()> {
+        let fill = |node: NodeBuilder<()>| node.text("Beans").child(view::separator()).button("Sow", ());
+        let node = match kind {
+            0 => view::card().body(fill(view::column())).build(),
+            1 => fill(view::row()).into(),
+            _ => fill(view::column()).into(),
+        };
+        node.padding(padding)
+    }
+
+    /// The chosen one of several cards, rows or columns has a thick border, on the surface it has
+    /// anyway. It is as large as another, whatever its padding, and all in it is where it was, clear
+    /// of the border and the focus's ring.
+    #[test]
+    fn what_is_chosen_is_framed_and_nothing_moves() {
+        for (kind, padding) in (0..3).flat_map(|kind| [0.0, 0.1, 0.5, 1.0].map(|padding| (kind, padding))) {
+            let with = |chosen| {
+                let one = |nth| holder(kind, padding).selected(nth == chosen);
+                shown(view::column().child(one(0)).child(one(1)))
+            };
+            let [(layout, _, first), (other, _, second)] = [0, 1].map(with);
+            let rects = |layout: &Layout| layout.items.iter().map(|item| item.rect).collect::<Vec<_>>();
+            assert!(rects(&layout) == rects(&other) && first.cut() == second.cut(), "{kind} {padding}");
+            let two: Vec<_> = layout.items.iter().filter(|item| item.parent == Some(0)).collect();
+            assert_eq!([&first, &second].map(accented), [two[0].rect, two[1].rect], "{kind} {padding}");
+            let ([from, to], [left, right]) = (two[0].rect, two[0].content);
+            let clear = [left[0] - from[0], left[1] - from[1], to[0] - right[0], to[1] - right[1]];
+            assert!(clear.iter().all(|&clear| clear >= FRAMED - 1e-3), "{kind} {padding}: {clear:?}");
+            assert!(padding > 0.0 || clear[0] > FRAMED, "{kind}: as much as another of its kind that is pressed");
+            let sides = first.levels().iter().flat_map(|level| &level.solid);
+            let sides = sides.filter(|quad| quad.color == Role::Accent.color());
+            let thick = sides.map(|Quad { rect: [from, to], .. }| (to[0] - from[0]).min(to[1] - from[1]));
+            assert!(thick.fold(0.0, f32::max) >= FRAME + 2.0, "{kind} {padding}");
+            let (What::Box(chosen), What::Box(surface)) = (&two[0].what, &two[1].what) else { panic!() };
+            assert!(chosen.thicker > 0.0 && surface.thicker == 0.0);
+            assert_eq!(*chosen, Surface { border: chosen.border, thicker: chosen.thicker, ..*surface });
+            assert_eq!(chosen.stands == Stands::Plate, kind == 0);
+        }
+    }
+
+    /// What is on it can be read as on any other, with the focus on it or not, or disabled.
+    #[test]
+    fn what_is_chosen_can_be_read() {
+        for (kind, enabled) in (0..3).flat_map(|kind| [(kind, true), (kind, false)]) {
+            let sow = view::button("Sow", ()).variant(ButtonVariant::Ghost).disabled(!enabled);
+            let body = view::row().child(view::badge("Low", Tone::Danger)).child(sow).child(view::progress(Some(0.5)));
+            let card = view::card().header(view::text("Battery")).body(view::text("Low")).footer(body).build();
+            let command = Command::new("go", "Go", ()).unwrap().enabled(enabled);
+            let nodes = [holder(kind, 0.0), card].map(|node| node.selected(true).invoke("go").unwrap());
+            let page = nodes.into_iter().fold(view::column(), |page, node| page.child(node));
+            assert_readable(page.command(command).unwrap());
+        }
     }
 
     /// A card, and what stands on it, can be read.

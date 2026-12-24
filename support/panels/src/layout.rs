@@ -428,20 +428,21 @@ impl Text {
 }
 
 /// A rectangle with round corners behind what is in a box: what it is filled with,
-/// or else see-through; its border, if it has one, within it; its corners' radius, in
-/// pixels, as far as its size allows; and how it stands out of what it is on. What is
-/// in it keeps off its corners. None, by default.
+/// or else see-through; its border, if it has one, within it, and how much thicker that is than
+/// others; its corners' radius, as far as its size allows; and how it stands out of what it is on.
+/// Lengths are in pixels. What is in it keeps off its corners. None, by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub fill: Option<Role>,
     pub border: Option<Role>,
+    pub thicker: f32,
     pub radius: f32,
     pub stands: Stands,
 }
 
 impl Surface {
     /// The default, for constants.
-    pub const NONE: Surface = Surface { fill: None, border: None, radius: 0.0, stands: Stands::Flat };
+    pub const NONE: Surface = Surface { fill: None, border: None, thicker: 0.0, radius: 0.0, stands: Stands::Flat };
 }
 
 /// How a surface stands out of what it is on (`height.rs`): not, as a plate, or as what is to
@@ -939,11 +940,10 @@ impl Tree {
     /// at all: it runs a command where it would activate the node, or do nothing; or, if it is
     /// disabled, neither. What else its kind of widget does, as to open, it still does.
     fn commanded(&mut self, mut item: Item) -> Item {
-        let Some((node, runs)) = item.node.and_then(|node| self.commands.remove_entry(&node)) else { return item };
+        let Some(runs) = item.node.and_then(|node| self.commands.remove(&node)) else { return item };
         item.press = match (item.press.take(), runs) {
-            (Some(own), runs) if own.does == Does::Activate => runs.map(|does| Press { does, ..own }),
-            (None, Some(does)) => Some(Press::new(node, Part::Around, does)),
-            (own, _) => own,
+            (Some(own), runs) if own.does == Does::Activate => runs.map(|runs| Press { does: runs.does, ..own }),
+            (own, runs) => own.or(runs),
         };
         // A text that is disabled is as any other.
         item.disabled = item.press.is_none() && item.what.text().is_none();
