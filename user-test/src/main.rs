@@ -37,7 +37,7 @@ use rustix::{
     fs::OFlags,
     net::SendFlags,
 };
-use rusty_drm::ModeInfo;
+use rusty_drm::{Format, ModeInfo};
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, KeyState, codes};
 use serde::{Deserialize, Serialize};
 
@@ -275,7 +275,9 @@ fn set_mode(lease: &OwnedFd, target: Option<Target>) -> String {
     let (width, height) = (mode.hdisplay.into(), mode.vdisplay.into());
     let set = rusty_drm::create_dumb(lease, width, height)
         .map_err(|e| format!("dumb buffer: {e}"))
-        .and_then(|dumb| rusty_drm::add_fb(lease, width, height, &dumb).map_err(|e| format!("framebuffer: {e}")))
+        .and_then(|dumb| {
+            rusty_drm::add_fb(lease, width, height, &dumb, Format::Xrgb8888).map_err(|e| format!("framebuffer: {e}"))
+        })
         .and_then(|fb| rusty_drm::set_crtc(lease, crtc, fb, &[connector], &mode).map_err(|e| format!("CRTC: {e}")));
     match set {
         Ok(()) => format!("mode {width}x{height} set"),
