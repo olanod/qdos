@@ -129,7 +129,8 @@ impl Layout {
     /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         kept.by_keys = key != Key::Select;
-        if key == Key::Escape && self.said(kept, "") != Said::Nowhere {
+        if key == Key::Escape && kept.listens() {
+            kept.set_typing(false);
             return None;
         }
         self.keep_heard(kept);
@@ -224,36 +225,44 @@ impl Layout {
         self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
     }
 
-    /// Takes it that the user speaks from now in the field with the focus, and so types there, if they
-    /// can ([`Layout::takes_speech`]): whether they do.
+    /// Takes it that the user may speak from now in the field with the focus, if they can
+    /// ([`Layout::takes_speech`]): whether they may. They type there once words are heard.
     pub fn listen(&self, view: &View, kept: &mut Kept) -> bool {
         let takes = self.takes_speech(view, kept);
         if takes {
             kept.typing.heard = Some(Given::new(String::new(), self.version));
-            (kept.typing.on, kept.moved) = (true, true);
         }
         takes
     }
 
-    /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
-    /// with nothing said, only takes those away. The user speaks no more then. A key but Escape, a
-    /// paste or a select in this view says the words heard so far itself, before it does anything;
-    /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
+    /// Puts a sentence that was `said` where that was, in one step, in place of the words heard so far; or
+    /// with nothing said, only takes those away.
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
-        let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
-        // It may have become a password's since, or none.
-        let field = node.and_then(|node| self.field(node)).filter(|field| field.holds != Holds::Secret);
-        let Some((node, field)) = node.zip(field) else {
-            kept.typing.heard = None;
-            return Said::Nowhere;
-        };
-        kept.said(node, field, self.version, said)
+        match self.spoken_in(kept) {
+            Some((node, field)) => kept.said(node, field, self.version, said),
+            None => Said::Nowhere,
+        }
     }
 
-    /// Says the words heard so far, if the user speaks, who then speaks no more.
+    /// Puts in the words heard so far, if the user may speak, as they do something else, and what is said
+    /// from then on goes after that ([`Kept::parts`]). A key but Escape, a paste or a select in this view
+    /// does so itself, before it does anything; before the user goes to another, or copies, the caller is
+    /// to.
     pub fn keep_heard(&self, kept: &mut Kept) -> Said {
-        let words = kept.typing.heard.as_ref().map(|heard| heard.value.clone());
-        words.map_or(Said::Nowhere, |words| self.said(kept, &words))
+        match self.spoken_in(kept) {
+            Some((node, field)) => kept.keep_heard(node, field, self.version),
+            None => Said::Nowhere,
+        }
+    }
+
+    /// The field that the user may speak in, if it still is one for that: it may have become a password's.
+    fn spoken_in(&self, kept: &mut Kept) -> Option<(NodeId, &Field)> {
+        let node = kept.focus().filter(|_| kept.listens())?.node;
+        let field = self.field(node).filter(|field| field.holds != Holds::Secret);
+        if field.is_none() {
+            kept.stop_listening();
+        }
+        Some((node, field?))
     }
 
     /// Whether [`Key::Undo`] would take anything back in `view`. The words heard so far don't

@@ -325,27 +325,25 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
   only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
   takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
-- **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
-  the other language goes on in that. The words so far show in the field. The user ends it with a
-  pause, or with the same keys again, and the app is told once, of the whole text
-  ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
-  after 20 s of speech; and any other key, or a select, ends it with the words that show, but
-  Escape drops them. The same keys while the text is still being written have the user speak on
-  once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
-  have one to speak, where the system can hear and not in a password. While it listens that key
-  shows how loud the user is, and ends it. One beside it changes the language, which stays so for
-  all fields, and as they speak keeps their words and goes on in the other: the app is told of
-  each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
-  these keys keep their place and only have the marker say why. Another takes the text
-  back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
-  that has the microphone. From the ask on, until that process says it is closed, the shell shows
-  a marker over all else, which also says why there is no text. Where the marker can't be seen,
-  with the display gone, or the window hidden or not in front, a dictation ends with the words
-  that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that
-  the user speaks, and nothing said is logged. In a window the same process hears, if the window's
-  `Settings` name it. It is started with `desktop` then, and takes the microphone that the user
-  chose for their desktop from its sound server, PulseAudio or PipeWire
+- **Dictation:** a text field that the user picks, by a press, a click or a key, listens
+  until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
+  nor a password. Ctrl+Space mutes it, for all fields until the shell starts again, and
+  has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
+  so far show in the field, and at a pause the app is told of the whole sentence at once
+  ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
+  types meanwhile goes in after what they said by then
+  ([views.rs](../shell/src/views.rs)). With the glasses alone, the keys on the panel have one to
+  speak, where the system can hear and not in a password. It shows how loud the user is, and mutes. One beside it changes the language,
+  which stays so for all fields. While they can't speak, as nothing hears any more, these keys
+  keep their place and only have the marker say why. Another takes the text back while there
+  is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
+  microphone. From the ask on, until that process says it is closed, the shell shows a marker
+  over all else, which also says so for some seconds if the listening ends by anything but the
+  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
+  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
+  app is told that the user speaks, and nothing said is logged. In a window the same process
+  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
+  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its

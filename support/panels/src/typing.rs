@@ -3,13 +3,14 @@
 //! once there is room, however many keys that took, and its word shows again once it has
 //! answered the last ([`Given`]).
 //!
-//! What the user says goes in as a paste does, in one step. Until then the words heard so far show
-//! at the caret, quieter and underlined, but are not in the text, and the app is told of none:
-//! [`Layout::listen`], [`Kept::hears`], [`Layout::said`].
+//! What the user says goes in as a paste does, a sentence in one step. Until then the words heard so
+//! far show at the caret, quieter and underlined, but are not in the text, and the app is told of none:
+//! [`Layout::listen`], [`Kept::hears`], [`Layout::said`]. If the user types meanwhile, those words go in
+//! first ([`Layout::keep_heard`]), and what becomes of their sentence takes their place ([`Late`]).
 //!
 //! What is typed or said is the user's own, and never logged.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, mem, ops::Range};
 
 use s4_protocol::NodeId;
 
@@ -37,8 +38,11 @@ pub(crate) struct Typing {
     /// ([`Layout::field_gone`](crate::Layout::field_gone)) the next press ends it, whichever it is,
     /// and is lost.
     pub on: bool,
-    /// The words heard so far, while the user speaks in the field, and the version they began in.
+    /// The words heard so far of a sentence, while the user may speak in the field, and the version
+    /// that began in.
     pub heard: Option<Given<String>>,
+    /// Where what was said before the last key goes, while that is still to come.
+    pub late: Option<Late>,
     pub at_once: Option<AtOnce>,
 }
 
@@ -50,14 +54,23 @@ pub(crate) struct AtOnce {
     made: String,
 }
 
+/// The place of what the user said before a key, or anything else that they did.
+pub(crate) struct Late {
+    /// The text before it, and the words that were put in there by then.
+    before: String,
+    put: String,
+    /// Whether the caller has yet to be told that a sentence ends there.
+    parts: bool,
+}
+
 /// What became of what the user said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// All of it is in the field.
+    /// All of it is in the field, but for words that the user changed since.
     Whole,
     /// The field is full: only as many of its words are in it as there was room for.
     Cut,
-    /// The user speaks no more where they began, and it went nowhere.
+    /// The user may speak no more where they began, and it went nowhere.
     Nowhere,
 }
 
@@ -79,11 +92,19 @@ impl Kept {
         self.typing.on
     }
 
+    /// Whether they are typing, or are heard in a field: the keys are for the view then, wherever they look.
+    pub fn is_at_work(&self) -> bool {
+        self.typing.on || self.listens()
+    }
+
     /// Takes it that the user types from now in what has the focus, or no more in the view.
     pub fn set_typing(&mut self, on: bool) {
         self.redraw |= self.typing.on != on;
         self.moved |= on;
-        (self.typing.on, self.typing.caret.selected, self.typing.heard) = (on, false, None);
+        (self.typing.on, self.typing.caret.selected) = (on, false);
+        if !on {
+            self.stop_listening();
+        }
     }
 
     /// The text of the field `node`: what was typed in it, or else its `value` in the
@@ -93,9 +114,10 @@ impl Kept {
     }
 
     /// What is before the caret of the field of `layout` that the user is typing in, if it ends
-    /// there, or a word may; nothing of a password, nor of what is selected.
+    /// there, or a word may; nothing of a password, nor of what is selected, nor while words heard show
+    /// after it.
     pub fn before_caret<'a>(&'a self, layout: &'a Layout) -> Option<&'a str> {
-        let node = self.focus()?.node;
+        let node = self.focus().filter(|_| self.typing.heard.as_ref().is_none_or(|heard| heard.value.is_empty()))?.node;
         let field = layout.field(node).filter(|field| field.holds != Holds::Secret)?;
         let text = self.text(node, &field.value);
         let at = self.caret(node).filter(|caret| !caret.selected)?;
@@ -145,25 +167,93 @@ impl Kept {
         self.typed_at_once(node, field, typed_in, text, caret);
     }
 
-    /// Whether the user still speaks in the field where [`Layout::listen`] began: a key, a paste or a
-    /// select ends it, and so does the field as it loses the focus or goes.
+    /// Whether the user may still speak in the field where [`Layout::listen`] began: until they end the
+    /// typing there, or the field loses the focus or goes.
     pub fn listens(&self) -> bool {
         self.typing.heard.is_some()
     }
 
-    /// Shows the `words` heard so far at the caret, in place of those before them, if the user still
-    /// speaks there: whether they do. No more of them are kept than a field takes.
+    /// Takes it that they speak there no more, and takes away the words that show.
+    pub fn stop_listening(&mut self) {
+        self.redraw |= self.typing.heard.take().is_some();
+        self.typing.late = None;
+    }
+
+    /// Shows the `words` heard so far at the caret, in place of those before them, if the user may still
+    /// speak there: whether they may. They type there then. No more words are kept than a field takes,
+    /// and none of what was said before a key.
     pub fn hears(&mut self, words: &str) -> bool {
         let Some(heard) = &mut self.typing.heard else { return false };
-        (heard.value, self.moved) = (at_most(words).into(), true);
+        if self.typing.late.is_none() {
+            (heard.value, self.typing.on, self.moved) = (at_most(words).into(), true, true);
+        }
         true
     }
 
-    /// Puts what was `said` at the caret in `field`, in place of the words heard so far.
+    /// Whether a sentence is to end here, as the user did something else since it was last asked. What
+    /// was said until then is all there once [`Kept::parted`] is called.
+    pub fn parts(&mut self) -> bool {
+        self.typing.late.as_mut().is_some_and(|late| mem::take(&mut late.parts))
+    }
+
+    pub fn parted(&mut self) {
+        self.typing.late = None;
+    }
+
+    /// Puts the words heard so far at the caret in `field`, for what follows to go after them.
+    pub(crate) fn keep_heard(&mut self, node: NodeId, field: &Field, typed_in: Version) -> Said {
+        let words = self.typing.heard.as_mut().map(|heard| mem::take(&mut heard.value)).unwrap_or_default();
+        // None show while what was said before another key is still to come.
+        if self.typing.late.is_some() {
+            return Said::Whole;
+        }
+        let (before, rest) = around(self.text(node, &field.value), self.typing.caret);
+        let (before, rest) = (before.to_owned(), rest.len());
+        let said = self.puts(node, field, typed_in, &words);
+        let text = self.text(node, &field.value);
+        let put = text.get(before.len()..text.len().saturating_sub(rest)).unwrap_or_default().into();
+        self.typing.late = Some(Late { before, put, parts: true });
+        said
+    }
+
+    /// Puts what was `said`, a sentence, in `field`: at the caret, in place of the words heard so far; or
+    /// if the user did anything since, where it was said, in place of the words put in there, unless they
+    /// changed those.
     pub(crate) fn said(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
+        if let Some(heard) = &mut self.typing.heard {
+            (heard.value, self.moved) = (String::new(), true);
+        }
+        let text = self.text(node, &field.value).to_owned();
+        if let Some(late) = &mut self.typing.late {
+            let put = mem::take(&mut late.put);
+            let rest = text.strip_prefix(&late.before).and_then(|text| text.strip_prefix(&put));
+            if said.is_empty() || rest.is_none() && !put.is_empty() {
+                // What they saw stays.
+                late.before += &put;
+                return Said::Whole;
+            }
+            if let Some(rest) = rest {
+                let (was, from) = ([&late.before, rest].concat(), Caret { after: rest.len(), ..Caret::default() });
+                let Spoken { text: made, whole, .. } = spoken(&was, from, said, "");
+                late.before = made.strip_suffix(rest).unwrap_or(&made).into();
+                let mut caret = self.typing.caret;
+                if caret.after > rest.len() {
+                    caret.after = (caret.after + made.len()).saturating_sub(text.len());
+                }
+                self.typing.at_once = Some(AtOnce { was, caret: from, made: made.clone() });
+                self.typed(node, field, typed_in, made, caret);
+                return if whole { Said::Whole } else { Said::Cut };
+            }
+        }
+        self.puts(node, field, typed_in, said)
+    }
+
+    /// Puts what was `said` at the caret in `field`, at once.
+    fn puts(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
         let Spoken { text, caret, whole, .. } = spoken(self.text(node, &field.value), self.typing.caret, said, "");
-        self.typing.heard = None;
-        self.typed_at_once(node, field, typed_in, text, caret);
+        if !said.is_empty() {
+            self.typed_at_once(node, field, typed_in, text, caret);
+        }
         if whole { Said::Whole } else { Said::Cut }
     }
 

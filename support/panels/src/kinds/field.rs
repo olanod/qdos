@@ -279,6 +279,7 @@ mod tests {
         assert_eq!((text(&kept).as_str(), undoes(&layout, &mut kept)), ("Beans", false));
         pastes(&layout, &mut kept, " and peas");
         assert!(undoes(&layout, &mut kept));
+        kept.parted();
         assert!(layout.listen(&layout.draw(&mut kept), &mut kept) && layout.said(&mut kept, "in rows") == Said::Whole);
         assert_eq!(text(&kept), "Beans and peas in rows");
         typed(&layout, &mut kept, &[Key::Left, Key::Undo]);
@@ -334,14 +335,14 @@ mod tests {
     fn speaking(root: impl Into<Node<()>>) -> (Layout, Kept, NodeId) {
         let (layout, mut kept, view) = shown(root);
         kept.focus_on(Some(view.targets()[0].0));
-        assert!(layout.listen(&view, &mut kept) && kept.typing());
+        assert!(layout.listen(&view, &mut kept) && !kept.typing());
         let node = kept.focus().unwrap().node;
         (layout, kept, node)
     }
 
     /// Words heard so far show at the caret, quieter and underlined, each time in place of those
-    /// before, and the app is told of none; what was said is then the text, all of it at once, with
-    /// the caret after it.
+    /// before, and the app is told of none; a sentence that was said is then the text, all of it at once,
+    /// with the caret after it, and the next goes after that.
     #[test]
     fn words_heard_become_the_text_once_said() {
         for page in [field("Beans"), field("Beans").multiline()] {
@@ -356,7 +357,6 @@ mod tests {
                 (letters, under, (along / EM).round())
             };
             let along = |text| crate::measure(text).round();
-            assert_eq!(shows(&mut kept), ([5, 0], 0, along("Beans")));
             for (words, count, text) in
                 [("and be", 5, "Beans and be"), ("and peas", 7, "Beans and peas"), ("", 0, "Beans")]
             {
@@ -369,8 +369,8 @@ mod tests {
             assert_eq!(layout.said(&mut kept, "and peas."), Said::Whole);
             assert_eq!(shows(&mut kept), ([13, 0], 0, along("Beans and peas.")));
             assert_eq!(kept.report(), Some(UiEvent::Input { node, value: "Beans and peas.".into() }));
-            assert!(!kept.hears("more") && layout.said(&mut kept, "more") == Said::Nowhere && kept.typing());
-            assert_eq!(kept.text(node, ""), "Beans and peas.");
+            assert!(kept.hears("Sow") && layout.said(&mut kept, "Sow them.") == Said::Whole && kept.typing());
+            assert_eq!(kept.text(node, ""), "Beans and peas. Sow them.");
         }
     }
 
@@ -421,14 +421,15 @@ mod tests {
         }
     }
 
-    /// Escape takes the words heard away, and the user types on; before any other key, a paste or a
-    /// select they are the text, as if typed. With none heard yet a key does what it does.
+    /// Escape takes the words heard away, and ends the typing; before any other key, a paste or a
+    /// select they are the text, as if typed. With none heard yet a key does what it does. The user speaks
+    /// on unless they leave the field.
     #[test]
     fn a_key_keeps_the_words_heard() {
         let page = || view::column().child(field("Beans")).button("Sow", ());
         for (key, words, text, types) in [
-            (Key::Escape, "and", "Beans", true),
-            (Key::Escape, "", "Beans", true),
+            (Key::Escape, "and", "Beans", false),
+            (Key::Escape, "", "Beans", false),
             (Key::Char('!'), "and", "Beans and!", true),
             (Key::Char('!'), "", "Beans!", true),
             (Key::Backspace, "and", "Beans an", true),
@@ -438,7 +439,7 @@ mod tests {
             kept.hears(words);
             typed(&layout, &mut kept, &[key]);
             assert_eq!((kept.text(node, "Beans"), kept.typing()), (text, types), "{key:?} {words}");
-            assert!(!kept.listens() && layout.said(&mut kept, "peas") == Said::Nowhere, "{key:?}");
+            assert_eq!(kept.listens(), types, "{key:?}");
         }
         let (layout, mut kept, node) = speaking(page());
         kept.hears("and");
@@ -449,6 +450,37 @@ mod tests {
         let view = layout.draw(&mut kept);
         layout.select(&view, &mut kept, Some(view.targets()[1].0));
         assert_eq!((kept.text(node, ""), kept.typing()), ("Beans and", false));
+    }
+
+    /// What was said before a key goes before it, in place of the words that showed then, unless the user
+    /// changed those; and what was said after it at the caret.
+    #[test]
+    fn what_is_typed_and_said_goes_in_as_it_came() {
+        use Key::{All, Backspace, Char, Delete, Left, Undo};
+        let on = |heard: &str, keys: &[Key], said: &[&str], text: &str| {
+            let (layout, mut kept, node) = speaking(view::column().child(field("Sow")));
+            kept.hears(heard);
+            typed(&layout, &mut kept, keys);
+            assert!(kept.parts() && !kept.parts());
+            // Of what was said before the key.
+            assert!(kept.hears("more"));
+            for said in said {
+                layout.said(&mut kept, said);
+            }
+            kept.parted();
+            assert!(kept.hears("now") && layout.said(&mut kept, "now") == Said::Whole);
+            assert_eq!(kept.text(node, ""), text, "{heard} {keys:?}");
+        };
+        on("", &[Char('!')], &[], "Sow! now");
+        on("", &[Char('!')], &["beans"], "Sow beans! now");
+        on("bean", &[Char('!')], &["beans", "and peas."], "Sow beans and peas.! now");
+        on("bean", &[Char('!'), Char('!')], &[""], "Sow bean!! now");
+        on("beans", &[Backspace], &["beans."], "Sow bean now");
+        on("beans", &[Undo], &["beans."], "Sow now");
+        on("beans", &[All, Delete], &["beans."], "now");
+        on("", &[Backspace], &["beans."], "So beans. now");
+        // The caret stays where they put it.
+        on("beans", &[Left, Left], &["beans."], "Sow bea now ns.");
     }
 
     /// The user speaks in no password, and in nothing that is not a field. What they say goes only
