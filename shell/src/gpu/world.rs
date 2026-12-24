@@ -189,33 +189,45 @@ pub struct Backdrop {
     world: Option<Arc<World>>,
     /// Where the next comes, if one is asked for.
     made: Option<Receiver<World>>,
-    /// The thread, and where it is asked for a world of things. It ends once nothing can ask it.
+    /// The thread, and where it is asked. It ends once nothing can ask it.
     maker: Option<(Sender<Asked>, JoinHandle<()>)>,
     /// What is in the world made last, or in the next.
     things: Things,
     watch: Watch,
 }
 
-/// The things of a world to make, and where it is to go.
-type Asked = (Things, Sender<World>);
+/// What the maker's thread is asked.
+enum Asked {
+    /// To make a world of these things, and where it is to go.
+    Make(Things, Sender<World>),
+    /// To free one that is done with: so many meshes at once would hold a frame up.
+    Free(Box<dyn Send>),
+}
 
 impl Backdrop {
     /// Begins to make the first, without a thing, for `gpu`.
     pub fn begin(gpu: &Gpu) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
-        let ((ask, asked), (first, made)) = (mpsc::channel::<Asked>(), mpsc::channel());
+        let ((ask, asked), (next, made)) = (mpsc::channel(), mpsc::channel());
+        let _ = ask.send(Asked::Make(Things::default(), next));
         let makes = move || {
             // SAFETY: the GPU's own, which is valid for good.
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
             let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };
             let ground = Arc::new(ground);
-            let (mut things, mut next) = (Things::default(), first);
-            loop {
-                // One that nobody waits for any more is dropped here, and holds no frame up.
-                let _ = next.send(World::new(ground.clone(), &things));
+            while let Ok(first) = asked.recv() {
                 // Only the one asked for last is waited for.
-                let Ok(one) = asked.recv() else { return };
-                (things, next) = asked.try_iter().last().unwrap_or(one);
+                let mut last = None;
+                for one in iter::once(first).chain(asked.try_iter()) {
+                    match one {
+                        Asked::Make(things, next) => last = Some((things, next)),
+                        Asked::Free(done) => drop(done),
+                    }
+                }
+                if let Some((things, next)) = last {
+                    // One that nobody waits for any more is dropped here.
+                    let _ = next.send(World::new(ground.clone(), &things));
+                }
             }
         };
         let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
@@ -260,7 +272,10 @@ impl Backdrop {
         match things {
             None if !self.things.is_empty() => {
                 let bare = World::new(world.ground.clone(), &[]);
-                (self.made, self.things) = (None, Things::default());
+                self.things = Things::default();
+                // It may have come by now.
+                let made = self.made.take();
+                self.free(made);
                 self.becomes(bare);
             }
             Some(things) if self.made.is_none() && !Arc::ptr_eq(things, &self.things) => {
@@ -268,7 +283,7 @@ impl Backdrop {
                 self.made = self.maker.as_ref().map(|(ask, _)| {
                     let (next, made) = mpsc::channel();
                     // Without the thread `made` says so.
-                    let _ = ask.send((things.clone(), next));
+                    let _ = ask.send(Asked::Make(things.clone(), next));
                     made
                 });
             }
@@ -280,7 +295,15 @@ impl Backdrop {
     fn becomes(&mut self, world: World) {
         self.watch.changed(world.steps.len());
         world.step.store(self.watch.step(), Ordering::Relaxed);
-        self.world = Some(Arc::new(world));
+        let last = self.world.replace(Arc::new(world));
+        self.free(last);
+    }
+
+    /// Has the thread free what is done with. The last frames may still use it: then they are who frees it.
+    fn free(&self, done: impl Send + 'static) {
+        if let Some((ask, _)) = &self.maker {
+            let _ = ask.send(Asked::Free(Box::new(done)));
+        }
     }
 }
 
@@ -470,11 +493,13 @@ impl World {
     /// frames `took` the GPU so long.
     pub(super) fn gives_way(&self, step: usize, took: Duration) {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
+        // None if it has fewer than the last one had: nothing of it changes then.
+        let Some(what) = self.steps.get(step.min(before)) else { return };
         if step > before {
             let bound = watch::BOUND.as_millis();
-            eprintln!("The world gives way, as frames take the GPU {took:.1} ms of {bound}: {}", self.steps[step - 1]);
+            eprintln!("The world gives way, as frames take the GPU {took:.1} ms of {bound}: {what}");
         } else {
-            eprintln!("The world has room again, as frames take the GPU {took:.1} ms. Until now: {}", self.steps[step]);
+            eprintln!("The world has room again, as frames take the GPU {took:.1} ms. Until now: {what}");
         }
     }
 
@@ -526,6 +551,7 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
 /// Each with the steps of its world that it is drawn at.
 type Meshes = Vec<(Range<usize>, Mesh)>;
 
+/// Those drawn at a step; past its world's last, none.
 fn drawn_at(step: usize, meshes: &Meshes) -> Vec<&Mesh> {
     meshes.iter().filter(|(steps, _)| steps.contains(&step)).map(|(_, mesh)| mesh).collect()
 }

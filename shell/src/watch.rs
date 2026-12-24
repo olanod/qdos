@@ -58,16 +58,17 @@ impl Watch {
         }
     }
 
-    /// The step that the next frame is drawn at.
+    /// The step that the next frame is drawn at. Past the last that the world has, all that a step leaves out
+    /// is gone.
     pub fn step(&self) -> usize {
         self.step
     }
 
     /// Told that the world is another now, that can give way by so many `steps`. All goes on, as a world
-    /// may change ten times a second: the step, the last frames and the wait. Only what a step saved is
-    /// not known of this one.
+    /// may change ten times a second: the last frames, the wait, and the step, though this one may have fewer:
+    /// else one of none, in turn with a heavy one, would have that begin in full each time. Only what a step
+    /// saved is not known of this one.
     pub fn changed(&mut self, steps: usize) {
-        self.step = self.step.min(steps);
         self.saved = vec![Duration::ZERO; steps];
         self.before = None;
     }
@@ -91,9 +92,9 @@ impl Watch {
                 self.last.pop_front();
             }
             self.last.push_back(took);
-            let back = self.step.checked_sub(1).filter(|_| !held).map_or(Duration::ZERO, |last| self.saved[last]);
+            let back = self.step.checked_sub(1).filter(|_| !held).and_then(|last| self.saved.get(last));
             self.room.known += 1;
-            self.room.without += usize::from(took + back > ROOM);
+            self.room.without += usize::from(took + back.copied().unwrap_or_default() > ROOM);
         }
         // Of the longest alone, as the others may be from before what is too much came.
         let mut longest: Vec<_> = self.last.iter().copied().collect();
@@ -142,6 +143,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     const FRAME: Duration = Duration::from_nanos(16_666_667);
 
@@ -313,7 +315,27 @@ mod tests {
         assert_eq!(row.goes(2.0, |_, _| Some(9.0)), []);
     }
 
-    /// Another world goes on at the step of the last, but no lower than it has, and goes up within 10 s.
+    /// Nor does it help a heavy world to come in turn with one that has nothing to leave out.
+    #[test]
+    fn a_bare_world_does_not_bring_a_heavy_one_back() {
+        for often in [1, 2, 6, 60] {
+            let (mut row, late) = (Row::new(0), Cell::new(0));
+            for _ in 0..36_000 / (2 * often) {
+                for (steps, heavy) in [(8, true), (0, false)] {
+                    row.0.changed(steps);
+                    row.goes(often as f32 / 60.0 + 0.001, |_, step| {
+                        let took = if heavy { 22.0 - 2.0 * step as f32 } else { 6.0 };
+                        late.set(late.get() + usize::from(took > 16.7));
+                        Some(took)
+                    });
+                }
+            }
+            // Of 36,000 in 10 minutes, half of them heavy.
+            assert!(late.get() < 300, "{often}: {late:?}");
+        }
+    }
+
+    /// Another world goes on at the step of the last, also if it has fewer, and goes up within 10 s.
     #[test]
     fn a_change_keeps_the_step() {
         let mut row = Row::new(4);
@@ -321,7 +343,8 @@ mod tests {
         row.0.changed(6);
         assert_eq!(row.0.step(), 4);
         row.0.changed(2);
-        assert_eq!(row.0.step(), 2);
+        assert_eq!(row.0.step(), 4);
+        assert_eq!(row.goes(2.0, |_, _| Some(20.0)), []);
         assert_eq!(row.goes(10.0, |_, _| Some(6.0)).len(), 1);
     }
 }
