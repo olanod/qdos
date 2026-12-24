@@ -49,6 +49,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::MainAlign;
     use s4_rui::{Node, Picture as Png, view};
 
     use super::*;
@@ -169,6 +170,28 @@ mod tests {
         let thin = view::row().child(view::row().child(image([4096, 1]).height_units(2.0)));
         let ([from, to], ..) = placed(&laid_out(&document(thin)));
         assert!(to[0] - from[0] <= WIDTH);
+    }
+
+    /// What of its box around it has no room is not missing, as nothing shows there; what of the picture is.
+    #[test]
+    fn a_picture_is_cut_where_it_shows() {
+        for (lines, bottom, cut) in [(20.0, 350.0, false), (22.0, 381.0, true), (30.0, 505.0, true)] {
+            let image = image([320, 160]).width_units(10.0).height_units(lines);
+            let layout = laid_out(&document(view::column().child(view::row().child(image))));
+            let (own, picture, _) = placed(&layout);
+            assert!(own[1][1] > HEIGHT && near(picture[1][1], bottom), "{own:?} {picture:?}");
+            assert_eq!(drawn(&layout, None).cut(), cut, "{lines} lines");
+        }
+        // Past the first edge, and in a card that is too low for it.
+        let cut = |page: Node<()>| drawn(&laid_out(&document(page)), None).cut();
+        let end = |count| {
+            let images = (0..count).fold(view::column(), |page, _| page.child(image([320, 160])));
+            cut(images.justify(MainAlign::End).into())
+        };
+        assert!(end(3) && !end(2));
+        let card =
+            |high| cut(view::column().child(view::card().body(image([320, 160])).build().height_units(high)).into());
+        assert!(card(4.0) && !card(9.0));
     }
 
     /// Its alt is in the middle of its place, whole, or not at all if it has no room there.
