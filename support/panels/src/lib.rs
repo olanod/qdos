@@ -26,6 +26,7 @@ pub use typing::Said;
 pub use view::{Level, MARGIN, Moving, Pictured, Pill, Raised, View};
 
 mod commands;
+mod hand;
 mod height;
 mod kept;
 mod keys;
@@ -84,7 +85,8 @@ pub static ATLAS: Atlas =
 /// `slant[1]` further down than its left, in pixels: `rect` is where it would be upright,
 /// which doesn't bound it, so it is cut to its clip before it is made.
 /// A soft one has its `uv` below zero, the atlas's with the other sign: it is as see-through as
-/// the field there says, with no edge.
+/// the field there says, with no edge. A strong one has it so down the atlas alone: its edge is a
+/// texel further out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,
@@ -101,7 +103,7 @@ pub struct Line<'a> {
 }
 
 /// A character's glyph, in ems: how far it moves the pen, and its shape, if any.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Glyph {
     c: char,
     advance: f32,
@@ -122,83 +124,136 @@ fn glyph(c: char) -> &'static Glyph {
     found.ok().and_then(|i| font::GLYPHS.get(i)).unwrap_or(&font::REPLACEMENT)
 }
 
-/// How wide `line` is, in ems.
-pub fn measure(line: &str) -> f32 {
-    line.chars().map(|c| glyph(c).advance).sum()
-}
-
-/// `text` in lines at most `width` ems wide, the first after `lead` ems of it: broken at each
-/// newline, and between words where the next would not fit. A word wider than a line starts
-/// one, and is broken wherever the line is full, a character at least on each. Lines keep the
-/// spaces between their words, but none at their ends; a no-break space does not break.
-pub fn wrap(text: &str, width: f32, lead: f32) -> impl Iterator<Item = Line<'_>> {
-    text.split('\n').zip(iter::once(lead).chain(iter::repeat(0.0))).flat_map(move |(paragraph, mut lead)| {
-        let part = |start: usize, end: usize| paragraph.get(start..end).unwrap_or_default();
-        let mut words = words(paragraph).peekable();
-        // An empty paragraph is an empty line.
-        let mut empty = words.peek().is_none();
-        // What is left of a word that was broken.
-        let mut left = None;
-        iter::from_fn(move || {
-            let lead = mem::take(&mut lead);
-            let Some((start, mut end)) = left.take().or_else(|| words.next()) else {
-                return mem::take(&mut empty).then_some(Line { text: "", width: lead });
-            };
-            let (fits, mut wide) = fit(part(start, end), width, lead);
-            if start + fits < end {
-                left = Some((start + fits, end));
-                return Some(Line { text: part(start, start + fits), width: wide });
-            }
-            // The spaces before the next word, and the word, while they fit.
-            while let Some((next, wider)) = words
-                .peek()
-                .map(|&(_, next)| (next, wide + measure(part(end, next))))
-                .filter(|&(_, wider)| wider <= width)
-            {
-                (end, wide) = (next, wider);
-                words.next();
-            }
-            Some(Line { text: part(start, end), width: wide })
-        })
-    })
-}
-
-/// How much of `word`, in bytes, is on a line `width` ems wide after `lead` ems of it, its first
-/// character at least, and how wide that is with those.
-fn fit(word: &str, width: f32, lead: f32) -> (usize, f32) {
-    let mut wide = lead;
-    for (at, c) in word.char_indices() {
-        let wider = wide + glyph(c).advance;
-        if at > 0 && wider > width {
-            return (at, wide);
-        }
-        wide = wider;
-    }
-    (word.len(), wide)
-}
-
-/// How wide the widest word of `text` is, in ems, the first with the `lead` before it.
-fn widest_word(text: &str, mut lead: f32) -> f32 {
-    text.split(breaks).map(|word| mem::take(&mut lead) + measure(word)).fold(0.0, f32::max)
-}
-
 /// What ends a text that was cut.
 const CUT: &str = "…";
 
-/// What is left of `text` on one line at most `width` ems wide with [`CUT`] after it, or None
-/// if all of it fits.
-fn cut(text: &str, width: f32) -> Option<&str> {
-    let line = text.lines().next().unwrap_or_default();
-    if line.len() == text.len() && measure(text) <= width {
-        return None;
+/// How wide `line` is, in ems.
+pub fn measure(line: &str) -> f32 {
+    Weight::Regular.measure(line)
+}
+
+/// How heavy the glyphs of a text are. All that depends on how wide they are is asked of this.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Weight {
+    #[default]
+    Regular,
+    /// Of heavier strokes, from the same shapes.
+    Strong,
+}
+
+/// How much further a strong glyph moves the pen, in ems: some more than half of what its strokes are wider.
+const STRONG: f32 = 0.025;
+
+impl Weight {
+    /// The glyph of `c`, a strong one in the middle of its room.
+    fn glyph(self, c: char) -> Glyph {
+        let Glyph { advance, shape, .. } = *glyph(c);
+        let further = if self == Weight::Strong && advance > 0.0 { STRONG } else { 0.0 };
+        let moved = |Shape { rect, uv }| Shape { rect: rect.map(|[x, y]| [x + further / 2.0, y]), uv: self.uv(uv) };
+        Glyph { c, advance: advance + further, shape: shape.map(moved) }
     }
-    let mut left = width - measure(CUT);
-    let over = |&(_, c): &(usize, char)| {
-        left -= glyph(c).advance;
-        left < 0.0
-    };
-    let end = line.char_indices().find(over).map_or(line.len(), |(end, _)| end);
-    Some(line.get(..end).unwrap_or_default().trim_end())
+
+    /// `uv` for a shape as heavy.
+    pub fn uv(self, uv: Uv) -> Uv {
+        if self == Weight::Strong { uv.map(|[u, v]| [u, -v]) } else { uv }
+    }
+
+    /// How wide `line` is, in ems.
+    pub fn measure(self, line: &str) -> f32 {
+        line.chars().map(|c| self.glyph(c).advance).sum()
+    }
+
+    /// `text` in lines at most `width` ems wide, the first after `lead` ems of it: broken at each
+    /// newline, and between words where the next would not fit. A word wider than a line starts
+    /// one, and is broken wherever the line is full, a character at least on each. Lines keep the
+    /// spaces between their words, but none at their ends; a no-break space does not break.
+    pub fn wrap(self, text: &str, width: f32, lead: f32) -> impl Iterator<Item = Line<'_>> {
+        text.split('\n').zip(iter::once(lead).chain(iter::repeat(0.0))).flat_map(move |(paragraph, mut lead)| {
+            let part = |start: usize, end: usize| paragraph.get(start..end).unwrap_or_default();
+            let mut words = words(paragraph).peekable();
+            // An empty paragraph is an empty line.
+            let mut empty = words.peek().is_none();
+            // What is left of a word that was broken.
+            let mut left = None;
+            iter::from_fn(move || {
+                let lead = mem::take(&mut lead);
+                let Some((start, mut end)) = left.take().or_else(|| words.next()) else {
+                    return mem::take(&mut empty).then_some(Line { text: "", width: lead });
+                };
+                let (mut fits, mut wide) = self.fit(part(start, end), width, lead);
+                if start + fits < end {
+                    // One that a line of its own holds goes there whole, after what leads it.
+                    if lead > 0.0 && self.measure(part(start, end)) <= width {
+                        (fits, wide) = (0, lead);
+                    }
+                    left = Some((start + fits, end));
+                    return Some(Line { text: part(start, start + fits), width: wide });
+                }
+                // The spaces before the next word, and the word, while they fit.
+                while let Some((next, wider)) = words
+                    .peek()
+                    .map(|&(_, next)| (next, wide + self.measure(part(end, next))))
+                    .filter(|&(_, wider)| wider <= width)
+                {
+                    (end, wide) = (next, wider);
+                    words.next();
+                }
+                Some(Line { text: part(start, end), width: wide })
+            })
+        })
+    }
+
+    /// How much of `word`, in bytes, is on a line `width` ems wide after `lead` ems of it, its first
+    /// character at least, and how wide that is with those.
+    fn fit(self, word: &str, width: f32, lead: f32) -> (usize, f32) {
+        let mut wide = lead;
+        for (at, c) in word.char_indices() {
+            let wider = wide + self.glyph(c).advance;
+            if at > 0 && wider > width {
+                return (at, wide);
+            }
+            wide = wider;
+        }
+        (word.len(), wide)
+    }
+
+    /// How wide the widest word of `text` is, in ems, the first with the `lead` before it.
+    fn widest_word(self, text: &str, mut lead: f32) -> f32 {
+        text.split(breaks).map(|word| mem::take(&mut lead) + self.measure(word)).fold(0.0, f32::max)
+    }
+
+    /// What is left of `text` on one line at most `width` ems wide with [`CUT`] after it, or None
+    /// if all of it fits.
+    fn cut(self, text: &str, width: f32) -> Option<&str> {
+        let line = text.lines().next().unwrap_or_default();
+        if line.len() == text.len() && self.measure(text) <= width {
+            return None;
+        }
+        let mut left = width - self.measure(CUT);
+        let over = |&(_, c): &(usize, char)| {
+            left -= self.glyph(c).advance;
+            left < 0.0
+        };
+        let end = line.char_indices().find(over).map_or(line.len(), |(end, _)| end);
+        Some(line.get(..end).unwrap_or_default().trim_end())
+    }
+
+    /// The quads of a line as heavy, as [`quads`] has them.
+    pub fn quads(self, line: &str, size: f32, at: [f32; 2], color: Color) -> impl Iterator<Item = Quad> {
+        let set = size.is_finite() && size > 0.0 && at.iter().all(|t| t.is_finite());
+        let [mut pen, baseline] = [at[0], at[1] + ASCENDER * size];
+        line.chars().take_while(move |_| set).filter_map(move |c| {
+            let Glyph { advance, shape, .. } = self.glyph(c);
+            let x = pen;
+            pen += advance * size;
+            shape.map(|Shape { rect, uv }| Quad {
+                rect: rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]),
+                slant: [0.0; 2],
+                uv,
+                color,
+            })
+        })
+    }
 }
 
 /// Where breaks may be: any space but the no-break ones.
@@ -237,19 +292,7 @@ pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) ->
 /// the baseline is the ascender below it. None unless the size is finite and more
 /// than 0, and `at` finite.
 pub fn quads(line: &str, size: f32, at: [f32; 2], color: Color) -> impl Iterator<Item = Quad> {
-    let set = size.is_finite() && size > 0.0 && at.iter().all(|t| t.is_finite());
-    let [mut pen, baseline] = [at[0], at[1] + ASCENDER * size];
-    line.chars().take_while(move |_| set).filter_map(move |c| {
-        let Glyph { advance, shape, .. } = glyph(c);
-        let x = pen;
-        pen += advance * size;
-        shape.map(|Shape { rect, uv }| Quad {
-            rect: rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]),
-            slant: [0.0; 2],
-            uv,
-            color,
-        })
-    })
+    Weight::Regular.quads(line, size, at, color)
 }
 
 #[cfg(test)]
@@ -434,12 +477,12 @@ mod tests {
     fn a_line_is_cut_to_its_width() {
         let text = "Bench, with a back";
         let whole = measure(text);
-        assert_eq!(cut(text, whole), None);
-        assert_eq!(cut("Bench\nwith a back", whole), Some("Bench"));
-        assert_eq!(cut(text, 0.0), Some(""));
+        assert_eq!(Weight::Regular.cut(text, whole), None);
+        assert_eq!(Weight::Regular.cut("Bench\nwith a back", whole), Some("Bench"));
+        assert_eq!(Weight::Regular.cut(text, 0.0), Some(""));
         for tenths in 1..10 {
             let width = whole * tenths as f32 / 10.0;
-            let kept = cut(text, width).unwrap();
+            let kept = Weight::Regular.cut(text, width).unwrap();
             assert!(measure(kept) + measure("…") <= width && !kept.ends_with(' '), "{kept:?} in {width}");
             // No more of it fits, but for a space.
             let more = &text[..text.len().min(kept.len() + 2)];
@@ -451,7 +494,7 @@ mod tests {
     /// each line says how wide it is.
     #[test]
     fn text_wraps_greedily_between_words() {
-        let lines = |text, width| wrap(text, width, 0.0).map(|line| line.text).collect::<Vec<_>>();
+        let lines = |text, width| Weight::Regular.wrap(text, width, 0.0).map(|line| line.text).collect::<Vec<_>>();
         let two = 2.0 * measure("ab") + measure(" ");
         assert_eq!(lines("ab ab ab", two + 1e-4), ["ab ab", "ab"]);
         assert_eq!(lines("ab ab ab", two - 1e-4), ["ab", "ab", "ab"]);
@@ -462,7 +505,7 @@ mod tests {
         // No-break spaces hold, other spaces break.
         assert_eq!(lines("10\u{A0}km a\u{2003}b\tc", measure("10\u{A0}km")), ["10\u{A0}km", "a\u{2003}b", "c"]);
         assert_eq!(lines("10\u{A0}km a", measure("10\u{A0}km") - 1e-4), ["10\u{A0}k", "m a"]);
-        for line in wrap("the quick brown fox\njumps", 5.0, 0.0) {
+        for line in Weight::Regular.wrap("the quick brown fox\njumps", 5.0, 0.0) {
             assert!((line.width - measure(line.text)).abs() < 1e-5, "{line:?}");
         }
     }
@@ -471,7 +514,7 @@ mod tests {
     /// of it is a word like the others; however narrow the line, each has a character.
     #[test]
     fn a_word_wider_than_a_line_is_broken() {
-        let lines = |text, width| wrap(text, width, 0.0).map(|line| line.text).collect::<Vec<_>>();
+        let lines = |text, width| Weight::Regular.wrap(text, width, 0.0).map(|line| line.text).collect::<Vec<_>>();
         assert_eq!(lines("a wonderful day", measure("wond")), ["a", "wond", "erful", "day"]);
         assert_eq!(lines("a mmmmmm b", measure("mmmm")), ["a", "mmmm", "mm b"]);
         assert_eq!(lines("mmmm\nmm", measure("mmm")), ["mmm", "m", "mm"]);
@@ -479,10 +522,10 @@ mod tests {
             assert_eq!(lines("né€ x", width), ["n", "é", "€", "x"]);
         }
         let word = "https://example.org/".repeat(50);
-        let broken: Vec<_> = wrap(&word, 7.0, 0.0).collect();
+        let broken: Vec<_> = Weight::Regular.wrap(&word, 7.0, 0.0).collect();
         assert_eq!(broken.iter().map(|line| line.text).collect::<String>(), word);
         assert!(broken.iter().all(|line| line.width <= 7.0 && near(line.width, measure(line.text))));
-        assert_eq!(widest_word("a wonderful\u{2003}day", 0.0), measure("wonderful"));
+        assert_eq!(Weight::Regular.widest_word("a wonderful\u{2003}day", 0.0), measure("wonderful"));
     }
 
     /// A line's quads follow the pen from its box's top left, each its glyph's
@@ -529,7 +572,7 @@ mod tests {
         let sizes = [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX, SIZE];
         for text in tricky {
             for width in [0.0, -1.0, f32::NAN, f32::INFINITY, 4.0] {
-                for line in wrap(text, width, 0.0) {
+                for line in Weight::Regular.wrap(text, width, 0.0) {
                     assert!(text.contains(line.text));
                     for size in sizes {
                         quads(line.text, size, [width, size], [255; 4]).for_each(drop);
@@ -538,7 +581,7 @@ mod tests {
             }
         }
         let long = "word ".repeat(20_000) + &"x".repeat(20_000);
-        assert!(wrap(&long, 10.0, 0.0).all(|line| line.width <= 10.0));
+        assert!(Weight::Regular.wrap(&long, 10.0, 0.0).all(|line| line.width <= 10.0));
         quads(&long, SIZE, [0.0; 2], [255; 4]).for_each(drop);
     }
 }

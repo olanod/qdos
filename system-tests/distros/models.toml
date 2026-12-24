@@ -1,0 +1,2 @@
+# What the tests' image has on its partition `models`: a text, as it needs no download.
+licences = ["voice/moonshine.LICENSE"]

@@ -173,10 +173,7 @@ impl Task {
     /// Arms `pending`'s slot again, if it still holds the image.
     fn rearm(&self, mut record: Record, pending: Pending) {
         let (tag, target, attempt) = (Tag(pending.bundle, None), pending.target, pending.attempts.saturating_add(1));
-        let holds = self.open_slot(target, false).and_then(|(file, len)| {
-            bundle::holds(&mut FileSlot::new(&file, 0..len), pending.image_len, &pending.image_sha256)
-        });
-        match holds {
+        match self.holds(target, pending.image_len, &pending.image_sha256) {
             Ok(true) => match self.arm(&mut record, pending) {
                 Ok(()) => info!("Slot {target} armed again (attempt {attempt} of {ATTEMPTS})"),
                 Err(e) => warn!("{tag}: slot {target} not armed again: {e}"),
@@ -222,13 +219,22 @@ impl Task {
         let bundle = Bundle { id: verified.id, version: verified.manifest.version };
         let tag = Tag(bundle, Some(name));
         let Some(now) = self.now() else { return };
-        let record = load(Path::new(RECORD_DIR));
-        match offer(&record, &now, bundle) {
-            Offer::Install(target) => self.install(record, verified.manifest, &mut reader, target, tag),
-            Offer::Trial => info!("{tag}: ignored, a trial is running"),
-            Offer::Failed => info!("{tag}: ignored, it failed before"),
-            Offer::In(slot) => info!("{tag}: already in slot {slot}"),
-        }
+        let mut record = load(Path::new(RECORD_DIR));
+        let manifest = verified.manifest;
+        let target = loop {
+            match offer(&record, &now, bundle) {
+                Offer::Install(target) => break target,
+                Offer::Trial => return info!("{tag}: ignored, a trial is running"),
+                Offer::Failed => return info!("{tag}: ignored, it failed before"),
+                // The slot is looked at: a card written anew keeps the record but not the slots.
+                Offer::In(slot) => match self.holds(slot, manifest.image_len, &manifest.image_sha256) {
+                    Ok(true) => return info!("{tag}: already in slot {slot}"),
+                    Ok(false) => record.forget(slot),
+                    Err(e) => return warn!("{tag}: slot {slot} cannot be read, to see if it is there: {e}"),
+                },
+            }
+        };
+        self.install(record, manifest, &mut reader, target, tag);
     }
 
     /// Writes the image of `manifest`, which `reader` is at, to `target`, recorded
@@ -287,9 +293,15 @@ impl Task {
         }
     }
 
-    /// The partition of `slot` on the root's disk, and its size. Never the running slot.
+    /// Whether `slot` holds the image of `len` bytes with the hash `sha256`.
+    fn holds(&self, slot: Slot, len: u64, sha256: &[u8; 32]) -> io::Result<bool> {
+        let (file, size) = self.open_slot(slot, false)?;
+        bundle::holds(&mut FileSlot::new(&file, 0..size), len, sha256)
+    }
+
+    /// The partition of `slot` on the root's disk, and its size. The running slot is only read.
     fn open_slot(&self, slot: Slot, write: bool) -> io::Result<(File, u64)> {
-        if slot == self.running {
+        if write && slot == self.running {
             return Err(io::Error::other(format!("slot {slot} is running")));
         }
         let [a, b] = storage::partitions_named(&self.root, ["slot-a", "slot-b"])?;

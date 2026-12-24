@@ -10,8 +10,8 @@ use s4_conduit::{
     Bytes,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
-        SortDirection, TableCell, TableRow, Tone, view,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture,
+        ScrollAxis, Side, SortDirection, TableCell, TableRow, TextVariant, Tone, view,
     },
 };
 
@@ -105,6 +105,11 @@ fn views_are_drawn_as_pictures() {
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
         ("images", images()),
+        ("images-across", among_others(None, &[])),
+        ("images-across-paged", among_others(Some(9), &[Key::Right; 3])),
+        ("images-searched", among_others(Some(0), &[Key::Enter, Key::Char('b'), Key::Char('e')])),
+        ("images-split", among_others(Some(4), &[Key::Enter, Key::Right, Key::Enter])),
+        ("images-line-in-hand", among_others(Some(4), &[Key::Enter, Key::Right, Key::Right, Key::Right])),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
@@ -134,6 +139,7 @@ fn views_are_drawn_as_pictures() {
         ("sliders", drawn_as(sliders(), None)),
         ("sliders-focused", drawn_as(sliders(), Some(3))),
         ("splitter", drawn_as(splitter(), None)),
+        ("splitter-in-hand", typed(splitter(), Some(4), &[Key::Enter, Key::Right, Key::Right])),
         ("status-bars", drawn_as(status_bars(), None)),
         ("table", drawn_as(table(2, vec![]), None)),
         ("table-focused", drawn_as(table(0, vec![]), Some(1))),
@@ -195,11 +201,11 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-right", 0, &typed, &[], false, [-4.6, -1.0]),
         ("keys-signs", 0, &["o", "123"], &[], false, [1.0, 0.0]),
         ("keys-speak-spanish", 0, &["EN"], &[], false, [2.0, -1.5]),
-        ("keys-hears-quiet", 0, &["Speak"], &[45, 60, 50, 45, 55, 50, 48], false, [2.0, -1.5]),
+        ("keys-hears-quiet", 0, &[], &[45, 60, 50, 45, 55, 50, 48], false, [2.0, -1.5]),
         ("keys-hears-no-more", 0, &["Speak", "Speak"], &[], false, [2.0, -1.5]),
         ("keys-hears-next", 0, &["Speak", "Speak", "Speak"], &[], false, [2.0, -1.5]),
-        ("keys-hears-loud", 0, &["Speak"], &[120, 190, 235, 160, 90, 180, 215], false, [2.6, -3.0]),
-        ("keys-hears-spanish", 0, &["EN", "Hablar"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
+        ("keys-hears-loud", 0, &[], &[120, 190, 235, 160, 90, 180, 215], false, [2.6, -3.0]),
+        ("keys-hears-spanish", 0, &["EN"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
         ("keys-password", 1, &["b"], &[], false, [0.0, -1.5]),
         ("keys-over-dialog", 1, &["b", "e"], &[], false, [0.0, -1.5]),
     ] {
@@ -720,6 +726,29 @@ fn images() -> Shown {
     sent(drawn_as(page, None), &[beans, peas, leek, chard])
 }
 
+/// Pictures under what opens over them, in both sides of a splitter, and in a scroll across, whose arrows
+/// are over them: once `keys` were typed from the target at `focus`.
+fn among_others(focus: Option<usize>, keys: &[Key]) -> Shown {
+    let beds = [0.2, 0.5, 0.8].map(|red| painted([160, 90], move |[x, y]| [red, 0.3 + 0.5 * x, 0.6 * y, 1.0]));
+    let bed = |nth: usize| view::image("A bed", &beds[nth % 3]);
+    let card = |nth: usize| {
+        let what = view::column().gap(0.5).child(bed(nth).width_units(20.0).height_units(5.0));
+        view::card().body(what.button(format!("Bed {}", nth + 1), ())).build().width_units(24.0)
+    };
+    let side = |nth, field: Field<()>| {
+        let about = view::text("By the wall").variant(TextVariant::Strong);
+        view::column().gap(0.5).child(about).child(bed(nth).height_units(5.0)).child(field)
+    };
+    let [seeds, search] = [side(0, view::field("12", |_| ()).number()), side(1, view::search("Peas", |_| ()))];
+    let row = (0..9).fold(view::row().gap(1.0), |row, nth| row.child(card(nth)));
+    let page = view::column()
+        .gap(1.0)
+        .child(view::select(["Beans", "Beetroot", "Chard", "Cabbage", "Leek"], 0, true, |_| ()))
+        .child(view::splitter(seeds, search, 0.5, 0.1, |_| ()).build())
+        .child(view::scroll().axis(ScrollAxis::Horizontal).child(row));
+    sent(typed(page, focus, keys), &beds)
+}
+
 /// A PNG of so many pixels, each of the red, green, blue and alpha that `colour` has where that is, from
 /// 0 to 1 across and down.
 pub fn painted(size: [u32; 2], colour: impl Fn([f32; 2]) -> [f32; 4]) -> Picture {
@@ -1220,7 +1249,6 @@ fn splitter() -> Node<()> {
 fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let [width, height] = SIZE;
     let frame = [width, 2 * (height + BELOW)];
-    let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
     let panel = panel(0);
     let [_, top, z] = panel.top_left;
     let far = NECK.to_eye[2] - z;
@@ -1234,20 +1262,37 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
-    let mut panels = Panels::default();
-    panels[0] = Some(Shown { levels: levels.into(), boxes, at_side: false });
+    let shown = Shown { levels: levels.into(), boxes, at_side: false };
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
-    let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    // Also once the last picture came.
-    loop {
-        let comes = scene.pictures().any(|(_, picture)| picture.comes());
-        drawn(gpu.draw(&mut target, &scene, None).unwrap());
-        if !comes {
-            break;
+    let draw = |shown: Shown| {
+        let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
+        let mut panels = Panels::default();
+        panels[0] = Some(shown);
+        let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
+        // Also once the last picture came.
+        loop {
+            let comes = scene.pictures().any(|(_, picture)| picture.comes());
+            drawn(gpu.draw(&mut target, &scene, None).unwrap());
+            if !comes {
+                break;
+            }
         }
+        pixel
+    };
+    let pixel = draw(shown.clone());
+    write(name, SIZE, &pixel);
+    if shown.levels.iter().any(|level| !level.pictures.is_empty()) {
+        // The same as with each picture drawn where it is in its level's ink.
+        let mut levels = shown.levels.to_vec();
+        for level in &mut levels {
+            level.rounds = level.pictures.iter().map(|(place, _)| place.instead.end + 1).collect();
+        }
+        let in_order = draw(Shown { levels: levels.into(), ..shown });
+        let differs =
+            (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).find(|&(x, y)| pixel(x, y) != in_order(x, y));
+        assert_eq!(differs, None, "{name}: a pixel that its pictures drawn together change");
     }
-    write(name, SIZE, pixel);
 }
 
 /// Writes the picture `name`, of this size and these pixels.

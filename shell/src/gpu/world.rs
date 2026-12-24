@@ -258,6 +258,17 @@ impl Backdrop {
     }
 }
 
+/// The shell and its window keep it until they end. They then wait for the thread, up to as long as the
+/// making takes, as the driver must not still be at work for it while the process ends.
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            // Its panic is said by itself.
+            let _ = made.join();
+        }
+    }
+}
+
 /// A thread that `makes` a world, if there is one to be had.
 fn made(makes: impl FnOnce() -> Option<World> + Send + 'static) -> Option<JoinHandle<Option<World>>> {
     let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");

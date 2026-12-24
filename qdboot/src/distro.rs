@@ -45,6 +45,10 @@ pub struct App {
     /// the source tree, packed at `/usr/share/licenses/<name>/`, each by its file name.
     #[serde(default)]
     pub licences: Vec<RelativePath>,
+    /// The list of the models its program reads (`models::List`), a file of the source tree: an
+    /// image with a boot section has them on a partition of their own, which every app can read
+    /// at `/models`.
+    pub models: Option<RelativePath>,
 }
 
 impl Distro {

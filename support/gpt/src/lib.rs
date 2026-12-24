@@ -1,5 +1,5 @@
-//! The unique GUID of a partition, read from its disk's GUID partition table (UEFI 2.10,
-//! 5.3). Linux lists it in the partition's uevent as `PARTUUID` only since 6.13.
+//! The partitions of a disk's GUID partition table (UEFI 2.10, 5.3), and the unique GUID
+//! of one: Linux lists it in the partition's uevent as `PARTUUID` only since 6.13.
 //!
 //! The disk can be any drive plugged in: every field is checked before it is used, the
 //! entries are read only once their size is known to be at most 1 MiB, and whatever does
@@ -49,6 +49,44 @@ pub fn partition_guid(mut disk: impl Read + Seek, sector: u32, number: u32) -> O
     let entry = entries.chunks_exact(usize::try_from(size).ok()?).nth(usize::try_from(number.checked_sub(1)?).ok()?)?;
     let (kind, rest) = entry.split_first_chunk::<16>()?;
     (*kind != [0; 16]).then_some(Guid(*rest.first_chunk()?))
+}
+
+/// A partition; `last` is a sector of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Partition {
+    pub kind: Guid,
+    pub name: String,
+    pub first: u64,
+    pub last: u64,
+}
+
+/// The partitions of a disk that qdboot laid out, with sectors of 512 bytes, from the
+/// primary table or, if a write of that was cut short, from the backup whose header is at
+/// one of `backups`. A disk whose first sector is not a GPT's own (a protective MBR) has
+/// none: another tool laid it out since, which can leave a backup behind.
+pub fn partitions(mut disk: impl Read + Seek, backups: &[u64]) -> Option<Vec<Partition>> {
+    const PROTECTIVE: u8 = 0xEE;
+    let mbr = read_at(&mut disk, 0, 512)?;
+    if *mbr.get(450)? != PROTECTIVE || mbr.get(510..)? != [0x55, 0xAA] {
+        return None;
+    }
+    let mut headers = [1].iter().chain(backups);
+    let (entries, size) = headers.find_map(|&lba| table(&mut disk, 512, lba))?;
+    let used = entries.chunks_exact(usize::try_from(size).ok()?).filter(|entry| !entry.starts_with(&[0; 16]));
+    used.map(|entry| {
+        let units = entry.get(56..128)?.chunks_exact(2).map_while(|unit| match unit {
+            [0, 0] => None,
+            [low, high] => Some(u16::from_le_bytes([*low, *high])),
+            _ => None,
+        });
+        Some(Partition {
+            kind: Guid(*entry.first_chunk()?),
+            name: char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
+            first: le64(entry, 32)?,
+            last: le64(entry, 40)?,
+        })
+    })
+    .collect()
 }
 
 /// The entries of the table whose header is at `lba`, and the size of one, if the header

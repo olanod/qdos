@@ -437,7 +437,10 @@ fn line(update: &Update) -> String {
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
-        Event::Storage(storage::Event::Root(root)) => format!("root {} at {}", root.part.name, root.mount_point),
+        Event::Storage(storage::Event::Root(root)) => {
+            read_models();
+            format!("root {} at {}", root.part.name, root.mount_point)
+        }
         Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
         Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
@@ -485,6 +488,16 @@ fn second_hello(sys: &System) -> std::io::Result<()> {
     let hello = conduits::encode(&FromUser::Hello { version: VERSION }).map_err(std::io::Error::other)?;
     rustix::net::send(sys, &hello, SendFlags::NOSIGNAL)?;
     Ok(())
+}
+
+/// Prints, as `read: …`, each file at the top of `/models`: the system has mounted it before it
+/// tells of the root.
+fn read_models() {
+    for file in fs::read_dir("/models").into_iter().flatten().flatten() {
+        let path = file.path();
+        let read = fs::read(&path).map_or_else(|e| e.to_string(), |bytes| format!("{} bytes", bytes.len()));
+        eprintln!("read: {}: {read}", path.display());
+    }
 }
 
 /// `key:` and each of `values` after a space.

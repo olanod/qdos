@@ -28,13 +28,18 @@ pub enum Part {
     Less,
     /// What takes it up, or on.
     More,
+    /// What clears the text in it.
+    Clear,
+    /// The field in it to type in which of its choices to show.
+    Search,
     /// All of it but the targets in it, as a card that runs a command.
     Around,
     /// What scrolls the node, a scroll, that way.
     Scroll(Way),
 }
 
-/// A way along what is one after another, as a scroll goes: up is to what is before.
+/// A way along what is one after another, as a scroll goes: up is to what is before, in one
+/// across to the left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     Up,
@@ -67,11 +72,19 @@ pub(crate) enum Does {
     Toggle,
     /// Opens what is over the rest beside it, or closes that: the app isn't told.
     Open,
+    /// Goes to the choices that are left by what is typed in it: the app isn't told.
+    Find,
+    /// Changes the text of the field it is in: clears it, or makes the number there one less or more, as
+    /// its part says.
+    Edit,
     /// Asks the app to take its node away.
     Dismiss,
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
     /// down, unless it is at that end.
     Step(Step),
+    /// Takes the line of its node, a splitter, in hand, for the next press to set it: its first side's
+    /// share goes by these steps ([`hand`](crate::hand)). The app isn't told.
+    Hold(Step),
     /// Runs the command of this id that the node `by` declares.
     Run { by: NodeId, command: Identifier },
     /// Follows its node's link, to this address.
@@ -103,10 +116,20 @@ impl Step {
     }
 
     /// The stop after `value`, on the way `up` or down.
-    fn after(&self, value: f64, up: bool) -> f64 {
+    pub fn after(&self, value: f64, up: bool) -> f64 {
         let steps = (value - self.min) / self.every;
         let stop = if up { (steps + Self::NEAR).floor() + 1.0 } else { (steps - Self::NEAR).ceil() - 1.0 };
-        (self.min + stop * self.every).max(self.min).min(self.max)
+        self.within(self.min + stop * self.every)
+    }
+
+    /// The stop nearest to `value`.
+    pub fn nearest(&self, value: f64) -> f64 {
+        self.within(self.min + ((value - self.min) / self.every).round() * self.every)
+    }
+
+    /// `value`, or the end that it is past.
+    pub fn within(&self, value: f64) -> f64 {
+        value.max(self.min).min(self.max)
     }
 }
 
@@ -155,7 +178,7 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
-            (Does::Open, _) => None,
+            (Does::Open | Does::Find | Does::Edit | Does::Hold(_), _) => None,
             (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
             (Does::Run { by, command }, _) => {
                 Some(UiEvent::Invoke { node: *by, command: command.clone(), pressed: Some(node) })

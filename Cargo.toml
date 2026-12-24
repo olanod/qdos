@@ -31,6 +31,7 @@ members = [
   "support/link",
   "support/esprom",
   "support/tty",
+  "support/udisks",
   "companion",
   "companion/bin",
   "firmware/app",

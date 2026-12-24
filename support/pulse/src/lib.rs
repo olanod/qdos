@@ -41,8 +41,8 @@ use wire::{HEADER, Header, Values};
 
 /// How long the server has to open the stream.
 const OPENS: Duration = Duration::from_secs(3);
-/// How much sound comes at a time, at most.
-const AT_ONCE: Duration = Duration::from_millis(20);
+/// How much sound comes at a time, at most: each time wakes who reads it.
+const AT_ONCE: Duration = Duration::from_millis(50);
 /// How much the server is asked to keep if it is not read. One that would keep more is not relied
 /// on for that.
 const HOLDS: Duration = Duration::from_secs(3);
@@ -124,11 +124,6 @@ impl Recorder {
         Self { socket, rate, channel, holds, all_read, since, missing: None, message: None, part: Vec::new() }
     }
 
-    /// How much it holds between two reads, as the server granted it.
-    pub fn holds(&self) -> Duration {
-        self.holds
-    }
-
     /// How long so many samples take.
     fn time(&self, samples: usize) -> Duration {
         Duration::from_secs_f64(samples as f64 / f64::from(self.rate))
@@ -137,10 +132,10 @@ impl Recorder {
     /// Reads into `samples` what was recorded since the last call, without a wait, and gives how
     /// many they are: that can be none though the file is readable, and a server that sends no sound
     /// is not told apart, for which the caller needs a clock. Fails once the stream has ended, or
-    /// the server sent what it should not, or a fifth of a second of sound or more is
-    /// missing, as it is once more came between two reads than it [holds](Self::holds); it is then
-    /// only to be dropped. So it is to be read at least that often, with sound or without: a longer
-    /// silence of the server can't be told from a loss.
+    /// the server sent what it should not, and as [`ErrorKind::Other`], and only then, if a fifth of a
+    /// second of sound or more is missing; it is then only to be dropped. Some is once more came between
+    /// two reads than the server keeps, which is 3 s at most. So it is to be read far more often, with
+    /// sound or without: a longer silence of the server can't be told from a loss.
     pub fn read(&mut self, samples: &mut [i16]) -> Result<usize> {
         let mut room = samples.iter_mut();
         let all = room.len();
@@ -340,13 +335,13 @@ mod tests {
     fn it_asks_for_a_stream() {
         let (recorder, _, asks) = start(yes());
         let recorder = recorder.unwrap();
-        assert_eq!((recorder.channel, recorder.holds()), (7, HOLDS));
+        assert_eq!((recorder.channel, recorder.holds), (7, HOLDS));
         let let_in = [&numbers(&[8, 0, 22])[..], b"x\0\0\x01\0", &[0; 256]].concat();
         assert_eq!(asks[0], let_in);
         assert_eq!(asks[1], b"L\0\0\0\x09L\0\0\0\x01Ptapplication.name\0L\0\0\0\x06x\0\0\0\x06a try\0N");
         let record = b"L\0\0\0\x05L\0\0\0\x02a\x03\x01\0\0\x3e\x80m\x01\0L\xff\xff\xff\xfft@DEFAULT_SOURCE@\0\
-            L\0\x01\x77\x000L\0\0\x02\x80000000001Ptmedia.name\0L\0\0\0\x06x\0\0\0\x06a try\0N\
-            L\xff\xff\xff\xff000B\0v\x01\0\0\0\000000";
+            L\0\x01\x77\x000L\0\0\x06\x40000000001Ptmedia.name\0L\0\0\0\x06x\0\0\0\x06a try\0N\
+            L\xff\xff\xff\xff000B\0v\x01\0\0\0\x0000000";
         assert_eq!(asks[2], record);
     }
 
@@ -384,9 +379,9 @@ mod tests {
 
     #[test]
     fn sound_that_is_lost_ends_the_stream() {
-        assert_eq!(keeps(u32::MAX).0.holds(), HOLDS);
+        assert_eq!(keeps(u32::MAX).0.holds, HOLDS);
         let (mut recorder, mut socket) = keeps(32_000);
-        let holds = recorder.holds();
+        let holds = recorder.holds;
         assert_eq!(holds, Duration::from_secs(1));
         // It was late, but all of the 2 s came, which the socket held; and with no time for a loss
         // there may be none at all.
@@ -408,7 +403,8 @@ mod tests {
                 assert_eq!(recorder.read(&mut [0; 17_000]).unwrap(), 16_000);
             }
             thread::sleep(COMES);
-            assert_eq!(recorder.read(&mut [0; 4]).is_ok(), comes);
+            let fails = recorder.read(&mut [0; 4]).err().map(|error| error.kind());
+            assert_eq!(fails, (!comes).then_some(ErrorKind::Other));
         }
     }
 

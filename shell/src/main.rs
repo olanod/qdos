@@ -185,6 +185,8 @@ fn run(connection: OwnedFd) -> Result<End> {
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
     // The panel the keys go to.
     let mut ahead = 0;
+    // Whether the head was tracked at the last turn.
+    let mut tracked_before = false;
     let mut reticle = Reticle::default();
     // The world behind the panels, from when an app first has one, and kept from then on, for when it
     // has one again: the shell's own, as no app can say yet what is in it.
@@ -269,6 +271,12 @@ fn run(connection: OwnedFd) -> Result<End> {
             for _ in 0..told.selects {
                 views.select(ahead, gaze, keyboards.on_screen());
             }
+        }
+        let tracks = tracked(glasses.as_ref()).is_some();
+        let lost = mem::replace(&mut tracked_before, tracks) && !tracks;
+        // Pressed beside the panel, or no look is there to follow any more.
+        if lost || told.selects > 0 && gaze.is_none() {
+            views.put_back();
         }
         for typed in keyboards.read(typed) {
             views.typed(ahead, typed);
