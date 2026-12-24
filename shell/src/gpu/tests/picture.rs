@@ -26,7 +26,7 @@ fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: 
     let solid = placed(0, &[quad(whole, panels::SOLID, ground)]);
     let level = Level { solid, ink: placed(0, &ink), pictures, ..Level::default() };
     let mut panels = Panels::default();
-    panels[0] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+    panels[0] = Some(Shown { levels: [level].into(), boxes: Arc::default(), at_side: false });
     panels
 }
 
