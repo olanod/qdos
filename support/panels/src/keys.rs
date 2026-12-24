@@ -228,7 +228,12 @@ impl Layout {
     /// user goes to another, or copies, the caller is to.
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
-        let Some((node, field)) = node.zip(node.and_then(|node| self.field(node))) else { return Said::Nowhere };
+        // It may have become a password's since, or none.
+        let field = node.and_then(|node| self.field(node)).filter(|field| field.holds != Holds::Secret);
+        let Some((node, field)) = node.zip(field) else {
+            kept.typing.heard = None;
+            return Said::Nowhere;
+        };
         kept.said(node, field, self.version, said)
     }
 

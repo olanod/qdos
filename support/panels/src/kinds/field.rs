@@ -416,6 +416,30 @@ mod tests {
         assert_eq!(kept.text(node, ""), "");
     }
 
+    /// Nor does it go in a field that became a password's, whether what is kept was settled or not,
+    /// by what was said or by a key.
+    #[test]
+    fn a_password_takes_nothing_that_was_heard() {
+        let page = document(view::column().child(field("")));
+        let mut secret = document(view::column().child(field("").password()));
+        secret.root.children[0].id = page.root.children[0].id;
+        let (page, secret, node) = (laid_out(&page), laid_out(&secret), page.root.children[0].id);
+        for key in [None, Some(Key::Left), Some(Key::Escape)] {
+            let mut kept = Kept::default();
+            let view = page.draw(&mut kept);
+            kept.focus_on(Some(view.targets()[0].0));
+            assert!(page.listen(&view, &mut kept) && kept.hears("peas"));
+            let view = secret.draw(&mut kept);
+            assert!(glyphs(&view, Role::Muted).is_empty());
+            match key {
+                Some(key) => assert_eq!(secret.key(&view, &mut kept, key), None),
+                None => assert_eq!(secret.said(&mut kept, "peas"), Said::Nowhere),
+            }
+            assert!(!kept.listens() && kept.text(node, "").is_empty(), "{key:?}");
+            assert!(!matches!(kept.report(), Some(UiEvent::Input { .. })), "{key:?}");
+        }
+    }
+
     /// All of a text that is selected shows so, on each of its lines, and may be copied, but for
     /// a password; until a select, or Escape.
     #[test]
