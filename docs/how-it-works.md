@@ -322,8 +322,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,
   of the whole text ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say
   nothing for 5 s, and after 20 s of speech; and any other key, or a select, ends it with the words
-  that show, but Escape drops them. Ctrl+Z takes the text back. A process of its own hears, and
-  only that has the microphone. From the ask on, until that process says it is closed, the shell
+  that show, but Escape drops them. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel have one to
+  speak in each language, where the system can hear and not in a password, and one that takes
+  the text back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears,
+  and only that has the microphone. From the ask on, until that process says it is closed, the shell
   shows a marker over all else, which also says why there is no text. Where the marker can't be
   seen, with the display gone, or the window hidden or not in front, a dictation ends with the
   words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is

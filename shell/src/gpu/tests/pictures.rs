@@ -185,6 +185,7 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-middle", 0, &typed, false, [0.0, -1.0]),
         ("keys-right", 0, &typed, false, [-4.6, -1.0]),
         ("keys-signs", 0, &["o", "123"], false, [1.0, 0.0]),
+        ("keys-stop", 0, &["Speak"], false, [0.0, 0.0]),
         ("keys-password", 1, &["b"], false, [0.0, -1.5]),
         ("keys-over-dialog", 1, &["b", "e"], false, [0.0, -1.5]),
     ] {
