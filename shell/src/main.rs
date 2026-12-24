@@ -206,7 +206,10 @@ fn run(connection: OwnedFd) -> Result<End> {
             let took = display.took();
             let wanted = views.has_world() && display.shows_worlds(&gpu);
             let backdrop = wanted.then(|| backdrop.get_or_insert_with(|| Backdrop::begin(&gpu)));
-            let world = backdrop.and_then(Backdrop::world);
+            let world = backdrop.and_then(|backdrop| {
+                backdrop.took(frame.time, took);
+                backdrop.world()
+            });
             display.show(&gpu, &frame, world)?;
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),

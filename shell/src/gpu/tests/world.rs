@@ -274,3 +274,34 @@ fn the_world_is_drawn_as_pictures() {
         write(name, SIZE, shown(&card, &gpu, &scene, Some(&world)));
     }
 }
+
+/// A world that has to give way draws less with each step, until no thing is left: floor and sky stay.
+/// And as there is room again, all is back.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_gives_way_to_the_panels() {
+    let (card, gpu) = open();
+    let [world, bare] = [with_a_cube(&card, &gpu), world(&card, &gpu)];
+    let nothing = Panels::default();
+    // Down at the floor under the cube.
+    let down = turned(0.5) * Quat::from_rotation_vector([-0.4, 0.0, 0.0]);
+    let scene = Scene::new(Duration::ZERO, down, FOV, None, &nothing);
+    let shows = |world| {
+        let pixel = shown(&card, &gpu, &scene, Some(world));
+        (0..SIZE[0])
+            .step_by(8)
+            .flat_map(|x| (0..SIZE[1]).step_by(8).map(move |y| (x, y)))
+            .map(|(x, y)| pixel(x, y))
+            .collect::<Vec<_>>()
+    };
+    let (all, none) = (shows(&world), shows(&bare));
+    // Its shade, and then the cube.
+    let differs = |from: &[[u8; 3]], shows: &[[u8; 3]]| from.iter().zip(shows).filter(|(a, b)| a != b).count();
+    let steps = [1, 2, 0].map(|step| {
+        world.gives_way(step, Duration::ZERO);
+        shows(&world)
+    });
+    let left = steps.each_ref().map(|shows| differs(&none, shows));
+    assert!(differs(&none, &all) > left[0] && left[0] > 100 && left[1] == 0, "{left:?}");
+    assert!(steps[2] == all);
+}
