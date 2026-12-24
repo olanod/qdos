@@ -29,7 +29,8 @@ resolver 3).
   text on the processor, in safe Rust, with models it only reads if they are the pinned
   ones. The `shell` distro packs it, but not the models: `just hears` fetches them into
   `target/models/`, whose folders are to be copied by hand into `/qdos/models/`, which is
-  `models/` on the card's `data` partition.
+  `models/` on the card's `data` partition. `just window` hears with them too, by the
+  desktop's microphone.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),

@@ -315,7 +315,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   shows a marker over all else, which also says why there is no text. Where the marker can't be
   seen, with the display gone, or the window hidden or not in front, a dictation ends with the
   words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is
-  told that the user speaks, and nothing said is logged.
+  told that the user speaks, and nothing said is logged. In a window the same process hears,
+  if the window's `Settings` name it. It is started with `desktop` then, and takes the microphone
+  that the user chose for their desktop from its sound server, PulseAudio or PipeWire
+  ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither waits
+  for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

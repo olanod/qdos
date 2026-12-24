@@ -35,6 +35,9 @@ const NOTCH: f32 = 3.0;
 /// The longest side a window may ask for, in the desktop's pixels.
 const MOST: u32 = 8192;
 
+/// The name by which the shell knows what hears.
+const VOICE: &str = "voice";
+
 /// How the desktop has the window.
 pub struct Settings {
     pub title: String,
@@ -47,12 +50,17 @@ pub struct Settings {
     pub least: [u32; 2],
     /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
     pub world: bool,
+    /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
+    /// without a microphone until they ask. Without it they only type.
+    pub voice: Option<Command>,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
+    /// Of a size where a panel's text is easy to read, and the least still is; with the world, and
+    /// nothing that hears.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
+        let (title, id) = (title.into(), id.into());
+        Settings { title, id, size: [1280, 800], least: [800, 600], world: true, voice: None }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -79,10 +87,17 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
         settings,
         apps: Apps::default(),
+        voice: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
         failed: None,
     };
+    if let Some(voice) = shell.settings.voice.take() {
+        match shell.voice.start(VOICE, voice, wake.clone()) {
+            Ok(conduit) => shell.front.connect(VOICE, conduit),
+            Err(e) => eprintln!("No dictation: {e}"),
+        }
+    }
     for (name, app) in apps {
         // It names threads too, which it cannot with a NUL in it.
         let name = name.as_ref().replace('\0', "");
@@ -97,6 +112,8 @@ struct Shell {
     settings: Settings,
     front: Front,
     apps: Apps,
+    /// What hears, if anything. It is none of the apps: the window neither waits for it nor fails with it.
+    voice: Apps,
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
@@ -146,6 +163,7 @@ impl ApplicationHandler for Shell {
     /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
     /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
+        self.voice.reap();
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
@@ -258,7 +276,8 @@ mod tests {
     fn a_window_in_front_has_an_app_that_is_faced() {
         let (front, _, apps, _) = rows(["notes"], SIZE);
         let settings = Settings::new("", "");
-        let mut shell = Shell { settings, front, apps, open: None, held: ModifiersState::empty(), failed: None };
+        let (voice, held) = (Apps::default(), ModifiersState::empty());
+        let mut shell = Shell { settings, front, apps, voice, open: None, held, failed: None };
         for in_front in [true, false] {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
