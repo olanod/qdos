@@ -201,6 +201,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             let shown = views.shown();
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
+            frame.marker = views.voice.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let wanted = views.wants_world() && display.shows_worlds(&gpu);

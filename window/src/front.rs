@@ -18,6 +18,7 @@ use qdos_shell::{
     Result, clock,
     scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
     views::{Clipboard, Views, notice},
+    voice::Marker,
 };
 use rustix::time::ClockId;
 use s4_conduit::s4_protocol::Viewport;
@@ -57,13 +58,14 @@ pub struct Front {
     focused: bool,
 }
 
-/// What the window shows: since when, from where, what is seen on each panel, and whether that
-/// moves by the time.
+/// What the window shows: since when, from where, what is seen on each panel, whether that
+/// moves by the time, and the microphone's marker, if any.
 struct Drawn {
     at: Instant,
     look: Look,
     seen: [Option<Shown>; PANELS],
     moves: bool,
+    marker: Option<Marker>,
 }
 
 impl Front {
@@ -223,12 +225,18 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let as_drawn =
-            |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
+        let marker = self.views.voice.marker(now);
+        let as_drawn = |drawn: &Drawn| {
+            !drawn.moves && (drawn.look, drawn.marker) == (self.look, marker) && drawn.seen.iter().zip(&seen).all(same)
+        };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
         let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
-        [changed, self.turns(now), again, world].into_iter().flatten().min().filter(|_| !self.hidden)
+        [changed, self.turns(now), again, world, self.views.voice.due(now)]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|_| !self.hidden)
     }
 
     /// When the ring turns on to the panel it is to rest at, unless it is pulled, or let go of
@@ -248,10 +256,12 @@ impl Front {
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
         let [shift, shift_behind] = self.look.shifts();
-        let scene = Scene { background: SKY, reticle: None, shift, shift_behind, ..scene };
+        let marker = self.views.voice.marker(now);
+        let at = marker.map(|marker| (marker, self.look.marker()));
+        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
-        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker });
         Ok(())
     }
 
@@ -300,6 +310,8 @@ pub(crate) mod tests {
         CLOSE, Host,
         s4_rui::{self, App, Cx, ListItem, ViewContext, view},
     };
+
+    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -607,6 +619,35 @@ pub(crate) mod tests {
     fn a_window_with_no_app_rests() {
         let mut front = Front::new(SIZE, || (), Empty);
         front.frame(|_| Ok(true)).unwrap();
+        assert_eq!(front.due(false), None);
+    }
+
+    /// The window shows the marker as the user is heard, and what is said of a dictation for as long as
+    /// that is to be read, though no app shows anything new.
+    #[test]
+    fn the_marker_comes_and_goes_in_a_window_at_rest() {
+        let (wake, woken) = channel();
+        let mut front = Front::new(SIZE, move || wake.send(()).unwrap_or_default(), Empty);
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        front.views.hear_by(rustix::io::dup(&shell).unwrap());
+        drop(shell);
+        draw(&mut front);
+        assert!(front.views.voice.listen(Language::ENGLISH, Instant::now()));
+        let shows = |front: &mut Front| {
+            assert!(front.due(false).is_some_and(|at| at <= Instant::now()));
+            let mut shown = None;
+            front.frame(|scene| Ok(std::mem::replace(&mut shown, scene.marker).is_none())).unwrap();
+            shown.map(|(marker, _)| marker)
+        };
+        assert_eq!(shows(&mut front), Some(Marker::Opens));
+        assert_eq!(front.due(false), None);
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        woken.recv_timeout(SOON).unwrap();
+        assert_eq!(shows(&mut front), Some(Marker::Says("Nothing heard")));
+        let goes = front.due(false).expect("it goes by itself");
+        thread::sleep(goes.saturating_duration_since(Instant::now()));
+        assert_eq!(shows(&mut front), None);
         assert_eq!(front.due(false), None);
     }
 

@@ -35,6 +35,8 @@ use panels::{
 use s4_conduit::s4_protocol::{NodeId, Viewport};
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
+use crate::voice::{MARKER_QUADS, Marker};
+
 /// The nearest that is drawn, in metres. Nothing is too far.
 const NEAR: f32 = 0.1;
 /// The panels in the ring around the viewer, the first ahead of where the head faced
@@ -85,10 +87,10 @@ pub(crate) const PAD: Viewport = {
 /// `panels`' most for `VIEWPORT`, as they go by the text there is room for: the view's chrome.
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
-/// screen, which are over the one view typed in, and the reticle. About 265,000, 6.4 MB of
-/// each display buffer's vertex buffer, which the eyes share.
+/// screen, which are over the one view typed in, the reticle, and the microphone's marker.
+/// About 265,000, 6.4 MB of each display buffer's vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize =
-    6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + panels::max_quads(PAD) + 2);
+    6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + panels::max_quads(PAD) + 2 + MARKER_QUADS);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
@@ -100,6 +102,9 @@ const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
 /// How much higher the reticle is than what it is on, as `panels`' `height.rs` has it: a hair, to
 /// be over it.
 const HAIR: f32 = 0.2;
+/// How far above where the head faces the microphone's marker is on glasses, in a panel's pixels: about
+/// 9°, clear of what the reticle is on, and within the picture, which ends at 11.8° on the Air 2 Pro.
+pub const MARKER_UP: f32 = 410.0;
 /// How much nearer to white the face is of what is pressed down.
 const LIGHT: f32 = 0.35;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
@@ -636,6 +641,9 @@ pub struct Scene<'a> {
     /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
     pub reticle: Option<f32>,
+    /// What says that the microphone is open, if anything is to; and how far its middle is right of
+    /// where the head faces, and above it, in the pixels of the panel faced.
+    pub marker: Option<(Marker, [f32; 2])>,
 }
 
 /// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
@@ -710,6 +718,7 @@ impl<'a> Scene<'a> {
             boxes,
             background: DARK,
             reticle: Some(FAR),
+            marker: None,
         }
     }
 }
@@ -728,8 +737,8 @@ impl Scene<'_> {
     }
 
     /// The quads a frame draws over the boxes, in order: of each level, every panel's
-    /// solid ones, then every panel's ink; then the reticle, if it shows. No panel is in front of
-    /// another, so only a panel's own levels need be in order, and a frame has two
+    /// solid ones, then every panel's ink; then the reticle and the marker, if they show. No panel
+    /// is in front of another, so only a panel's own levels need be in order, and a frame has two
     /// runs for each level of the panel with the most, not of every panel.
     pub(crate) fn runs(&self) -> Vec<Run<'_>> {
         let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
@@ -741,10 +750,14 @@ impl Scene<'_> {
                 runs.push(Run { blended, on_head: false, parts });
             }
         }
-        if let Some(ahead) = self.reticle {
+        let reticle = self.reticle.map(|ahead| {
             // As large to the eye, however far.
             let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
-            let parts = vec![RETICLE.iter().map(placed).collect()];
+            RETICLE.iter().map(placed).collect()
+        });
+        let marker = self.marker.map(|(marker, middle)| before(&marker.ink(), middle).into());
+        let parts: Vec<_> = reticle.into_iter().chain(marker).collect();
+        if !parts.is_empty() {
             runs.push(Run { blended: true, on_head: true, parts });
         }
         runs
@@ -806,6 +819,16 @@ pub fn placed(panel: usize, size: Viewport, quads: &[Quad]) -> Vec<Vertex> {
         let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
         (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
         quad(top_left, right, down, color, uv)
+    });
+    placed.collect()
+}
+
+/// `quads`, in a panel's pixels around their `middle`, which is so many of them right of where the head
+/// faces, and above it: placed in the head's frame, as far as the middle of the panel faced.
+fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {
+    let placed = quads.iter().flat_map(|&Quad { rect: [from, to], uv, color, .. }| {
+        let top_left = [(right + from[0]) * PIXEL, (up - from[1]) * PIXEL, -FAR];
+        quad(top_left, [(to[0] - from[0]) * PIXEL, 0.0, 0.0], [0.0, (from[1] - to[1]) * PIXEL, 0.0], color, uv)
     });
     placed.collect()
 }
@@ -1552,6 +1575,29 @@ pub(crate) mod tests {
             scene.eyes(STEREO).iter().map(side).collect::<Vec<_>>()
         });
         assert!(sides.concat().iter().all(|side| (side - sides[1][0]).abs() < 1e-5), "{sides:?}");
+    }
+
+    /// The marker is over all there is, and the reticle too, wherever the head looks; on glasses each eye
+    /// sees all of the longest of them, as far off as a panel that it faces.
+    #[test]
+    fn the_marker_is_over_all_else_wherever_the_head_looks() {
+        let says = Marker::Says("Speaking goes into text fields, not passwords");
+        for turned in [0.0, 1.0] {
+            let head = Quat::from_rotation_vector([0.3, turned, 0.0]);
+            let scene = Scene { marker: Some((says, [0.0, MARKER_UP])), ..looking(head) };
+            let last = scene.runs().pop().unwrap();
+            assert!(last.on_head && last.parts.len() == 2 && last.parts[1].len() == 6 * says.ink().len());
+            let middles = scene.eyes(STEREO).into_iter().map(|eye| {
+                let seen: Vec<_> = last.parts[1].iter().map(|vertex| shown(&eye.on_head, vertex.at).0).collect();
+                assert!(seen.iter().all(|at| at[..2].iter().all(|part| part.abs() < 0.98)));
+                let across = seen.iter().map(|at| at[0]);
+                (across.clone().reduce(f32::min).unwrap() + across.reduce(f32::max).unwrap()) / 2.0
+            });
+            let panel = super::panel(0, VIEWPORT);
+            let ahead = [0.0, 0.0, panel.top_left[2]];
+            let faced = looking(Quat::IDENTITY).eyes(STEREO).into_iter().map(|eye| shown(&eye.world, ahead).0[0]);
+            assert!(middles.zip(faced).all(|(marker, panel)| (marker - panel).abs() < 1e-3));
+        }
     }
 
     /// The reticle is the ring over its rim, 28 of the glasses' pixels a side at 47 a degree,

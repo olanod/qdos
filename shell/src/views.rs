@@ -125,6 +125,7 @@ use crate::{
     keymap::Keymap,
     pad::Pad,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
+    voice::Voice,
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -169,7 +170,7 @@ const ABOVE: f32 = 68.0;
 const LOST: &str = "keys go nowhere: press Escape";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
-const NOTICE: f32 = 28.0;
+pub(crate) const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
@@ -227,6 +228,8 @@ pub struct Views {
     side: Option<Viewport>,
     /// When the user last closed the window, if that counted.
     closed: Option<Instant>,
+    /// What hears the user speak.
+    pub voice: Voice,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -391,6 +394,12 @@ impl Views {
     /// offered it.
     pub fn have_side(&mut self, size: Viewport) {
         self.side = Some(size);
+    }
+
+    /// Has the process at the other end of `socket` hear what the user says, in place of the last.
+    pub fn hear_by(&mut self, socket: OwnedFd) {
+        let wake = self.wake.clone();
+        self.voice = Voice::new(socket, move || wake.iter().for_each(|wake| wake()));
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -1638,7 +1647,7 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2);
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2 + crate::voice::MARKER_QUADS);
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 

@@ -3,14 +3,17 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use scenery::Textures;
+use speech::Language;
 
 use super::{pictures::write, *};
 use crate::{
     gpu::world::World,
+    scene::MARKER_UP,
     views::{
         Views,
         tests::{at_rest, stopped},
     },
+    voice::Marker,
 };
 
 /// A window's size, and its field of view, which shows a panel and a little around it.
@@ -116,6 +119,35 @@ fn the_world_apart_shows_as_in_one_frame() {
         (f64::from(over[at][1]) + world - f64::from(whole[at][1])).abs() < 5.0
     };
     assert!(through().count() > 100_000 && through().all(as_whole));
+}
+
+/// Pictures of the marker, for someone to look at: as an eye behind the glasses sees it, over a panel
+/// and the room, and as a window shows it, over the world.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_marker_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
+    let markers = [
+        ("opens", Marker::Opens),
+        ("quiet", Marker::Listens(Language::ENGLISH, 0)),
+        ("loud", Marker::Listens(Language::SPANISH, 160)),
+        ("writes", Marker::Writes),
+        ("says", Marker::Says("No speech model for this language")),
+    ];
+    for (name, marker) in markers {
+        let glasses = Scene::new(Duration::ZERO, turned(0.0), glasses::MODELS[0].fov, None, &panels);
+        let window = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &panels);
+        for (form, scene, up, size, world) in
+            [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, 480.0, SIZE, Some(&world))]
+        {
+            let scene = Scene { marker: Some((marker, [0.0, up])), ..scene };
+            let (mut target, pixel) = buffer(&card, &gpu, size[0], size[1]);
+            drawn(gpu.draw(&mut target, &scene, world).unwrap());
+            write(&format!("marker-{form}-{name}"), size, pixel);
+        }
+    }
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.

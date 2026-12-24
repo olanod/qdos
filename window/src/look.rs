@@ -138,6 +138,13 @@ impl Look {
         [self.fit.middle, self.fit.world].map(|[x, y]| [2.0 * x / width - 1.0, 1.0 - 2.0 * y / height])
     }
 
+    /// Where the middle of the marker is (`Scene::marker`): at the top, in the middle of what is free,
+    /// wherever the panels are, in the room that there is above the surface of a panel in the middle.
+    pub fn marker(&self) -> [f32; 2] {
+        let Fit { middle, world, .. } = self.fit;
+        [(world[0] - middle[0]) * self.grain(), middle[1] * self.grain() - (AROUND[1] - MARGIN) / 2.0]
+    }
+
     pub fn orientation(&self) -> Quat {
         Quat::from_rotation_vector([0.0, self.yaw, 0.0])
     }
@@ -309,6 +316,29 @@ pub(crate) mod tests {
                 let gaze = look.gaze(seen(&look, size, 0, side, at), 0, side).unwrap();
                 assert!(gaze.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.1), "{size:?} {at:?}: {gaze:?}");
             }
+        }
+    }
+
+    /// The marker is as high up in the window wherever the panel is, and on its way too: above a panel in
+    /// the middle, clear of it, and in the middle of what one at the side leaves free.
+    #[test]
+    fn the_marker_stays_at_the_top_of_the_window() {
+        for size in SIZES {
+            let mut look = Look::new(size);
+            // Where the window shows a point so far from the middle of the marker, down.
+            let seen = |look: &Look, down: f32| {
+                let ([right, up], [width, height]) = (look.marker(), pixels(VIEWPORT));
+                seen(look, size, 0, VIEWPORT, [width / 2.0 + right, height / 2.0 - up + down])
+            };
+            assert!((seen(&look, (MARGIN - AROUND[1]) / 2.0)[1]).abs() < 0.5);
+            assert!((seen(&look, 0.0)[0] - size[0] as f32 / 2.0).abs() < 0.5);
+            look.stands(Some(look.side()), false);
+            look.turn(1.0 / 60.0);
+            assert!((seen(&look, (MARGIN - AROUND[1]) / 2.0)[1]).abs() < 0.5);
+            come(&mut look);
+            let free = (1.0 + look.shifts()[1][0]) / 2.0 * size[0] as f32;
+            let [across, down] = seen(&look, (MARGIN - AROUND[1]) / 2.0);
+            assert!((across - free).abs() < 0.5 && down.abs() < 0.5, "{size:?}: {across} {down}");
         }
     }
 
