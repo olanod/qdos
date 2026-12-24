@@ -24,7 +24,8 @@
 //!   key, before it does what it does; only Escape takes them away, and does no more then.
 //! - **A desktop's Ctrl+A** selects all of the text in such a field: the next that is typed takes
 //!   its place. Ctrl+C and Ctrl+X copy it, but not a password, and Ctrl+V puts a text at the
-//!   caret, as one that is typed at once.
+//!   caret, as one that is typed at once. Ctrl+Z takes back the last text that came at once,
+//!   pasted or said, as long as the field has what it made of it.
 //! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
 //!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
 //!   there is.
@@ -105,6 +106,9 @@ pub enum Key {
     Copy,
     Cut,
     Paste,
+    /// Its Ctrl+Z: takes back the last text that was pasted or said, as long as the field has what
+    /// that made of it: [`Layout::undoes`].
+    Undo,
 }
 
 impl Key {
@@ -164,7 +168,9 @@ impl Layout {
                 return None;
             }
             Key::Escape => return self.dismissed(kept)?.event(None),
-            Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste => return None,
+            Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste | Key::Undo => {
+                return None;
+            }
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
             Key::Left => (self.walk(view, kept, Way::Up), None),
@@ -237,6 +243,12 @@ impl Layout {
         if let Some(words) = kept.typing.heard.as_ref().map(|heard| heard.value.clone()) {
             self.said(kept, &words);
         }
+    }
+
+    /// Whether [`Key::Undo`] would take anything back in the field with the focus.
+    pub fn undoes(&self, kept: &Kept) -> bool {
+        let field = kept.focus().and_then(|focus| Some((focus.node, self.field(focus.node)?)));
+        field.is_some_and(|(node, field)| kept.at_once(node, field).is_some())
     }
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this

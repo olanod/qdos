@@ -265,6 +265,36 @@ mod tests {
         }
     }
 
+    /// The last text that was pasted or said is taken back at once, and what it was in place of is
+    /// selected again; but not while the field has another text than it made, nor in another field.
+    #[test]
+    fn what_came_at_once_is_undone_at_once() {
+        let pastes = |layout: &Layout, kept: &mut Kept, text: &str| {
+            layout.paste(&layout.draw(kept), kept, || Some(text.into()));
+        };
+        let (layout, mut kept, node) = speaking(view::column().child(field("Beans")).child(field("")));
+        let text = |kept: &Kept| kept.text(node, "Beans").to_owned();
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!((text(&kept).as_str(), layout.undoes(&kept)), ("Beans", false));
+        pastes(&layout, &mut kept, " and peas");
+        assert!(layout.undoes(&kept));
+        assert!(layout.listen(&layout.draw(&mut kept), &mut kept) && layout.said(&mut kept, "in rows") == Said::Whole);
+        assert_eq!(text(&kept), "Beans and peas in rows");
+        typed(&layout, &mut kept, &[Key::Left, Key::Undo]);
+        assert_eq!(text(&kept), "Beans and peas");
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!(text(&kept), "Beans and peas", "only the last");
+        typed(&layout, &mut kept, &[Key::All]);
+        pastes(&layout, &mut kept, "Squash");
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!((text(&kept).as_str(), layout.copied(&kept)), ("Beans and peas", Some("Beans and peas")));
+        pastes(&layout, &mut kept, "Squash");
+        typed(&layout, &mut kept, &[Key::Char('!'), Key::Undo]);
+        assert_eq!((text(&kept).as_str(), layout.undoes(&kept)), ("Squash!", false));
+        typed(&layout, &mut kept, &[Key::Backspace, Key::Tab, Key::Undo, Key::BackTab, Key::Undo]);
+        assert_eq!(text(&kept), "Squash");
+    }
+
     /// With nothing in it a paste leaves what is selected; and none is asked for with no field to
     /// take it.
     #[test]

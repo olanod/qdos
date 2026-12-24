@@ -39,6 +39,15 @@ pub(crate) struct Typing {
     pub on: bool,
     /// The words heard so far, while the user speaks in the field, and the version they began in.
     pub heard: Option<Given<String>>,
+    pub at_once: Option<AtOnce>,
+}
+
+/// The last text that went in at once, pasted or said: the field's text and the caret before it,
+/// and the text it made.
+pub(crate) struct AtOnce {
+    was: String,
+    caret: Caret,
+    made: String,
 }
 
 /// What became of what the user said.
@@ -108,7 +117,11 @@ impl Kept {
         }
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
-        let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
+        let after = match key {
+            Key::Undo => self.at_once(node, field).map(|last| (last.was.clone(), last.caret)),
+            _ => edited(was, self.typing.caret, width, key),
+        };
+        let Some((text, caret)) = after else { return false };
         self.typed(node, field, typed_in, text, caret);
         true
     }
@@ -131,7 +144,7 @@ impl Kept {
             return;
         }
         let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
-        self.typed(node, field, typed_in, text, caret);
+        self.typed_at_once(node, field, typed_in, text, caret);
     }
 
     /// Whether the user still speaks in the field where [`Layout::listen`] began: a key, a paste or a
@@ -152,8 +165,23 @@ impl Kept {
     pub(crate) fn said(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
         let Spoken { text, caret, whole, .. } = spoken(self.text(node, &field.value), self.typing.caret, said, "");
         self.typing.heard = None;
-        self.typed(node, field, typed_in, text, caret);
+        self.typed_at_once(node, field, typed_in, text, caret);
         if whole { Said::Whole } else { Said::Cut }
+    }
+
+    /// The last text that went in `field`, the node `node`, at once, if the field has what it made of
+    /// it.
+    pub(crate) fn at_once(&self, node: NodeId, field: &Field) -> Option<&AtOnce> {
+        self.typing.at_once.as_ref().filter(|last| last.made == self.text(node, &field.value))
+    }
+
+    /// The same as [`Kept::typed`], for [`Key::Undo`] to take back.
+    fn typed_at_once(&mut self, node: NodeId, field: &Field, typed_in: Version, text: String, caret: Caret) {
+        let was = self.text(node, &field.value);
+        if text != was {
+            self.typing.at_once = Some(AtOnce { was: was.into(), caret: self.typing.caret, made: text.clone() });
+        }
+        self.typed(node, field, typed_in, text, caret);
     }
 
     /// What shows in `field`, the node `node`: its text, and in it the words heard so far, where
