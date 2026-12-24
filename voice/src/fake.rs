@@ -109,6 +109,7 @@ pub fn model(folder: &Path, pieces: &[&str], endless: bool) -> Model {
     Model {
         language: Language::ENGLISH,
         folder: "fake",
+        quiet_max: None,
         weights: pinned(&folder.join("fake/model.safetensors"), &safetensors(&tensors(&next, || 0.0))),
         tokenizer: pinned(&folder.join("fake/tokenizer.json"), vocab.as_bytes()),
     }

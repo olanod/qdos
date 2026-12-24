@@ -32,6 +32,10 @@ const PIECE: Duration = Duration::from_millis(320);
 pub struct Model {
     pub language: Language,
     pub folder: &'static str,
+    /// The most quiet before the first words that the model stands, if there is a most: after more it
+    /// gets only the last of it. It is counted up to where the finder is sure of speech, so with the
+    /// beginning of that in it, 0.2 to 0.5 s.
+    pub quiet_max: Option<Duration>,
     pub weights: Pinned,
     pub tokenizer: Pinned,
 }
@@ -42,6 +46,9 @@ pub const MODELS: &[Model] = &[
     Model {
         language: Language::ENGLISH,
         folder: "moonshine-streaming-tiny",
+        // For words that are said alone: of 200 with half a second of quiet before them it writes 168
+        // right with this limit, and 154 with one of 1 s.
+        quiet_max: Some(Duration::from_millis(700)),
         weights: Pinned {
             len: 176_237_308,
             sha256: "0ab3443dabd95a4afb35f0a26155428c03b7c3c450fa6923ffdac4510ba3d040",
@@ -55,6 +62,7 @@ pub const MODELS: &[Model] = &[
     Model {
         language: Language::SPANISH,
         folder: "moonshine-streaming-tiny-es",
+        quiet_max: None,
         weights: Pinned {
             len: 108_079_716,
             sha256: "27b02469b6de2f2ba2f7c6fb6712061a59f00ad1ea3d807d26f60d82bb701ccf",
@@ -111,7 +119,7 @@ impl Engine {
             self.forget();
             return Ok(());
         }
-        let model = self.models.iter().find(|model| model.language == language);
+        let model = self.entry(language);
         let model = model.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no model for the language"))?;
         let folder = self.folder.join(model.folder);
         let tokenizer = model.tokenizer.open(&folder.join("tokenizer.json"))?;
@@ -125,6 +133,11 @@ impl Engine {
         })?;
         self.loading = Some((language, load));
         Ok(())
+    }
+
+    /// The entry for `language`, if there is one.
+    pub fn entry(&self, language: Language) -> Option<&'static Model> {
+        self.models.iter().find(|model| model.language == language)
     }
 
     /// The model asked for last, or `None` while it still loads, unless this is to `wait`

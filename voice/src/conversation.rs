@@ -21,10 +21,9 @@ use crate::{
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
-/// The words so far may take so long, as the sound meanwhile has to find room in the driver: on
-/// the board those of up to some 13 s of speech do. None are begun for so long before the limit,
-/// so that it is kept by the clock too.
-const LONGEST: Duration = Duration::from_millis(1500);
+/// So much of the sound before the finder is sure of speech goes to a model that doesn't stand all
+/// of it: the 0.19 s that it is sure by, and a soft beginning.
+const BEFORE: Duration = Duration::from_millis(400);
 
 /// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
 pub const LATE: Duration = Duration::from_secs(2);
@@ -152,7 +151,15 @@ impl Conversation {
         let left = samples(LISTEN_MAX) - listen.samples;
         let sound = sound.get(..left).unwrap_or(sound);
         listen.samples += sound.len();
+        let spoke = listen.pause.spoke();
         listen.pause.heard(sound);
+        if !spoke && listen.pause.spoke() {
+            let most = self.engine.entry(listen.language).and_then(|model| model.quiet_max);
+            if most.is_some_and(|most| listen.waiting.len() > samples(most)) {
+                let early = listen.waiting.len().saturating_sub(samples(BEFORE));
+                listen.waiting.drain(..early);
+            }
+        }
         listen.waiting.extend(sound);
         if let Some(level) = listen.level(sound) {
             send(&self.shell, listen.id, Heard::Level(level))?;
@@ -168,18 +175,27 @@ impl Conversation {
             Ok(None) => return Ok(()),
             Err(error) => return self.no_model(&error),
         };
-        model.push(&mem::take(&mut listen.waiting));
+        // As the model comes it may have much to hear, and no time for words beside that. The board
+        // needs 0.15 s to hear a second.
+        let much = listen.waiting.len() > RATE;
+        if listen.pause.spoke() {
+            model.push(&mem::take(&mut listen.waiting));
+        }
+        // The words so far may take so long, as what comes meanwhile has to find room in the driver,
+        // and a quarter of that is left for hearing the sound before them. For the glasses' it is
+        // 1.5 s, which on the board does for some 13 s of speech.
+        let longest = listen.microphone.as_ref().map_or(Duration::ZERO, |microphone| microphone.holds() * 3 / 4);
         // Only while someone speaks: words begun in the quiet could still be written as the pause
-        // is over, and would hold up the text.
-        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(LONGEST);
-        if listen.pause.speaks() && listen.samples >= listen.words_at && !last {
+        // is over, and would hold up the text, as those begun shortly before the limit would.
+        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(longest);
+        if listen.pause.speaks() && listen.samples >= listen.words_at && !much && !last {
             let from = Instant::now();
             let mut stops = stops(&self.shell, listen, &mut self.next);
-            let words = model.words(move || from.elapsed() > LONGEST || stops());
+            let words = model.words(move || from.elapsed() > longest || stops());
             let took = from.elapsed();
             // Later ones would take longer still. And at most half of the time goes into them, so
             // that the sound never falls behind.
-            let next = if took > LONGEST { LISTEN_MAX } else { WORDS_EVERY.max(2 * took) };
+            let next = if took > longest { LISTEN_MAX } else { WORDS_EVERY.max(2 * took) };
             listen.words_at = listen.samples + samples(next);
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, listen.id, Heard::Words(words))?;
@@ -311,7 +327,7 @@ fn send(shell: &VoiceEnd, id: u32, heard: Heard) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake;
+    use crate::{engine::Model, fake};
     use speech::ShellEnd;
     use std::{cell::RefCell, collections::VecDeque, fs, fs::File, path::Path, rc::Rc, thread};
     use tempfile::TempDir;
@@ -327,6 +343,8 @@ mod tests {
     struct Room {
         shell: ShellEnd,
         sound: VecDeque<io::Result<Vec<f32>>>,
+        /// What the microphone holds.
+        holds: Duration,
         did: Vec<Did>,
     }
 
@@ -360,6 +378,10 @@ mod tests {
         fn read(&mut self) -> io::Result<Vec<f32>> {
             self.0.borrow_mut().sound.pop_front().unwrap_or_else(|| Ok(Vec::new()))
         }
+
+        fn holds(&self) -> Duration {
+            self.0.borrow().holds
+        }
     }
 
     impl AsFd for Stand {
@@ -384,7 +406,7 @@ mod tests {
         }
 
         fn of(shell: ShellEnd, conversation: Conversation, folder: TempDir) -> Self {
-            let room = Room { shell, sound: VecDeque::new(), did: Vec::new() };
+            let room = Room { shell, sound: VecDeque::new(), holds: Duration::from_secs(2), did: Vec::new() };
             Self { conversation, room: Rc::new(RefCell::new(room)), folder }
         }
 
@@ -494,6 +516,16 @@ mod tests {
         assert!(test.listens());
     }
 
+    /// Nor any that take longer than the microphone holds the sound, which the text may.
+    #[test]
+    fn a_microphone_that_holds_little_has_only_the_text() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.room.borrow_mut().holds = Duration::ZERO;
+        test.listen(1);
+        test.hear(&[fake::clip("en"), fake::silence(2.0)].concat());
+        assert_eq!(test.answers(), [(1, Heard::Ended(Ok(line("hello"))))]);
+    }
+
     /// None come in the quiet before the pause is over.
     #[test]
     fn words_are_begun_only_while_someone_speaks() {
@@ -547,7 +579,8 @@ mod tests {
         test.listen(1);
         test.did();
         test.room.borrow().shell.send(&ToVoice::Finish { id: 1 }).unwrap();
-        test.conversation.heard(&fake::clip("en")[..RATE * 2]).unwrap();
+        // More than a second of sound would begin no words.
+        test.conversation.heard(&fake::clip("en")[..RATE]).unwrap();
         assert!(test.did().is_empty() && test.conversation.listen.as_ref().unwrap().finish);
         test.conversation.listen.as_mut().unwrap().over = true;
         test.room.borrow().shell.send(&ToVoice::Finish { id: 1 }).unwrap();
@@ -565,8 +598,12 @@ mod tests {
         let mut test = Test::new(&["▁hello"], false);
         test.listen(1);
         let speech = fake::clip("en")[RATE * 3 / 10..RATE * 5 / 2].repeat(10);
-        test.hear(&speech[..RATE * 37 / 2]);
+        test.hear(&speech[..RATE * 18]);
         assert!(test.answers().len() > 10);
+        // They are held to three quarters of the 2 s that this microphone holds.
+        test.conversation.listen.as_mut().unwrap().words_at = 0;
+        test.hear(&speech[RATE * 18..RATE * 37 / 2]);
+        assert!(!test.answers().is_empty());
         test.hear(&speech[RATE * 37 / 2..RATE * 199 / 10]);
         assert!(test.answers().is_empty() && test.listens());
     }
@@ -745,6 +782,54 @@ mod tests {
         }
         assert!(matches!(&texts[0], Heard::Ended(Ok(text)) if text.as_str().len() > 40));
         assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
+    }
+
+    /// After more quiet than its model stands, with a click in it or not, only the last of it is
+    /// heard with the first words; after less, or with a model that stands any, all is.
+    #[test]
+    fn long_quiet_before_the_first_words_is_not_heard() {
+        let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
+        let long = fake::silence(4.0);
+        let short = fake::silence(0.5);
+        for (before, most, whole) in
+            [(&long, Some(1), false), (&click, Some(1), false), (&short, Some(1), true), (&long, None, true)]
+        {
+            let (shell, voice) = ShellEnd::pair().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let model = fake::model(folder.path(), &["▁on"], false);
+            let model = Model { quiet_max: most.map(Duration::from_secs), ..model };
+            let mut test = Test::of(shell, Conversation::with(voice, Engine::with(folder.path(), model)), folder);
+            // While it loads, what it will hear waits.
+            test.conversation.engine.slow(Duration::from_secs(60));
+            test.ask(1);
+            let sound = [&before[..], &fake::clip("en")].concat();
+            let mut pieces = sound.chunks(RATE / 20);
+            let mut heard = 0;
+            let waiting = loop {
+                let piece = pieces.next().unwrap();
+                heard += piece.len();
+                test.hears(Ok(piece.to_vec()));
+                let listen = test.conversation.listen.as_ref().unwrap();
+                if listen.pause.spoke() {
+                    break &listen.waiting;
+                }
+            };
+            // The piece in which the finder became sure, and `BEFORE` of what waited.
+            let from = if whole { 0 } else { heard - RATE / 20 - samples(BEFORE) };
+            assert!(*waiting == sound[from..heard], "{} of {heard} samples", waiting.len());
+        }
+    }
+
+    /// As after a load that took long. Words beside that would hold up the sound.
+    #[test]
+    fn a_model_with_much_to_hear_writes_no_words_yet() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.listen(1);
+        let clip = fake::clip("en");
+        test.hears(Ok(clip[..RATE * 3 / 2].to_vec()));
+        assert!(test.answers().is_empty());
+        test.hears(Ok(clip[RATE * 3 / 2..RATE * 8 / 5].to_vec()));
+        assert_eq!(test.answers(), [(1, Heard::Words(line("hello")))]);
     }
 
     /// The first word begins within 200 ms of the ask, and the model is there only after all
