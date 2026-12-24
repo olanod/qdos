@@ -2,11 +2,12 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use models::{Detail, Material, Pose};
 use scenery::Textures;
 
 use super::{pictures::write, *};
 use crate::{
-    gpu::world::World,
+    gpu::world::{Thing, World, tests::cube},
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -17,8 +18,19 @@ use crate::{
 const SIZE: [u32; 2] = [1280, 800];
 const FOV: f32 = 0.7034;
 
+/// The colour of the cube.
+const RED: [u8; 3] = [200, 30, 30];
+
 /// So far left the window shows half of the first panel, and what is beside it.
 const ASIDE: f32 = 0.4;
+
+/// The world with a cube in it, half a metre wide, that glows red: on the floor, and nearer than
+/// the first panel, whose left corner it is before.
+fn with_a_cube(gpu: &Gpu) -> World {
+    let (model, group) = cube(Material::Glows, Detail::High);
+    let pose = Pose { at: [-1.1, -0.7, -1.9], turn: [0.0, 0.0, 0.0, 1.0], scale: [0.5; 3] };
+    World::new(gpu, &Textures::compute(), &[Thing { model: &model, groups: &[&group], pose }]).unwrap()
+}
 
 fn turned(left: f32) -> Quat {
     Quat::from_rotation_vector([0.0, left, 0.0])
@@ -31,13 +43,13 @@ fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> imp
     pixel
 }
 
-/// The world is behind the panels, and behind a box that is lower than its floor: these show as
-/// they do without it, and it shows all around them.
+/// The world is behind the panels, a thing nearer than they are too, and behind a box that is lower
+/// than its floor: these show as they do without it, and it shows all around them.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_behind_all() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = with_a_cube(&gpu);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
     let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], [200, 30, 30])];
     let boxes = [&boxes[..]];
@@ -46,19 +58,20 @@ fn the_world_is_behind_all() {
     // What no quad and no box has.
     scene.background = [1.0, 0.0, 1.0, 1.0];
     let [without, with] = [None, Some(&world)].map(|world| shown(&card, &gpu, &scene, world));
-    let (mut behind, mut same, mut edges) = (0, 0, 0);
+    let (mut behind, mut red, mut same, mut edges) = (0, 0, 0, 0);
     for (x, y) in (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))) {
         match (without(x, y), with(x, y)) {
             ([255, 0, 255], with) => {
                 assert_ne!(with, [255, 0, 255], "nothing behind {x} {y}");
                 behind += 1;
+                red += usize::from(near(with, RED));
             }
             (without, with) if without == with => same += 1,
             // Where a corner or a letter ends, it is blended with what is behind.
             _ => edges += 1,
         }
     }
-    assert!(behind > 100_000 && same > 200_000 && edges < 5_000, "{behind} {same} {edges}");
+    assert!(behind > 100_000 && red > 5_000 && same > 200_000 && edges < 5_000, "{behind} {red} {same} {edges}");
 }
 
 /// Drawn apart, at half the size, and the frame laid over it as planes do, all is as in one
@@ -69,7 +82,7 @@ fn the_world_is_behind_all() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_apart_shows_as_in_one_frame() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = with_a_cube(&gpu);
     let [width, height] = [2560, 720];
     let mut shown = at_rest().0;
     let veil = |left, color| {
@@ -123,7 +136,7 @@ fn the_world_apart_shows_as_in_one_frame() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_drawn_as_pictures() {
     let (card, gpu) = open();
-    let world = World::new(&gpu, &Textures::compute()).unwrap();
+    let world = with_a_cube(&gpu);
     let nothing = Panels::default();
     let stopped = std::array::from_fn(|panel| (panel == 0).then(stopped));
     let empty = Views::default().shown();

@@ -15,6 +15,7 @@ ash = { version = "0.38", default-features = false, features = ["std"] }
 glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 libloading = "0.8"
+models = { path = "../support/models" }
 qdos = { path = "../qdos" }
 rustix = { workspace = true, features = ["event", "pipe", "time"] }
 rusty-drm = { path = "../support/rusty-drm" }

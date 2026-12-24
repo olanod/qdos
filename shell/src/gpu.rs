@@ -53,9 +53,10 @@ const LINEAR: u64 = 0;
 
 /// The atlas's format: one channel, a byte.
 const ATLAS_FORMAT: vk::Format = vk::Format::R8_UNORM;
-/// The depth buffers' format: 16 bits, which tell apart about a millimetre at the
-/// ring's distance, as the depth is the nearest over the distance.
-const DEPTH_FORMAT: vk::Format = vk::Format::D16_UNORM;
+/// The depth buffers' format: floats, as the depth is 0 far away and 1 at the nearest, tell apart
+/// less than a hundredth of a millimetre at any distance here. 16 bits would tell 6 mm at 6 m,
+/// more than what is thin in the world is before what it lies on.
+const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// Where a target's vertex buffer has its quads' vertices: after its boxes.
 const VERTICES_AT: usize = size_of::<[Instance; MAX_BOXES]>();
 const _: () = assert!(VERTICES_AT.is_multiple_of(align_of::<Vertex>()));
@@ -561,6 +562,10 @@ impl Gpu {
                 (Some(world), None) => {
                     begin(&target.canvas, scene.background);
                     draw_world(world, &target.canvas);
+                    // However near a thing of the world is, it is behind the panels.
+                    let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
+                    let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
+                    device.cmd_clear_attachments(commands, &[depth], &[whole]);
                 }
                 (None, _) => begin(&target.canvas, scene.background),
             }
@@ -923,7 +928,7 @@ unsafe fn descriptors(
 }
 
 /// Fails unless `physical` has `EXTENSIONS`, imports a linear XRGB8888 dma-buf it
-/// can draw into and blend in, has a 16-bit depth buffer, and exports a semaphore
+/// can draw into and blend in, has a depth buffer of floats, and exports a semaphore
 /// as a sync file.
 ///
 /// # Safety
@@ -979,7 +984,7 @@ unsafe fn check(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Resul
         }
         let depth = instance.get_physical_device_format_properties(physical, DEPTH_FORMAT);
         if !depth.optimal_tiling_features.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT) {
-            return Err("the GPU lacks a 16-bit depth buffer".into());
+            return Err("the GPU lacks a depth buffer of floats".into());
         }
         let sync_file = vk::PhysicalDeviceExternalSemaphoreInfo::default()
             .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);

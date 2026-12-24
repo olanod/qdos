@@ -2683,6 +2683,7 @@ dependencies = [
  "ash",
  "glasses",
  "libloading",
+ "models",
  "naga",
  "panels",
  "png",

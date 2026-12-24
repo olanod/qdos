@@ -1,4 +1,5 @@
-// The world behind the panels: a floor, and a sky on a dome round the eye, each of two pictures.
+// The world behind the panels: a floor, and a sky on a dome round the eye, each of two pictures;
+// and things, each lit as a picture of the light says.
 // Colours are as the display takes them, not linear.
 
 struct World {
@@ -18,6 +19,8 @@ var<immediate> world: World;
 @group(0) @binding(0) var first: texture_2d<f32>;
 @group(0) @binding(1) var second: texture_2d<f32>;
 @group(0) @binding(2) var repeated: sampler;
+// For things, whose one picture is the light's.
+@group(0) @binding(1) var smoothed: sampler;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -27,11 +30,16 @@ struct Corner {
     @location(2) haze: vec4<f32>,
 }
 
+// How much haze is before what is at `at`. It thickens faster and faster, and leaves an eighth of
+// what is 60 m away.
+fn hazed(at: vec3<f32>) -> f32 {
+    let far = 0.024 * length(at - world.eye);
+    return 1.0 - exp(-far * far);
+}
+
 @vertex
 fn vs_floor(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
-    // It thickens faster and faster, and leaves an eighth of what is 60 m away.
-    let far = 0.024 * length(at - world.eye);
-    return Corner(world.clip * vec4(at, 1.0), uv, 0.17 * at.xz + world.sway, vec4(world.horizon, 1.0 - exp(-far * far)));
+    return Corner(world.clip * vec4(at, 1.0), uv, 0.17 * at.xz + world.sway, vec4(world.horizon, hazed(at)));
 }
 
 @fragment
@@ -52,4 +60,59 @@ fn fs_sky(corner: Corner) -> @location(0) vec4<f32> {
     let sky = textureSample(first, repeated, corner.first);
     let clouds = textureSample(second, repeated, corner.second).r;
     return vec4(mix(sky.rgb, vec3(0.97, 0.97, 0.94), clouds * sky.a), 1.0);
+}
+
+struct Shaded {
+    @builtin(position) position: vec4<f32>,
+    // Where in the spot, 1 from its middle at its edge.
+    @location(0) out: vec2<f32>,
+    @location(1) dark: f32,
+}
+
+@vertex
+fn vs_shade(@location(0) at: vec3<f32>, @location(1) out: vec2<f32>, @location(2) dark: f32) -> Shaded {
+    return Shaded(world.clip * vec4(at, 1.0), out, dark * (1.0 - hazed(at)));
+}
+
+@fragment
+fn fs_shade(shaded: Shaded) -> @location(0) vec4<f32> {
+    let within = max(1.0 - dot(shaded.out, shaded.out), 0.0);
+    return vec4(0.06, 0.09, 0.10, shaded.dark * within * within);
+}
+
+struct Lit {
+    @builtin(position) position: vec4<f32>,
+    // What the light multiplies, and the haze before it.
+    @location(0) colour: vec3<f32>,
+    @location(1) haze: vec3<f32>,
+    // Where in the light's picture it is.
+    @location(2) faces: vec2<f32>,
+}
+
+// The alpha of `colour` is which of the light's balls it is lit as.
+@vertex
+fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) colour: vec4<f32>) -> Lit {
+    // Across and up on the ball, whose middle faces the eye.
+    let to_eye = normalize(world.eye - at);
+    let right = normalize(vec3(to_eye.z, 0.0, -to_eye.x));
+    let up = cross(to_eye, right);
+    var faces = vec2(dot(normal, right), -dot(normal, up));
+    // Round the edge of a thing, a corner may face away.
+    if dot(normal, to_eye) < 0.0 {
+        faces = normalize(faces);
+    }
+    let ball = 0.5 + 0.47 * faces;
+    let haze = hazed(at);
+    return Lit(
+        world.clip * vec4(at, 1.0),
+        2.0 * (1.0 - haze) * colour.rgb,
+        haze * world.horizon,
+        vec2((round(255.0 * colour.a) + ball.x) / 3.0, ball.y),
+    );
+}
+
+@fragment
+fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
+    let light = textureSample(first, smoothed, lit.faces);
+    return vec4(lit.colour * light.rgb + light.a + lit.haze, 1.0);
 }

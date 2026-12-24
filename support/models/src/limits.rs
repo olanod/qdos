@@ -34,3 +34,6 @@ pub const NAME: usize = 32;
 pub const FAR: f32 = 20.0;
 /// How small and how large a part is scaled.
 pub const SCALE: RangeInclusive<f32> = 0.01..=100.0;
+/// The things in a world, and the corners and triangles of all that is drawn of them at once.
+pub const THINGS: usize = 32;
+pub const WORLD: [usize; 2] = [120_000, 60_000];
