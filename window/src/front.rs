@@ -683,6 +683,10 @@ pub(crate) mod tests {
             assert!(matches!(ear.try_recv(), Ok(None)));
         };
         is_not_heard(&mut front);
+        // Shown again it is not in front by that, nor is it shown as it comes in front.
+        front.hidden(true);
+        front.hidden(false);
+        is_not_heard(&mut front);
         front.hidden(true);
         front.focused(true);
         is_not_heard(&mut front);

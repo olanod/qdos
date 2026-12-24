@@ -19,9 +19,10 @@
 //!
 //! Over the keys are words that complete the one typed so far (`words`), but never in a
 //! password. Nor are there keys to speak there; elsewhere one for each language is beside Space, if
-//! the system can hear the user. What was said, or pasted, can be taken back by a key as long as it is
-//! what was typed last. What is typed, and which key is pressed, is never logged. An app may draw keys
-//! that look like these, and gains nothing by it: these type only in its own fields.
+//! the system can hear the user, and as they speak either ends that. What was said, or pasted, can be
+//! taken back by a key as long as it is what was typed last. What is typed, and which key is pressed, is
+//! never logged. An app may draw keys that look like these, and gains nothing by it: these type only in
+//! its own fields.
 
 use std::{mem, slice, time::Duration};
 
@@ -37,6 +38,7 @@ use crate::{
     clock,
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
+    views::Typed,
     words,
 };
 
@@ -80,20 +82,16 @@ enum Does {
     Speaks(Language),
 }
 
-/// What a press gives the view.
-pub enum Gives {
-    Keys(Vec<Key>),
-    Speaks(Language),
-}
-
 /// Which keys there are.
 #[derive(Clone, Default, PartialEq)]
 struct Page {
     keymap: Keymap,
     signs: bool,
     shift: bool,
-    /// Whether the user can speak in the field, and whether there is a text to take back at once.
+    /// Whether the user can speak in the field, the language they do in now, if any, and whether there is
+    /// a text to take back at once.
     speech: bool,
+    speaks: Option<Language>,
     undoes: bool,
     /// The word typed so far, which those over the keys complete.
     typed: String,
@@ -137,9 +135,16 @@ impl Pad {
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
-    /// them complete the word that `typed` ends in, if any. One takes back what was last put in at once,
-    /// if there is any to do that for: if the field `undoes`.
-    pub fn keep_up(&mut self, view: &View, field: Option<Rect>, typed: Option<&str>, undoes: bool) {
+    /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
+    /// last at once; and the key of the language that the user `speaks` now ends that.
+    pub fn keep_up(
+        &mut self,
+        view: &View,
+        field: Option<Rect>,
+        typed: Option<&str>,
+        undoes: bool,
+        speaks: Option<Language>,
+    ) {
         if let Some(field) = field.filter(|&field| self.covers(field)) {
             self.middle = beside(field, self.size);
         }
@@ -148,7 +153,7 @@ impl Pad {
         // Some fields take no space, and the caret may be elsewhere by now.
         self.spaced &= typed.ends_with(' ');
         let typed = words::last(typed).into();
-        self.show(Page { covered: field.is_none(), on, typed, undoes, ..self.page.clone() });
+        self.show(Page { covered: field.is_none(), on, typed, undoes, speaks, ..self.page.clone() });
     }
 
     /// Shows the keys of `page`, if those are others.
@@ -204,31 +209,32 @@ impl Pad {
         changed
     }
 
-    /// Presses the key the user looks at, if any, which is down until it is let go.
-    pub fn press(&mut self, aim: Aim) -> Gives {
+    /// Presses the key the user looks at, if any, which is down until it is let go: what that types.
+    pub fn press(&mut self, aim: Aim) -> Vec<Typed> {
         self.look(Some(aim));
-        let none = Gives::Keys(Vec::new());
-        let Some(on) = self.kept.focus() else { return none };
+        let Some(on) = self.kept.focus() else { return Vec::new() };
         let nth = self.view.targets().iter().position(|&(target, _)| target == on);
-        let Some(&does) = nth.and_then(|nth| self.does.get(nth)) else { return none };
+        let Some(&does) = nth.and_then(|nth| self.does.get(nth)) else { return Vec::new() };
         // It goes down as an app's button does; what that asks of an app is for none.
         self.layout.select(&self.view, &mut self.kept, Some(on));
-        let mut keys = Vec::new();
+        let mut typed = Vec::new();
+        let types = |key| Typed::Key { key, repeat: false };
         match does {
             Does::Types(key) => {
                 // No space is left before a full stop, or at the end.
                 let ends =
                     matches!(key, Key::Char(c) if !c.is_alphanumeric()) || matches!(key, Key::Enter | Key::Escape);
                 if mem::take(&mut self.spaced) && ends {
-                    keys.push(Key::Backspace);
+                    typed.push(types(Key::Backspace));
                 }
-                keys.push(key);
+                typed.push(types(key));
             }
             Does::Completes(rest) => {
-                keys.extend(rest.chars().chain([' ']).map(Key::Char));
+                typed.extend(rest.chars().chain([' ']).map(Key::Char).map(types));
                 self.spaced = true;
             }
-            Does::Shift | Does::Signs | Does::Speaks(_) => {}
+            Does::Speaks(language) => typed.push(Typed::Speak(language)),
+            Does::Shift | Does::Signs => {}
         }
         let shift = match does {
             Does::Shift => !self.page.shift,
@@ -238,7 +244,7 @@ impl Pad {
         let signs = self.page.signs != (does == Does::Signs);
         self.show(Page { shift, signs, ..self.page.clone() });
         self.draw();
-        if let Does::Speaks(language) = does { Gives::Speaks(language) } else { Gives::Keys(keys) }
+        typed
     }
 
     /// Lets go of the key that was pressed: whether one was.
@@ -308,7 +314,7 @@ fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
 impl Page {
     /// What its keys do, and their layout.
     fn keys(&self) -> (Vec<Does>, Layout) {
-        let &Page { keymap, signs, shift, speech, undoes, ref typed, covered, on } = self;
+        let &Page { keymap, signs, shift, speech, speaks, undoes, ref typed, covered, on } = self;
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
@@ -340,12 +346,13 @@ impl Page {
             }
             rows = rows.child(keys);
         }
-        let speaks: &[_] = if speech { &[("Speak", Language::ENGLISH), ("Hablar", Language::SPANISH)] } else { &[] };
+        let languages: &[_] = if speech { &[("Speak", Language::ENGLISH), ("Hablar", Language::SPANISH)] } else { &[] };
         let mut last = row().child(key(if signs { "abc" } else { "123" }, Does::Signs, NAMED));
-        for &(label, language) in speaks {
+        for &(label, language) in languages {
+            let label = if speaks == Some(language) { "Stop" } else { label };
             last = last.child(key(label, Does::Speaks(language), NAMED));
         }
-        let space = SPACE - speaks.len() as f64 * (NAMED + APART);
+        let space = SPACE - languages.len() as f64 * (NAMED + APART);
         last = last
             .child(key("Space", Does::Types(Key::Char(' ')), space))
             .child(key("Enter", Does::Types(Key::Enter), NAMED))
@@ -417,10 +424,15 @@ pub(crate) mod tests {
         ink.windows(text.len()).any(|ink| ink == text)
     }
 
-    /// The keys that a press on `pad` gives the view.
+    /// The keys that a press on `pad` types.
     fn keys(pad: &mut Pad, aim: Aim) -> Vec<Key> {
-        let Gives::Keys(keys) = pad.press(aim) else { panic!("it speaks") };
-        keys
+        let key = |typed| if let Typed::Key { key, .. } = typed { key } else { panic!("it speaks") };
+        pad.press(aim).into_iter().map(key).collect()
+    }
+
+    /// Has `pad` keep up with a `field` where this is `typed`.
+    fn keep_up(pad: &mut Pad, field: Option<Rect>, typed: Option<&str>) {
+        pad.keep_up(&View::default(), field, typed, false, None);
     }
 
     /// A field a line high, its top at `top`.
@@ -439,6 +451,7 @@ pub(crate) mod tests {
         for keymap in [Keymap::default(), Keymap::default().other()] {
             let mut typed = Vec::new();
             for (signs, shift) in [(false, false), (false, true), (true, false), (true, true)] {
+                // With the keys to speak on the shifted pages only, so that both ways are tried.
                 let page = Page { keymap, signs, shift, speech: shift, ..Page::default() };
                 let (does, layout) = page.keys();
                 let view = layout.draw(&mut Kept::default());
@@ -494,11 +507,11 @@ pub(crate) mod tests {
         ] {
             let mut pad = pad(100.0);
             if label == "the" {
-                pad.keep_up(&View::default(), Some(field(100.0)), Some("t"), false);
+                keep_up(&mut pad, Some(field(100.0)), Some("t"));
             }
             let (page, was) = (pad.page.clone(), at(&pad, label));
             pad.press(was);
-            pad.keep_up(&View::default(), Some(field(100.0)), Some(typed), false);
+            keep_up(&mut pad, Some(field(100.0)), Some(typed));
             assert!(pad.page != page);
             let is_down: Vec<_> = pad.view.levels()[0].raised.iter().filter(|key| key.is_down()).collect();
             let does = |key: &&panels::Raised| {
@@ -520,10 +533,10 @@ pub(crate) mod tests {
             (None, &[Key::Escape]),
         ] {
             let mut pad = pad(100.0);
-            pad.keep_up(&View::default(), Some(field(100.0)), Some("greenhous"), false);
+            keep_up(&mut pad, Some(field(100.0)), Some("greenhous"));
             let word = at(&pad, "greenhouse");
             assert_eq!(keys(&mut pad, word), [Key::Char('e'), Key::Char(' ')]);
-            pad.keep_up(&View::default(), Some(field(100.0)), then, false);
+            keep_up(&mut pad, Some(field(100.0)), then);
             let done = at(&pad, "Done");
             assert_eq!(keys(&mut pad, done), gives, "{then:?}");
         }
@@ -547,7 +560,7 @@ pub(crate) mod tests {
         assert!(pad.middle[1] > 162.0);
         for (now, stays) in [(Some(field(120.0)), false), (None, true), (Some(field(0.0)), true)] {
             let was = pad.middle;
-            pad.keep_up(&View::default(), now, None, false);
+            keep_up(&mut pad, now, None);
             assert_eq!((pad.middle == was, pad.page.covered), (stays, now.is_none()));
         }
     }
@@ -557,7 +570,7 @@ pub(crate) mod tests {
     fn what_came_over_the_field_is_told() {
         let mut pad = pad(100.0);
         for shown in [Some(field(100.0)), None, Some(field(100.0))] {
-            pad.keep_up(&View::default(), shown, None, false);
+            keep_up(&mut pad, shown, None);
             let told = shows(&pad, "Something came over the field. Done shows it.");
             assert_eq!((told, pad.view.cut()), (shown.is_none(), false));
         }
@@ -687,7 +700,7 @@ pub(crate) mod tests {
         let mut pad = pad(100.0);
         let (mut typed, mut presses, mut turned, mut last) = (String::new(), 0, [0.0; 2], None);
         loop {
-            pad.keep_up(&View::default(), Some(field(100.0)), words.then_some(&typed), false);
+            keep_up(&mut pad, Some(field(100.0)), words.then_some(&typed));
             // What is left, but for a space there is already.
             let left = text.strip_prefix(typed.trim_end()).unwrap();
             let left = if typed.ends_with(' ') { left.strip_prefix(' ').unwrap_or(left) } else { left };

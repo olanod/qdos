@@ -130,7 +130,7 @@ use speech::Language;
 use crate::{
     clock,
     keymap::Keymap,
-    pad::{Gives, Pad},
+    pad::Pad,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
@@ -217,7 +217,7 @@ impl Shared {
     }
 }
 
-/// What was typed on a keyboard.
+/// What was typed on a keyboard, or on the keys on the screen.
 #[derive(Debug, PartialEq)]
 pub enum Typed {
     /// This key, or a `repeat` of it.
@@ -1044,7 +1044,7 @@ impl Viewer {
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
-                        let speech = self.voice.hears() && self.laid(Layout::takes_speech);
+                        let speech = self.voice.can_hear() && self.takes_speech();
                         self.pad =
                             keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line, self.size, speech));
                         drawn |= was.is_some() || self.pad.is_some();
@@ -1184,20 +1184,21 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let keys = match pad.press(aim) {
-            Gives::Keys(keys) => keys,
-            Gives::Speaks(language) => {
-                self.speak(language, now);
-                Vec::new()
+        let typed = pad.press(aim);
+        for typed in &typed {
+            match *typed {
+                Typed::Speak(language) => self.speak(language, now),
+                // Done ends the typing as Escape does, but keeps the words that show.
+                Typed::Key { key: Key::Escape, .. } => self.keep_heard(now),
+                Typed::Key { .. } => {}
             }
-        };
-        if keys.contains(&Key::Escape) {
-            self.keep_heard(now);
         }
         self.does(client, now, false, |Laid { layout, view, .. }, kept| {
             let mut asks = None;
-            for key in keys {
-                asks = layout.key(view, kept, key).or(asks);
+            for typed in typed {
+                if let Typed::Key { key, .. } = typed {
+                    asks = layout.key(view, kept, key).or(asks);
+                }
             }
             asks
         })?;
@@ -1207,9 +1208,9 @@ impl Viewer {
         Ok(true)
     }
 
-    /// Whether what the layout `is` asked holds for the view as last drawn.
-    fn laid(&self, is: impl FnOnce(&Layout, &View, &Kept) -> bool) -> bool {
-        self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| is(layout, view, &self.kept))
+    /// Whether the user can speak in the field with the focus, as last drawn.
+    fn takes_speech(&self) -> bool {
+        self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
     }
 
     /// The field that the user is typing in, if it is still there.
@@ -1239,7 +1240,8 @@ impl Viewer {
         if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
             // The words heard so far are not typed yet, and stand after what is.
             let typed = self.kept.before_caret(&shown.layout).filter(|_| !self.kept.listens());
-            pad.keep_up(&shown.view, line, typed, shown.layout.undoes(&shown.view, &self.kept));
+            let undoes = shown.layout.undoes(&shown.view, &self.kept);
+            pad.keep_up(&shown.view, line, typed, undoes, self.speaks.as_ref().map(|dictation| dictation.language));
         }
     }
 
@@ -1578,7 +1580,7 @@ pub(crate) mod tests {
             view,
         },
     };
-    use speech::{Heard, Line, ShellEnd, ToVoice};
+    use speech::{Heard, Line, NoText, ShellEnd, ToVoice};
 
     use crate::{
         pad::{self, tests::at},
@@ -3274,12 +3276,18 @@ pub(crate) mod tests {
         assert!(has(&steps, "great") && !has(&steps, "Undo"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
-        assert!(!has(&steps, "great"));
+        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Stop"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Rosa").unwrap())));
         assert_eq!(name(), "gre Rosa");
-        assert!(has(&steps, "Undo"));
+        assert!(has(&steps, "Undo") && has(&steps, "Hablar") && steps.pad().is_some());
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })) && has(&steps, "Stop"));
+        ear.hears(Heard::Ended(Err(NoText::NothingHeard)));
+        woken.recv_timeout(Duration::from_secs(10)).unwrap();
+        steps.viewer.heard(Instant::now());
+        assert!(!has(&steps, "Stop") && steps.pad().is_some());
     }
 
     /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
@@ -5299,7 +5307,7 @@ pub(crate) mod tests {
     /// it rests.
     pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
         let mut steps = Steps::new(Joins::default());
-        let _hears = Ear::new(&steps.viewer.voice, || ());
+        let _ear = Ear::new(&steps.viewer.voice, || ());
         steps.press(field);
         steps.tap(labels);
         if !down {
