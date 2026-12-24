@@ -126,8 +126,8 @@ mod tests {
         }
     }
 
-    /// A picture leaves a third of its row to what is beside it, needed or not, and more only where nothing
-    /// else gives way; and what still has no room is counted.
+    /// A picture beside something takes two thirds of the panel's width at most, needed or not, and less
+    /// only where nothing else gives way; and what still has no room is counted.
     #[test]
     fn a_picture_gives_way_only_where_nothing_else_does() {
         let row = |pictures: &[[u32; 2]], beside: Node<()>| {
