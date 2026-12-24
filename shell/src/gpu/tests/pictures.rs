@@ -44,8 +44,8 @@ fn views_are_drawn_as_pictures() {
         ("alerts", drawn_as(alerts(), None)),
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
-        ("avatars", drawn_as(avatars(), None)),
-        ("avatars-large", drawn_as(large_avatars(), None)),
+        ("avatars", avatars()),
+        ("avatars-large", large_avatars()),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
@@ -614,17 +614,40 @@ fn moving() -> Node<()> {
         .into()
 }
 
-fn avatars() -> Node<()> {
-    let person = |name: &'static str, does: &'static str, tone| {
+/// Avatars, two of them with a photo, of which the last's did not come.
+fn avatars() -> Shown {
+    let [there, not_yet] = [face([400, 300], [0.55, 0.3, 0.2]), face([300, 400], [0.2, 0.2, 0.25])];
+    let person = |name: &'static str, does: &'static str, tone, photo| {
         let row = view::row().gap(1.5).align(CrossAlign::Center);
-        row.child(view::avatar(name, tone, None)).column(|column| column.text(name).text(does))
+        row.child(view::avatar(name, tone, photo)).column(|column| column.text(name).text(does))
     };
-    page("Contacts")
-        .child(person("Ada Moss", "On the phone", Tone::Success))
-        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
-        .child(person("Sam Carter", "Brings the wood", Tone::Info))
-        .child(person("Tom", "Left the group", Tone::Danger))
-        .into()
+    let page = page("Contacts")
+        .child(person("Ada Moss", "On the phone", Tone::Success, Some(&there)))
+        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral, None))
+        .child(person("Sam Carter", "Brings the wood", Tone::Info, None))
+        .child(person("Tom", "Left the group", Tone::Danger, Some(&not_yet)));
+    sent(drawn_as(page, None), &[there])
+}
+
+/// A photo of someone in its middle, whose `hair` is of that colour, before a hedge.
+fn face(size: [u32; 2], hair: [f32; 3]) -> Picture {
+    let short = size[0].min(size[1]) as f32;
+    painted(size, |at| {
+        let [x, y] = [0, 1].map(|n| (at[n] - 0.5) * size[n] as f32 / short);
+        let [r, g, b] = if (x.abs() - 0.08).hypot(y + 0.03) < 0.02 {
+            [0.1; 3]
+        } else if (x / 0.18).hypot((y + 0.02) / 0.22) < 1.0 && y > -0.14 {
+            [0.9, 0.72, 0.6]
+        } else if (x / 0.23).hypot((y + 0.06) / 0.25) < 1.0 {
+            hair
+        } else if (x / 0.38).hypot((y - 0.5) / 0.26) < 1.0 {
+            [0.8, 0.8, 0.75]
+        } else {
+            let leaf = 0.1 * (40.0 * x).sin() * (37.0 * y).cos();
+            [0.3 + leaf, 0.5 + leaf, 0.3]
+        };
+        [r, g, b, 1.0]
+    })
 }
 
 /// Images, all of whose files came but the last's: as large as their pixels, in a row, of a height the
@@ -692,28 +715,43 @@ fn sent(shown: Shown, pictures: &[Picture]) -> Shown {
     Shown { levels: levels.into(), ..shown }
 }
 
-/// Avatars in boxes of other sizes, two of them wider or higher than the disc.
-fn large_avatars() -> Node<()> {
+/// Avatars in boxes of other sizes, two of them wider or higher than the disc, and some with photos, of
+/// other shapes, one of them see-through.
+fn large_avatars() -> Shown {
+    let [wide, high] = [face([640, 360], [0.55, 0.3, 0.2]), face([240, 480], [0.8, 0.7, 0.4])];
+    let leaf = painted([300, 300], |[x, y]| {
+        let inside = (30.0 * (0.16 - (x - 0.5).abs() - 0.5 * (y - 0.5).powi(2))).clamp(0.0, 1.0);
+        [0.4, 0.8, 0.4, inside]
+    });
     let avatar = |name, tone| view::avatar(name, tone, None);
     let keeper = |name: &'static str, does: &'static str, avatar: Node<()>| {
         let who = view::column().gap(0.5).align(CrossAlign::Center).child(avatar).text(name).text(does);
         view::card().body(who).build().grow(1.0).width_units(20.0)
     };
-    page("Keepers of the seed library")
+    let page = page("Keepers of the seed library")
         .child(
             view::row()
                 .gap(1.0)
-                .child(keeper("Ada Moss", "Beans and peas", avatar("Ada Moss", Tone::Success).width_units(16.0)))
-                .child(keeper("Nina Brook", "Herbs", avatar("Nina Brook", Tone::Neutral).height_units(8.0)))
+                .child(keeper(
+                    "Ada Moss",
+                    "Beans and peas",
+                    view::avatar("Ada Moss", Tone::Success, Some(&wide)).width_units(16.0),
+                ))
+                .child(keeper(
+                    "Nina Brook",
+                    "Herbs",
+                    view::avatar("Nina Brook", Tone::Neutral, Some(&high)).height_units(8.0),
+                ))
                 .child(keeper("Tom", "Left the group", avatar("Tom", Tone::Danger).width_fraction(0.5))),
         )
         .row(|row| {
             let row = row.gap(1.0).align(CrossAlign::Center).text("On the shelf today:");
             let row = row.child(avatar("Sam Carter", Tone::Info).width_units(2.0));
             let row = row.child(avatar("Sam Carter", Tone::Info).width_units(4.0));
-            row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam")
-        })
-        .into()
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam");
+            row.child(view::avatar("Peas", Tone::Success, Some(&leaf)))
+        });
+    sent(drawn_as(page, None), &[wide, high, leaf])
 }
 
 fn cards() -> Node<()> {

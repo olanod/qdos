@@ -143,10 +143,11 @@ pub struct Moving {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pictured {
     pub of: PictureRef,
-    /// The ink in its place until it is there, by index. The quad after that is the picture itself,
-    /// whose `uv` goes from 0 to 1 across it and down, and whose colour the picture's is multiplied by.
+    /// The ink in its place until it is there, by index. The quad after that is that place, whose `uv`
+    /// goes from 0 to 1 across it and down, and whose colour the picture's is multiplied by.
     pub instead: Range<usize>,
-    /// Its size, though less of it may show, and the radius of its corners, in pixels.
+    /// The size of its place, though less of that may show, and the radius of its corners, in pixels. The
+    /// picture fills it from the middle: what is past it, as it has another shape, is left out.
     pub size: [f32; 2],
     pub radius: f32,
 }
@@ -436,7 +437,7 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `disc` in the square `rect`, and its initials in its middle.
+    /// Draws `disc` in the square `rect`, and its photo, or until that is there its initials in its middle.
     fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
         let ([x, y], radius) = ([(left + right) / 2.0, (top + bottom) / 2.0], (right - left) / 2.0);
@@ -444,7 +445,11 @@ impl Pen {
         self.surface(rect, &surface, ground, focused)?;
         let size = INITIALS * 2.0 * radius;
         let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
-        quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
+        let instead = self.level.ink.len();
+        quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))?;
+        let Some(photo) = disc.photo else { return Some(()) };
+        let rim = focus_rim(focused) + if disc.ring.is_some() { BORDER } else { 0.0 };
+        self.pictured(photo, instead, inset(rect, rim), radius - rim)
     }
 
     /// Draws `picture` at `rect`, and what is in its place until it is there, all of it ink: a
@@ -455,26 +460,30 @@ impl Pen {
         // A small one stays more square than round.
         let radius = if self.plated { plated } else { radius }.min(shorter / 6.0);
         self.surface(rect, &Surface { radius, ..Surface::default() }, ground, focused)?;
-        let ring = if focused { RING + RING_GAP } else { 0.0 };
-        let (rect, radius) = (inset(rect, ring), (radius - ring).max(0.0));
+        let rim = focus_rim(focused);
+        let (rect, radius) = (inset(rect, rim), (radius - rim).max(0.0));
         let [[left, top], [right, bottom]] = rect;
         let instead = self.level.ink.len();
         self.over_ink = true;
         self.round(rect, radius, None, Role::Raised)?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
         self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
+        self.pictured(of, instead, rect, radius)
+    }
+
+    /// Adds the picture `of` at `rect`, its corners round by `radius`, in place of the ink from `instead`
+    /// on, as much of it as shows. None once the view is full.
+    fn pictured(&mut self, of: PictureRef, instead: usize, rect: Rect, radius: f32) -> Option<()> {
         let color = if self.dimmed { dimmed([255; 4]) } else { [255; 4] };
-        let itself = Quad { rect, slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color };
-        let Some(itself) = clipped(itself, self.clip) else { return Some(()) };
-        // It covers no more than what is there instead of it.
-        self.left.spend(0.0, 0.0, self.floor)?;
-        self.level.pictures.push(Pictured {
-            of,
-            instead: instead..self.level.ink.len(),
-            size: [right - left, bottom - top],
-            radius,
-        });
-        self.level.ink.push(itself);
+        let place = Quad { rect, slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color };
+        let Some(place) = clipped(place, self.clip) else { return Some(()) };
+        // Only the one or the other is drawn.
+        let covered: f32 = self.level.ink.iter().skip(instead).map(|quad| area(quad.rect)).sum();
+        self.left.spend((area(place.rect) - covered).max(0.0), 0.0, self.floor)?;
+        self.inked.push(place.rect);
+        let ([[left, top], [right, bottom]], instead) = (rect, instead..self.level.ink.len());
+        self.level.pictures.push(Pictured { of, instead, size: [right - left, bottom - top], radius });
+        self.level.ink.push(place);
         Some(())
     }
 
@@ -979,6 +988,11 @@ impl Drawing<'_> {
         }
         self.pen.all_risen(None, at);
     }
+}
+
+/// How wide the focus's ring is around what is `focused`, with the gap within it.
+fn focus_rim(focused: bool) -> f32 {
+    if focused { RING + RING_GAP } else { 0.0 }
 }
 
 /// The largest square in the middle of a rectangle.
