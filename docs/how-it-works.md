@@ -171,6 +171,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   A thread makes the world, beside the frames, and these copy its pictures, 31 MB, to the GPU
   1 MB each, before those of apps: it shows some half a second after it is made. It and the
   display's two buffers for it then stay until the shell ends.
+- **Things** can be in a world, though ours has none yet: models at rest in the format of
+  [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
+  lit by a small picture of the light, looked up by which way a corner faces the eye, and
+  the floor has a soft shade under each. One that looks small is drawn in low detail. All
+  of them together have so many corners and triangles at the most, and one past that is not
+  drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
+  the worst that it lets through takes the A733's GPU more than a frame has.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -187,9 +194,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
   world and an ambient light, by a wrapped Lambert: a face turned from the light
-  is still shaded by how far. Each display buffer has a depth buffer, of
-  floats, or of 24 bits if the GPU can't draw with those, cleared to 0 and tested with
-  greater, as the depth is 0.1 m over the distance.
+  is still shaded by how far. Each display buffer has a depth buffer of
+  floats, or of 24 bits where the GPU can't draw with those, cleared to 0 and tested
+  with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
   The reticle is drawn after them, at the nearest depth, and last the marker that the
@@ -439,10 +446,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   no panel at the side. Behind the panels is a world of a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
   window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
-  the desktop has no GPU and draws with the processor there is none, but a plain colour. The world is drawn first and without depth, so that it hides nothing. Its four
-  pictures, 31 MB with their smaller levels, are computed as it first shows, on threads
-  of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on the glasses, with
-  a frame for each part; the plain colour shows until then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
+  the desktop has no GPU and draws with the processor there is none, but a plain colour.
+  The world is drawn first, and the depth of its things cleared after it, so that it hides
+  nothing. Its five pictures, 31 MB with their smaller levels, are computed as it first
+  shows, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on
+  the glasses, with a frame for each part; the plain colour shows until then. Its clouds and
+  the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does. A conduit to the shell and the files it asks

@@ -2699,6 +2699,7 @@ dependencies = [
  "conduits",
  "glasses",
  "libloading",
+ "models",
  "naga",
  "panels",
  "pictures",

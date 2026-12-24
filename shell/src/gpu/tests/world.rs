@@ -5,10 +5,16 @@ use std::{
     thread,
 };
 
+use models::{Detail, Material, Pose};
+use scenery::Textures;
 use speech::Language;
 
 use super::{pictures::write, *};
 use crate::{
+    gpu::world::{
+        Thing,
+        tests::{RED, cube},
+    },
     scene::MARKER_UP,
     views::{
         Views,
@@ -30,17 +36,35 @@ fn turned(left: f32) -> Quat {
 
 /// A world, all of it on the GPU.
 fn world(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
-    let (mut backdrop, (mut target, _)) = (Backdrop::begin(gpu), buffer(card, gpu, 64, 64));
-    let scene = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &[const { None }; PANELS]);
+    let mut backdrop = Backdrop::begin(gpu);
     loop {
-        let world = backdrop.world().cloned();
         assert!(backdrop.again().is_some(), "none is made");
-        drawn(gpu.draw(&mut target, &scene, world.as_ref()).unwrap());
-        if let Some(world) = world.filter(|world| world.is_there()) {
-            return world;
+        if let Some(world) = backdrop.world() {
+            return there(card, gpu, world.clone());
         }
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The world with a cube in it, half a metre wide, that glows red: half a metre over the floor,
+/// and nearer than the first panel, whose left corner it is before. All of it is on the GPU.
+fn with_a_cube(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
+    let (model, group) = cube(Material::Glows, Detail::High);
+    let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
+    let cube = Thing { model: &model, groups: &[&group], pose };
+    // SAFETY: the GPU's own.
+    let world = unsafe { World::new(gpu.device.clone(), &gpu.memory, gpu.render_pass, Textures::compute(), &[cube]) };
+    there(card, gpu, Arc::new(world.unwrap()))
+}
+
+/// This world, once frames have copied all of it to the GPU.
+fn there(card: &OwnedFd, gpu: &Gpu, world: Arc<World>) -> Arc<World> {
+    let (mut target, _) = buffer(card, gpu, 64, 64);
+    let scene = Scene::new(Duration::ZERO, turned(0.0), FOV, None, &[const { None }; PANELS]);
+    while !world.is_there() {
+        drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    }
+    world
 }
 
 /// What the window shows of `scene`, before the `world`, if any: the colour of each pixel.
@@ -50,34 +74,35 @@ fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&Arc<World>>) -
     pixel
 }
 
-/// The world is behind the panels, and behind a box that is lower than its floor: these show as
-/// they do without it, and it shows all around them.
+/// The world is behind the panels, a thing nearer than they are too, and behind a box that is lower
+/// than its floor: these show as they do without it, and it shows all around them.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_behind_all() {
     let (card, gpu) = open();
-    let world = world(&card, &gpu);
+    let world = with_a_cube(&card, &gpu);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| at_rest().0));
-    let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], [200, 30, 30])];
+    let boxes = [cuboid([-3.1, -2.0, -7.4], Quat::IDENTITY, [2.0; 3], RED)];
     let boxes = [&boxes[..]];
     let mut scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, None, &panels);
     scene.boxes.extend(boxes);
     // What no quad and no box has.
     scene.background = [1.0, 0.0, 1.0, 1.0];
     let [without, with] = [None, Some(&world)].map(|world| shown(&card, &gpu, &scene, world));
-    let (mut behind, mut same, mut edges) = (0, 0, 0);
+    let (mut behind, mut red, mut same, mut edges) = (0, 0, 0, 0);
     for (x, y) in (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))) {
         match (without(x, y), with(x, y)) {
             ([255, 0, 255], with) => {
                 assert_ne!(with, [255, 0, 255], "nothing behind {x} {y}");
                 behind += 1;
+                red += usize::from(near(with, RED));
             }
             (without, with) if without == with => same += 1,
             // Where a corner or a letter ends, it is blended with what is behind.
             _ => edges += 1,
         }
     }
-    assert!(behind > 100_000 && same > 200_000 && edges < 5_000, "{behind} {same} {edges}");
+    assert!(behind > 100_000 && red > 5_000 && same > 200_000 && edges < 5_000, "{behind} {red} {same} {edges}");
 }
 
 /// Drawn apart, at half the size, and the frame laid over it as planes do, all is as in one
@@ -88,7 +113,7 @@ fn the_world_is_behind_all() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_apart_shows_as_in_one_frame() {
     let (card, gpu) = open();
-    let world = world(&card, &gpu);
+    let world = with_a_cube(&card, &gpu);
     let [width, height] = [2560, 720];
     let mut shown = at_rest().0;
     let veil = |left, color| {
@@ -134,7 +159,9 @@ fn the_world_apart_shows_as_in_one_frame() {
         let world = f64::from(behind(x / 2, y / 2)[1]) * (1.0 - f64::from(over[at][3]) / 255.0);
         (f64::from(over[at][1]) + world - f64::from(whole[at][1])).abs() < 5.0
     };
-    assert!(through().count() > 100_000 && through().all(as_whole));
+    // But at the edge of the cube, which is as steps of twice the size.
+    let not = through().filter(|&at| !as_whole(at)).count();
+    assert!(through().count() > 100_000 && not < 200, "{not}");
     // Without a world the background is there alone, from the first frame on; and then it is back as it
     // was, however often it goes.
     for _ in 0..10 {
@@ -241,7 +268,7 @@ fn the_marker_is_drawn_as_pictures() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_world_is_drawn_as_pictures() {
     let (card, gpu) = open();
-    let world = world(&card, &gpu);
+    let world = with_a_cube(&card, &gpu);
     let nothing = Panels::default();
     let stopped = std::array::from_fn(|panel| (panel == 0).then(stopped));
     let empty = Views::default().shown();

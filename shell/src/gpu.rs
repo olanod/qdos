@@ -89,8 +89,8 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
-    /// The format of the depth buffers.
-    depth: vk::Format,
+    /// The depth buffers' format.
+    depth_format: vk::Format,
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
@@ -274,8 +274,8 @@ impl Gpu {
             let sampler = linear(vk::SamplerAddressMode::CLAMP_TO_EDGE);
             let (texture_layout, _) = set_layout(&device, 1, &sampler)?;
             let atlas = ManuallyDrop::new(images(&device, texture_layout, vec![texture])?);
-            let depth = depth_format(instance, physical);
-            let render_pass = render_pass(&device, depth)?;
+            let depth_format = depth_format(instance, physical);
+            let render_pass = render_pass(&device, depth_format)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
             // A box's model is read by its columns. Its 7 attributes, from 2 bindings,
@@ -339,7 +339,7 @@ impl Gpu {
                 memory,
                 memory_fd,
                 semaphore_fd,
-                depth,
+                depth_format,
                 render_pass,
                 boxes,
                 cube,
@@ -446,9 +446,9 @@ impl Gpu {
             // an image only of the render pass could have, as it is no transient
             // attachment.
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
-            let depth =
-                local(device, &self.memory, self.depth, extent.into(), 1, usage).map_err(failed("a depth buffer"))?;
-            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, self.depth, DEPTH)?];
+            let depth = local(device, &self.memory, self.depth_format, extent.into(), 1, usage)
+                .map_err(failed("a depth buffer"))?;
+            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, self.depth_format, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
@@ -661,6 +661,12 @@ impl Gpu {
                 begin(&target.canvas, [0.0; 4]);
             } else {
                 begin_behind(&target.canvas);
+                if world.is_some() {
+                    // However near a thing of the world is, it is behind the panels.
+                    let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
+                    let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
+                    device.cmd_clear_attachments(commands, &[depth], &[whole]);
+                }
             }
             let graphics = vk::PipelineBindPoint::GRAPHICS;
             // The boxes: each copied into the buffer once a frame, then the cube drawn
@@ -1566,7 +1572,7 @@ mod tests {
     }
 
     /// A thin skin shows whole on what it lies on: 6 m away a box hides all of one that is 2 mm
-    /// within it, askew to the eye.
+    /// within it, askew to the eye. With 16 bits of depth that one shows through in stripes.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn a_box_hides_one_just_within_it() {

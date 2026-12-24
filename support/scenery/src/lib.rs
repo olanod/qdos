@@ -1,6 +1,7 @@
 //! The pictures of the world behind the shell's panels, computed as it is made: the hexagons of
-//! its floor, the shade of leaves on it, its sky and the clouds there. Each goes on from edge to
-//! edge where it repeats. All in colours as the display takes them.
+//! its floor, the shade of leaves on it, its sky and the clouds there, each going on from edge to
+//! edge where it repeats; and what its light does to the things in it. All in colours as the
+//! display takes them.
 
 use std::thread;
 
@@ -15,8 +16,10 @@ pub const HIGHEST: f32 = 1.2;
 /// in each; and so how wide and deep it is, in metres.
 const HEXAGONS: [i32; 2] = [8, 7];
 pub const TILES: [f32; 2] = [1.5 * HEXAGONS[0] as f32, 1.732_050_8 * HEXAGONS[1] as f32];
-/// How many levels a picture has: its own, then each of half the last's size.
+/// How many levels a picture that repeats has: its own, then each of half the last's size.
 const LEVELS: usize = 8;
+/// Where the light comes from, as the eye sees it: from the left, above and behind.
+const LIGHT: [f32; 3] = [-0.451, 0.731, 0.511];
 
 /// A picture, `size` wide and high, its pixels, then those of smaller and smaller levels.
 pub struct Texture {
@@ -30,6 +33,10 @@ pub struct Textures {
     pub leaves: Texture,
     pub sky: Texture,
     pub clouds: Texture,
+    /// What the light does to a surface by how it faces the eye: three balls side by side as the
+    /// eye sees them, of satin, of metal, and of what shows its own colour. The colours are half
+    /// what the surface's own is multiplied by, and the alpha is how much white is added.
+    pub light: Texture,
 }
 
 impl Textures {
@@ -38,19 +45,21 @@ impl Textures {
     /// workspace sets it in a profile of its own, as this one's `Cargo.toml` does.
     pub fn compute() -> Textures {
         Textures {
-            tiles: texture([2048, 2048], tiles()),
-            leaves: texture([256, 256], leaves()),
-            sky: texture([2048, 512], sky()),
-            clouds: texture([1024, 512], clouds()),
+            tiles: texture([2048, 2048], LEVELS, tiles()),
+            leaves: texture([256, 256], LEVELS, leaves()),
+            sky: texture([2048, 512], LEVELS, sky()),
+            clouds: texture([1024, 512], LEVELS, clouds()),
+            // Smaller, a ball would run into the next.
+            light: texture([384, 128], 1, light),
         }
     }
 }
 
 type Rgba = [f32; 4];
 
-/// The picture of what `colour` gives for each pixel's middle, from 0 to 1 across and down;
-/// made by as many threads as there are cores.
-fn texture(size: [u32; 2], colour: impl Fn([f32; 2]) -> Rgba + Sync) -> Texture {
+/// The picture of what `colour` gives for each pixel's middle, from 0 to 1 across and down, in so
+/// many levels; made by as many threads as there are cores.
+fn texture(size: [u32; 2], count: usize, colour: impl Fn([f32; 2]) -> Rgba + Sync) -> Texture {
     let colour = &colour;
     let [width, height] = size.map(|side| side as usize);
     let mut first = vec![[0; 4]; width * height];
@@ -65,7 +74,7 @@ fn texture(size: [u32; 2], colour: impl Fn([f32; 2]) -> Rgba + Sync) -> Texture 
             });
         }
     });
-    Texture { size, levels: pictures::levels(first, width).take(LEVELS).collect() }
+    Texture { size, levels: pictures::levels(first, width).take(count).collect() }
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], part: f32) -> [f32; 3] {
@@ -232,6 +241,50 @@ fn clouds() -> impl Fn([f32; 2]) -> Rgba {
     }
 }
 
+/// The light's balls, each of 0.94 of its square; what is beside one is as its edge.
+fn light([u, v]: [f32; 2]) -> Rgba {
+    let [x, y] = [(3.0 * u).fract() - 0.5, 0.5 - v].map(|at| at / 0.47);
+    let out = x.hypot(y).max(1.0);
+    let [x, y] = [x / out, y / out];
+    let facing = [x, y, (1.0 - x * x - y * y).max(0.0).sqrt()];
+    let [r, g, b, white] = match (3.0 * u) as u32 {
+        0 => satin(facing),
+        1 => metal(facing),
+        _ => [1.0, 1.0, 1.0, 0.0],
+    };
+    [0.5 * r, 0.5 * g, 0.5 * b, white]
+}
+
+/// Lit warmly by the sun and coolly beside it, with a soft shine, a pale edge, and below what the
+/// floor throws back.
+fn satin(facing: [f32; 3]) -> Rgba {
+    let [_, up, out] = facing;
+    let (sun, edge) = (dot(facing, LIGHT), 1.0 - out);
+    let shine = dot(facing, [-0.353, 0.529, 0.771]).max(0.0).powi(8);
+    let below = (-up).max(0.0).powi(2);
+    let tint = mix([0.95, 0.99, 1.06], [1.05, 1.01, 0.94], smooth(-0.6, 0.7, sun));
+    let [r, g, b] = tint.map(|c| c * (0.77 + 0.27 * sun + 0.05 * up));
+    let white = 0.10 * shine + 0.055 * shine * shine + 0.035 * sun.max(0.0) + edge * edge * (0.28 + 0.06 * edge);
+    [r + 0.10 * below, g + 0.06 * below, b, white]
+}
+
+/// It mirrors a bright sky, a dark line at the horizon, a warm floor, the sun, and a second, soft
+/// light on the right.
+fn metal(facing: [f32; 3]) -> Rgba {
+    let [x, up, out] = facing;
+    let seen = [2.0 * out * x, 2.0 * out * up, 2.0 * out * out - 1.0];
+    let sky = mix([1.42, 1.40, 1.30], [1.02, 1.08, 1.10], smooth(0.05, 0.9, seen[1]));
+    let floor = mix([0.50, 0.42, 0.33], [0.98, 0.88, 0.72], smooth(0.05, 0.8, -seen[1]));
+    let [r, g, b] = mix(floor, sky, smooth(-0.10, 0.10, seen[1]));
+    let sun = dot(seen, LIGHT).max(0.0).powi(26);
+    let side = dot(seen, [0.796, 0.478, 0.372]).max(0.0).powi(14);
+    [r, g, b, 0.62 * sun + 0.20 * side + 0.10 * (1.0 - out).powi(3)]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,10 +307,25 @@ mod tests {
         assert!(goes_on(sky(), &[0]) && !goes_on(sky(), &[1]));
     }
 
+    /// The balls are in the order said: metal shows a horizon at its middle, satin none, and the third
+    /// leaves a colour as it is. And what is beside a ball is as its edge.
+    #[test]
+    fn the_light_has_three_balls() {
+        let at = |ball: f32, x: f32, y: f32| light([(ball + 0.5 + 0.47 * x) / 3.0, 0.5 - 0.47 * y]);
+        let horizon = [0.0, 1.0].map(|ball| (at(ball, 0.0, 0.1)[0] - at(ball, 0.0, -0.1)[0]).abs());
+        assert!(horizon[0] < 0.05 && horizon[1] > 0.2, "{horizon:?}");
+        assert_eq!(at(2.0, -0.6, 0.6), [0.5, 0.5, 0.5, 0.0]);
+        for ball in [0.0, 1.0] {
+            let [edge, beside] = [1.0, 1.05].map(|out| at(ball, 0.8 * out, 0.6 * out));
+            assert!(edge.iter().zip(beside).all(|(a, b)| (a - b).abs() < 1e-3), "{edge:?} {beside:?}");
+        }
+    }
+
     /// Each level is half as wide and high as the last, and what it shows is that one's mean.
     #[test]
     fn levels_are_halves() {
-        let Texture { levels, .. } = texture([256, 128], |[u, _]| [if u < 0.5 { 0.2 } else { 0.6 }, 0.4, 0.0, 1.0]);
+        let Texture { levels, .. } =
+            texture([256, 128], LEVELS, |[u, _]| [if u < 0.5 { 0.2 } else { 0.6 }, 0.4, 0.0, 1.0]);
         for (nth, level) in levels.iter().enumerate() {
             assert_eq!(level.len(), (256 >> nth) * (128 >> nth));
             assert_eq!([level[0], level[level.len() - 1]], [[51, 102, 0, 255], [153, 102, 0, 255]]);
