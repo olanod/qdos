@@ -6,7 +6,7 @@
 use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{JustifyContent, Style};
 
-use super::{Props, choice::chosen, looks::*};
+use super::{Props, choice::chosen, icons, looks::*};
 use crate::{
     Icon, Role,
     layout::{At, Item, Surface, Tree, What},
@@ -42,7 +42,7 @@ impl Tree {
 
     /// Adds the text of `row`, across it.
     pub(super) fn row_text(&mut self, row: &WidgetInstance, at: At) -> Option<()> {
-        let text = self.text(row.text("text").unwrap_or_default(), self.metrics.em, at.role);
+        let text = self.text(&icons::text(row), self.metrics.em, at.role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, at).map(drop)
     }
 

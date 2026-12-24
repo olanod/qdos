@@ -5,7 +5,7 @@
 //! Each glyph's outline is flattened into straight segments (`build/flatten.rs`).
 //! Each texel of its cell holds the exact distance from its centre to the nearest
 //! segment, inside where the outline winds around the centre (nonzero). An icon is
-//! its strokes, inside where near enough to one. The cells, a disc whose middle is
+//! its strokes, inside where near enough to one, and a glyph too. The cells, a disc whose middle is
 //! all inside and the reticle's ring are packed on shelves.
 
 #[path = "build/flatten.rs"]
@@ -44,89 +44,293 @@ const DISC_CELL: usize = 64;
 /// disc's: how wide each stroke is. The rim's reaches as far out as the disc does.
 const RING: f32 = 4.5;
 const RIM: f32 = 9.0;
-/// The icons: the name of each, and its strokes, each a line through points of a
-/// square `GRID` a side, y down, and `STROKE` wide, about a stem of the font, with
-/// round ends and corners. One more is a line here, by name.
-const ICONS: &[(&str, &[&[Point]])] = &[
-    ("Check", &[&[[5.0, 12.5], [9.75, 17.25], [19.0, 7.0]]]),
-    ("ChevronDown", &[&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]]]),
-    ("ChevronLeft", &[&[[14.5, 6.0], [8.5, 12.0], [14.5, 18.0]]]),
-    ("ChevronRight", &[&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]]]),
-    ("ChevronUp", &[&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]]]),
-    ("CircleCheck", &[CIRCLE, &[[8.0, 12.5], [11.0, 15.25], [16.0, 9.25]]]),
-    ("CircleCross", &[CIRCLE, &[[9.0, 9.0], [15.0, 15.0]], &[[15.0, 9.0], [9.0, 15.0]]]),
-    ("CircleInfo", &[CIRCLE, &[[12.0, 11.5], [12.0, 16.5]], &[[12.0, 7.75], [12.0, 8.0]]]),
-    ("CircleOpen", &[CIRCLE.split_at(13).0]),
-    ("Cross", &[&[[7.0, 7.0], [17.0, 17.0]], &[[17.0, 7.0], [7.0, 17.0]]]),
+/// The character of the first icon, the others' after it, in the order they are in: of a
+/// range that Unicode leaves to whoever uses it, and the font has nothing in.
+const SIGNS: char = '\u{E000}';
+/// The icons: the name of each, and its strokes in a square `GRID` a side, y down, each
+/// `STROKE` wide, about a stem of the font, with round ends and corners. One more is a line
+/// here, by name. All are drawn here, and are the crate's own.
+const ICONS: &[(&str, &[Stroke])] = &[
+    ("Back", &[Line(&[[20.0, 12.0], [4.0, 12.0]]), Line(&[[11.0, 5.0], [4.0, 12.0], [11.0, 19.0]])]),
+    (
+        "Bell",
+        &[
+            Line(&[[6.5, 9.5], [6.5, 14.0], [4.5, 17.0], [19.5, 17.0], [17.5, 14.0], [17.5, 9.5]]),
+            Arc([12.0, 9.5], 5.5, 180, 360),
+            Line(&[[10.5, 20.5], [13.5, 20.5]]),
+        ],
+    ),
+    (
+        "Calendar",
+        &[
+            Line(&[[4.0, 5.5], [20.0, 5.5], [20.0, 20.5], [4.0, 20.5], [4.0, 5.5]]),
+            Line(&[[4.0, 10.5], [20.0, 10.5]]),
+            Line(&[[8.0, 3.0], [8.0, 6.0]]),
+            Line(&[[16.0, 3.0], [16.0, 6.0]]),
+        ],
+    ),
+    (
+        "Chart",
+        &[
+            Line(&[[4.0, 3.5], [4.0, 20.0], [20.5, 20.0]]),
+            Line(&[[9.0, 16.0], [9.0, 12.0]]),
+            Line(&[[13.5, 16.0], [13.5, 6.5]]),
+            Line(&[[18.0, 16.0], [18.0, 9.5]]),
+        ],
+    ),
+    (
+        "Chat",
+        &[Line(&[
+            [5.5, 4.5],
+            [18.5, 4.5],
+            [20.5, 6.5],
+            [20.5, 14.5],
+            [18.5, 16.5],
+            [11.5, 16.5],
+            [7.0, 20.5],
+            [7.0, 16.5],
+            [5.5, 16.5],
+            [3.5, 14.5],
+            [3.5, 6.5],
+            [5.5, 4.5],
+        ])],
+    ),
+    ("Check", &[Line(&[[5.0, 12.5], [9.75, 17.25], [19.0, 7.0]])]),
+    ("ChevronDown", &[Line(&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]])]),
+    ("ChevronLeft", &[Line(&[[14.5, 6.0], [8.5, 12.0], [14.5, 18.0]])]),
+    ("ChevronRight", &[Line(&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]])]),
+    ("ChevronUp", &[Line(&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]])]),
+    ("CircleCheck", &[CIRCLE, Line(&[[8.0, 12.5], [11.0, 15.25], [16.0, 9.25]])]),
+    ("CircleCross", &[CIRCLE, Line(&[[9.0, 9.0], [15.0, 15.0]]), Line(&[[15.0, 9.0], [9.0, 15.0]])]),
+    ("CircleInfo", &[CIRCLE, Line(&[[12.0, 11.5], [12.0, 16.5]]), Line(&[[12.0, 7.75], [12.0, 8.0]])]),
+    ("CircleOpen", &[Arc([12.0, 12.0], 9.0, -90, 180)]),
+    ("Clock", &[CIRCLE, Line(&[[12.0, 7.0], [12.0, 12.0], [15.5, 14.0]])]),
+    (
+        "Code",
+        &[
+            Line(&[[7.5, 6.5], [2.5, 12.0], [7.5, 17.5]]),
+            Line(&[[16.5, 6.5], [21.5, 12.0], [16.5, 17.5]]),
+            Line(&[[13.5, 4.5], [10.5, 19.5]]),
+        ],
+    ),
+    (
+        "Copy",
+        &[
+            Line(&[[9.0, 9.0], [20.5, 9.0], [20.5, 20.5], [9.0, 20.5], [9.0, 9.0]]),
+            Line(&[[5.0, 15.0], [3.5, 15.0], [3.5, 3.5], [15.0, 3.5], [15.0, 5.0]]),
+        ],
+    ),
+    ("Cross", &[Line(&[[7.0, 7.0], [17.0, 17.0]]), Line(&[[17.0, 7.0], [7.0, 17.0]])]),
+    (
+        "Delete",
+        &[
+            Line(&[[4.0, 6.5], [20.0, 6.5]]),
+            Line(&[[9.0, 6.5], [9.0, 3.0], [15.0, 3.0], [15.0, 6.5]]),
+            Line(&[[6.0, 6.5], [7.0, 20.5], [17.0, 20.5], [18.0, 6.5]]),
+            Line(&[[10.25, 10.5], [10.25, 16.5]]),
+            Line(&[[13.75, 10.5], [13.75, 16.5]]),
+        ],
+    ),
+    ("Download", &[Line(&[[12.0, 3.5], [12.0, 15.0]]), Line(&[[7.0, 10.0], [12.0, 15.0], [17.0, 10.0]]), TRAY]),
+    (
+        "Edit",
+        &[
+            Line(&[[4.0, 20.0], [5.0, 15.5], [16.0, 4.5], [19.5, 8.0], [8.5, 19.0], [4.0, 20.0]]),
+            Line(&[[13.0, 7.5], [16.5, 11.0]]),
+        ],
+    ),
+    (
+        "File",
+        &[
+            Line(&[[13.5, 3.0], [5.5, 3.0], [5.5, 21.0], [18.5, 21.0], [18.5, 8.0], [13.5, 3.0]]),
+            Line(&[[13.5, 3.0], [13.5, 8.0], [18.5, 8.0]]),
+        ],
+    ),
+    ("Folder", &[Line(&[[3.0, 5.0], [9.5, 5.0], [12.0, 8.0], [21.0, 8.0], [21.0, 19.5], [3.0, 19.5], [3.0, 5.0]])]),
+    ("Forward", &[Line(&[[4.0, 12.0], [20.0, 12.0]]), Line(&[[13.0, 5.0], [20.0, 12.0], [13.0, 19.0]])]),
+    (
+        "Help",
+        &[
+            CIRCLE,
+            Arc([12.0, 9.5], 2.5, 180, 410),
+            Line(&[[13.6, 11.4], [12.0, 13.25]]),
+            Line(&[[12.0, 16.5], [12.0, 16.75]]),
+        ],
+    ),
+    (
+        "Home",
+        &[
+            Line(&[[3.0, 12.0], [12.0, 4.0], [21.0, 12.0]]),
+            Line(&[[6.0, 9.5], [6.0, 20.0], [18.0, 20.0], [18.0, 9.5]]),
+            Line(&[[12.0, 20.0], [12.0, 15.0]]),
+        ],
+    ),
+    (
+        "Link",
+        &[
+            Line(&[[10.0, 7.5], [7.5, 7.5]]),
+            Arc([7.5, 12.0], 4.5, 90, 270),
+            Line(&[[7.5, 16.5], [10.0, 16.5]]),
+            Line(&[[14.0, 7.5], [16.5, 7.5]]),
+            Arc([16.5, 12.0], 4.5, -90, 90),
+            Line(&[[16.5, 16.5], [14.0, 16.5]]),
+            Line(&[[8.5, 12.0], [15.5, 12.0]]),
+        ],
+    ),
+    (
+        "Lock",
+        &[
+            Line(&[[5.0, 11.0], [19.0, 11.0], [19.0, 20.5], [5.0, 20.5], [5.0, 11.0]]),
+            Line(&[[8.0, 11.0], [8.0, 7.5]]),
+            Arc([12.0, 7.5], 4.0, 180, 360),
+            Line(&[[16.0, 7.5], [16.0, 11.0]]),
+            Line(&[[12.0, 15.0], [12.0, 16.5]]),
+        ],
+    ),
+    (
+        "Mail",
+        &[
+            Line(&[[3.0, 5.5], [21.0, 5.5], [21.0, 18.5], [3.0, 18.5], [3.0, 5.5]]),
+            Line(&[[3.5, 6.5], [12.0, 13.0], [20.5, 6.5]]),
+        ],
+    ),
+    (
+        "Map",
+        &[
+            Line(&[
+                [3.0, 6.0],
+                [9.0, 3.5],
+                [15.0, 6.0],
+                [21.0, 3.5],
+                [21.0, 18.0],
+                [15.0, 20.5],
+                [9.0, 18.0],
+                [3.0, 20.5],
+                [3.0, 6.0],
+            ]),
+            Line(&[[9.0, 3.5], [9.0, 18.0]]),
+            Line(&[[15.0, 6.0], [15.0, 20.5]]),
+        ],
+    ),
+    (
+        "Menu",
+        &[Line(&[[4.0, 6.0], [20.0, 6.0]]), Line(&[[4.0, 12.0], [20.0, 12.0]]), Line(&[[4.0, 18.0], [20.0, 18.0]])],
+    ),
     (
         "Microphone",
         &[
-            &CAPSULE,
-            &[
-                [5.5, 11.0],
-                [6.0, 13.5],
-                [7.4, 15.6],
-                [9.5, 17.0],
-                [12.0, 17.5],
-                [14.5, 17.0],
-                [16.6, 15.6],
-                [18.0, 13.5],
-                [18.5, 11.0],
-            ],
-            &[[12.0, 17.5], [12.0, 21.0]],
-            &[[8.5, 21.0], [15.5, 21.0]],
+            Arc([12.0, 6.0], 3.0, 180, 360),
+            Line(&[[15.0, 6.0], [15.0, 11.0]]),
+            Arc([12.0, 11.0], 3.0, 0, 180),
+            Line(&[[9.0, 11.0], [9.0, 6.0]]),
+            Arc([12.0, 11.0], 6.5, 0, 180),
+            Line(&[[12.0, 17.5], [12.0, 21.0]]),
+            Line(&[[8.5, 21.0], [15.5, 21.0]]),
         ],
     ),
-    ("Minus", &[&[[5.5, 12.0], [18.5, 12.0]]]),
-    ("Plus", &[&[[5.5, 12.0], [18.5, 12.0]], &[[12.0, 5.5], [12.0, 18.5]]]),
-    ("Star", &[&STAR]),
+    ("Minus", &[Line(&[[5.5, 12.0], [18.5, 12.0]])]),
+    ("More", &[dot([5.0, 12.0]), dot([12.0, 12.0]), dot([19.0, 12.0])]),
+    ("Pause", &[Line(&[[8.0, 5.0], [8.0, 19.0]]), Line(&[[16.0, 5.0], [16.0, 19.0]])]),
+    (
+        "People",
+        &[
+            Arc([9.0, 7.5], 3.5, 0, 360),
+            Arc([9.0, 20.5], 6.0, 180, 360),
+            Arc([15.0, 7.5], 3.5, -75, 75),
+            Arc([15.5, 20.5], 6.0, -70, 0),
+        ],
+    ),
+    ("Person", &[Arc([12.0, 7.25], 3.75, 0, 360), Arc([12.0, 21.0], 7.0, 180, 360)]),
+    (
+        "Picture",
+        &[
+            Line(&[[3.0, 4.5], [21.0, 4.5], [21.0, 19.5], [3.0, 19.5], [3.0, 4.5]]),
+            Line(&[[3.5, 17.0], [9.0, 11.5], [13.0, 15.5], [16.0, 12.5], [20.5, 17.0]]),
+            dot([15.5, 8.75]),
+        ],
+    ),
+    ("Play", &[Line(&[[7.0, 4.5], [19.0, 12.0], [7.0, 19.5], [7.0, 4.5]])]),
+    ("Plus", &[Line(&[[5.5, 12.0], [18.5, 12.0]]), Line(&[[12.0, 5.5], [12.0, 18.5]])]),
+    ("Refresh", &[Arc([12.0, 12.0], 8.5, 20, 335), Line(&[[19.7, 3.5], [19.7, 8.4], [14.8, 8.4]])]),
+    ("Search", &[Arc([10.5, 10.5], 6.5, 0, 360), Line(&[[15.25, 15.25], [20.5, 20.5]])]),
+    (
+        "Send",
+        &[
+            Line(&[[20.5, 3.5], [3.5, 10.0], [10.5, 13.5], [14.0, 20.5], [20.5, 3.5]]),
+            Line(&[[10.5, 13.5], [20.5, 3.5]]),
+        ],
+    ),
+    (
+        "Settings",
+        &[
+            Line(&[[3.5, 7.0], [12.0, 7.0]]),
+            Arc([15.0, 7.0], 3.0, 0, 360),
+            Line(&[[18.0, 7.0], [20.5, 7.0]]),
+            Line(&[[3.5, 17.0], [6.0, 17.0]]),
+            Arc([9.0, 17.0], 3.0, 0, 360),
+            Line(&[[12.0, 17.0], [20.5, 17.0]]),
+        ],
+    ),
+    (
+        "Share",
+        &[
+            Arc([18.0, 5.5], 2.5, 0, 360),
+            Arc([6.0, 12.0], 2.5, 0, 360),
+            Arc([18.0, 18.5], 2.5, 0, 360),
+            Line(&[[8.2, 10.8], [15.8, 6.7]]),
+            Line(&[[8.2, 13.2], [15.8, 17.3]]),
+        ],
+    ),
+    ("Star", &[Line(&STAR)]),
     // Smaller ones in it, near enough to each other to leave nothing between them.
-    ("StarFull", &[&STAR, &smaller(STAR, 0.72), &smaller(STAR, 0.44), &smaller(STAR, 0.16)]),
+    ("StarFull", &[Line(&STAR), Line(&smaller(STAR, 0.72)), Line(&smaller(STAR, 0.44)), Line(&smaller(STAR, 0.16))]),
+    ("Stop", &[Line(&[[6.0, 6.0], [18.0, 6.0], [18.0, 18.0], [6.0, 18.0], [6.0, 6.0]])]),
     (
         "TriangleAlert",
         &[
-            &[[12.0, 3.5], [21.5, 20.0], [2.5, 20.0], [12.0, 3.5]],
-            &[[12.0, 9.75], [12.0, 14.0]],
-            &[[12.0, 16.75], [12.0, 17.0]],
+            Line(&[[12.0, 3.5], [21.5, 20.0], [2.5, 20.0], [12.0, 3.5]]),
+            Line(&[[12.0, 9.75], [12.0, 14.0]]),
+            Line(&[[12.0, 16.75], [12.0, 17.0]]),
         ],
     ),
+    (
+        "Undo",
+        &[
+            Line(&[[8.0, 4.0], [3.5, 8.5], [8.0, 13.0]]),
+            Line(&[[3.5, 8.5], [14.5, 8.5]]),
+            Arc([14.5, 14.0], 5.5, -90, 90),
+            Line(&[[14.5, 19.5], [8.0, 19.5]]),
+        ],
+    ),
+    ("Upload", &[Line(&[[12.0, 15.0], [12.0, 3.5]]), Line(&[[7.0, 8.5], [12.0, 3.5], [17.0, 8.5]]), TRAY]),
 ];
-/// A circle, near enough, clockwise from its top: 16 strokes.
-const CIRCLE: &[Point] = &[
-    [12.0, 3.0],
-    [15.44, 3.69],
-    [18.36, 5.64],
-    [20.31, 8.56],
-    [21.0, 12.0],
-    [20.31, 15.44],
-    [18.36, 18.36],
-    [15.44, 20.31],
-    [12.0, 21.0],
-    [8.56, 20.31],
-    [5.64, 18.36],
-    [3.69, 15.44],
-    [3.0, 12.0],
-    [3.69, 8.56],
-    [5.64, 5.64],
-    [8.56, 3.69],
-    [12.0, 3.0],
-];
-/// What stands up with round ends, clockwise from its left.
-const CAPSULE: [Point; 13] = [
-    [9.0, 11.0],
-    [9.0, 6.0],
-    [9.4, 4.5],
-    [10.5, 3.4],
-    [12.0, 3.0],
-    [13.5, 3.4],
-    [14.6, 4.5],
-    [15.0, 6.0],
-    [15.0, 11.0],
-    [14.1, 13.1],
-    [12.0, 14.0],
-    [9.9, 13.1],
-    [9.0, 11.0],
-];
+/// A stroke of an icon: a line through points, or an arc around a middle, of a radius, from an
+/// angle to another, in degrees from the right on clockwise.
+enum Stroke {
+    Line(&'static [Point]),
+    Arc(Point, f32, i16, i16),
+}
+use Stroke::{Arc, Line};
+
+const CIRCLE: Stroke = Arc([12.0, 12.0], 9.0, 0, 360);
+const TRAY: Stroke = Line(&[[4.0, 15.5], [4.0, 20.0], [20.0, 20.0], [20.0, 15.5]]);
+/// A dot wider than a stroke, `at` its middle.
+const fn dot(at: Point) -> Stroke {
+    Arc(at, 0.5, 0, 360)
+}
+
+impl Stroke {
+    /// Its points, those of an arc 10° apart at most.
+    fn points(&self) -> Vec<Point> {
+        match *self {
+            Line(points) => points.to_vec(),
+            Arc([x, y], radius, from, to) => {
+                let angles = (from..to).step_by(10).chain([to]).map(|angle| f32::from(angle).to_radians());
+                angles.map(|angle| [x + radius * angle.cos(), y + radius * angle.sin()]).collect()
+            }
+        }
+    }
+}
 /// A star, from its top round to it again, and one `by` as large around the same middle.
 const STAR: [Point; 11] = [
     [12.0, 4.0],
@@ -216,7 +420,10 @@ fn main() {
     // at it.
     let circle = |stroke: f32| round(|far| stroke / 2.0 - (far - (DISC - RIM / 2.0)).abs());
     let mut cells = vec![round(|far| DISC - far), circle(RING), circle(RIM)];
-    cells.extend(ICONS.iter().map(|(_, strokes)| icon(strokes)));
+    // An icon's middle is a line's.
+    let middle = f32::from(face.ascender() + face.descender()) / (2.0 * units);
+    let signs: Vec<_> = (SIGNS..).zip(cells.len()..).zip(ICONS).collect();
+    cells.extend(ICONS.iter().map(|(_, strokes)| icon(strokes, middle)));
     let (mut of_glyph, mut glyphs) = (BTreeMap::new(), Vec::new());
     for c in charset {
         let Some((advance, id)) = shown(c) else { continue };
@@ -230,6 +437,8 @@ fn main() {
         });
         glyphs.push((c, advance, cell));
     }
+    glyphs.extend(signs.iter().map(|&((sign, cell), _)| (sign, 1.0, Some(cell))));
+    glyphs.sort_by_key(|&(c, ..)| c);
 
     let (places, height) = pack(&cells);
     let mut atlas = vec![0; WIDTH * height];
@@ -240,7 +449,7 @@ fn main() {
         }
     }
 
-    let [disc, ring, rim, icons @ ..] = &places[..] else { panic!("the round marks") };
+    let [disc, ring, rim, ..] = &places[..] else { panic!("the round marks") };
     // A rectangle of the atlas, from (0, 0) to (1, 1).
     let uv = |[x, y]: [usize; 2], [w, h]: [usize; 2]| {
         let (width, height) = (WIDTH as f32, height as f32);
@@ -256,10 +465,12 @@ fn main() {
         format!("Glyph {{ c: {c:?}, advance: {advance:?}, shape: {shape} }}")
     };
     // An icon's square, an em a side, without the cell's padding.
-    let uvs: String = (ICONS.iter().zip(icons))
-        .map(|((name, _), at)| (name, uv(at.map(|at| at + PAD as usize), [EM as usize; 2])))
+    let uvs: String = (signs.iter())
+        .map(|&((_, cell), (name, _))| (name, uv(places[cell].map(|at| at + PAD as usize), [EM as usize; 2])))
         .map(|(name, uv)| format!("            Icon::{name} => {uv:?},\n"))
         .collect();
+    let signs: String =
+        signs.iter().map(|((sign, _), (name, _))| format!("            Icon::{name} => {sign:?},\n")).collect();
     let replacement = glyphs.iter().find(|(c, ..)| *c == '\u{FFFD}').expect("U+FFFD");
     let table: String = glyphs.iter().map(|entry| format!("    {},\n", glyph(entry))).collect();
     let font = format!(
@@ -278,7 +489,9 @@ fn main() {
          pub const SOLID: Uv = {solid:?};\n\
          #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
          pub enum Icon {{ {names} }}\n\
-         impl Icon {{\n    pub fn uv(self) -> Uv {{\n        match self {{\n{uvs}        }}\n    }}\n}}\n\
+         impl Icon {{\n    pub fn uv(self) -> Uv {{\n        match self {{\n{uvs}        }}\n    }}\n\
+             /// The character that a text has it as.\n\
+             pub fn sign(self) -> char {{\n        match self {{\n{signs}        }}\n    }}\n}}\n\
          pub const REPLACEMENT: Glyph = {replacement};\n\
          pub static GLYPHS: [Glyph; {count}] = [\n{table}];\n",
         ascender = f32::from(face.ascender()) / units,
@@ -323,16 +536,18 @@ fn field(segments: &[[Point; 2]]) -> Cell {
     Cell { width, height, texels: texels.collect(), at: low }
 }
 
-/// The distance field of an icon of `strokes`, an em a side, in a cell padded all round.
-fn icon(strokes: &[&[Point]]) -> Cell {
+/// The distance field of an icon of `strokes`, an em a side, in a cell padded all round, its
+/// middle `middle` ems above the baseline.
+fn icon(strokes: &[Stroke], middle: f32) -> Cell {
     let (side, texel) = ((EM + 2.0 * PAD) as usize, EM / GRID);
+    let strokes: Vec<_> = strokes.iter().map(Stroke::points).collect();
     let texels = (0..side * side).map(|at| {
         let p = [at % side, at / side].map(|at| (at as f32 + 0.5 - PAD) / texel);
-        let segments = strokes.iter().flat_map(|stroke| stroke.windows(2));
+        let segments = strokes.iter().flat_map(|points| points.windows(2));
         let nearest = segments.map(|ends| distance(p, [ends[0], ends[1]])).fold(f32::MAX, f32::min);
         unorm(0.5 + (STROKE / 2.0 - nearest) * texel / (2.0 * SPREAD))
     });
-    Cell { width: side, height: side, texels: texels.collect(), at: [0.0; 2] }
+    Cell { width: side, height: side, texels: texels.collect(), at: [-PAD, -(middle + 0.5) * EM - PAD] }
 }
 
 /// How far `p` is from the segment from `a` to `b`.

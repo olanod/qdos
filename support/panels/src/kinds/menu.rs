@@ -5,7 +5,7 @@
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Style};
 
-use super::{Props, looks::*};
+use super::{Props, icons, looks::*};
 use crate::{
     Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
@@ -96,7 +96,7 @@ impl Tree {
         style.padding.left = LengthPercentage::length((BESIDE + indent) * ch);
         style.gap.width = LengthPercentage::length(BESIDE * ch);
         let row = self.add(Item { press, ..Item::new(Some(item.id), row) }, style, at)?;
-        let label = self.text(item.text("text").unwrap_or_default(), size, role);
+        let label = self.text(&icons::text(item), size, role);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, row)?;
         let Some(shortcut) = item.child_in("shortcut") else { return Some(()) };
         let keys = self.text(shortcut.text("text").unwrap_or_default(), SMALL * em, Role::Faint);

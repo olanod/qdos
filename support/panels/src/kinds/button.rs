@@ -5,7 +5,7 @@
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, JustifyContent, LengthPercentage};
 
-use super::{Props, looks::*};
+use super::{Props, icons, looks::*};
 use crate::{
     Role,
     layout::{At, Metrics, Surface, Tree},
@@ -26,7 +26,7 @@ impl Tree {
             _ => (BUTTON, Role::Text),
         };
         let chevron = chevron(node, role);
-        let label = node.text("label").unwrap_or_default();
+        let label = icons::label(node);
         let mut style = self.control(node.layout, at);
         // The labels of those that expand line up.
         let justify = if chevron.is_some() { JustifyContent::FLEX_START } else { JustifyContent::CENTER };
@@ -40,7 +40,7 @@ impl Tree {
         if let Some(chevron) = chevron {
             self.icon(chevron, em, inside)?;
         }
-        let label = self.text(label, em, role);
+        let label = self.text(&label, em, role);
         self.part(label, inside)
     }
 }

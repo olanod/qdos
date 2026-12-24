@@ -205,7 +205,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   reaching 6 texels either side of an edge, for Latin-1, the font's General
   Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
   font's box, which any other character shows (it has no arrows and no check
-  mark); and with them the icons, from strokes written there. A character is a
+  mark); and with them the icons, from strokes written there, each a character
+  of its own too, so that a text may start with the one its app names. A character is a
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23

@@ -1,12 +1,15 @@
 //! `s4.tabs`: its labels beside each other over a line, each with a × at its end if tabs
 //! can be closed, and under the line the panel of the active one, once the app sends it.
 
+use std::iter;
+
 use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{FlexDirection, FlexWrap, LengthPercentage, Style};
 
 use super::{
     Props,
     choice::{Choice, chosen},
+    icons,
     looks::*,
 };
 use crate::{
@@ -34,13 +37,15 @@ impl Tree {
         };
         let strip = self.group(style, inside)?;
         let cross = |role| What::Icon(Icon::Cross, role);
-        (0..).zip(node.texts("labels")).try_for_each(|(index, label)| {
+        // As many as the labels, if there are any.
+        let icons = node.texts("icons").map(Some).chain(iter::repeat(None));
+        (0..).zip(node.texts("labels")).zip(icons).try_for_each(|((index, label), icon)| {
             let mut style = self.control(LayoutSpec::default(), strip);
             if closable {
                 // The × is as high as the tab, and at its end.
                 style.padding = taffy::Rect { left: style.padding.left, ..padding(0.0, 0.0) };
             }
-            let label = self.text(label, em, Role::Text);
+            let label = self.text(&icons::after(icon, label), em, Role::Text);
             let tab = self.labelled(choice.beside(index, radius), label, style, strip)?;
             if closable {
                 let press = Press::new(node.id, Part::Close(index), Does::Choose("close"));

@@ -6,7 +6,7 @@
 use s4_protocol::WidgetInstance;
 use taffy::{FlexDirection, LengthPercentage, Style};
 
-use super::{Props, looks::*};
+use super::{Props, icons, looks::*};
 use crate::{
     Role,
     layout::{At, Item, Metrics, Surface, Tree},
@@ -81,7 +81,7 @@ impl Tree {
         if let Some(chevron) = chevron(node, mark) {
             self.icon(chevron, self.metrics.em, inside)?;
         }
-        let label = self.text(node.text("label").unwrap_or_default(), self.metrics.em, text);
+        let label = self.text(&icons::label(node), self.metrics.em, text);
         self.part(label, inside)
     }
 }

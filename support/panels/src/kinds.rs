@@ -39,6 +39,7 @@ mod dialog;
 mod field;
 mod folds;
 mod form_field;
+mod icons;
 mod image;
 mod link;
 mod listbox;
@@ -201,8 +202,8 @@ impl Tree {
         if let Some(does) = href.or(node.interaction.invoke.as_ref().map(|_| Does::Activate)) {
             return self.link(node, does, at);
         }
-        let text = node.text("text").unwrap_or_default();
-        let text = self.aligned(text, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
+        let text =
+            self.aligned(&icons::text(node), at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 
