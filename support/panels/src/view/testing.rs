@@ -409,7 +409,7 @@ pub(crate) fn assert_view_readable(view: &View) {
 }
 
 /// `count` lines of text at the end of `scroll`.
-pub(crate) fn more_lines(scroll: s4_rui::NodeBuilder<()>, count: u32) -> s4_rui::NodeBuilder<()> {
+pub(crate) fn more_lines<M>(scroll: s4_rui::NodeBuilder<M>, count: u32) -> s4_rui::NodeBuilder<M> {
     (0..count).fold(scroll, |scroll, n| scroll.text(format!("line {n}")))
 }
 

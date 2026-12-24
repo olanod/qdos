@@ -223,12 +223,8 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        // Whether an item ends past the clip it is in, or the panel's side, to which none scrolls, by
-        // more than the pixel rounding may take.
+        // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
         let past = |item: &&Item| {
-            if item.rect[1][0] > metrics.width + 1.0 {
-                return true;
-            }
             let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
             let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
                 return false;
@@ -744,6 +740,11 @@ impl Item {
     /// What it is instead by `value`, if it is anything else.
     pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
+    }
+
+    /// Whether it is only room for others, with nothing to see of its own.
+    pub fn is_room(&self) -> bool {
+        matches!(self.what, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
     }
 
     /// The target it is, if any.

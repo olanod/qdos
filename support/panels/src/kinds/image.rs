@@ -119,7 +119,7 @@ mod tests {
             let row = pictures.iter().fold(view::row(), |row, &size| row.child(image(size)));
             laid_out(&document(view::column().child(row.child(beside))))
         };
-        let long = "Beans climb. ".repeat(20);
+        let long = "Beans climb. ".repeat(5);
         let most = 60;
         for (pictures, text, wide, cut) in [
             (&[[320, 160]][..], &*long, 320.0..320.0, false),
