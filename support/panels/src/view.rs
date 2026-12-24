@@ -940,7 +940,7 @@ impl Drawing<'_> {
 
     /// Draws the surface of the one chosen of those in the `item` at `at`, if it is to go over
     /// from one to another: before them all, to pass under their labels, and apart from the
-    /// focus's ring, which stays.
+    /// focus's ring, which stays. One that does not show is left out, as anything is.
     fn chosen(&mut self, at: usize, item: &Item, within: Inside) {
         let Some(motion) = item.node.map(Motion::Goes) else { return };
         let items = self.layout.items.iter().enumerate().take(item.end).skip(at);
@@ -950,9 +950,12 @@ impl Drawing<'_> {
             _ => None,
         });
         let (Some((n, one, surface)), false) = (one, self.full) else { return };
+        let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
+        if visible(intersect(rect, within.clip)).is_none() {
+            return;
+        }
         self.early = Some(n);
         let before = Before::now(&self.pen, &self.view);
-        let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
         self.pen.clip = within.clip;
         let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
         let draw = || {

@@ -286,17 +286,23 @@ mod tests {
     #[test]
     fn nothing_stands_out_too_far() {
         let runs = |node: Node<()>| node.invoke("go").unwrap();
-        let bar = view::progress(Some(0.5));
-        let page = view::row().button("Oak", ()).child(runs(bar)).child(view::segmented(["a", "b"], 0, |_| ()));
-        let page = (0..6).fold(runs(page.into()), |page, _| {
-            let scroll = more_lines(view::scroll().child(runs(view::card().body(page).build())), 30);
-            runs(view::row().child(scroll.build().height_units(12.0)).into())
-        });
+        // The narrower ones cut some of what is in them, or all of it.
+        let nested = |width: Option<f64>| {
+            let choice = view::segmented(["a", "b"], 0, |_| ());
+            let page = view::row().button("Oak", ()).child(runs(view::progress(Some(0.5)))).child(choice);
+            (0..6).fold(runs(page.into()), |page, _| {
+                let scroll = more_lines(view::scroll().child(runs(view::card().body(page).build())), 30);
+                let scroll = scroll.build().height_units(12.0);
+                let scroll = if let Some(width) = width { scroll.width_units(width) } else { scroll };
+                runs(view::row().child(scroll).into())
+            })
+        };
+        let pages = [None, Some(24.0), Some(40.0)].map(|width| (nested(width), 0, PLATE + PRESS + FOCUS));
         let ask = |body: Node<()>| {
             let card = view::card().body(view::column().button("Pine", ()).child(body).build()).build();
             view::dialog().body(card).on_dismiss(()).build()
         };
-        for (page, dialogs, expected) in [(page, 0, PLATE + PRESS + FOCUS), (view::text("Logs"), 3, height::MOST)] {
+        for (page, dialogs, expected) in pages.into_iter().chain([(view::text("Logs"), 3, height::MOST)]) {
             let page = (0..dialogs).fold(page, |page, _| ask(page));
             let command = Command::new("go", "Go", ()).unwrap();
             let mut layout = laid_out(&document(view::column().command(command).unwrap().child(page)));
