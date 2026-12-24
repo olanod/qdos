@@ -40,7 +40,7 @@ use crate::{
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
     views::Typed,
-    voice::{self, Voice, Wave},
+    voice::{self, Stage, Voice, Wave},
     words,
 };
 
@@ -82,7 +82,7 @@ enum Does {
     Signs,
     /// Has the user speak, or ends that.
     Speaks,
-    /// Has them speak in this language, now if they do already.
+    /// Has them speak in this language, now if they do already, or after the text if they are to then.
     Turns(Language),
 }
 
@@ -254,7 +254,7 @@ impl Pad {
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
             Does::Turns(language) => {
                 voice.speak_in(language);
-                typed.extend(self.page.speaks.then_some(Typed::Speak(language)));
+                typed.extend(self.wave.filter(|wave| wave.stage != Stage::Done).map(|_| Typed::Speak(language)));
             }
             Does::Shift | Does::Signs => {}
         }
