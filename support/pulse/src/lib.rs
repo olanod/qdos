@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(asks[1], b"L\0\0\0\x09L\0\0\0\x01Ptapplication.name\0L\0\0\0\x06x\0\0\0\x06a try\0N");
         let record = b"L\0\0\0\x05L\0\0\0\x02a\x03\x01\0\0\x3e\x80m\x01\0L\xff\xff\xff\xfft@DEFAULT_SOURCE@\0\
             L\0\x01\x77\x000L\0\0\x06\x40000000001Ptmedia.name\0L\0\0\0\x06x\0\0\0\x06a try\0N\
-            L\xff\xff\xff\xff000B\0v\x01\0\0\0\000000";
+            L\xff\xff\xff\xff000B\0v\x01\0\0\0\x0000000";
         assert_eq!(asks[2], record);
     }
 
