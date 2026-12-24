@@ -201,7 +201,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
             let shown = views.shown();
-            views.gaze(ahead, gaze(glasses, &shown[ahead]));
+            views.gaze(ahead, gaze(glasses, shown[ahead].as_ref()));
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             frame.marker = views.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
@@ -270,7 +270,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         let shown = views.shown();
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead, &shown);
         let shows = screen.display().is_some() && settled.is_none();
-        let gaze = gaze(glasses.as_ref(), &shown[ahead]).filter(|_| shows);
+        let gaze = gaze(glasses.as_ref(), shown[ahead].as_ref()).filter(|_| shows);
         if let Some(gaze) = gaze {
             for _ in 0..told.selects {
                 views.select(ahead, gaze, keyboards.on_screen());
@@ -557,8 +557,8 @@ fn steady(glasses: Option<&Glasses>) -> Option<Quat> {
 }
 
 /// Where the head looks on the panel of what is `shown`, if it is tracked and does.
-fn gaze(glasses: Option<&Glasses>, shown: &Option<Shown>) -> Option<Aim> {
-    shown.as_ref()?.gaze(tracked(glasses)?, steady(glasses)?)
+fn gaze(glasses: Option<&Glasses>, shown: Option<&Shown>) -> Option<Aim> {
+    shown?.gaze(tracked(glasses)?, steady(glasses)?)
 }
 
 /// Where the head faces as `orientation` turns it, in degrees: how far it turned

@@ -490,8 +490,9 @@ impl Host {
     ///   the middle of the rest. The app is not told how much that is: of a square window about 8° across.
     /// - On the glasses the panel is at the right, turned to the user. Two metres away, from 0.8 m left of
     ///   what is straight ahead to 0.25 m right of it is free, whatever other apps show, and more farther
-    ///   away. With the head turned a little to the panel, both are in sight. This is so for the first app:
-    ///   the panel of another is further round the user, and what is straight ahead stays where it is.
+    ///   away, but for the keys on the screen, while the user types. With the head turned a little to the
+    ///   panel, both are in sight. This is so for the first app: the panel of another is further round the
+    ///   user, and what is straight ahead stays where it is.
     ///
     /// The panel there has another size, which the shell tells only once it has the app's first view,
     /// made for the usual one, and again when it changes: `App::view` goes by the columns and rows of

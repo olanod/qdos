@@ -998,9 +998,9 @@ fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {
 }
 
 /// The panel the head faces, as `orientation` turns it, after `was`, of those `shown`: the one that the
-/// eyes look on, at the side or not. Or if they look on none, the one whose middle is nearest in yaw to
-/// that, were none at the side, but `was` until the look is `PAST` beyond its edge, or while the head is
-/// pitched more than `STEEP` up or down, as when looking at a keyboard, where yaw means little.
+/// eyes look on, at the side or not. Or if they look on none, the one whose middle, by its usual place, is
+/// nearest in yaw to that, but `was` until the look is `PAST` beyond its edge, or while the head is pitched
+/// more than `STEEP` up or down, as when looking at a keyboard, where yaw means little.
 pub fn ahead(orientation: Quat, was: usize, shown: &[Option<Shown>; PANELS]) -> usize {
     let looked_on = |shown: &Option<Shown>| shown.as_ref()?.gaze(orientation, orientation);
     if let Some(panel) = shown.iter().position(|shown| looked_on(shown).is_some()) {
