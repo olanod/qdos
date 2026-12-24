@@ -34,7 +34,7 @@ use s4_protocol::NodeId;
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
     kinds::OVER,
-    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Stands, Surface, Text, What},
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
@@ -264,6 +264,7 @@ impl Pen {
             What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
+            What::Picture(picture) => self.picture(picture, rect, ground, focused),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
@@ -422,6 +423,15 @@ impl Pen {
         let size = INITIALS * 2.0 * radius;
         let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
         quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
+    }
+
+    /// Draws the place of `picture`, `rect`, and its alt in the middle.
+    fn picture(&mut self, picture: &Picture, rect: Rect, ground: Role, focused: bool) -> Option<()> {
+        self.surface(rect, &Surface { fill: Some(Role::Raised), ..Surface::default() }, ground, focused)?;
+        let alt = &picture.alt;
+        let ([[left, top], [right, bottom]], high) = (rect, alt.lines.len() as f32 * alt.line_height());
+        let top = (top + bottom - high) / 2.0;
+        self.text(alt, [[left, top], [right, top + high]])
     }
 
     /// Finds whether what is drawn next, in `rect`, is over ink.
@@ -753,8 +763,12 @@ impl Drawing<'_> {
             let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            // A disc is pressed where it shows.
-            let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
+            // A disc and a picture are pressed where they show.
+            let rect = match what {
+                What::Disc(_) => squared(rect),
+                What::Picture(picture) => picture.within(rect),
+                _ => rect,
+            };
             // Of the box around a label, which may be pressed, nothing is missing as long as all of the
             // label is there: so only what is seen counts here, while a scroll goes on for that too.
             let seen = visible(what.text().map_or(rect, |text| written(text, content))).filter(|_| !what.is_room());

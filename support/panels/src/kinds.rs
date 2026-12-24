@@ -39,6 +39,7 @@ mod dialog;
 mod field;
 mod folds;
 mod form_field;
+mod image;
 mod link;
 mod listbox;
 mod looks;
@@ -87,7 +88,7 @@ impl Tree {
                 self.children(node, inside)
             }
             CoreWidget::Text => self.plain(node, at),
-            CoreWidget::Image => self.other(node, at),
+            CoreWidget::Image => self.image(node, at),
             CoreWidget::Button => self.button(node, at),
             CoreWidget::Field => self.field(node, at),
             CoreWidget::Checkbox => self.checkbox(node, None, at),

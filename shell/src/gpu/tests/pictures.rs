@@ -9,7 +9,7 @@ use panels::{Key, SWING};
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Side,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
         SortDirection, TableCell, TableRow, Tone, view,
     },
 };
@@ -97,6 +97,7 @@ fn views_are_drawn_as_pictures() {
         ),
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
+        ("images", drawn_as(images(), None)),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
@@ -616,6 +617,31 @@ fn avatars() -> Node<()> {
         .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
         .child(person("Sam Carter", "Brings the wood", Tone::Info))
         .child(person("Tom", "Left the group", Tone::Danger))
+        .into()
+}
+
+/// Images, each of a PNG of its size, or the start of one: as large as their pixels, in a row, of
+/// a height the app gives, and in a box of another shape.
+fn images() -> Node<()> {
+    let image = |alt: &str, sides: [u32; 2]| {
+        let sides = sides.map(u32::to_be_bytes).concat();
+        let png = [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..]].concat();
+        view::image(alt, &Picture::png(png).unwrap())
+    };
+    let bed = |name: &str, alt: &str, sides| {
+        let what = view::column().gap(0.5).child(image(alt, sides).height_units(4.0)).text(name);
+        view::card().body(what).build()
+    };
+    page("What grew this summer")
+        .row(|row| {
+            let row = row.gap(1.5).child(image("Beans climbing a pole, in flower", [480, 270]));
+            row.column(|column| column.text("The beans came first, in the last week of May.").text("Sown on 28 April."))
+        })
+        .row(|row| {
+            let row = row.gap(1.0).child(bed("Peas", "Peas in their pods", [640, 480]));
+            let row = row.child(bed("Leek", "A leek", [120, 480])).child(bed("Chard", "Chard", [16, 16]));
+            row.child(image("The whole garden from above", [1200, 200]).width_units(24.0).height_units(6.0))
+        })
         .into()
 }
 

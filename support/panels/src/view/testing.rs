@@ -197,14 +197,15 @@ pub(crate) fn filled_with(layout: &Layout, role: Role) -> Vec<Rect> {
     layout.items.iter().filter(filled).map(|item| item.rect).collect()
 }
 
-/// What shows of an item: a surface, its fill and its border; an icon; a text; or a
-/// disc, its initials and its ring.
+/// What shows of an item: a surface, its fill and its border; an icon; a text; a
+/// disc, its initials and its ring; or the alt of a picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mark<'a> {
     Surface(Option<Role>, Option<Role>),
     Icon(Icon, Role),
     Text(&'a str, Role),
     Disc(&'a str, Option<Role>),
+    Picture(&'a str),
 }
 
 /// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
@@ -220,6 +221,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
         What::Field(field) => Some(Mark::Text(&field.value, field.role)),
         What::Disc(disc) => Some(Mark::Disc(&disc.initials, disc.ring)),
+        What::Picture(picture) => Some(Mark::Picture(&picture.alt.text)),
     });
     marks.collect()
 }
