@@ -1,6 +1,6 @@
 # The smoke tests' image of two apps, both the stand-in: only `granted` gets the
 # display and input, and may show a world; `other` is optional, so its end is never the
-# system's; and the two have a conduit between them.
+# system's; the two have a conduit between them; and the image has a partition `models`.
 [app.granted]
 package = "qdos-user-test"
 grants = ["display", "input", "power", "world"]
@@ -10,3 +10,4 @@ conduits = ["other"]
 package = "qdos-user-test"
 grants = []
 optional = true
+models = "system-tests/distros/models.toml"

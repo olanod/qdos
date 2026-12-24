@@ -12,6 +12,7 @@ mod distro;
 pub mod image;
 mod installer;
 mod lock;
+mod models;
 mod modules;
 mod openpgp;
 mod tui;
@@ -137,16 +138,8 @@ fn keygen(path: &Path) -> Result<()> {
 
 /// Puts the files that `list` pins into `folder`.
 fn fetch(list: &Path, folder: &Path) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct List {
-        #[serde(rename = "file")]
-        files: Vec<board::File>,
-    }
-    let text = fs::read_to_string(list).map_err(|e| eyre!("{}: {e}", list.display()))?;
-    let List { files } = toml::from_str(&text).map_err(|e| eyre!("{}: {e}", list.display()))?;
     let mirror = lock::Mirror::telling(&|line| println!("{line}"));
-    for file in files {
+    for file in models::List::load(list)?.files {
         mirror.place(&file.url, file.size, &file.sha256, &folder.join(&file.path.0))?;
     }
     Ok(())

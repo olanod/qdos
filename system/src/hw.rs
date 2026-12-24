@@ -709,8 +709,9 @@ const NSDX: MountFlags = MountFlags::from_bits_truncate(
 
 async fn mount_essential() -> io::Result<()> {
     trace!("mounting essential");
-    // /qdos is only a mount point here: the root filesystem goes there.
-    for dir in ["/proc", "/sys", "/run", "/qdos"] {
+    // /qdos and /models are only mount points here: the root filesystem goes to the one, and the
+    // partition with the models to the other.
+    for dir in ["/proc", "/sys", "/run", "/qdos", "/models"] {
         fs::create_dir(dir).await.or_else(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 Ok(())
@@ -864,6 +865,7 @@ impl Devices {
                         self.updater = Some(updater);
                     }
                 }
+                storage::mount_models(name).await;
                 self.bus.lock().retain("storage/root", qdos::storage::Event::Root(info));
             }
             Err(e) => self.root_failed(name, format_args!("Failed to mount {name}: {e}")),

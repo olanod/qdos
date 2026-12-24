@@ -27,10 +27,9 @@ resolver 3).
   the `shell` distro packs it.
 - **`voice`** — hears what is said and writes it down for the shell, until a pause: speech to
   text on the processor, in safe Rust, with models it only reads if they are the pinned
-  ones. The `shell` distro packs it, but not the models: `just hears` fetches them into
-  `target/models/`, whose folders are to be copied by hand into `/qdos/models/`, which is
-  `models/` on the card's `data` partition. `just window` hears with them too, if they
-  are there, by the desktop's microphone: Ctrl+Space in a text field.
+  ones. The `shell` distro packs it, and the image then has the models on a partition of
+  their own. `just hears` fetches them into `target/models/`, and `just window` hears with
+  them, if they are there, by the desktop's microphone: Ctrl+Space in a text field.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
@@ -75,7 +74,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
 | `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
 | `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |
-| `just card [image]` | write the 1 GiB `out/qdos-a7z.img` to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
+| `just card [image]` | write `out/qdos-a7z.img`, 1 GiB, or 1.5 GiB with models, to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
 | `just stick <bundle> <device> <size>` | write a file to the start of a USB stick or card (e.g. `sda`) through UDisks2, without root, refusing any disk not of exactly `size` bytes, and read it back |
 | `just clean` | remove `out/` and `out-container/` |
 

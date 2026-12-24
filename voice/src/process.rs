@@ -245,7 +245,7 @@ mod tests {
             system.send(&ToUser::Update(update)).unwrap();
             assert!(matches!(hears(&notes), Err(conduits::Error::Closed)));
             shell.send(&listen(id)).unwrap();
-            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(NoText::NoModel))));
+            assert_eq!(hears(&shell).unwrap(), Some(Heard::Ended(Err(NoText::NotSetUp))));
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         assert!(process.join().unwrap().is_ok());

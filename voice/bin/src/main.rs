@@ -13,8 +13,8 @@ use std::{
 use rustix::process::setpriority_process;
 use voice::Microphones;
 
-/// Where the models are, on the data partition.
-const MODELS: &str = "/qdos/models";
+/// Where the system has the models of the card.
+const MODELS: &str = "/models";
 
 /// The shell's pictures go before the text.
 const NICE: i32 = 10;

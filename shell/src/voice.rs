@@ -157,7 +157,7 @@ pub(crate) enum Words {
 /// Why there is no text, or not all of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
-    /// No process hears.
+    /// No process hears, or it has no model at all.
     NoVoice,
     /// No field has the focus.
     NoField,
@@ -498,6 +498,7 @@ impl State {
             Err(NoText::NothingHeard) => (Words::Nothing, Why::NothingHeard),
             Err(NoText::NoMicrophone) => (Words::Shown, Why::NoMicrophone),
             Err(NoText::NoModel) => (Words::Shown, Why::NoModel(going.language)),
+            Err(NoText::NotSetUp) => (Words::Shown, Why::NoVoice),
             Err(NoText::Cancelled) => (Words::Shown, Why::BrokeOff { heard: going.worded }),
         };
         (self.words, self.why) = (Some(words), Some((why, now + SAYS)));
@@ -814,6 +815,7 @@ pub(crate) mod tests {
             (Some(NoText::NothingHeard), Why::NothingHeard, Words::Nothing),
             (Some(NoText::NoMicrophone), Why::NoMicrophone, Words::Shown),
             (Some(NoText::NoModel), Why::NoModel(Language::ENGLISH), Words::Shown),
+            (Some(NoText::NotSetUp), Why::NoVoice, Words::Shown),
             (None, Why::BrokeOff { heard: true }, Words::Shown),
         ] {
             let mut played = Played::new();

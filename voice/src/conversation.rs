@@ -235,7 +235,7 @@ impl Conversation {
 
     fn no_model(&mut self, error: &io::Error) -> Result<(), Error> {
         eprintln!("voice: {error}");
-        self.end(Err(NoText::NoModel))
+        self.end(Err(if self.engine.has_any() { NoText::NoModel } else { NoText::NotSetUp }))
     }
 
     /// Ends the `Listen` that runs, if any, with its last answer, and forgets what was heard.

@@ -94,6 +94,8 @@ pub enum NoText {
     NoMicrophone,
     /// There is no model for the language, or its files are not the right ones.
     NoModel,
+    /// There is no model at all.
+    NotSetUp,
 }
 
 /// A language, by its two letters in ISO 639-1. Any two letters are one here: which
@@ -212,6 +214,7 @@ mod tests {
             Heard::Ended(Err(NoText::NothingHeard)),
             Heard::Ended(Err(NoText::NoMicrophone)),
             Heard::Ended(Err(NoText::NoModel)),
+            Heard::Ended(Err(NoText::NotSetUp)),
         ];
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
