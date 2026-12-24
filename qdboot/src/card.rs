@@ -5,7 +5,8 @@ use crate::image::{DISK_SIZE, MODELS_SIZE, SECTOR, TABLE_END, gpt::last_usable};
 use color_eyre::eyre::{Report, Result, eyre};
 use gpt::Partition;
 use std::{
-    fs::File,
+    collections::HashMap,
+    fs::{self, File},
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     ops::Range,
     os::unix::fs::MetadataExt,
@@ -26,28 +27,34 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
     let named = image.display();
     let mut image = File::open(image).map_err(|e| eyre!("{named}: {e}"))?;
     let size = image.metadata()?.len();
-    let (disk, mut card) = match to.map(Path::new).filter(|path| path.is_file()) {
+    let (disk, mut card, medium) = match to.map(Path::new).filter(|path| path.is_file()) {
         Some(path) => {
             let [from, onto] = [image.metadata()?, path.metadata()?].map(|file| (file.dev(), file.ino()));
             if from == onto {
                 return Err(eyre!("{named} is the image itself, not a card: nothing was written"));
             }
-            file(path)?
+            let (disk, card) = file(path)?;
+            (disk, card, Medium::File)
         }
         None => {
+            let numbers = numbers();
             let mut udisks = UDisks::connect().map_err(|e| eyre!("UDisks2 isn't reached: {e}"))?;
             let disks = udisks.disks().map_err(|e| eyre!("{e}"))?;
             let disk = chosen(disks, to)?;
             fits(&disk, size)?;
+            let name = disk.name.clone();
+            let before = *numbers.get(&name).ok_or_else(|| {
+                eyre!("Linux has no number for what is in {name}, so another card wouldn't be noticed: nothing was written")
+            })?;
             let card = udisks.open(&disk.name, disk.size).map_err(|e| eyre!("{e}"))?;
             // Opening it can wait for a password.
             if !udisks.disks().map_err(|e| eyre!("{e}"))?.contains(&disk) {
                 return Err(changed(&disk));
             }
-            (disk, card)
+            (disk, card, Medium::Disk { before, now: Box::new(move || number(&name)) })
         }
     };
-    replace(&mut image, &disk, &mut card, empty, |question| {
+    replace(&mut image, &disk, &mut card, &medium, empty, |question| {
         print!("{question}");
         io::stdout().flush()?;
         let mut answer = String::new();
@@ -56,12 +63,43 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
     })
 }
 
+/// What is written to, and how it is told whether it is still the same.
+enum Medium {
+    /// Nobody takes a file out of a reader.
+    File,
+    /// A disk, with the [`number`] it had before it was looked at, and what reads it now.
+    Disk { before: u64, now: Box<dyn Fn() -> Option<u64>> },
+}
+
+impl Medium {
+    fn is_same(&self) -> bool {
+        match self {
+            Medium::File => true,
+            Medium::Disk { before, now } => now() == Some(*before),
+        }
+    }
+}
+
+/// The number Linux gives what is in the disk `name`: another one, never used before, each time
+/// it notices that it was changed.
+fn number(name: &str) -> Option<u64> {
+    fs::read_to_string(format!("/sys/class/block/{name}/diskseq")).ok()?.trim().parse().ok()
+}
+
+/// The [`number`] of each disk, by name.
+fn numbers() -> HashMap<String, u64> {
+    let names = fs::read_dir("/sys/class/block").into_iter().flatten().flatten();
+    let names = names.filter_map(|disk| disk.file_name().into_string().ok());
+    names.filter_map(|name| number(&name).map(|number| (name, number))).collect()
+}
+
 /// Writes `image` to `card`, which is `disk`, once the answer to the question that `ask` is
 /// given agrees. False if it doesn't.
 fn replace(
     image: &mut (impl Read + Seek),
     disk: &Disk,
     card: &mut (impl Read + Write + Seek),
+    medium: &Medium,
     empty: bool,
     ask: impl FnOnce(&str) -> io::Result<String>,
 ) -> Result<bool> {
@@ -74,9 +112,10 @@ fn replace(
         return Ok(false);
     }
     // Another card may be in the reader by now, which an open disk doesn't tell. What was
-    // read of the first is forgotten by a flush.
+    // read of the first is forgotten by a flush. Two cards can look the same, as blank ones do,
+    // and Linux can be late to notice a change, so both are asked.
     card.flush()?;
-    if front(card)? != asked_of {
+    if front(card)? != asked_of || !medium.is_same() {
         return Err(changed(disk));
     }
 
@@ -103,8 +142,8 @@ fn changed(disk: &Disk) -> Report {
     eyre!("{} isn't the card any more that was asked about: nothing was written", disk.name)
 }
 
-/// The size of `card` and its table, whose GUIDs are random: only a card with the same image
-/// has the same.
+/// The size of `card` and its table. Cards with the same image have the same, and so can two of
+/// one model that a camera formatted, or that hold nothing.
 fn front(card: &mut (impl Read + Seek)) -> io::Result<(u64, Vec<u8>)> {
     Ok((card.seek(SeekFrom::End(0))?, read(card, &(0..TABLE_END))?))
 }
@@ -309,7 +348,11 @@ fn read(disk: &mut (impl Read + Seek), part: &Range<u64>) -> io::Result<Vec<u8>>
 mod tests {
     use super::*;
     use crate::image::gpt::{BASIC_DATA, LINUX, Partition as New, write as write_table};
-    use std::{cell::RefCell, fs, io::Cursor};
+    use std::{
+        cell::{Cell, RefCell},
+        io::Cursor,
+        rc::Rc,
+    };
 
     const MIB: u64 = 1 << 20;
     /// Of an image without models, and with them.
@@ -577,7 +620,7 @@ mod tests {
             let disk = Disk { name: "sdb".into(), size: first.len() as u64, ..Disk::default() };
             let reader = RefCell::new(Cursor::new(first.clone()));
             let write = |then: &Vec<u8>| {
-                replace(&mut Cursor::new(&new), &disk, &mut Reader(&reader), false, |_| {
+                replace(&mut Cursor::new(&new), &disk, &mut Reader(&reader), &Medium::File, false, |_| {
                     *reader.borrow_mut() = Cursor::new(then.clone());
                     Ok(answer.into())
                 })
@@ -588,6 +631,28 @@ mod tests {
             *reader.borrow_mut() = Cursor::new(first.clone());
             assert!(write(first).unwrap());
             assert!(reader.borrow().get_ref()[..MIB as usize] == new[..MIB as usize]);
+        }
+    }
+
+    /// Two blank cards look the same: only the number that Linux gives them tells them apart, and
+    /// a disk whose number can't be read any more is refused too. A file has none.
+    #[test]
+    fn a_card_like_the_one_asked_about_is_told_by_its_number() {
+        let (new, blank) = (image(SIZES[1], 1), vec![0; 9 * MIB as usize]);
+        let disk = Disk { name: "sdb".into(), size: blank.len() as u64, ..Disk::default() };
+        let number = Rc::new(Cell::new(None));
+        let now = number.clone();
+        let numbered = Medium::Disk { before: 7, now: Box::new(move || now.get()) };
+        let cases = [(&numbered, Some(7), true), (&numbered, Some(8), false), (&numbered, None, false)];
+        for (medium, after, is_written) in cases.into_iter().chain([(&Medium::File, None, true)]) {
+            number.set(Some(7));
+            let mut card = Cursor::new(blank.clone());
+            let done = replace(&mut Cursor::new(&new), &disk, &mut card, medium, false, |_| {
+                number.set(after);
+                Ok("sdb".into())
+            });
+            assert_eq!(done.is_ok(), is_written, "{after:?}");
+            assert_eq!(card.get_ref() != &blank, is_written, "{after:?}");
         }
     }
 
