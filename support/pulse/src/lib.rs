@@ -43,8 +43,8 @@ use wire::{HEADER, Header, Values};
 const OPENS: Duration = Duration::from_secs(3);
 /// How much sound comes at a time, at most.
 const AT_ONCE: Duration = Duration::from_millis(20);
-/// How much the server keeps if it is not read.
-const HOLDS: Duration = Duration::from_secs(3);
+/// How much the server keeps if it is not read. If more comes, some is lost, without a word.
+pub const HOLDS: Duration = Duration::from_secs(3);
 
 /// Records from the microphone that the user chose for their desktop until it is dropped, and
 /// from another one as soon as they choose that. The samples have 16 bit, in one channel.

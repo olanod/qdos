@@ -4231,6 +4231,7 @@ dependencies = [
  "claxon",
  "conduits",
  "libm",
+ "pulse",
  "qdos",
  "rustix 1.1.4",
  "rusty-alsa",
