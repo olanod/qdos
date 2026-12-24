@@ -19,7 +19,10 @@ use ash::vk;
 use s4_conduit::{Bytes, VIEW_PIXELS, s4_protocol::PictureRef};
 
 use super::{Images, Staging, World, images, staged, wait};
-use crate::{Result, failed};
+use crate::{
+    Result, failed,
+    rare::{self, Rare},
+};
 
 /// The most bytes that a frame copies.
 pub(super) const PART: u64 = 1 << 20;
@@ -139,7 +142,7 @@ impl Reader {
         memory: vk::PhysicalDeviceMemoryProperties,
         layout: vk::DescriptorSetLayout,
     ) -> Result<Reader> {
-        Reader::with(move |file, of| {
+        let read = move |file: &[u8], of: PictureRef| {
             let size = [of.width, of.height];
             let picture = pictures::read(file, size)?;
             let levels: Vec<_> = picture.levels.iter().map(|level| level.as_flattened()).collect();
@@ -149,30 +152,38 @@ impl Reader {
                 let image = images(&device, layout, vec![texture])?;
                 Ok(State::Read { image, since: Instant::now(), left: Some(left) })
             }
-        })
+        };
+        Reader::with(read, |line| eprintln!("{line}"))
     }
 
-    /// One that has `read` read each.
-    fn with(read: impl Fn(&[u8], PictureRef) -> Result<State> + Send + 'static) -> Result<Reader> {
+    /// One that has `read` read each, and `writes` the log's lines.
+    fn with(
+        read: impl Fn(&[u8], PictureRef) -> Result<State> + Send + 'static,
+        writes: impl Fn(String) + Send + 'static,
+    ) -> Result<Reader> {
         let (ask, asked) = mpsc::channel();
         let reads = move || {
-            let mut turns = Turns::default();
+            let (mut turns, mut log) = (Turns::<Weak<Picture>>::default(), Rare::default());
             loop {
-                while let Some(one) = if turns.is_empty() { asked.recv().ok() } else { asked.try_recv().ok() } {
+                let now = Instant::now();
+                log.due(now).into_iter().for_each(&writes);
+                let first = if turns.is_empty() { rare::next(&asked, log.after(now)) } else { Ok(None) };
+                let Ok(first) = first else { return };
+                for one in first.into_iter().chain(asked.try_iter()) {
                     match one {
                         Asked::Read(panel, one) => turns.give(panel, one),
                         Asked::Free(done) => drop(done),
                     }
                 }
-                // None only once this ended.
-                let Some(picture): Option<Weak<Picture>> = turns.next() else { return };
+                let Some(picture) = turns.next() else { continue };
                 // Unless its view went on without it.
                 let Some(picture) = picture.upgrade() else { continue };
                 let file = match &mut *lock(&picture.state) {
                     State::Given(Bytes(file)) => mem::take(file),
                     _ => continue,
                 };
-                let read = read(&file, picture.of).inspect_err(|e| eprintln!("An app's picture is not shown: {e}"));
+                let read = read(&file, picture.of)
+                    .inspect_err(|e| log.happened(format!("An app's picture is not shown: {e}")));
                 *lock(&picture.state) = read.unwrap_or(State::Refused);
             }
         };
@@ -306,12 +317,12 @@ mod tests {
 
         let ((say, said), (go, goes)) = (mpsc::channel(), mpsc::channel());
         let old = Old(say.clone());
-        let reader = Reader::with(move |_, _| {
+        let read = move |_: &[u8], _| {
             say.send("read")?;
             goes.recv()?;
             Err("no picture".into())
-        });
-        let reader = reader.unwrap();
+        };
+        let reader = Reader::with(read, |_| {}).unwrap();
         let pictures = [(); 3].map(|()| largest());
         pictures.iter().for_each(|picture| reader.read(0, picture));
         assert_eq!(said.recv(), Ok("read"));
@@ -322,5 +333,18 @@ mod tests {
             thread::yield_now();
         }
         assert!(pictures.iter().all(|picture| picture.unread() == 0 && !picture.is_there()));
+    }
+
+    /// However many pictures can't be read, few lines say so.
+    #[test]
+    fn broken_pictures_do_not_fill_the_log() {
+        let (write, written) = mpsc::channel();
+        let reader = Reader::with(|_, _| Err("no picture".into()), move |line| write.send(line).unwrap()).unwrap();
+        let pictures = [(); 1000].map(|()| largest());
+        pictures.iter().for_each(|picture| reader.read(0, picture));
+        while pictures.iter().any(|picture| picture.comes()) {
+            thread::yield_now();
+        }
+        assert_eq!(written.try_iter().collect::<Vec<_>>(), ["An app's picture is not shown: no picture"]);
     }
 }
