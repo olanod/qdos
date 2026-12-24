@@ -26,6 +26,7 @@ pub use typing::Said;
 pub use view::{Level, MARGIN, Moving, Pictured, Pill, Raised, View};
 
 mod commands;
+mod hand;
 mod height;
 mod kept;
 mod keys;

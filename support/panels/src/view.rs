@@ -34,7 +34,7 @@ use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, Weight, glyph, height,
-    kinds::OVER,
+    kinds::{IN_HAND, OVER},
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
@@ -189,7 +189,7 @@ impl View {
 
     /// Every target, level by level in the order of the tree, and where it shows, if it
     /// does; none does under what is over all else. After all that is in a scroll come the
-    /// pills it has.
+    /// pills it has, and after the sides of a splitter its grip, while the line is not where it is laid out.
     pub fn targets(&self) -> &[(Target, Option<Rect>)] {
         &self.targets
     }
@@ -740,6 +740,8 @@ impl Layout {
             full: false,
             inside: vec![None; self.items.len()],
             early: None,
+            lines: self.moved_lines(kept),
+            in_hand: false,
         };
         let (surface, ground) = self.ground();
         drawing.full = visible(self.panel).is_none() || drawing.pen.surface(around, surface, ground, false).is_none();
@@ -774,6 +776,10 @@ struct Drawing<'a> {
     inside: Vec<Option<Inside>>,
     /// The item whose surface is drawn, and it not yet, by index.
     early: Option<usize>,
+    /// The splitters whose line has moved, and by how much of their room; and whether what is drawn is of the
+    /// one in hand.
+    lines: Vec<(NodeId, f32)>,
+    in_hand: bool,
 }
 
 impl Drawing<'_> {
@@ -793,7 +799,7 @@ impl Drawing<'_> {
             // What opens is a plate itself.
             placed = Some((at, Inside { plated: true, ..place }));
         }
-        self.items(stand, placed);
+        self.items(stand, 0..self.layout.items.len(), placed);
         let mut level = mem::take(&mut self.pen.level);
         level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
@@ -846,19 +852,35 @@ impl Drawing<'_> {
         Inside { gone: [0.0; 2], clip, room: clip, free: clip, pill, ground, value: None, target: None, plated: false }
     }
 
-    /// Draws the items on `stand`, its root, if it has one, as `placed` says.
-    fn items(&mut self, stand: Stand, placed: Option<(usize, Inside)>) {
+    /// Draws the `part` of the items that is on `stand`, the root of either, if it has one, as `placed` says.
+    fn items(&mut self, stand: Stand, part: Range<usize>, placed: Option<(usize, Inside)>) {
         let layout = self.layout;
         let (mut before, mut pressed_end) = (Before::default(), 0);
-        // The scrolls that what is drawn is in, for what goes over all that is in them.
-        let mut open: Vec<usize> = Vec::new();
-        for (i, item) in layout.on(stand) {
-            self.close(&mut open, i);
-            let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
+        // The scrolls that what is drawn is in, and the lines that have moved of the splitters that it is in, for
+        // what goes over all that is in those; and where the last such line ends.
+        let (mut open, mut line_end): (Vec<usize>, _) = (Vec::new(), 0);
+        for (i, item) in layout.on(stand).filter(|(i, _)| part.contains(i)) {
+            if i < line_end {
+                continue;
+            }
+            self.close(stand, &mut open, i);
+            let placed = placed.filter(|&(root, _)| root == i).map(|(_, place)| place);
+            if placed.is_none()
+                && let Some(within) = self.moved_line(item)
+            {
+                open.push(i);
+                line_end = item.end;
+                if let Some(at) = self.inside.get_mut(i) {
+                    *at = Some(within);
+                }
+                continue;
+            }
+            let within = placed.unwrap_or_else(|| self.around(item));
             let early = self.early.take_if(|&mut early| early == i).is_some();
             let Inside { gone, clip, room, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
+            let value = if self.in_hand { Some(IN_HAND) } else { value };
             let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| shifted(rect, gone));
@@ -953,7 +975,25 @@ impl Drawing<'_> {
                 *at = Some(inside);
             }
         }
-        self.close(&mut open, layout.items.len());
+        self.close(stand, &mut open, part.end);
+    }
+
+    /// How `item` is drawn if it is a line that has moved: where it is now.
+    fn moved_line(&self, item: &Item) -> Option<Inside> {
+        let &(_, by) = self.lines.iter().find(|&&(splitter, _)| item.is_line_of(splitter))?;
+        let (down, room) = self.layout.sides(item)?;
+        let Inside { gone: [x, y], .. } = self.around(item);
+        let gone = if down { [x, y - by * room] } else { [x - by * room, y] };
+        Some(Inside { gone, ..self.around(item) })
+    }
+
+    /// Draws the line at `at`, which has moved, as `within` says, over both sides of its splitter.
+    fn line(&mut self, stand: Stand, at: usize, item: &Item, within: Inside) {
+        let over = shifted(item.rect, within.gone);
+        self.view.volumes.retain(|&(_, volume)| visible(intersect(volume, over)).is_none());
+        self.in_hand = item.node.is_some_and(|node| self.kept.holds_line_of(node));
+        self.items(stand, at..item.end, Some((at, within)));
+        self.in_hand = false;
     }
 
     /// Draws the surface of the one chosen of those in the `item` at `at`, if it is to go over
@@ -1014,17 +1054,26 @@ impl Drawing<'_> {
         self.pen.inked.push(box_around);
     }
 
-    /// Ends the scrolls of `open` that end before the item `at`: draws what is over them.
-    fn close(&mut self, open: &mut Vec<usize>, at: usize) {
-        while let Some(scroll) =
-            open.pop_if(|&mut scroll| self.layout.items.get(scroll).is_none_or(|item| item.end <= at))
-        {
-            self.pen.all_risen(Some(scroll), at);
-            let (Some(item), Some(&Some(within))) = (self.layout.items.get(scroll), self.inside.get(scroll)) else {
+    /// Ends the scrolls of `open`, and the splitters of its lines, that end before the item `at`: draws what
+    /// is over them.
+    fn close(&mut self, stand: Stand, open: &mut Vec<usize>, at: usize) {
+        let items = &self.layout.items;
+        let goes_on = |one: usize| {
+            let item = items.get(one)?;
+            let all = if item.what == What::Scroll { item } else { items.get(item.parent?)? };
+            (all.end > at).then_some(())
+        };
+        while let Some(one) = open.pop_if(|&mut one| goes_on(one).is_none()) {
+            self.pen.all_risen(Some(one), at);
+            let (Some(item), Some(&Some(within))) = (self.layout.items.get(one), self.inside.get(one)) else {
                 continue;
             };
+            if item.what != What::Scroll {
+                self.line(stand, one, item, within);
+                continue;
+            }
             self.pen.clip = within.clip;
-            if !self.full && self.layout.bars(scroll, item, within, &mut self.pen).is_none() {
+            if !self.full && self.layout.bars(one, item, within, &mut self.pen).is_none() {
                 (self.full, self.view.cut) = (true, true);
             }
             let (around, pen) = (self.around(item), &mut self.pen);

@@ -301,10 +301,16 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own, and so does
-  what is typed in a field, which is never logged. While the user types, the keys stay
-  with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
-  which in a field of several lines begins one instead, or until Tab goes on from a
-  field to what is none; then they are for the panel the head faces again
+  what is typed in a field, which is never logged. The line of a splitter has a grip: a
+  press there takes the line, which alone goes with the look, by twentieths of the room,
+  over a page that stays as it is, and the next press sets it, wherever it is. Then the app
+  is told, once, and the page laid out again. With the keys, Enter takes and sets it, and the
+  arrows move it. It goes back by a press beside the panel, Escape, Tab, a dialog that comes,
+  or once its view, its app or the glasses go ([hand.rs](../support/panels/src/hand.rs)).
+  While the user types, the keys stay with that view, wherever the head turns, until
+  Escape, a select elsewhere, or Enter, which in a field of several lines begins one
+  instead, or until Tab goes on from a field to what is none; then they are for the panel
+  the head faces again
   ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
   Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
   select, or an Escape, which does nothing else then; and the line above the view ahead
