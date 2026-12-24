@@ -797,8 +797,11 @@ impl Viewer {
     }
 
     /// Keeps the `file` of the picture `of`, if the document of `client` still names that, and there is
-    /// room: an app may take back a file it sent, and send others. Whether it did.
+    /// room: an app may take back a file it sent, and send others. The size is what the file says, as
+    /// the document may name one hash with several. Whether it did.
     fn keep(&mut self, client: &Client, of: PictureRef, file: File) -> bool {
+        let Some([width, height]) = pictures::size(&file.0) else { return false };
+        let of = PictureRef { width, height, ..of };
         let pixels = |of: PictureRef| u64::from(of.width) * u64::from(of.height);
         let held: u64 = self.pictures.iter().map(|picture| pixels(picture.of)).sum();
         let keeps = held + pixels(of) <= VIEW_PIXELS
@@ -1839,8 +1842,44 @@ pub(crate) mod tests {
 
     /// A PNG of so many pixels, as far as anyone reads who does not show it.
     fn png(width: u32, height: u32) -> Picture {
-        Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &[width, height].map(u32::to_be_bytes).concat()[..]].concat())
-            .unwrap()
+        let sides = [width, height].map(u32::to_be_bytes).concat();
+        Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..], &[0; 9]].concat()).unwrap()
+    }
+
+    fn file(of: &Picture) -> File {
+        File(of.bytes().to_vec())
+    }
+
+    /// Names its picture as one of a single pixel, then as what it is.
+    struct Misnamed(Picture);
+
+    impl App for Misnamed {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let small = view::image_at::<()>(Id::root("small"), "Beans", &self.0);
+            let mut small = s4_rui::View::new(small).into_protocol();
+            small.props.insert("picture".into(), PictureRef { width: 1, height: 1, ..self.0.name() }.into());
+            let small = s4_rui::Node::from_protocol(small);
+            s4_rui::View::new(view::column().child(small).child(view::image("Beans", &self.0)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// The size a file says is the one that counts, whatever else its document names it with.
+    #[test]
+    fn a_picture_named_with_two_sizes_is_of_its_file_s() {
+        for (size, kept) in [([2048, 1024], true), ([4096, 4096], false)] {
+            let beans = png(size[0], size[1]);
+            let mut steps = Steps::connected(Misnamed(beans.clone()));
+            let named = named(&steps.client);
+            assert_eq!(named.iter().map(|of| of.width).collect::<Vec<_>>(), [1, size[0]]);
+            // Such a file comes only from an app that sends it by other means than S4's.
+            assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
+            let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
+            assert_eq!(pictures, if kept { vec![beans.name()] } else { Vec::new() });
+        }
     }
 
     /// A picture is handed over once its file came, and let go of as the document names it no more.
@@ -1859,15 +1898,15 @@ pub(crate) mod tests {
         steps.settle();
         let picture = Arc::downgrade(&handed(&steps).unwrap());
         assert_eq!(picture.upgrade().unwrap().of, beans.name());
-        let mut keep = |of: PictureRef| steps.viewer.keep(&steps.client, of, File(Vec::new()));
-        assert!(!keep(beans.name()), "twice");
-        assert!(!keep(png(301, 200).name()), "not named");
-        assert!(!keep(PictureRef { width: 301, ..beans.name() }), "of another size than is named");
+        let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.name(), file(of));
+        assert!(!keep(&beans), "twice");
+        assert!(!keep(&png(301, 200)), "not named");
+        assert!(!steps.viewer.keep(&steps.client, beans.name(), file(&png(301, 200))), "of another size than is named");
         let large = png(4096, 1024);
-        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.name(), File(Vec::new())));
-        assert!(!steps.viewer.keep(&steps.client, beans.name(), File(Vec::new())), "no room");
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.name(), file(&large)));
+        assert!(!steps.viewer.keep(&steps.client, beans.name(), file(&beans)), "no room");
         steps.viewer.pictures.clear();
-        assert!(steps.viewer.keep(&steps.client, beans.name(), File(Vec::new())));
+        assert!(steps.viewer.keep(&steps.client, beans.name(), file(&beans)));
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
         steps.lay_out();

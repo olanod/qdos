@@ -25,6 +25,8 @@ use std::{fmt, iter};
 
 use miniz_oxide::inflate::decompress_slice_iter_to_slice;
 
+const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 /// The most pixels a side has: every GPU with Vulkan takes as many.
 pub const MAX_SIDE: u32 = 4096;
 /// The most pixels a picture has, 16 MiB of them.
@@ -51,16 +53,23 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The size that `file` says it has, if it starts as a PNG does.
+pub fn size(file: &[u8]) -> Option<[u32; 2]> {
+    let Some((b"IHDR", &[w0, w1, w2, w3, h0, h1, h2, h3, ..])) = chunk(&mut file.strip_prefix(SIGNATURE)?) else {
+        return None;
+    };
+    Some([[w0, w1, w2, w3], [h0, h1, h2, h3]].map(u32::from_be_bytes))
+}
+
 /// Reads `file`, a PNG that is to be `width` and `height` pixels large. What it takes of memory is
 /// bounded by that size and the file's own, and nothing is inflated of a file that says another.
 pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> {
-    let mut rest = file.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or(Refused("is no PNG"))?;
-    let Some((b"IHDR", &[w0, w1, w2, w3, h0, h1, h2, h3, depth, color, packed, filtered, interlaced])) =
-        chunk(&mut rest)
+    let mut rest = file.strip_prefix(SIGNATURE).ok_or(Refused("is no PNG"))?;
+    let Some((b"IHDR", &[_, _, _, _, _, _, _, _, depth, color, packed, filtered, interlaced])) = chunk(&mut rest)
     else {
         return Err(Refused("has no header"));
     };
-    if [[w0, w1, w2, w3], [h0, h1, h2, h3]].map(u32::from_be_bytes) != [width, height] {
+    if size(file) != Some([width, height]) {
         return Err(Refused("has not the size it was said to have"));
     }
     if [width, height].iter().any(|side| !(1..=MAX_SIDE).contains(side)) || width * height > MAX_PIXELS {
