@@ -1,12 +1,18 @@
 //! Pictures: the PNG files an app sends the shell, read as untrusted input into pixels a GPU can
 //! take.
 //!
-//! **Which PNG a picture may be:** grey or RGB, with alpha or not, or with a palette, 8 bits a
-//! channel, not interlaced, each side at most [`MAX_SIDE`] pixels and [`MAX_PIXELS`] in all. A
-//! palette's colours may be see-through; a single colour that stands for it (`tRNS` without a
+//! **Which PNG a picture may be:** grey or RGB, with alpha or not, or with a palette, not
+//! interlaced, each side at most [`MAX_SIDE`] pixels and [`MAX_PIXELS`] in all. A channel has 8
+//! bits, and so has the number of a palette's colour, which tools that shrink a PNG pack in fewer.
+//! A palette's colours may be see-through; a single colour that stands for it (`tRNS` without a
 //! palette) may not be there. Its colours are taken as sRGB, whatever it says of them.
 //!
-//! No CRC is checked: whoever sent the file said its hash, which is for the caller to compare.
+//! No checksum in it is checked: whoever sent the file said its hash, which is for the caller to
+//! compare.
+//!
+//! `miniz_oxide` inflates it, whose own code may index and panic. It is held good as it has no
+//! `unsafe`, writes only into the rows it is given, of a length known before, and came through two
+//! million files with random harm; a short form of that run is in the tests.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -34,7 +40,7 @@ pub struct Picture {
 }
 
 /// Why a file is not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Refused(&'static str);
 
 impl fmt::Display for Refused {
@@ -58,10 +64,16 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
         return Err(Refused("has not the size it was said to have"));
     }
     if [width, height].iter().any(|side| !(1..=MAX_SIDE).contains(side)) || width * height > MAX_PIXELS {
-        return Err(Refused("is too large"));
+        return Err(Refused("is empty, or too large"));
     }
-    if [depth, packed, filtered, interlaced] != [8, 0, 0, 0] {
-        return Err(Refused("is interlaced, or has not 8 bits a channel"));
+    if depth != 8 {
+        return Err(Refused("has not 8 bits a channel"));
+    }
+    if interlaced != 0 {
+        return Err(Refused("is interlaced"));
+    }
+    if [packed, filtered] != [0, 0] {
+        return Err(Refused("is packed or filtered as no PNG is"));
     }
     // How many bytes a pixel has.
     let bytes = match color {
@@ -81,36 +93,37 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
             (b"IEND", _) => break,
             // A small letter says that a file can be read without it.
             ([b'a'..=b'z', ..], _) => {}
-            _ => return Err(Refused("has a part that is not known")),
+            _ => return Err(Refused("has a chunk that is not known")),
         }
     }
     let palette: Vec<Pixel> = match (color, colors, opaque) {
         (3, Some(colors), opaque) => {
             let opaque = opaque.unwrap_or_default().iter().copied().chain(iter::repeat(255));
-            colors.as_chunks().0.iter().zip(opaque).map(|(&[r, g, b], a)| pixel([r, g, b, a])).collect()
+            colors.as_chunks().0.iter().zip(opaque).map(|(&[r, g, b], a)| multiplied([r, g, b, a])).collect()
         }
         (3, None, _) => return Err(Refused("has no palette")),
         (_, _, Some(_)) => return Err(Refused("has a colour that stands for see-through")),
         _ => Vec::new(),
     };
 
-    // Each row, after a byte that says by what it was filtered.
+    // Each row, after a byte that says by what it was filtered; and a byte to spare, as with no room
+    // left `miniz_oxide` asks for no more input, though the stream may end only in the next part.
     let (width, height) = (width as usize, height as usize);
-    let mut rows = vec![0; (1 + bytes * width) * height];
-    if decompress_slice_iter_to_slice(&mut rows, data.into_iter(), true, false) != Ok(rows.len()) {
+    let mut rows = vec![0; (1 + bytes * width) * height + 1];
+    if decompress_slice_iter_to_slice(&mut rows, data.into_iter(), true, true) != Ok(rows.len() - 1) {
         return Err(Refused("does not inflate to its size"));
     }
     let mut pixels = Vec::with_capacity(width * height);
     let first = vec![0; bytes * width];
     let mut above = &first[..];
     for row in rows.chunks_exact_mut(1 + bytes * width) {
-        let Some((&mut filter, row)) = row.split_first_mut() else { break };
-        unfilter(filter, row, above, bytes)?;
+        let [filter, row @ ..] = row else { break };
+        unfilter(*filter, row, above, bytes)?;
         match color {
             0 => pixels.extend(row.iter().map(|&grey| [grey, grey, grey, 255])),
             2 => pixels.extend(row.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 255])),
-            4 => pixels.extend(row.as_chunks().0.iter().map(|&[grey, a]| pixel([grey, grey, grey, a]))),
-            6 => pixels.extend(row.as_chunks().0.iter().map(|&rgba| pixel(rgba))),
+            4 => pixels.extend(row.as_chunks().0.iter().map(|&[grey, a]| multiplied([grey, grey, grey, a]))),
+            6 => pixels.extend(row.as_chunks().0.iter().map(|&rgba| multiplied(rgba))),
             _ => {
                 for &nth in &*row {
                     pixels.push(*palette.get(usize::from(nth)).ok_or(Refused("has a colour its palette has not"))?);
@@ -119,13 +132,11 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
         }
         above = row;
     }
-    let mut side = width;
-    let smaller = iter::successors(Some(pixels), |last| {
-        let half = half(last, side);
-        side /= 2;
-        (!half.is_empty()).then_some(half)
+    let levels = iter::successors(Some((pixels, width)), |(last, width)| {
+        let half = half(last, *width);
+        (!half.is_empty()).then_some((half, width / 2))
     });
-    Ok(Picture { levels: smaller.collect() })
+    Ok(Picture { levels: levels.map(|(level, _)| level).collect() })
 }
 
 /// The next chunk of a file: what it is, and what is in it.
@@ -148,10 +159,12 @@ fn unfilter(filter: u8, row: &mut [u8], above: &[u8], bytes: usize) -> Result<()
         4 => add(row, above, bytes, |left, up, corner| {
             let [a, b, c] = [left, up, corner].map(i16::from);
             let [to_left, to_up, to_corner] = [b - c, a - c, a + b - 2 * c].map(i16::abs);
-            match () {
-                () if to_left <= to_up && to_left <= to_corner => left,
-                () if to_up <= to_corner => up,
-                () => corner,
+            if to_left <= to_up && to_left <= to_corner {
+                left
+            } else if to_up <= to_corner {
+                up
+            } else {
+                corner
             }
         }),
         _ => return Err(Refused("has a filter that PNG has not")),
@@ -171,8 +184,8 @@ fn add(row: &mut [u8], above: &[u8], bytes: usize, guess: impl Fn(u8, u8, u8) ->
     }
 }
 
-/// A pixel whose colours are as in a file, not yet multiplied.
-fn pixel([r, g, b, a]: Pixel) -> Pixel {
+/// A pixel of a file, its colours multiplied by how opaque it is.
+fn multiplied([r, g, b, a]: Pixel) -> Pixel {
     let [r, g, b] = [r, g, b].map(|c| ((u16::from(c) * u16::from(a) + 127) / 255) as u8);
     [r, g, b, a]
 }

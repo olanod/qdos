@@ -8,7 +8,7 @@
 use s4_protocol::NodeId;
 
 use crate::{
-    Kept, Key,
+    Kept, Key, Layout,
     kept::Given,
     layout::{Field, Holds, Version},
     lines,
@@ -62,6 +62,17 @@ impl Kept {
     /// document.
     pub(crate) fn text<'a>(&'a self, node: NodeId, value: &'a str) -> &'a str {
         self.texts.get(&node).map_or(value, |given| &given.value)
+    }
+
+    /// What is before the caret of the field of `layout` that the user is typing in, if it ends
+    /// there, or a word may; nothing of a password, nor of what is selected.
+    pub fn before_caret<'a>(&'a self, layout: &'a Layout) -> Option<&'a str> {
+        let node = self.focus()?.node;
+        let field = layout.field(node).filter(|field| field.holds != Holds::Secret)?;
+        let text = self.text(node, &field.value);
+        let at = self.caret(node).filter(|caret| !caret.selected)?;
+        let (before, after) = text.split_at_checked(caret(text, at.after))?;
+        (!after.starts_with(char::is_alphanumeric)).then_some(before)
     }
 
     /// The caret of `node`, if the user is typing there.

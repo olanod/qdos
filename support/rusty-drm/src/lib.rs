@@ -178,10 +178,24 @@ pub fn create_dumb(card: impl AsFd, width: u32, height: u32) -> io::Result<Dumb>
     Ok(Dumb { handle: dumb.handle, pitch: dumb.pitch, size: dumb.size })
 }
 
-/// `buffer` as a framebuffer of `width` by `height`, its pixels XRGB8888.
-pub fn add_fb(card: impl AsFd, width: u32, height: u32, buffer: &Dumb) -> io::Result<u32> {
+/// What the pixels of a framebuffer are, as `drm_fourcc.h` names them.
+#[derive(Clone, Copy, Debug)]
+pub enum Format {
+    /// Opaque.
+    Xrgb8888,
+    /// With alpha, which a plane blends by.
+    Argb8888,
+}
+
+/// `buffer` as a framebuffer of `width` by `height`, its pixels of `format`.
+pub fn add_fb(card: impl AsFd, width: u32, height: u32, buffer: &Dumb, format: Format) -> io::Result<u32> {
     let (pitch, handle) = (buffer.pitch, buffer.handle);
-    let mut fb = FbCmd { width, height, pitch, bpp: 32, depth: 24, handle, ..Default::default() };
+    // The bits of a pixel that say something: how this ioctl tells the two apart.
+    let depth = match format {
+        Format::Xrgb8888 => 24,
+        Format::Argb8888 => 32,
+    };
+    let mut fb = FbCmd { width, height, pitch, bpp: 32, depth, handle, ..Default::default() };
     // SAFETY: no pointer in it.
     unsafe { update::<ADDFB, _>(card.as_fd(), &mut fb)? };
     Ok(fb.fb_id)
