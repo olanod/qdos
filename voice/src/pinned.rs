@@ -30,15 +30,6 @@ impl Pinned {
             false => Err(wrong("a file of another length than the one meant")),
         }
     }
-
-    /// The whole file, if it is the one meant.
-    pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let mut reader = self.open(path)?;
-        let mut bytes = vec![0; self.len];
-        reader.fill(&mut bytes)?;
-        reader.finish()?;
-        Ok(bytes)
-    }
 }
 
 impl Reader<'_> {
@@ -52,6 +43,14 @@ impl Reader<'_> {
         self.file.read_exact(to)?;
         self.hash.update(to);
         Ok(())
+    }
+
+    /// All of the file, if it is the one meant.
+    pub fn read(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; self.len()];
+        self.fill(&mut bytes)?;
+        self.finish()?;
+        Ok(bytes)
     }
 
     /// Whether what was read is the file meant, from its beginning to its end.

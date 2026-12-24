@@ -5,14 +5,15 @@
 use std::{
     collections::HashMap,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 use speech::Language;
 
-use crate::{RATE, decoder::Decoder, encoder::Encoder, pinned::Pinned, samples, weights::Weights};
+use crate::{RATE, decoder::Decoder, encoder::Encoder, pinned::{Pinned, Reader}, samples, weights::Weights};
 
 /// How long a model stays in memory once nothing is heard any more.
 const REST: Duration = Duration::from_secs(120);
@@ -58,10 +59,12 @@ pub const MODELS: &[Model] = &[
     },
 ];
 
-/// The models there are, and the one in memory.
+/// The models there are, and the one in memory, or on its way there: a thread loads it, as
+/// the microphone does not wait for it.
 pub struct Engine {
     folder: PathBuf,
     models: &'static [Model],
+    loading: Option<(Language, JoinHandle<io::Result<Moonshine>>)>,
     loaded: Option<(Language, Moonshine)>,
     used: Instant,
 }
@@ -69,37 +72,62 @@ pub struct Engine {
 impl Engine {
     /// The models in `folder`, each in one named after it, and none loaded yet.
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder, models: MODELS, loaded: None, used: Instant::now() }
+        Self { folder, models: MODELS, loading: None, loaded: None, used: Instant::now() }
     }
 
     /// With one model, of the tests.
     #[cfg(test)]
-    pub fn with(folder: &Path, model: Model) -> Self {
+    pub fn with(folder: &std::path::Path, model: Model) -> Self {
         Self { models: vec![model].leak(), ..Self::new(folder.into()) }
     }
 
-    /// The model for `language`, loaded unless it was the last one used, and with nothing
-    /// heard. While it hears, [`Engine::model`] is the same one.
-    pub fn hears(&mut self, language: Language) -> io::Result<&mut Moonshine> {
-        self.used = Instant::now();
-        let (language, mut model) = match self.loaded.take() {
-            Some(loaded) if loaded.0 == language => loaded,
-            // The other model's memory is free before this one takes its own.
-            other => {
-                drop(other);
-                let model = self.models.iter().find(|model| model.language == language);
-                let model = model.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no model for the language"))?;
-                (language, Moonshine::load(&self.folder.join(model.folder), model)?)
-            }
-        };
-        model.reset();
-        Ok(&mut self.loaded.insert((language, model)).1)
+    /// Has the next load take so much longer, as one from a slow card.
+    #[cfg(test)]
+    pub fn slow(&mut self, by: Duration) {
+        let other = Language::try_from(*b"xx").unwrap();
+        let load = thread::spawn(move || {
+            thread::sleep(by);
+            Err(io::ErrorKind::Other.into())
+        });
+        (self.loading, self.loaded) = (Some((other, load)), None);
     }
 
-    /// The model in memory.
-    pub fn model(&mut self) -> Option<&mut Moonshine> {
+    /// Begins to load the model for `language`, unless it was the last one asked for. The
+    /// model then has heard nothing. Fails if there is none, or its files are not there.
+    pub fn hears(&mut self, language: Language) -> io::Result<()> {
         self.used = Instant::now();
-        self.loaded.as_mut().map(|(_, model)| model)
+        if self.loading.as_ref().is_some_and(|(is, _)| *is == language) {
+            return Ok(());
+        }
+        if self.loaded.as_ref().is_some_and(|(is, _)| *is == language) {
+            self.forget();
+            return Ok(());
+        }
+        let model = self.models.iter().find(|model| model.language == language);
+        let model = model.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no model for the language"))?;
+        let folder = self.folder.join(model.folder);
+        let tokenizer = model.tokenizer.open(&folder.join("tokenizer.json"))?;
+        let weights = model.weights.open(&folder.join("model.safetensors"))?;
+        // The other model's memory is free before this one takes its own.
+        self.loaded = None;
+        let before = self.loading.take();
+        let load = thread::Builder::new().spawn(move || {
+            drop(before.map(|(_, load)| load.join()));
+            Moonshine::load(tokenizer, weights)
+        })?;
+        self.loading = Some((language, load));
+        Ok(())
+    }
+
+    /// The model asked for last, or `None` while it still loads, unless this is to `wait`
+    /// for it. Fails once if it could not be loaded.
+    pub fn model(&mut self, wait: bool) -> io::Result<Option<&mut Moonshine>> {
+        self.used = Instant::now();
+        if let Some((language, load)) = self.loading.take_if(|(_, load)| wait || load.is_finished()) {
+            let model = load.join().map_err(|_| io::Error::other("the load broke off"))??;
+            self.loaded = Some((language, model));
+        }
+        Ok(self.loaded.as_mut().map(|(_, model)| model))
     }
 
     /// Has the model in memory forget what it heard.
@@ -112,10 +140,12 @@ impl Engine {
     /// Frees the model's memory if it had nothing to do for two minutes; else gives how
     /// long that still takes, and `None` with no model in memory.
     pub fn rest(&mut self) -> Option<Duration> {
-        self.loaded.as_ref()?;
+        if self.loading.is_none() && self.loaded.is_none() {
+            return None;
+        }
         let left = REST.checked_sub(self.used.elapsed()).filter(|left| !left.is_zero());
         if left.is_none() {
-            self.loaded = None;
+            (self.loading, self.loaded) = (None, None);
         }
         left
     }
@@ -133,7 +163,7 @@ pub struct Moonshine {
 }
 
 impl Moonshine {
-    fn load(folder: &Path, model: &Model) -> io::Result<Self> {
+    fn load(tokenizer: Reader, weights: Reader) -> io::Result<Self> {
         #[derive(Deserialize)]
         struct Tokenizer {
             model: Pieces,
@@ -142,8 +172,8 @@ impl Moonshine {
         struct Pieces {
             vocab: HashMap<String, usize>,
         }
-        let tokenizer: Tokenizer = serde_json::from_slice(&model.tokenizer.read(&folder.join("tokenizer.json"))?)?;
-        let mut weights = Weights::read(model.weights.open(&folder.join("model.safetensors"))?)?;
+        let tokenizer: Tokenizer = serde_json::from_slice(&tokenizer.read()?)?;
+        let mut weights = Weights::read(weights)?;
         let (encoder, decoder) = Self::halves(&mut weights)?;
         Ok(Self {
             encoder,
@@ -224,7 +254,15 @@ impl Moonshine {
 mod tests {
     use super::*;
     use crate::fake;
-    use std::fs;
+    use std::{fs, path::Path};
+
+    impl Engine {
+        /// The model for `language`, once it is loaded.
+        fn loads(&mut self, language: Language) -> io::Result<&mut Moonshine> {
+            self.hears(language)?;
+            self.model(true).map(Option::unwrap)
+        }
+    }
 
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
@@ -233,7 +271,7 @@ mod tests {
         assert!(engine.hears(Language::SPANISH).is_err());
         let mut hears = || {
             engine.loaded = None;
-            engine.hears(Language::ENGLISH).map(|_| ())
+            engine.loads(Language::ENGLISH).map(|_| ())
         };
         assert!(hears().is_ok());
         for name in ["model.safetensors", "tokenizer.json"] {
@@ -291,7 +329,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let pieces = ["▁El", "▁a", "<0xC3>", "<0xB1>", "o", "<sign>", "."];
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &pieces, false));
-        let model = engine.hears(Language::ENGLISH).unwrap();
+        let model = engine.loads(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
         assert_eq!(model.words(|| true), None);
         assert_eq!(model.words(|| false).as_deref(), Some(" El año."));
@@ -303,10 +341,10 @@ mod tests {
     fn a_model_that_hears_anew_remembers_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
-        assert!(engine.model().is_none());
-        engine.hears(Language::ENGLISH).unwrap().push(&fake::silence(2.0));
-        assert_eq!(engine.model().unwrap().words(|| false).as_deref(), Some(" hello"));
-        assert_eq!(engine.hears(Language::ENGLISH).unwrap().words(|| false).as_deref(), Some(""));
+        assert!(engine.model(true).unwrap().is_none());
+        engine.loads(Language::ENGLISH).unwrap().push(&fake::silence(2.0));
+        assert_eq!(engine.model(false).unwrap().unwrap().words(|| false).as_deref(), Some(" hello"));
+        assert_eq!(engine.loads(Language::ENGLISH).unwrap().words(|| false).as_deref(), Some(""));
     }
 
     /// A model that never ends its text is cut off, by the length of what it heard.
@@ -314,7 +352,7 @@ mod tests {
     fn a_text_has_an_end() {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], true));
-        let model = engine.hears(Language::ENGLISH).unwrap();
+        let model = engine.loads(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
         assert_eq!(model.text(|| false), Some(" on".repeat(15)));
     }
@@ -328,7 +366,7 @@ mod tests {
             (Language::ENGLISH, "en", " He clasped his hands on the desk and said."),
             (Language::SPANISH, "es", " Imagínese la pista de esquí como una ruta de senderismo."),
         ] {
-            let model = engine.hears(language).unwrap();
+            let model = engine.loads(language).unwrap();
             // With the pause that ends it, without which the full stop may be a comma.
             let sound = [fake::clip(clip), fake::silence(1.2)].concat();
             sound.chunks(RATE / 20).for_each(|piece| model.push(piece));
@@ -341,7 +379,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], false));
         assert_eq!(engine.rest(), None);
-        engine.hears(Language::ENGLISH).unwrap();
+        engine.loads(Language::ENGLISH).unwrap();
         assert!(engine.rest().is_some_and(|left| left <= REST) && engine.loaded.is_some());
         engine.used -= REST;
         assert_eq!(engine.rest(), None);
