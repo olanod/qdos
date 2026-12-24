@@ -953,7 +953,7 @@ impl Tree {
         let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
             (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
         };
-        let most = MOST * self.metrics.width;
+        let (least, most) = (NARROWEST * self.metrics.line, MOST * self.metrics.width);
         let shares = |((count, has_volume), node): (_, &Node)| count > 1 && has_volume && row(&node.style);
         let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
         for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
@@ -961,7 +961,13 @@ impl Tree {
                 continue;
             }
             match item.what {
-                What::Volume(_) => node.style.max_size.width = Dimension::length(most),
+                What::Volume(own) => {
+                    node.style.max_size.width = Dimension::length(most);
+                    // One that is a part of the row has no width of its own to keep the least of.
+                    if own == 0.0 {
+                        node.style.min_size.width = Dimension::length(least);
+                    }
+                }
                 _ => node.style.flex_shrink *= YIELDS,
             }
         }
@@ -1048,8 +1054,6 @@ impl Tree {
         {
             let width = |available| match available {
                 AvailableSpace::Definite(room) => own.min(room),
-                // One that is a part of its parent has no width of its own, and gives way no further.
-                AvailableSpace::MinContent if own == 0.0 => NARROWEST * self.metrics.line,
                 AvailableSpace::MinContent => own.min(NARROWEST * self.metrics.line),
                 AvailableSpace::MaxContent => own,
             };

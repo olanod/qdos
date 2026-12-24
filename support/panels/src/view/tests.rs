@@ -1049,6 +1049,24 @@ fn a_volume_shows_in_a_row_that_is_too_full() {
     }
 }
 
+/// A volume that is a part of what is only as wide as what is in it has no width there, and the view
+/// says so, unless the volume is in a row, where it is as wide as two lines are high.
+#[test]
+fn a_volume_that_is_a_part_of_nothing_is_told() {
+    fn half() -> s4_rui::spatial::Volume<()> {
+        volume(0).width_fraction(0.5).height_units(4.0)
+    }
+    let pages: [(fn() -> Node<()>, _); 2] = [
+        (|| view::row().column(|column| column.child(half())).text("Peas").into(), None),
+        (|| view::row().row(|row| row.child(half()).text("in")).text("out").into(), Some(2.0 * LINE)),
+    ];
+    for (page, width) in pages {
+        let view = drawn(&laid_out(&spatial_document(page)), None);
+        assert_eq!(view.volumes().first().map(|(_, [from, to])| to[0] - from[0]), width);
+        assert_eq!(view.cut(), width.is_none());
+    }
+}
+
 /// A volume beside a text shows whole however long the text is, and whatever the row's sums leave in
 /// rounding: one narrower than each panel, and two wider.
 #[test]
@@ -1061,7 +1079,10 @@ fn a_volume_beside_a_text_of_any_length_shows_whole() {
                 view::row().text("Beans climb, peas creep. ".repeat(times)).child(volume).into()
             };
             let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
-            assert_eq!(view.volumes().len(), 1, "{wide} columns beside {times} in {pixel_width}");
+            let [(_, [_, [right, _]])] = view.volumes()[..] else {
+                panic!("{wide} columns beside {times} in {pixel_width}");
+            };
+            assert!(right <= pixel_width as f32, "{wide} beside {times}: to {right}");
         }
     }
 }
