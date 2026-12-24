@@ -609,7 +609,8 @@ struct Viewer {
     /// When what is down comes up: `HELD` after it was pressed.
     comes_up: Option<Instant>,
     /// Until when a press holds the next layout off: until it comes up. One before that holds it
-    /// off no longer, so that quick presses show what they do.
+    /// off no longer, so that quick presses show what they do; the page of a key held on a slider,
+    /// which presses at each repeat, may still come as late as the next press lets it.
     lays_out_from: Instant,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
