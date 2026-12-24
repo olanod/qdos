@@ -53,12 +53,11 @@ use taffy::{
 };
 
 use crate::{
-    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way,
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way, Weight,
     commands::{self, Commands},
-    cut, height, measure,
+    height, measure,
     over::{EDGE, Over},
     press::{Does, Press},
-    widest_word, wrap,
 };
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
@@ -96,7 +95,7 @@ const LONG_WORD: f32 = 12.0;
 
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub(crate) items: Vec<Item>,
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
@@ -277,12 +276,12 @@ impl Layout {
 
     /// Whether what is typed with the focus on `target` goes in it.
     pub fn is_field(&self, target: Target) -> bool {
-        self.field(target.node).is_some()
+        self.field(target).is_some()
     }
 
     /// Whether `target` is a field for a password.
     pub fn is_password(&self, target: Target) -> bool {
-        self.field(target.node).is_some_and(|field| field.holds == Holds::Secret)
+        self.field(target).is_some_and(|field| field.holds == Holds::Secret)
     }
 
     /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
@@ -291,10 +290,12 @@ impl Layout {
         kept.typing() && !kept.focus().is_some_and(|focus| self.is_field(focus))
     }
 
-    /// The field that `node` is, if it is one.
-    pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
-        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
-            What::Field(field) => Some(field),
+    /// The field that `target` is the box of, if it is one's.
+    pub(crate) fn field(&self, target: Target) -> Option<&Field> {
+        let at = self.place(target)?;
+        let mut inside = self.items.iter().take(self.items.get(at)?.end).skip(at);
+        inside.find_map(|item| match &item.what {
+            What::Field(field) if item.parent == Some(at) => Some(field),
             _ => None,
         })
     }
@@ -361,6 +362,7 @@ pub(crate) struct Text {
     /// The icon before its first line, as high as its size. No character is one, so that a text
     /// that an app or the user gives can't have it.
     pub icon: Option<Icon>,
+    pub weight: Weight,
     pub text: String,
     pub size: f32,
     pub role: Role,
@@ -380,17 +382,27 @@ impl Text {
             Some(CrossAlign::Center) => 0.5,
             Some(CrossAlign::End) => 1.0,
         };
-        Text { icon: None, text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
+        Text {
+            icon: None,
+            weight: Weight::Regular,
+            text,
+            size,
+            role,
+            one_line: false,
+            before,
+            lines: Vec::new(),
+            widest: 0.0,
+        }
     }
 
     /// Whether it is an icon alone, or one character.
-    pub fn is_sign(&self) -> bool {
+    pub fn is_alone(&self) -> bool {
         self.text.chars().count() + usize::from(self.icon.is_some()) == 1
     }
 
-    /// How far into its line `line` the text starts, in ems.
-    pub fn lead(&self, line: usize) -> f32 {
-        if line == 0 { lead(self.icon, &self.text) } else { 0.0 }
+    /// How far into its first line the text starts, in ems.
+    pub fn lead(&self) -> f32 {
+        lead(self.icon, &self.text)
     }
 
     /// The height of one of its lines, in pixels.
@@ -408,13 +420,13 @@ impl Text {
     fn wrap(&mut self, width: f32) {
         let mut width = (width + SLACK) / self.size;
         if self.one_line {
-            if let Some(kept) = cut(&self.text, width - self.lead(0)) {
+            if let Some(kept) = self.weight.cut(&self.text, width - self.lead()) {
                 self.text = [kept, CUT].concat();
             }
             width = f32::INFINITY;
         }
         let start = self.text.as_ptr().addr();
-        let lines = wrap(&self.text, width, self.lead(0));
+        let lines = self.weight.wrap(&self.text, width, self.lead());
         let (lines, widest) = lines.fold((Vec::new(), 0.0f32), |(mut lines, widest), line| {
             let from = line.text.as_ptr().addr().saturating_sub(start);
             lines.push(from..from.saturating_add(line.text.len()));
@@ -427,14 +439,14 @@ impl Text {
     pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
-            AvailableSpace::MinContent => widest_word(&self.text, self.lead(0)).min(LONG_WORD) * self.size,
+            AvailableSpace::MinContent => self.weight.widest_word(&self.text, self.lead()).min(LONG_WORD) * self.size,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
         if self.one_line {
-            let whole = ((self.lead(0) + measure(&self.text)) * self.size).min(MAX_PIXELS);
+            let whole = ((self.lead() + self.weight.measure(&self.text)) * self.size).min(MAX_PIXELS);
             return Size { width: whole.min(width), height: self.line_height() };
         }
-        let lines = wrap(&self.text, (width + SLACK) / self.size, self.lead(0));
+        let lines = self.weight.wrap(&self.text, (width + SLACK) / self.size, self.lead());
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
         Size { width, height }
@@ -491,10 +503,20 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Holds {
     Line,
+    /// A line for a number, though any text may be in it.
+    Number,
     /// A line that shows a dot for each character.
     Secret,
     /// Lines, wrapped, and Enter begins one.
     Lines,
+}
+
+impl Holds {
+    /// Whether the user can speak there: a password is not to be heard, and what is said comes as words,
+    /// which are no number.
+    pub fn takes_speech(self) -> bool {
+        matches!(self, Holds::Line | Holds::Lines)
+    }
 }
 
 /// Without its text, which may be a password.
@@ -556,7 +578,9 @@ impl Picture {
         let [[left, top], [right, bottom]] = self.within(rect);
         let [width, height] = [right - left - line, bottom - top - line];
         self.alt.wrap(width.max(0.0));
-        if widest_word(&self.alt.text, 0.0) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
+        if self.alt.weight.widest_word(&self.alt.text, 0.0) * self.alt.size > width
+            || self.alt.lines.len() as f32 * line > height
+        {
             self.alt.lines.clear();
         }
     }

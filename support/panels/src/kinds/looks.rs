@@ -6,7 +6,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercenta
 
 use super::Props;
 use crate::{
-    Icon, Part, Role,
+    Icon, Part, Role, Weight,
     layout::{At, Item, Metrics, Stands, Surface, Tree, What},
     press::{Does, Press},
     view::FRAMED,
@@ -202,6 +202,19 @@ pub(super) fn chevron(node: &WidgetInstance, role: Role) -> Option<What> {
 /// The role of `node`'s text: `role`, or faint if it is disabled.
 pub(super) fn shown_as(node: &WidgetInstance, role: Role) -> Role {
     if node.flag("disabled") == Some(true) { Role::Faint } else { role }
+}
+
+/// The size, the role and the weight that `node`, a text, has by its variant, which is of `size` and
+/// `role` with none. The colour of one that is disabled, a link or on a surface of its own stays.
+pub(super) fn varied(node: &WidgetInstance, size: f32, role: Role) -> (f32, Role, Weight) {
+    let or = |other| if matches!(role, Role::Text | Role::Muted) { other } else { role };
+    match node.text("variant") {
+        Some("strong") => (size, role, Weight::Strong),
+        Some("muted") => (size, or(Role::Muted), Weight::Regular),
+        Some("small") => (SMALL * size, or(Role::Muted), Weight::Regular),
+        Some("accent") => (size, or(Role::Accent), Weight::Regular),
+        _ => (size, role, Weight::Regular),
+    }
 }
 
 /// The icon and the colour of `node`'s tone, if it has one and it is not neutral.
