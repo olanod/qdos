@@ -473,8 +473,7 @@ pub(crate) struct Disc {
     pub ring: Option<Role>,
 }
 
-/// A picture, its size in its own pixels, and what it shows in words, which is in its place until
-/// it is there.
+/// A picture, its size where nothing else says one, in pixels, and what it shows in words.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picture {
     pub size: [f32; 2],
@@ -482,7 +481,8 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
-    /// How large it is where so much is `known` of that, in the width `available`.
+    /// How large it is where so much is `known` of that, in the width `available`: no style's
+    /// `aspect_ratio` says it, as taffy goes by none where it asks for the content's size.
     fn measure(&self, known: Size<Option<f32>>, available: AvailableSpace) -> Size<f32> {
         let [own, high] = self.size;
         let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(match available {
@@ -501,15 +501,16 @@ impl Picture {
         [[x - width * scale, y - height * scale], [x + width * scale, y + height * scale]]
     }
 
-    /// Wraps its alt to where it is in `rect`, but for a margin, and leaves out the lines that have
-    /// no room there: all, if a word has none.
+    /// Wraps its alt to where it is in `rect`, but for a margin, and leaves it out unless all of it has
+    /// room there, no word broken.
     fn wrap(&mut self, rect: Rect) {
         let line = self.alt.line_height();
         let [[left, top], [right, bottom]] = self.within(rect);
         let [width, height] = [right - left - line, bottom - top - line];
-        let fits = widest_word(&self.alt.text) * self.alt.size <= width;
         self.alt.wrap(width.max(0.0));
-        self.alt.lines.truncate(if fits { (height / line) as usize } else { 0 });
+        if widest_word(&self.alt.text) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
+            self.alt.lines.clear();
+        }
     }
 }
 
@@ -588,7 +589,7 @@ pub(crate) enum What {
     Plot(Plot),
     /// A disc, as large as fits in its box, in its middle.
     Disc(Disc),
-    /// A picture, likewise.
+    /// A picture, as large as fits in its box, in its middle.
     Picture(Picture),
 }
 
