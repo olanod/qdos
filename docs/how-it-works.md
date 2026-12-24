@@ -160,8 +160,9 @@ it out, as the VMs have no GPU it draws with.
   go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  such an app all is nearly black, which glasses show as clear, and the frame is on the
-  primary plane alone. A display shows no world, and the log says why, if it has no second
+  such an app all is nearly black, which glasses show as clear. The first world parts the
+  planes, and they stay so after it, the primary one nearly black: as it went back to its
+  whole size, the A733's display read past the end of the smaller buffer. A display shows no world, and the log says why, if it has no second
   plane or refuses the two, by a test commit or as the world comes, as a world drawn at the
   frame's full size is too much for the A733's GPU; or if its primary plane has no property
   `SCALING_FILTER`: the A733's scales only with our module, and without it shows black where
