@@ -42,13 +42,14 @@ const VIEW: f32 = 0.28;
 /// How many views the shades of a world cover at the most, all of them together. As they are blended,
 /// each is drawn in full, whatever is over it: one view of shade takes the A733's GPU 2.2 ms a frame.
 /// Reckoned by where the viewer is, not by where they look, so that none goes as they turn their head.
-const SHADED: f32 = 1.5;
+const SHADED: f32 = 1.0;
 /// How large a thing `looks` at the least to be drawn in high detail: about where the glasses stop
 /// showing the difference.
 const SMALL: f32 = 0.17;
-/// The most things that a world draws, and the most corners and triangles of all of them together:
-/// 33,000 and 48,000 take the A733's GPU 2.3 ms a frame at the most, of the 4 it has left beside the
-/// panels and the rest of a world.
+/// The most things that a world draws, and the most corners and triangles of all of them together.
+/// It is an outer limit and no promise of 60 frames a second: five agents of 48,000 triangles take the
+/// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
+/// it has 4 left beside the panels and the rest of a world.
 const MOST: [usize; 3] = [32, 40_000, 50_000];
 /// How many of the things that a world is given are looked at.
 const GIVEN: usize = 64;
