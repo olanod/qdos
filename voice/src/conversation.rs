@@ -154,9 +154,10 @@ impl Conversation {
         let spoke = listen.pause.spoke();
         listen.pause.heard(sound);
         if !spoke && listen.pause.spoke() {
-            let most = self.engine.of(listen.language).and_then(|model| model.quiet);
+            let most = self.engine.entry(listen.language).and_then(|model| model.quiet_max);
             if most.is_some_and(|most| listen.waiting.len() > samples(most)) {
-                listen.waiting.drain(..listen.waiting.len() - samples(BEFORE));
+                let early = listen.waiting.len().saturating_sub(samples(BEFORE));
+                listen.waiting.drain(..early);
             }
         }
         listen.waiting.extend(sound);
@@ -789,13 +790,14 @@ mod tests {
     fn long_quiet_before_the_first_words_is_not_heard() {
         let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
         let long = fake::silence(4.0);
-        for (before, stands, whole) in
-            [(&long, 1, false), (&click, 1, false), (&fake::silence(0.5), 1, true), (&long, 5, true)]
+        let short = fake::silence(0.5);
+        for (before, most, whole) in
+            [(&long, Some(1), false), (&click, Some(1), false), (&short, Some(1), true), (&long, None, true)]
         {
             let (shell, voice) = ShellEnd::pair().unwrap();
             let folder = tempfile::tempdir().unwrap();
             let model = fake::model(folder.path(), &["▁on"], false);
-            let model = Model { quiet: Some(Duration::from_secs(stands)), ..model };
+            let model = Model { quiet_max: most.map(Duration::from_secs), ..model };
             let mut test = Test::of(shell, Conversation::with(voice, Engine::with(folder.path(), model)), folder);
             // While it loads, what it will hear waits.
             test.conversation.engine.slow(Duration::from_secs(60));
@@ -812,6 +814,7 @@ mod tests {
                     break &listen.waiting;
                 }
             };
+            // The piece in which the finder became sure, and `BEFORE` of what waited.
             let from = if whole { 0 } else { heard - RATE / 20 - samples(BEFORE) };
             assert!(*waiting == sound[from..heard], "{} of {heard} samples", waiting.len());
         }
