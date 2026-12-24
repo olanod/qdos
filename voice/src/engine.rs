@@ -40,9 +40,9 @@ pub struct Model {
     pub tokenizer: Pinned,
 }
 
-/// The models of <https://huggingface.co/moonshine-ai>, under the MIT licence.
+/// The models of <https://huggingface.co/moonshine-ai>, under the MIT licence. `models.toml` has
+/// where `qdboot fetch` gets them, by the same pins.
 pub const MODELS: &[Model] = &[
-    // Revision f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a.
     Model {
         language: Language::ENGLISH,
         folder: "moonshine-streaming-tiny",
@@ -58,7 +58,6 @@ pub const MODELS: &[Model] = &[
             sha256: "28bbc54a47dfa33673affa26010f23ac452685b18c76e81451d9b3ea25a54d54",
         },
     },
-    // Revision 215dc49e20d2efcfc438cd788b02920639bd85a0.
     Model {
         language: Language::SPANISH,
         folder: "moonshine-streaming-tiny-es",
@@ -376,6 +375,28 @@ mod tests {
         let model = engine.loads(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
         assert_eq!(model.text(|| false), Some(" on".repeat(15)));
+    }
+
+    /// What `qdboot` fetches is what is asked for here.
+    #[test]
+    fn the_list_has_the_models() {
+        #[derive(serde::Deserialize)]
+        struct List {
+            file: Vec<Listed>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            path: String,
+            size: usize,
+            sha256: String,
+        }
+        let list: List = toml::from_str(include_str!("../models.toml")).unwrap();
+        let listed: Vec<_> = list.file.iter().map(|file| (file.path.clone(), file.size, &*file.sha256)).collect();
+        let files = MODELS.iter().flat_map(|model| {
+            [("model.safetensors", &model.weights), ("tokenizer.json", &model.tokenizer)]
+                .map(|(name, pinned)| (format!("{}/{name}", model.folder), pinned.len, pinned.sha256))
+        });
+        assert_eq!(listed, files.collect::<Vec<_>>());
     }
 
     /// The real models, which `just hears` fetches.

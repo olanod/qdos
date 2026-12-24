@@ -10,7 +10,8 @@ use crate::{
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -24,11 +25,11 @@ const PMOS_MIRROR: &str = "http://mirror.postmarketos.org/postmarketos";
 const INDEX_MAX: u64 = 16 << 20;
 /// Likewise a Debian repository's `InRelease` (Radxa's is 18 KiB).
 const INRELEASE_MAX: u64 = 1 << 20;
-/// And a file pinned by its SHA-256 alone (the A7Z's kernel tarball is 115 MiB).
-const DOWNLOAD_MAX: u64 = 512 << 20;
-/// The redirects followed to it.
+/// The redirects followed to a file pinned by its hash.
 const PINNED_REDIRECTS: u32 = 5;
-/// The longest it may take, so that a stalled download fails the build.
+/// The most tries to download it in one run.
+const PINNED_TRIES: usize = 4;
+/// The longest that one of them may take, as it may stall.
 const PINNED_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,14 +253,17 @@ impl Lock {
     }
 }
 
-/// Downloads a URL: at most so many bytes, as the `Fetch` says.
-type Get = dyn Fn(&str, u64, Fetch) -> io::Result<Vec<u8>>;
+/// Downloads a URL: at most so many bytes.
+type Get<'a> = dyn Fn(&str, u64) -> io::Result<Vec<u8>> + 'a;
+/// Downloads the rest of a URL, as `append` does.
+type Append<'a> = dyn Fn(&str, &fs::File, u64, u64) -> io::Result<()> + 'a;
 
 /// Where packages come from: the cache, else the mirror.
 pub struct Mirror<'a> {
     cache: PathBuf,
     keys: &'a Keys<'a>,
-    get: &'a Get,
+    get: &'a Get<'a>,
+    append: &'a Append<'a>,
 }
 
 impl Default for Mirror<'static> {
@@ -269,6 +273,7 @@ impl Default for Mirror<'static> {
             cache: dirs.cache_dir().into(),
             keys: KEYS,
             get: &get,
+            append: &|url, part, have, size| append(&pinned_agent(), url, part, have, size),
         }
     }
 }
@@ -304,7 +309,7 @@ impl Mirror<'_> {
         let mut indexes = Vec::new();
         for repo in repos {
             let url = format!("{}/APKINDEX.tar.gz", lock.repo_url(repo)?);
-            let archive = (self.get)(&url, INDEX_MAX, Fetch::Mirror)?;
+            let archive = (self.get)(&url, INDEX_MAX)?;
             let index = verify_index(&archive, self.keys).map_err(at(&url))?;
             // The index of another release carries the same signature: tell them apart.
             if let Some(branch) = lock.alpine.as_ref().filter(|b| ALPINE.contains(&repo) && !index.is_for(b)) {
@@ -378,13 +383,13 @@ impl Mirror<'_> {
         let keys = debian.keys()?;
         let dists = format!("{}/dists/{}", debian.url, debian.suite);
         let url = format!("{dists}/InRelease");
-        let text = openpgp::verify_cleartext(&(self.get)(&url, INRELEASE_MAX, Fetch::Mirror)?, &keys).map_err(at(&url))?;
+        let text = openpgp::verify_cleartext(&(self.get)(&url, INRELEASE_MAX)?, &keys).map_err(at(&url))?;
         let release = deb::Release::new(&text);
         release.check(&debian.suite, &debian.component, &debian.arch).map_err(at(&url))?;
         let path = format!("{}/binary-{}/Packages", debian.component, debian.arch);
         let (size, sha256) = release.sha256(&path).map_err(at(&url))?;
         let url = format!("{dists}/{path}");
-        let index = (self.get)(&url, size + 1, Fetch::Mirror)?;
+        let index = (self.get)(&url, size + 1)?;
         check(&index, size, sha256, "InRelease").map_err(at(&url))?;
         let index = String::from_utf8(index).map_err(|_| io::Error::other(format!("{url}: not UTF-8")))?;
         Ok((url, index))
@@ -411,15 +416,16 @@ impl Mirror<'_> {
         let url = format!("{repo_url}/{file}");
         // ureq fails a body of exactly `limit` bytes, so allow one more: the size check
         // reports the mismatch.
-        let bytes = (self.get)(&url, size + 1, Fetch::Mirror)?;
+        let bytes = (self.get)(&url, size + 1)?;
         let package = check(bytes).map_err(at(&url))?;
         store(&path, &package.bytes)?;
         Ok(package)
     }
 
-    /// The file at `url` whose SHA-256 is `sha256`, from the cache, else downloaded.
-    /// Nothing reads it before its hash is checked.
-    pub fn download(&self, url: &Url, sha256: &Sha256) -> io::Result<Vec<u8>> {
+    /// The file at `url` of `size` bytes whose SHA-256 is `sha256`, from the cache, else
+    /// downloaded. Nothing reads it before its hash is checked. What came before a download
+    /// broke off is kept, and the next goes on from there.
+    pub fn download(&self, url: &Url, size: u64, sha256: &Sha256) -> io::Result<Vec<u8>> {
         let check = |bytes: Vec<u8>| sha256.check(&bytes).map(|()| bytes);
         // By its hash: a file pinned so is the same whichever URL names it.
         let dir = self.cache.join("sha256");
@@ -428,32 +434,76 @@ impl Mirror<'_> {
         if let Some(bytes) = from_cache(&path, check) {
             return bytes;
         }
-        let bytes = check((self.get)(url, DOWNLOAD_MAX, Fetch::Pinned)?).map_err(at(url))?;
-        store(&path, &bytes)?;
+        let part = path.with_extension("part");
+        self.complete(url, &fs::File::options().create(true).append(true).open(&part)?, size)?;
+        let bytes = fs::read(&part)?;
+        if let Err(e) = sha256.check(&bytes) {
+            fs::remove_file(&part)?;
+            return Err(at(url)(e));
+        }
+        fs::rename(&part, &path)?;
         Ok(bytes)
+    }
+
+    /// Downloads what `part` lacks of the `size` bytes at `url`, and tries again, up to
+    /// `PINNED_TRIES`, if a try brought some.
+    fn complete(&self, url: &str, part: &fs::File, size: u64) -> io::Result<()> {
+        let mut have = part.metadata()?.len();
+        let mut tries = 0;
+        while have < size {
+            tries += 1;
+            let tried = (self.append)(url, part, have, size);
+            let now = part.metadata()?.len();
+            if now < size && (now <= have || tries == PINNED_TRIES) {
+                tried?;
+                return Err(io::Error::other(format!("{url}: {now} bytes came, not {size}")));
+            }
+            have = now;
+        }
+        Ok(())
+    }
+
+    /// Puts a file that `download` gives at `to`, unless it is there: as a link to the one
+    /// in the cache, if both are on one filesystem.
+    pub fn place(&self, url: &Url, size: u64, sha256: &Sha256, to: &Path) -> io::Result<()> {
+        if sha256.read(to).is_ok() {
+            return Ok(());
+        }
+        fs::create_dir_all(to.parent().unwrap_or(to))?;
+        self.download(url, size, sha256)?;
+        let cached = self.cache.join("sha256").join(&**sha256);
+        // What is there may be a link too, and a copy would write through it.
+        let _ = fs::remove_file(to);
+        fs::hard_link(&cached, to).or_else(|_| fs::copy(&cached, to).map(drop))
     }
 }
 
-/// How a URL is fetched.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fetch {
-    /// From a mirror named above, never redirected to another host: what comes is
-    /// checked against a signed index or the lock.
-    Mirror,
-    /// A file a profile pins by its hash, over HTTPS alone, from wherever its URL
-    /// redirects to (GitHub serves a release's files from another host), within
-    /// `PINNED_TIMEOUT`.
-    Pinned,
+/// Fetches a file pinned by its hash: over HTTPS alone, from wherever its URL redirects to
+/// (GitHub serves a release's files from another host).
+fn pinned_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder().https_only(true);
+    config.max_redirects(PINNED_REDIRECTS).timeout_global(Some(PINNED_TIMEOUT)).build().new_agent()
 }
 
-/// Downloads at most `limit` bytes as `fetch` says. A 404 is `NotFound`.
-fn get(url: &str, limit: u64, fetch: Fetch) -> io::Result<Vec<u8>> {
-    let config = ureq::Agent::config_builder();
-    let config = match fetch {
-        Fetch::Mirror => config.max_redirects(0),
-        Fetch::Pinned => config.https_only(true).max_redirects(PINNED_REDIRECTS).timeout_global(Some(PINNED_TIMEOUT)),
+/// Appends to `part`, which has the first `have` bytes of the file at `url`, what follows
+/// them, up to `size` bytes in all. If the server sends the whole file instead, `part`
+/// begins again.
+fn append(agent: &ureq::Agent, url: &str, mut part: &fs::File, have: u64, size: u64) -> io::Result<()> {
+    let response = agent.get(url).header("range", format!("bytes={have}-")).call().map_err(at(url))?;
+    let range = response.headers().get("content-range").and_then(|range| range.to_str().ok());
+    let have = match response.status().as_u16() {
+        200 => part.set_len(0).map(|()| 0)?,
+        206 if range.is_some_and(|range| range.starts_with(&format!("bytes {have}-"))) => have,
+        status => return Err(at(url)(format!("status {status}, not the bytes from {have} on"))),
     };
-    let agent = config.build().new_agent();
+    io::copy(&mut response.into_body().into_reader().take(size - have), &mut part).map_err(at(url))?;
+    Ok(())
+}
+
+/// Downloads at most `limit` bytes from a mirror named above, never redirected to another
+/// host: what comes is checked against a signed index or the lock. A 404 is `NotFound`.
+fn get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let agent = ureq::Agent::config_builder().max_redirects(0).build().new_agent();
     let response = agent.get(url).call().map_err(|e| {
         let kind = match e {
             ureq::Error::StatusCode(404) => io::ErrorKind::NotFound,
@@ -505,7 +555,7 @@ pub fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub mod testing {
     use super::*;
     use crate::apk::testing::keys;
-    use std::collections::HashMap;
+    use std::{collections::HashMap, io::Write};
 
     /// A mirror's files by URL.
     pub type Files = HashMap<String, Vec<u8>>;
@@ -517,11 +567,18 @@ pub mod testing {
     /// `cache`. With no files, a build must work from the cache alone.
     pub fn mirror<T>(files: Files, cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
         let keys = keys();
-        let get = move |url: &str, _: u64, fetch: Fetch| {
-            assert_eq!(fetch == Fetch::Pinned, url.starts_with(PINNED), "{url}: {fetch:?}");
+        let file = |url: &str| {
             files.get(url).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
         };
-        test(&Mirror { cache: cache.into(), keys: &keys, get: &get })
+        let get = |url: &str, _: u64| {
+            assert!(!url.starts_with(PINNED), "{url}");
+            file(url)
+        };
+        let append = |url: &str, mut part: &fs::File, _: u64, _: u64| {
+            assert!(url.starts_with(PINNED), "{url}");
+            part.write_all(&file(url)?)
+        };
+        test(&Mirror { cache: cache.into(), keys: &keys, get: &get, append: &append })
     }
 
     /// The lock of a board that names no package.
@@ -898,18 +955,133 @@ mod tests {
         let (url, bytes) = (Url::try_from(format!("{PINNED}fw.bin")).unwrap(), b"firmware".to_vec());
         let pin = Sha256::try_from(sha256_hex(&bytes)).unwrap();
         let cache = scratch("download");
-        let files = || Files::from([(url.to_string(), bytes.clone())]);
-        assert_eq!(mirror(files(), &cache, |m| m.download(&url, &pin)).unwrap(), bytes);
-        assert_eq!(mirror(Files::new(), &cache, |m| m.download(&url, &pin)).unwrap(), bytes);
+        let download = |files| mirror(files, &cache, |m| m.download(&url, bytes.len() as u64, &pin));
+        assert_eq!(download(Files::from([(url.to_string(), bytes.clone())])).unwrap(), bytes);
+        assert_eq!(download(Files::new()).unwrap(), bytes);
 
         let cached = cache.join("sha256").join(&*pin);
         fs::write(&cached, b"firmwarf").unwrap();
-        let err = error(mirror(Files::new(), &cache, |m| m.download(&url, &pin)));
+        let err = error(download(Files::new()));
         assert!(err.contains("SHA-256 is") && err.contains("deleted it"), "{err}");
         assert!(!cached.exists());
-        let other = Files::from([(url.to_string(), b"other".to_vec())]);
-        let err = error(mirror(other, &cache, |m| m.download(&url, &pin)));
-        assert!(err.starts_with(&format!("{url}: SHA-256 is")) && err.ends_with(&format!("the profile pins {}", &*pin)), "{err}");
-        assert!(!cached.exists());
+        let err = error(download(Files::from([(url.to_string(), b"firmwarf".to_vec())])));
+        assert!(err.starts_with(&format!("{url}: SHA-256 is")) && err.ends_with(&format!("the pin says {}", &*pin)), "{err}");
+        assert_eq!(fs::read_dir(cache.join("sha256")).unwrap().count(), 0);
+    }
+
+    /// A file is put where it is asked for, in place of one that is not it, and one that
+    /// is there already needs neither the cache nor a server.
+    #[test]
+    fn a_pinned_file_is_placed() {
+        let (url, bytes) = (Url::try_from(format!("{PINNED}fw.bin")).unwrap(), b"firmware".to_vec());
+        let pin = Sha256::try_from(sha256_hex(&bytes)).unwrap();
+        let dir = scratch("place");
+        let (cache, to) = (dir.join("cache"), dir.join("a/fw.bin"));
+        let place = |files| mirror(files, &cache, |m| m.place(&url, bytes.len() as u64, &pin, &to));
+        place(Files::from([(url.to_string(), bytes.clone())])).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), bytes);
+        fs::remove_file(&to).unwrap();
+        fs::write(&to, b"other").unwrap();
+        place(Files::new()).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), bytes);
+        fs::remove_dir_all(&cache).unwrap();
+        place(Files::new()).unwrap();
+    }
+
+    const HELLO: &str = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+
+    /// `hello` downloaded into `cache` from a server on this machine that gives each of
+    /// `replies` to one request and then hangs up, and the ranges it was asked for.
+    fn from_server(cache: &Path, replies: &[&str]) -> (io::Result<Vec<u8>>, Vec<String>) {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::mpsc,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/hello", server.local_addr().unwrap());
+        let agent = ureq::Agent::config_builder().build().new_agent();
+        let append = |_: &str, part: &fs::File, have, size| append(&agent, &address, part, have, size);
+        let mirror = Mirror { cache: cache.into(), keys: KEYS, get: &|_, _| unreachable!(), append: &append };
+        let url = Url::try_from(format!("{PINNED}hello")).unwrap();
+        let pin = Sha256::try_from(sha256_hex(b"hello")).unwrap();
+        let (asked, ranges) = mpsc::channel();
+        let replies: Vec<_> = replies.iter().map(|reply| reply.to_string()).collect();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut client, _) = server.accept().unwrap();
+                let request = BufReader::new(&client).lines().map(Result::unwrap).take_while(|line| !line.is_empty());
+                let range = request.filter_map(|line| line.strip_prefix("range: ").map(str::to_owned)).last();
+                asked.send(range.unwrap()).unwrap();
+                client.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        (mirror.download(&url, 5, &pin), ranges.try_iter().collect())
+    }
+
+    /// A download that broke off goes on from where it did, through a redirect too, or
+    /// begins again if the server sends all of it.
+    #[test]
+    fn a_broken_download_goes_on() {
+        const BROKEN: &str = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhe";
+        const REST: &str = "HTTP/1.1 206 Partial Content\r\ncontent-length: 3\r\ncontent-range: bytes 2-4/5\r\n\r\nllo";
+        const MOVED: &str = "HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        for (replies, ranges) in [
+            (&[HELLO][..], &["bytes=0-"][..]),
+            (&[BROKEN, REST], &["bytes=0-", "bytes=2-"]),
+            (&[BROKEN, MOVED, REST], &["bytes=0-", "bytes=2-", "bytes=2-"]),
+            (&[BROKEN, HELLO], &["bytes=0-", "bytes=2-"]),
+        ] {
+            let (hello, asked) = from_server(&scratch("goes_on"), replies);
+            assert_eq!(hello.unwrap(), b"hello");
+            assert_eq!(asked, ranges);
+        }
+    }
+
+    /// What came before a server failed is there for the next run, which asks for nothing
+    /// if that was all of it.
+    #[test]
+    fn a_later_run_goes_on_too() {
+        const FAILED: &str = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n";
+        const OTHER: &str = "HTTP/1.1 206 Partial Content\r\ncontent-length: 5\r\ncontent-range: bytes 0-4/5\r\n\r\nhello";
+        let cache = scratch("later_run");
+        let part = cache.join("sha256").join(sha256_hex(b"hello")).with_extension("part");
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        fs::write(&part, b"he").unwrap();
+        for (reply, expected) in [(FAILED, "503"), (OTHER, "status 206, not the bytes from 2 on")] {
+            let err = error(from_server(&cache, &[reply]).0);
+            assert!(err.contains(expected), "{err}");
+            assert_eq!(fs::read(&part).unwrap(), b"he");
+        }
+        fs::write(&part, b"hello").unwrap();
+        assert_eq!(from_server(&cache, &[]).0.unwrap(), b"hello");
+        assert!(!part.exists());
+    }
+
+    /// A server that sends a byte at a time does not hold a run for as long as it likes.
+    #[test]
+    fn a_run_has_so_many_tries() {
+        let cache = scratch("tries");
+        let bytes = [0, 1, 2, 3, 4].map(|at| {
+            let byte = &"hello"[at..=at];
+            format!("HTTP/1.1 206 Partial Content\r\ncontent-length: 1\r\ncontent-range: bytes {at}-{at}/5\r\n\r\n{byte}")
+        });
+        let bytes = bytes.each_ref().map(String::as_str);
+        let err = error(from_server(&cache, &bytes[..PINNED_TRIES]).0);
+        assert!(err.ends_with("4 bytes came, not 5"), "{err}");
+        assert_eq!(from_server(&cache, &bytes[PINNED_TRIES..]).0.unwrap(), b"hello");
+    }
+
+    /// No more is kept than the pin says, whatever the server sends.
+    #[test]
+    fn a_download_has_the_size_of_its_pin() {
+        let dir = scratch("too_long");
+        for head in ["content-length: 9\r\n", ""] {
+            let reply = format!("HTTP/1.1 200 OK\r\n{head}\r\nhelloooo!");
+            assert_eq!(from_server(&dir.join(head.len().to_string()), &[&reply]).0.unwrap(), b"hello");
+        }
+        let err = error(from_server(&dir, &["HTTP/1.1 200 OK\r\n\r\nother and more"]).0);
+        assert!(err.contains("SHA-256 is"), "{err}");
+        assert_eq!(fs::read_dir(dir.join("sha256")).unwrap().count(), 0);
     }
 }

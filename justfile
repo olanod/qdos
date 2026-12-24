@@ -120,20 +120,9 @@ words:
     $list | ^gzip -dc | lines | parse -r $word | update often { into int } | where often >= 104 and word not-in $unwanted \
         | sort-by {|it| 0 - $it.often } | uniq-by --ignore-case word | each {|it| $"($it.word)\n" } | str join | save -f shell/words/en.txt
 
-# The models that hear, by the files that `voice` pins, and the test that needs them.
-# Fetch the models, 286 MB, unless they are there, and test that they hear two recorded clips. A file that came wrong is to be deleted.
+# Fetch the models that hear, 286 MB, unless they are there, and test that they hear two recorded clips.
 hears:
-    let from = [[model revision]; \
-        [moonshine-streaming-tiny f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a] \
-        [moonshine-streaming-tiny-es 215dc49e20d2efcfc438cd788b02920639bd85a0]]; \
-    for it in $from { for name in [model.safetensors tokenizer.json] { \
-        let file = $"target/models/($it.model)/($name)"; \
-        if not ($file | path exists) { \
-            mkdir ($file | path dirname); \
-            http get --raw $"https://huggingface.co/moonshine-ai/($it.model)/resolve/($it.revision)/($name)" | save --raw --force $"($file).part"; \
-            mv $"($file).part" $file \
-        } \
-    } }
+    cargo run -q -p qdboot --release -- fetch voice/models.toml target/models
     cargo test -p voice -- --ignored
 
 # ── Companion firmware ───────────────────────────────────────────
