@@ -1005,8 +1005,9 @@ impl Viewer {
         }
     }
 
-    /// Whether it has room for so many `files`, with pictures of so many `pixels`, and so many bytes `unread`. If
-    /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
+    /// Whether it has room for so many `files`, with pictures of so many `pixels`, and so many bytes
+    /// `unread`. If not, the log says so once: an app's author has nothing else to find by why one doesn't
+    /// show.
     fn has_room(&mut self, files: usize, pixels: u64, unread: u64) -> bool {
         let over = [
             (files as u64, VIEW_FILES.into(), "files"),

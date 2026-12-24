@@ -261,8 +261,8 @@ impl Front {
         (!self.pulls && (now < self.held || !self.look.rests())).then_some(self.held)
     }
 
-    /// Gives `draw` what the window shows now, and what stands in the world behind it, if there is one; it says whether that was
-    /// shown.
+    /// Gives `draw` what the window shows now, and what stands in the world behind it, if there is one; it
+    /// says whether that was shown.
     pub fn frame(&mut self, draw: impl FnOnce(&Scene, Option<&Things>) -> Result<bool>) -> Result<()> {
         let now = Instant::now();
         let turns = self.turns(now).is_some_and(|from| from <= now);

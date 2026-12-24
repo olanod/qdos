@@ -130,8 +130,8 @@ impl Client {
     /// A patch the document cannot take is answered with a Resync, or dropped if
     /// it comes before the first document.
     ///
-    /// It takes each picture that the document names, and each file of the things in its world, within the limits the crate's doc tells, and
-    /// gives its file once that is whole.
+    /// It takes each picture that the document names, and each file of the things in its world, within
+    /// the limits the crate's doc tells, and gives the file once that is whole.
     ///
     /// The shell accepts a pose flow for each volume, the first offered for it,
     /// with chunks of the most bytes the app offers, and refuses any other. Poses
