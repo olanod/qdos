@@ -557,11 +557,13 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
 }
 
 /// What a panel shows, an app's view or a line of the shell's own, placed in the world:
-/// its levels, the nearest the viewer last, and the boxes of the view's volumes.
-#[derive(Clone, Debug)]
+/// its levels, the nearest the viewer last, and the boxes of the view's volumes; and whether that
+/// is for the panel at the side.
+#[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
+    pub at_side: bool,
 }
 
 impl Shown {
@@ -756,8 +758,9 @@ impl Scene<'_> {
         let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
-            let clips = |shift| self.clips(aside, width as f32 / height as f32, shift);
-            let ([world, on_head], [world_behind, _]) = (clips(self.shift), clips(self.shift_behind));
+            let clips = self.clips(aside, width as f32 / height as f32);
+            let [world, on_head] = clips.map(|clip| shifted(clip, self.shift));
+            let world_behind = shifted(clips[0], self.shift_behind);
             let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
             Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, world_behind, on_head }
         });
@@ -766,14 +769,12 @@ impl Scene<'_> {
 
     /// What takes the world, and what takes the head's frame, to the clip space of
     /// the eye `aside` along the head's x from the head's eye, on a part of the
-    /// screen `aspect` wide for 1 high, `shift`ed: the head's at the nearest depth, 1, its
+    /// screen `aspect` wide for 1 high: the head's at the nearest depth, 1, its
     /// depth its w, so that the reticle shows over all the world.
-    fn clips(&self, aside: f32, aspect: f32, shift: [f32; 2]) -> [Matrix; 2] {
+    fn clips(&self, aside: f32, aspect: f32) -> [Matrix; 2] {
         // The head's frame from the eye, then its perspective.
         let from_eye = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-aside, 0.0, 0.0, 1.0]];
-        let [right, up] = shift;
-        let shifted = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [right, up, 0.0, 1.0]];
-        let projection = multiply(&shifted, &multiply(&projection(self.fov, aspect), &from_eye));
+        let projection = multiply(&projection(self.fov, aspect), &from_eye);
         // The world from the head's eye, turned into the head's frame: by the
         // orientation's inverse, whose columns are its rows.
         let [x, y, z] = self.orientation.columns();
@@ -905,6 +906,11 @@ fn projection(fov: f32, aspect: f32) -> Matrix {
     let half_height = (fov / 2.0).tan() / (1.0 + aspect * aspect).sqrt();
     let (fy, fx) = (1.0 / half_height, 1.0 / (half_height * aspect));
     [[fx, 0.0, 0.0, 0.0], [0.0, fy, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, 0.0, NEAR, 0.0]]
+}
+
+/// `clip`, with all that it shows shifted so far right and up.
+fn shifted(clip: Matrix, [right, up]: [f32; 2]) -> Matrix {
+    clip.map(|[x, y, z, w]| [x + right * w, y + up * w, z, w])
 }
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
@@ -1471,7 +1477,7 @@ pub(crate) mod tests {
     fn over(panel: usize, surfaces: Vec<(Rect, f32)>) -> [Option<Shown>; PANELS] {
         let mut shown: [Option<Shown>; PANELS] = Default::default();
         let level = Level { panel, surfaces, ..Level::default() };
-        shown[panel] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown[panel] = Some(Shown { levels: [level].into(), ..Shown::default() });
         shown
     }
 
@@ -1517,6 +1523,20 @@ pub(crate) mod tests {
         let levels = &mut two[0].as_mut().unwrap().levels;
         *levels = levels.iter().cloned().chain([dialog]).collect();
         assert!((settled(&mut Reticle::default(), point(750.0), 0, &two) - far(750.0, 5.0)).abs() < 1e-5);
+    }
+
+    /// The reticle is over what the look is on in the size that shows, and over nothing beside that.
+    #[test]
+    fn the_reticle_goes_by_the_size_that_shows() {
+        let (size, card) = (sized([600, 700]), [[0.0; 2], [100.0, 700.0]]);
+        let mut small = over(0, vec![(card, 5.0)]);
+        small[0].as_mut().unwrap().levels = [Level { size, surfaces: vec![(card, 5.0)], ..Level::default() }].into();
+        for (x, is_on) in [(50.0, true), (-50.0, false)] {
+            let point = Quad { rect: [[x, 350.0]; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
+            let look = facing(super::placed(0, size, &[point])[0].at);
+            let far = settled(&mut Reticle::default(), look, 0, &over(0, vec![(WHOLE, 5.0)]));
+            assert_eq!(settled(&mut Reticle::default(), look, 0, &small), if is_on { far } else { FAR });
+        }
     }
 
     /// However far the reticle is, each eye sees it as large.
@@ -1623,7 +1643,7 @@ pub(crate) mod tests {
                 let level =
                     Level { panel, solid, counter: Some(KEYS), surfaces: vec![(rect, HIGH)], ..Level::default() };
                 let on = (0..2).all(|i| (-KEYS.half[i]..KEYS.half[i]).contains(&under[i]));
-                let shown_there = Shown { levels: [level.clone()].into(), boxes: Arc::default() };
+                let shown_there = Shown { levels: [level.clone()].into(), ..Shown::default() };
                 assert_eq!(shown_there.height(aim), if on { HIGH } else { 0.0 });
                 let parts = level.parts(false, Duration::ZERO, steady);
                 let ([a, _, b, ..], world) = (&parts[0][..], one(orientation).world) else { panic!() };
@@ -1857,7 +1877,7 @@ pub(crate) mod tests {
         let quad = |rect| Quad { rect, slant: [0.0; 2], uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let level = Level { panel: 2, solid: placed(2, &quads), ..Level::default() };
-        shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown[2] = Some(Shown { levels: [level].into(), ..Shown::default() });
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown);
         let [[Level { solid, .. }]] = scene.world[..] else { panic!("{:?}", scene.world) };
         assert_eq!(solid.len(), 6 * quads.len());

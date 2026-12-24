@@ -3,10 +3,11 @@
 //! conduit from an app replaces its view, on its panel. An app with no panel free
 //! takes one whose view ended, or else gets none: its conduit is closed. Above
 //! each view is chrome: the app's name, as the system named it, never as the app
-//! says, and how its view is if not plainly shown. Until an app's first document is laid
-//! out, its panel has only a line that says it is starting, or that it stopped before it
-//! showed anything. A panel with no view shows nothing; with no view at all, the first says
-//! that nothing is open.
+//! says, and how its view is if not plainly shown. A view at the side has that on its
+//! upper edge, and the name only while there is another view, or once it ended. Until an
+//! app's first document is laid out, its panel has only a line that says it is starting, or
+//! that it stopped before it showed anything. A panel with no view shows nothing; with no
+//! view at all, the first says that nothing is open.
 //!
 //! Each view has a thread of its own, apart from the frames, so that an app that
 //! sends much costs its own thread alone. It waits on the app's conduit, takes in
@@ -134,7 +135,8 @@ const RELAYOUT: Duration = Duration::from_millis(33);
 /// thread do.
 const REDRAW: Duration = Duration::from_millis(17);
 /// How long a view that is to have another size stays as it is, or is not shown yet, for its app to
-/// answer with one of that size.
+/// answer with one of that size. Each view at the side starts so, as its app is told the usual size
+/// first.
 const ANSWERS: Duration = Duration::from_millis(250);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
@@ -175,11 +177,9 @@ const PLATE: [f32; 2] = [16.0, 2.0];
 const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
-/// notice before it made any, whether they are for the panel at the side, and whether the view
-/// ended.
+/// notice before it made any, and whether the view ended.
 struct Handover {
     shown: Shown,
-    at_side: bool,
     ended: bool,
 }
 
@@ -246,8 +246,9 @@ struct AppView {
     inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
     told: Option<Aim>,
-    /// The size of a panel at the side, as its thread was told last.
-    told_side: Option<Viewport>,
+    /// The size of a panel at the side, and whether its app is named there, as its thread was told
+    /// last.
+    told_side: Option<(Viewport, bool)>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
     /// Whether its thread was told last to say that the keys are for no view.
@@ -281,8 +282,8 @@ enum Input {
     SayLost(bool),
     /// How often the app was asked to close, for the view to say: once more, unless it is none.
     Asked(usize),
-    /// A panel at the side has this size now.
-    Side(Viewport),
+    /// A panel at the side has this size now, and whether the app is named there.
+    Side { size: Viewport, named: bool },
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -364,7 +365,8 @@ impl AppView {
             let says = closing(asked).unwrap_or("stopped");
             let shown = &mut lock(&self.shared).shown;
             if let Some(size) = shown.size() {
-                *shown = notice(panel, size, &format!("{} · {says}", self.app));
+                let says = notice(panel, size, &format!("{} · {says}", self.app));
+                *shown = Shown { at_side: shown.at_side, ..says };
             }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
@@ -385,14 +387,10 @@ impl Views {
     }
 
     /// Has a panel of this `size` at the side, for each view whose app wants to be there, or gives it
-    /// that size. Only the views connected since the first call are offered it.
+    /// that size. Each is told at the next `gaze`. Only the views connected since the first call are
+    /// offered it.
     pub fn have_side(&mut self, size: Viewport) {
         self.side = Some(size);
-    }
-
-    /// Whether what `panel` shows is for the panel at the side.
-    pub fn is_at_side(&self, panel: usize) -> bool {
-        self.views.get(panel).and_then(Option::as_ref).is_some_and(|view| lock(&view.shared).at_side)
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -424,7 +422,7 @@ impl Views {
                     shared,
                     inputs,
                     told: None,
-                    told_side: side,
+                    told_side: None,
                     left: false,
                     says_lost: false,
                     asked: None,
@@ -567,12 +565,15 @@ impl Views {
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
     /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. And has the view on
-    /// `ahead` say it while the keys are for none. A view whose thread has many inputs waiting is
-    /// told later, as it is that the user left, or closes the window: at the next call, which is due
-    /// if this is false.
+    /// `ahead` say it while the keys are for none; and each what panel there is at the side, and
+    /// whether its app is named there, as it is unless no other has a view. A view whose thread has
+    /// many inputs waiting is told later, as it is that the user left, or closes the window: at the
+    /// next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
         let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
+        let named = self.views.iter().flatten().count() > 1;
+        let side = self.side.map(|size| (size, named));
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
@@ -590,14 +591,14 @@ impl Views {
             if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
                 view.says_lost = lost;
             }
-            if let Some(side) = self.side.filter(|_| view.told_side != self.side)
-                && view.inputs.give(Input::Side(side))
+            if let Some((size, named)) = side.filter(|_| view.told_side != side)
+                && view.inputs.give(Input::Side { size, named })
             {
-                view.told_side = self.side;
+                view.told_side = side;
             }
             let asked = view.tell_asked(panel);
             told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
-            told &= view.told_side == self.side;
+            told &= view.told_side == side;
         }
         told
     }
@@ -640,8 +641,10 @@ struct Viewer {
     /// and until when a layout waits for that.
     told_size: Viewport,
     answers: Option<(u64, Instant)>,
-    /// The size of a panel at the side, if the shell has one, and whether the last layout is for that.
+    /// The size of a panel at the side, if the shell has one, and whether the app is named there; and
+    /// whether what shows is for that.
     side: Option<Viewport>,
+    named: bool,
     at_side: bool,
     app: String,
     shared: Arc<Shared>,
@@ -700,14 +703,14 @@ struct Laid {
 impl Viewer {
     /// The view of `app` on `panel`, of this `size`, connecting.
     fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
-        let handover =
-            Handover { shown: notice(panel, size, &format!("{app} is starting…")), at_side: false, ended: false };
+        let handover = Handover { shown: waits(panel, size, app, false), ended: false };
         Viewer {
             panel,
             size,
             told_size: size,
             answers: None,
             side: None,
+            named: false,
             at_side: false,
             app: app.into(),
             shared: Arc::new(Shared {
@@ -759,11 +762,9 @@ impl Viewer {
         let mut client = Client::connect(socket, self.size, self.side.is_some()).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
-            // One there was no room for.
-            let resizes = client.drawing().is_some() && self.told_size != self.size_on(&client);
-            let reports = self.kept.is_due() || resizes;
-            let report = reports.then(|| Instant::now() + RELAYOUT);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, report].into_iter().flatten().min();
+            // A report or a size there was no room for.
+            let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, again].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -811,11 +812,19 @@ impl Viewer {
         self.side.filter(|_| client.is_at_side()).unwrap_or(self.size)
     }
 
+    /// The size that the app is still to be told, once it has a view.
+    fn owes(&self, client: &Client) -> Option<Viewport> {
+        Some(self.size_on(client)).filter(|&size| client.drawing().is_some() && size != self.told_size)
+    }
+
     /// Tells the app its panel's size at `now`, if it was not told that and there is room to, and
-    /// takes in that it answered.
+    /// takes in that it answered. Before a view shows, the line in its place goes there at once.
     fn resize(&mut self, client: &mut Client, now: Instant) -> Result<(), &'static str> {
-        let size = self.size_on(client);
-        if self.told_size != size
+        if self.shown.is_none() && self.size != self.size_on(client) {
+            (self.size, self.at_side) = (self.size_on(client), client.is_at_side());
+            self.hand_over(false);
+        }
+        if let Some(size) = self.owes(client)
             && let Some(sequence) = client.resize(size).map_err(|e| ended(&e))?
         {
             (self.told_size, self.answers) = (size, Some((sequence, now + ANSWERS)));
@@ -865,9 +874,10 @@ impl Viewer {
     fn lay_out(&mut self, client: &mut Client, inputs: &Inputs) -> Result<(), &'static str> {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
-        (self.size, self.at_side) = (self.size_on(client), client.is_at_side());
-        let layout = Layout::new(document, self.size);
+        let size = self.size_on(client);
+        let layout = Layout::new(document, size);
         self.input(client, inputs.take()?, Instant::now())?;
+        (self.size, self.at_side) = (size, client.is_at_side());
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.kept.settle(client.documents());
         self.kept.look_at(gazed);
@@ -976,9 +986,10 @@ impl Viewer {
                     }
                     drawn |= self.shown.is_some();
                 }
-                Input::Side(size) => {
-                    self.side = Some(size);
-                    self.changed |= client.is_at_side();
+                Input::Side { size, named } => {
+                    self.changed |= client.is_at_side() && self.side != Some(size);
+                    drawn |= self.at_side && self.named != named;
+                    (self.side, self.named) = (Some(size), named);
                 }
             }
         }
@@ -1200,8 +1211,8 @@ impl Viewer {
         Ok(())
     }
 
-    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
-    /// notice, if it ended before it was drawn.
+    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or the
+    /// line in its place, if it was not drawn yet.
     fn hand_over(&mut self, ended: bool) {
         self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
@@ -1209,7 +1220,8 @@ impl Viewer {
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
-                let chrome = if self.at_side { over_edge(self.size, status) } else { chrome(&self.app, status) };
+                let app = Some(&*self.app).filter(|_| !self.at_side || self.named || ended);
+                let chrome = chrome(app, status, self.at_side.then_some(self.size));
                 let mut levels = levels(self.panel, self.size, view, &chrome);
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
@@ -1218,12 +1230,12 @@ impl Viewer {
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
-                Shown { levels: levels.into(), boxes: drawn.boxes.into() }
+                Shown { levels: levels.into(), boxes: drawn.boxes.into(), at_side: self.at_side }
             }
-            None => notice(self.panel, self.size, &format!("{} stopped before it showed anything", self.app)),
+            None => Shown { at_side: self.at_side, ..waits(self.panel, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
-        let last = mem::replace(&mut *lock(&self.shared), Handover { shown, at_side: self.at_side, ended });
+        let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
         self.wakes();
@@ -1305,38 +1317,42 @@ fn closing(asked: usize) -> Option<&'static str> {
 /// plate, in the panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
 pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
     let [width, height] = pixels(size);
+    let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
-    let line = line(text, NOTICE, [width / 2.0, top], Role::Muted);
+    let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
+    let plate = plate([[left, top], [right, below]]);
+    let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
+    let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
     let level = Level { ink: placed(panel, size, &line), ..Level::empty(panel, size) };
-    Shown { levels: [level].into(), boxes: Arc::default() }
+    Shown { levels: [level].into(), ..Shown::default() }
 }
 
-/// A line of `text` on its plate, its em so many pixels and its colour that of `role`: `middle` is
-/// where the middle of its top is. `CHROME_QUADS` at most.
-fn line(text: &str, em: f32, [middle, top]: [f32; 2], role: Role) -> Vec<Quad> {
-    let half = panels::measure(text) * em / 2.0;
-    let plate = plate([[middle - half, top], [middle + half, top + panels::LINE_HEIGHT * em]]);
-    let text = panels::quads(text, em, [middle - half, top], role.color());
-    plate.into_iter().chain(text).take(CHROME_QUADS).collect()
+/// What `panel`, of this `size`, shows in place of the view of `app`: that it is starting, or that
+/// it `ended`.
+fn waits(panel: usize, size: Viewport, app: &str, ended: bool) -> Shown {
+    let how = if ended { "stopped before it showed anything" } else { "is starting…" };
+    notice(panel, size, &format!("{app} {how}"))
 }
 
-/// The chrome of a panel at the side, of this `size`, in its pixels: there is little room above it,
-/// so it is the `status` alone, if any, on the upper edge of the panel's surface, in the middle.
-fn over_edge(size: Viewport, status: Option<&str>) -> Vec<Quad> {
-    let at = [pixels(size)[0] / 2.0, -panels::MARGIN - panels::LINE_HEIGHT * CHROME / 2.0];
-    status.map(|status| line(status, CHROME, at, Role::Text)).unwrap_or_default()
-}
-
-/// The chrome above a panel, in its pixels, on its plate: the name of its `app`, quiet, then its
-/// `status`, if any, which is not; `CHROME_QUADS` at most.
-fn chrome(app: &str, status: Option<&str>) -> Vec<Quad> {
-    let status = status.map(|status| format!(" · {status}")).unwrap_or_default();
-    let [left, after] = [PLATE[0], PLATE[0] + panels::measure(app) * CHROME];
-    let right = after + panels::measure(&status) * CHROME;
-    let name = panels::quads(app, CHROME, [left, -ABOVE], Role::Muted.color());
-    let status = panels::quads(&status, CHROME, [after, -ABOVE], Role::Text.color());
-    let plate = plate([[left, -ABOVE], [right, panels::LINE_HEIGHT * CHROME - ABOVE]]);
-    plate.into_iter().chain(name).chain(status).take(CHROME_QUADS).collect()
+/// The chrome of a panel, in its pixels, on its plate: the name of its `app`, if any, quiet, then
+/// its `status`, if any, which is not; `CHROME_QUADS` at most. It is above the panel, or for one
+/// `at_side`, of that size, on the upper edge of its surface, in the middle.
+fn chrome(app: Option<&str>, status: Option<&str>, at_side: Option<Viewport>) -> Vec<Quad> {
+    let status = match (app, status) {
+        (None, None) => return Vec::new(),
+        (Some(_), Some(status)) => format!(" · {status}"),
+        (_, status) => status.unwrap_or_default().into(),
+    };
+    let app = app.unwrap_or_default();
+    let [name, says] = [app, &status].map(|text| panels::measure(text) * CHROME);
+    let height = panels::LINE_HEIGHT * CHROME;
+    let [left, top] = at_side
+        .map_or([PLATE[0], -ABOVE], |size| [(pixels(size)[0] - name - says) / 2.0, -panels::MARGIN - height / 2.0]);
+    let after = left + name;
+    let plate = plate([[left, top], [after + says, top + height]]);
+    let app = panels::quads(app, CHROME, [left, top], Role::Muted.color());
+    let status = panels::quads(&status, CHROME, [after, top], Role::Text.color());
+    plate.into_iter().chain(app).chain(status).take(CHROME_QUADS).collect()
 }
 
 /// The plate of a text that takes up `rect`, to be read whatever is behind it.
@@ -1389,7 +1405,7 @@ pub(crate) mod tests {
 
     /// `levels`, on a panel that asks for nothing.
     fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-        super::levels(panel, VIEWPORT, view, &chrome(app, status))
+        super::levels(panel, VIEWPORT, view, &chrome(Some(app), status, None))
     }
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -1608,7 +1624,7 @@ pub(crate) mod tests {
     }
 
     fn chrome_is(shown: &Shown, panel: usize, app: &str, status: Option<&str>) -> bool {
-        shown.levels[0].ink.ends_with(&placed(panel, &chrome(app, status)))
+        shown.levels[0].ink.ends_with(&placed(panel, &chrome(Some(app), status, None)))
     }
 
     /// A view with as many quads as there may be, under as long a chrome, has its panel's
@@ -1671,7 +1687,7 @@ pub(crate) mod tests {
     /// A notice is on its panel, above its middle and clear of the reticle there.
     #[test]
     fn a_notice_is_clear_of_the_reticle() {
-        let Shown { levels, boxes } = notice(0, VIEWPORT, "player stopped before it showed anything");
+        let Shown { levels, boxes, .. } = notice(0, VIEWPORT, "player stopped before it showed anything");
         assert!(boxes.is_empty() && !levels[0].ink.is_empty());
         for vertex in &levels[0].ink {
             let [x, y, _] = vertex.at;
@@ -1692,7 +1708,7 @@ pub(crate) mod tests {
         let [shown] = levels_on(&shown, 0).unwrap() else { panic!("{shown:?}") };
         let empty = Layout::empty(VIEWPORT).draw(&mut Kept::default());
         let [empty] = &levels(0, "demo", &empty, None)[..] else { panic!("more than a level") };
-        assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 6 + 1 + chrome("demo", None).len()));
+        assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 6 + 1 + chrome(Some("demo"), None, None).len()));
         assert!(shown.solid.len() > empty.solid.len() && shown.solid.starts_with(&empty.solid));
     }
 
@@ -1733,7 +1749,7 @@ pub(crate) mod tests {
             says(shown, 0, "long", Some("content left out")) && says(shown, 1, "closing", None)
         });
         let [view] = levels_on(&shown, 1).unwrap() else { panic!("{shown:?}") };
-        let ink = &view.ink[..view.ink.len() - 6 * chrome("closing", None).len()];
+        let ink = &view.ink[..view.ink.len() - 6 * chrome(Some("closing"), None, None).len()];
         drop(closing);
         let shown = until(&views, &mut [], |shown| says(shown, 1, "closing", Some("stopped")));
         let [ended] = levels_on(&shown, 1).unwrap() else { panic!("{shown:?}") };
@@ -1755,54 +1771,83 @@ pub(crate) mod tests {
         fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
     }
 
-    const SIDE: Viewport = scene::sized([600, 960]);
-    const BELOW: Viewport = scene::sized([600, 700]);
+    /// Two sizes of a panel at the side.
+    const ONE: Viewport = scene::sized([500, 800]);
+    const OTHER: Viewport = scene::sized([640, 480]);
 
     /// The view of an app that wants to be at the side has the size of the panel there, whenever
-    /// that changes, and its app is told it; any other view is as without one. At the side its
-    /// chrome is its status alone.
+    /// that changes, and its app is told it; any other view is as without one.
     #[test]
-    fn a_view_at_the_side_has_that_panel_s_size() {
+    fn a_view_at_the_side_has_the_size_of_the_panel_there() {
         let (mut views, [aside, other]) = (Views::default(), [Told::default(), Told::default()]);
-        views.have_side(SIDE);
+        views.have_side(ONE);
         let mut at_side = connect(&mut views, "aside", aside.clone()).at_side();
         let mut beside = connect(&mut views, "other", other.clone());
-        for side in [SIDE, BELOW] {
+        for side in [ONE, OTHER] {
             views.have_side(side);
             assert!(views.gaze(0, None));
             until(&views, &mut [&mut at_side, &mut beside], |shown| {
-                [side, VIEWPORT].iter().zip(shown).all(|(&size, shown)| {
-                    let drawn = |shown: &&Shown| !shown.levels[0].solid.is_empty();
+                [(side, true), (VIEWPORT, false)].iter().zip(shown).all(|(&(size, at_side), shown)| {
+                    let drawn = |shown: &&Shown| !shown.levels[0].solid.is_empty() && shown.at_side == at_side;
                     shown.as_ref().filter(drawn).and_then(Shown::size) == Some(size)
                 })
             });
-            assert_eq!([0, 1].map(|panel| views.is_at_side(panel)), [true, false]);
             for (told, size) in [(&aside, side), (&other, VIEWPORT)] {
                 assert_eq!(*told.0.lock().unwrap(), [size.columns, size.rows]);
             }
         }
-        drop(at_side);
-        until(&views, &mut [&mut beside], |shown| {
-            let stopped = super::placed(0, BELOW, &over_edge(BELOW, Some("stopped")));
-            levels_on(shown, 0).is_some_and(|levels| levels[0].ink.ends_with(&stopped))
-        });
+    }
+
+    /// A view at the side names its app once there is another view to tell it from, and once it
+    /// stopped.
+    #[test]
+    fn a_view_at_the_side_names_its_app_beside_another() {
+        let names = |shown: &[Option<Shown>; PANELS], status| {
+            let chrome = super::placed(0, ONE, &chrome(Some("peas"), status, Some(ONE)));
+            levels_on(shown, 0).is_some_and(|levels| levels[0].ink.ends_with(&chrome))
+        };
+        for has_other in [false, true] {
+            let mut views = Views::default();
+            views.have_side(ONE);
+            let mut peas = connect(&mut views, "peas", Told::default()).at_side();
+            assert!(views.gaze(0, None));
+            until(&views, &mut [&mut peas], |shown| levels_on(shown, 0).is_some_and(|on| !on[0].solid.is_empty()));
+            assert!(!names(&views.shown(), None));
+            if has_other {
+                let mut beans = connect(&mut views, "beans", Told::default());
+                assert!(views.gaze(0, None));
+                until(&views, &mut [&mut peas, &mut beans], |shown| names(shown, None));
+            }
+            drop(peas);
+            until(&views, &mut [], |shown| names(shown, Some("stopped")));
+            // As the user closes the window, that says so there.
+            views.views[0].as_mut().unwrap().asked = Some(1);
+            assert!(views.gaze(0, None));
+            let shown = &views.shown()[0];
+            assert!(!names(&views.shown(), Some("stopped")) && shown.as_ref().unwrap().at_side);
+        }
     }
 
     /// A view at the side is not laid out before its app has had time to answer with one of that
-    /// size, but no longer than that. An app that there is no room to tell is told once there is.
+    /// size, but no longer than that, and it says there that it starts. An app that there is no room
+    /// to tell is told once there is.
     #[test]
     fn a_view_waits_for_the_one_of_its_new_size() {
-        let (told, now) = (Told::default(), Instant::now() + RELAYOUT);
+        let (told, then) = (Told::default(), Instant::now() + RELAYOUT);
         let mut steps = Steps::connecting(0, told.clone(), true);
-        (steps.viewer.side, steps.server) = (Some(SIDE), steps.server.at_side());
+        (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
         steps.settle();
         assert_eq!(*told.0.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
-        steps.viewer.resize(&mut steps.client, now).unwrap();
-        assert_eq!(steps.viewer.lays_out_at(), Some(now + ANSWERS));
+        steps.viewer.resize(&mut steps.client, then).unwrap();
+        assert_eq!(steps.viewer.lays_out_at(), Some(then + ANSWERS));
+        {
+            let handed = lock(&steps.viewer.shared);
+            assert!(handed.shown.at_side && handed.shown.levels[0].ink == waits(0, ONE, "app", false).levels[0].ink);
+        }
         steps.settle();
-        assert_eq!(*told.0.lock().unwrap(), [SIDE.columns, SIDE.rows]);
-        steps.viewer.resize(&mut steps.client, now).unwrap();
-        assert!(steps.viewer.lays_out_at().is_some_and(|at| at <= now));
+        assert_eq!(*told.0.lock().unwrap(), [ONE.columns, ONE.rows]);
+        steps.viewer.resize(&mut steps.client, then).unwrap();
+        assert!(steps.viewer.lays_out_at().is_some_and(|at| at <= then));
         steps.lay_out();
 
         let drawn = steps.client.drawing().unwrap();
@@ -1811,13 +1856,30 @@ pub(crate) mod tests {
             sent.unwrap().is_none()
         });
         assert!(full, "always room");
-        steps.viewer.input(&mut steps.client, [Input::Side(BELOW)], now).unwrap();
-        for told in [SIDE, BELOW] {
-            steps.viewer.resize(&mut steps.client, now).unwrap();
+        steps.viewer.input(&mut steps.client, [Input::Side { size: OTHER, named: true }], then).unwrap();
+        for told in [ONE, OTHER] {
+            steps.viewer.resize(&mut steps.client, then).unwrap();
             assert_eq!(steps.viewer.told_size, told);
             (0..100).for_each(|_| steps.settle());
         }
-        assert_eq!(*told.0.lock().unwrap(), [BELOW.columns, BELOW.rows]);
+        assert_eq!(*told.0.lock().unwrap(), [OTHER.columns, OTHER.rows]);
+    }
+
+    /// A key typed while a view is laid out for a panel of another size shows on the panel it was
+    /// typed on.
+    #[test]
+    fn a_key_during_a_layout_shows_where_it_was_typed() {
+        let mut steps = Steps::connecting(0, Demo::default(), true);
+        (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
+        steps.settle();
+        steps.lay_out();
+        let (shared, sizes) = (steps.viewer.shared.clone(), Arc::new(Mutex::new(Vec::new())));
+        let handed = sizes.clone();
+        steps.viewer.wake = Some(Arc::new(move || handed.lock().unwrap().extend(lock(&shared).shown.size())));
+        steps.viewer.side = Some(OTHER);
+        steps.type_meanwhile(&[Key::Down]);
+        steps.lay_out();
+        assert_eq!(*sizes.lock().unwrap(), [ONE, OTHER]);
     }
 
     /// While an app sends a document a millisecond, its view is laid out at most
@@ -4248,7 +4310,7 @@ pub(crate) mod tests {
         // From the least to the greatest of the pixels across, of what has one of `roles`.
         let across = |levels: &[Level], now, roles: &[Role]| {
             let mut shown: [Option<Shown>; PANELS] = Default::default();
-            shown[0] = Some(Shown { levels: levels.into(), boxes: Default::default() });
+            shown[0] = Some(Shown { levels: levels.into(), ..Shown::default() });
             let scene = Scene::new(now, Quat::IDENTITY, 1.0, None, &shown);
             let colors: Vec<_> = roles.iter().map(|role| role.color()).collect();
             let vertices = scene.runs().into_iter().flat_map(|run| run.parts.concat());
@@ -4534,7 +4596,7 @@ pub(crate) mod tests {
     /// bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
-        let [name, both] = [None, Some("stopped")].map(|status| chrome("demo", status));
+        let [name, both] = [None, Some("stopped")].map(|status| chrome(Some("demo"), status, None));
         let ((_, name), (plate, both)) = (name.split_at(6), both.split_at(6));
         assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == *name);
         let ([[from, _], [to, _]], [[_, high], [_, low]]) = (plate[0].rect, plate[1].rect);
@@ -4811,7 +4873,7 @@ pub(crate) mod tests {
         }
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, view.levels(), &places, Duration::ZERO);
-        Shown { levels: levels.into(), boxes: Arc::default() }
+        Shown { levels: levels.into(), ..Shown::default() }
     }
 
     /// The keys on the screen over `Joins`: by its name or its password, once `labels` were

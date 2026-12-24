@@ -262,17 +262,20 @@ impl Front {
             None => self.views.shown(),
         };
         self.open = shown.each_ref().map(|shown| shown.as_ref()?.size());
-        self.look.stands(self.open[self.look.panel].filter(|_| self.views.is_at_side(self.look.panel)));
+        // Before the first frame there is nothing to go from.
+        let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.at_side);
+        self.look.stands(at_side.and_then(Shown::size), self.drawn.is_none());
         (0..).zip(&mut shown).for_each(|(panel, shown)| {
             shown.take_if(|_| !self.look.sees(panel));
         });
         shown
     }
 
-    /// The panel under the pointer, of those that show anything, and where on it.
+    /// The panel under the pointer, of those that show anything and are seen, and where on it.
     fn pointed(&self) -> Option<(usize, [f32; 2])> {
         let at = self.pointer?;
-        (0..PANELS).find_map(|panel| Some((panel, self.look.gaze(at, panel, self.open[panel]?)?)))
+        let mut seen = (0..PANELS).filter(|&panel| self.look.sees(panel));
+        seen.find_map(|panel| Some((panel, self.look.gaze(at, panel, self.open[panel]?)?)))
     }
 }
 
@@ -482,6 +485,20 @@ pub(crate) mod tests {
         assert_eq!(front.look.shifts(), [[0.0; 2]; 2]);
         click(&mut front, SIZE, beside, row(1.0));
         assert_eq!(other.recv_timeout(SOON), Ok(1));
+    }
+
+    /// A click beside the panel at the side presses nothing of one that is hidden there.
+    #[test]
+    fn a_hidden_panel_is_not_pressed() {
+        const WIDER: [u32; 2] = [2560, 1080];
+        let (mut front, woken, _apps, [_, other]) = rows(["aside", "other"], WIDER);
+        rest(&mut front, &woken);
+        let at = seen(&front.look, WIDER, 1, VIEWPORT, [VIEWPORT.pixel_width as f32 - 50.0, row(1.0)[1]]);
+        assert!(front.open[1].is_some() && at[0] > 0.0, "{at:?}");
+        front.point(Some(at));
+        front.press();
+        front.release();
+        assert_eq!((front.look.panel, other.recv_timeout(QUIET)), (0, Err(RecvTimeoutError::Timeout)));
     }
 
     /// Of two apps, a click on either is for that one, which turns to be ahead, and so are the
