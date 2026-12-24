@@ -5,7 +5,7 @@
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, LengthPercentage, Style};
 
-use super::{Props, icons, looks::*};
+use super::{Props, looks::*};
 use crate::{
     Role,
     layout::{At, Item, Surface, Tree},
@@ -19,7 +19,7 @@ impl Tree {
         node.children.iter().try_for_each(|child| {
             let em = self.metrics.em;
             if child.slot() == Some("separator") {
-                let between = self.text(&icons::text(child), em, Role::Faint);
+                let between = self.said(child, em, Role::Faint, None);
                 return self
                     .add(Item::new(Some(child.id), between), self.style(child.layout, inside), inside)
                     .map(drop);
@@ -31,7 +31,7 @@ impl Tree {
             let surface = Surface { radius: CONTROL_RADIUS * self.metrics.line, ..Surface::default() };
             let crumb = self.pressed(child, false, surface, style, at)?;
             let role = if Some(child.id) == last { Role::Text } else { Role::Accent };
-            let label = self.text(&icons::label(child), em, shown_as(child, role));
+            let label = self.said(child, em, shown_as(child, role), None);
             self.part(label, crumb)
         })
     }

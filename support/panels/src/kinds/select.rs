@@ -4,16 +4,23 @@
 
 use s4_protocol::WidgetInstance;
 
-use super::{Props, icons};
-use crate::layout::{At, Tree};
+use super::Props;
+use crate::{
+    Role,
+    layout::{At, Tree},
+};
 
 impl Tree {
     pub(super) fn select(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let options = || (0..).zip(&node.children);
         let index = node.count("index");
-        let chosen = options().find(|&(at, _)| Some(at) == index).map(|(_, option)| icons::text(option));
+        let (em, role) = (self.metrics.em, Role::Text);
+        let chosen = match options().find(|&(at, _)| Some(at) == index) {
+            Some((_, option)) => self.said(option, em, role, None),
+            None => self.text("", em, role),
+        };
         let value = Some(("index", index.map(|index| index as f64)));
-        let rows = self.opener(node, &chosen.unwrap_or_default(), value, at)?;
+        let rows = self.opener(node, chosen, value, at)?;
         options().try_for_each(|(index, option)| self.row(node, "index", option, index, rows, Self::row_text))
     }
 }

@@ -1,5 +1,6 @@
-//! `s4.tabs`: its labels beside each other over a line, each with a × at its end if tabs
-//! can be closed, and under the line the panel of the active one, once the app sends it.
+//! `s4.tabs`: its labels beside each other over a line, each after its icon if the app names one,
+//! and with a × at its end if tabs can be closed, and under the line the panel of the active one,
+//! once the app sends it.
 
 use std::iter;
 
@@ -45,7 +46,7 @@ impl Tree {
                 // The × is as high as the tab, and at its end.
                 style.padding = taffy::Rect { left: style.padding.left, ..padding(0.0, 0.0) };
             }
-            let label = self.text(&icons::after(icon, label), em, Role::Text);
+            let label = self.after(icon.and_then(icons::named), label, em, Role::Text, None);
             let tab = self.labelled(choice.beside(index, radius), label, style, strip)?;
             if closable {
                 let press = Press::new(node.id, Part::Close(index), Does::Choose("close"));

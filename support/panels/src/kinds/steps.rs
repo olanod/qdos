@@ -5,7 +5,7 @@
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Size, Style};
 
-use super::{HAIRLINE, Props, icons, looks::*};
+use super::{HAIRLINE, Props, looks::*};
 use crate::{
     Icon, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
@@ -46,7 +46,7 @@ impl Tree {
                 let number = self.text(&(index + 1).to_string(), SMALL * em, text);
                 self.part(number, mark)?;
             }
-            let label = self.text(&icons::label(step), em, text);
+            let label = self.said(step, em, text, None);
             self.part(label, step_at)
         })
     }

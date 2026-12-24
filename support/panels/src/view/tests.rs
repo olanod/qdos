@@ -18,7 +18,7 @@ fn text_wraps_to_its_box() {
     let words = "the quick brown fox jumps over the lazy dog ".repeat(3);
     let layout = laid_out(&document(view::column().text(words.trim())));
     let [[_, top], [right, bottom]] = rect_of(&layout, words.trim());
-    let lines = wrap(words.trim(), WIDTH / EM).count();
+    let lines = wrap(words.trim(), WIDTH / EM, 0.0).count();
     assert!(lines > 2);
     assert!(near(top, 0.0) && near(bottom, lines as f32 * LINE) && right <= WIDTH);
     let view = drawn(&layout, None);

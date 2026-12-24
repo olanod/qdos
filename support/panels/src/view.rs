@@ -558,7 +558,14 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [from(measure(at) * text.size), line_top], self.color(text.role));
+            let (color, lead) = (self.color(text.role), text.lead(line) * text.size);
+            let left = from(lead + measure(at) * text.size);
+            if let Some(icon) = text.icon.filter(|_| line == 0) {
+                let above = line_top + (line_height - text.size) / 2.0;
+                let rect = [[left, above], [left + text.size, above + text.size]];
+                self.ink(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color })?;
+            }
+            let glyphs = quads(at, text.size, [left + lead, line_top], color);
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }

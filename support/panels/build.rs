@@ -5,7 +5,7 @@
 //! Each glyph's outline is flattened into straight segments (`build/flatten.rs`).
 //! Each texel of its cell holds the exact distance from its centre to the nearest
 //! segment, inside where the outline winds around the centre (nonzero). An icon is
-//! its strokes, inside where near enough to one, and a glyph too. The cells, a disc whose middle is
+//! its strokes, inside where near enough to one. The cells, a disc whose middle is
 //! all inside and the reticle's ring are packed on shelves.
 
 #[path = "build/flatten.rs"]
@@ -44,9 +44,6 @@ const DISC_CELL: usize = 64;
 /// disc's: how wide each stroke is. The rim's reaches as far out as the disc does.
 const RING: f32 = 4.5;
 const RIM: f32 = 9.0;
-/// The character of the first icon, the others' after it, in the order they are in: of a
-/// range that Unicode leaves to whoever uses it, and the font has nothing in.
-const SIGNS: char = '\u{E000}';
 /// The icons: the name of each, and its strokes in a square `GRID` a side, y down, each
 /// `STROKE` wide, about a stem of the font, with round ends and corners. One more is a line
 /// here, by name. All are drawn here, and are the crate's own.
@@ -168,13 +165,13 @@ const ICONS: &[(&str, &[Stroke])] = &[
     (
         "Link",
         &[
-            Line(&[[10.0, 7.5], [7.5, 7.5]]),
-            Arc([7.5, 12.0], 4.5, 90, 270),
-            Line(&[[7.5, 16.5], [10.0, 16.5]]),
-            Line(&[[14.0, 7.5], [16.5, 7.5]]),
-            Arc([16.5, 12.0], 4.5, -90, 90),
-            Line(&[[16.5, 16.5], [14.0, 16.5]]),
-            Line(&[[8.5, 12.0], [15.5, 12.0]]),
+            Line(&[[8.0, 10.4], [6.2, 12.2]]),
+            Arc([9.0, 15.0], 4.0, 45, 225),
+            Line(&[[11.8, 17.8], [13.6, 16.0]]),
+            Line(&[[10.4, 8.0], [12.2, 6.2]]),
+            Arc([15.0, 9.0], 4.0, 225, 405),
+            Line(&[[17.8, 11.8], [16.0, 13.6]]),
+            Line(&[[10.0, 14.0], [14.0, 10.0]]),
         ],
     ),
     (
@@ -251,7 +248,14 @@ const ICONS: &[(&str, &[Stroke])] = &[
     ),
     ("Play", &[Line(&[[7.0, 4.5], [19.0, 12.0], [7.0, 19.5], [7.0, 4.5]])]),
     ("Plus", &[Line(&[[5.5, 12.0], [18.5, 12.0]]), Line(&[[12.0, 5.5], [12.0, 18.5]])]),
-    ("Refresh", &[Arc([12.0, 12.0], 8.5, 20, 335), Line(&[[19.7, 3.5], [19.7, 8.4], [14.8, 8.4]])]),
+    (
+        "Refresh",
+        &[
+            Arc([11.5, 12.0], 8.0, 20, 315),
+            Line(&[[17.2, 6.3], [21.0, 10.0]]),
+            Line(&[[21.0, 4.0], [21.0, 10.0], [15.0, 10.0]]),
+        ],
+    ),
     ("Search", &[Arc([10.5, 10.5], 6.5, 0, 360), Line(&[[15.25, 15.25], [20.5, 20.5]])]),
     (
         "Send",
@@ -314,9 +318,9 @@ use Stroke::{Arc, Line};
 
 const CIRCLE: Stroke = Arc([12.0, 12.0], 9.0, 0, 360);
 const TRAY: Stroke = Line(&[[4.0, 15.5], [4.0, 20.0], [20.0, 20.0], [20.0, 15.5]]);
-/// A dot wider than a stroke, `at` its middle.
+/// A dot, `at` its middle, twice as wide as a stroke.
 const fn dot(at: Point) -> Stroke {
-    Arc(at, 0.5, 0, 360)
+    Arc(at, 1.0, 0, 360)
 }
 
 impl Stroke {
@@ -420,10 +424,7 @@ fn main() {
     // at it.
     let circle = |stroke: f32| round(|far| stroke / 2.0 - (far - (DISC - RIM / 2.0)).abs());
     let mut cells = vec![round(|far| DISC - far), circle(RING), circle(RIM)];
-    // An icon's middle is a line's.
-    let middle = f32::from(face.ascender() + face.descender()) / (2.0 * units);
-    let signs: Vec<_> = (SIGNS..).zip(cells.len()..).zip(ICONS).collect();
-    cells.extend(ICONS.iter().map(|(_, strokes)| icon(strokes, middle)));
+    cells.extend(ICONS.iter().map(|(_, strokes)| icon(strokes)));
     let (mut of_glyph, mut glyphs) = (BTreeMap::new(), Vec::new());
     for c in charset {
         let Some((advance, id)) = shown(c) else { continue };
@@ -437,8 +438,6 @@ fn main() {
         });
         glyphs.push((c, advance, cell));
     }
-    glyphs.extend(signs.iter().map(|&((sign, cell), _)| (sign, 1.0, Some(cell))));
-    glyphs.sort_by_key(|&(c, ..)| c);
 
     let (places, height) = pack(&cells);
     let mut atlas = vec![0; WIDTH * height];
@@ -449,7 +448,7 @@ fn main() {
         }
     }
 
-    let [disc, ring, rim, ..] = &places[..] else { panic!("the round marks") };
+    let [disc, ring, rim, icons @ ..] = &places[..] else { panic!("the round marks") };
     // A rectangle of the atlas, from (0, 0) to (1, 1).
     let uv = |[x, y]: [usize; 2], [w, h]: [usize; 2]| {
         let (width, height) = (WIDTH as f32, height as f32);
@@ -465,12 +464,10 @@ fn main() {
         format!("Glyph {{ c: {c:?}, advance: {advance:?}, shape: {shape} }}")
     };
     // An icon's square, an em a side, without the cell's padding.
-    let uvs: String = (signs.iter())
-        .map(|&((_, cell), (name, _))| (name, uv(places[cell].map(|at| at + PAD as usize), [EM as usize; 2])))
+    let uvs: String = (ICONS.iter().zip(icons))
+        .map(|((name, _), at)| (name, uv(at.map(|at| at + PAD as usize), [EM as usize; 2])))
         .map(|(name, uv)| format!("            Icon::{name} => {uv:?},\n"))
         .collect();
-    let signs: String =
-        signs.iter().map(|((sign, _), (name, _))| format!("            Icon::{name} => {sign:?},\n")).collect();
     let replacement = glyphs.iter().find(|(c, ..)| *c == '\u{FFFD}').expect("U+FFFD");
     let table: String = glyphs.iter().map(|entry| format!("    {},\n", glyph(entry))).collect();
     let font = format!(
@@ -489,9 +486,7 @@ fn main() {
          pub const SOLID: Uv = {solid:?};\n\
          #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
          pub enum Icon {{ {names} }}\n\
-         impl Icon {{\n    pub fn uv(self) -> Uv {{\n        match self {{\n{uvs}        }}\n    }}\n\
-             /// The character that a text has it as.\n\
-             pub fn sign(self) -> char {{\n        match self {{\n{signs}        }}\n    }}\n}}\n\
+         impl Icon {{\n    pub fn uv(self) -> Uv {{\n        match self {{\n{uvs}        }}\n    }}\n}}\n\
          pub const REPLACEMENT: Glyph = {replacement};\n\
          pub static GLYPHS: [Glyph; {count}] = [\n{table}];\n",
         ascender = f32::from(face.ascender()) / units,
@@ -536,9 +531,8 @@ fn field(segments: &[[Point; 2]]) -> Cell {
     Cell { width, height, texels: texels.collect(), at: low }
 }
 
-/// The distance field of an icon of `strokes`, an em a side, in a cell padded all round, its
-/// middle `middle` ems above the baseline.
-fn icon(strokes: &[Stroke], middle: f32) -> Cell {
+/// The distance field of an icon of `strokes`, an em a side, in a cell padded all round.
+fn icon(strokes: &[Stroke]) -> Cell {
     let (side, texel) = ((EM + 2.0 * PAD) as usize, EM / GRID);
     let strokes: Vec<_> = strokes.iter().map(Stroke::points).collect();
     let texels = (0..side * side).map(|at| {
@@ -547,7 +541,7 @@ fn icon(strokes: &[Stroke], middle: f32) -> Cell {
         let nearest = segments.map(|ends| distance(p, [ends[0], ends[1]])).fold(f32::MAX, f32::min);
         unorm(0.5 + (STROKE / 2.0 - nearest) * texel / (2.0 * SPREAD))
     });
-    Cell { width: side, height: side, texels: texels.collect(), at: [-PAD, -(middle + 0.5) * EM - PAD] }
+    Cell { width: side, height: side, texels: texels.collect(), at: [0.0; 2] }
 }
 
 /// How far `p` is from the segment from `a` to `b`.

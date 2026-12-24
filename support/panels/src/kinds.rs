@@ -211,8 +211,7 @@ impl Tree {
         if let Some(does) = href.or(node.interaction.invoke.as_ref().map(|_| Does::Activate)) {
             return self.link(node, does, at);
         }
-        let text =
-            self.aligned(&icons::text(node), at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
+        let text = self.said(node, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 

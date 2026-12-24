@@ -14,7 +14,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercen
 use super::{Props, icons, listbox::SPREAD, looks::*};
 use crate::{
     Icon, Part, Role, glyph,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Metrics, Surface, Tree, What, lead},
     press::{Does, Press},
 };
 
@@ -82,7 +82,7 @@ impl Tree {
             let seat = self.add(Item::new(Some(cell.id), ROOM), style, at)?;
             return self.pill(cell, seat);
         }
-        let text = self.text(&icons::text(cell), self.metrics.em, shown_as(cell, at.role));
+        let text = self.said(cell, self.metrics.em, shown_as(cell, at.role), None);
         self.add(Item::new(Some(cell.id), text), style, at).map(drop)
     }
 
@@ -103,7 +103,8 @@ impl Tree {
                 let cell = if is_badge(cell) {
                     self.badge_width(cell, wide(cell.text("label").unwrap_or_default()))
                 } else {
-                    wide(&icons::text(cell)) * em
+                    let text = cell.text("text").unwrap_or_default();
+                    (lead(icons::of(cell), text) + wide(text)) * em
                 };
                 *width = width.max(cell);
             }
