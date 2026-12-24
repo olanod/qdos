@@ -179,26 +179,33 @@ struct Told {
     sway: [f32; 2],
 }
 
-/// The world to come behind the panels: it takes a while, so a thread makes it.
-/// It is only a backdrop: if it can't be made, that is said, and all goes on without.
+/// The world behind the panels, and the next, as its things change: a thread makes each, as that takes a
+/// while. It is only a backdrop: if none can be made, that is said, and all goes on without.
 pub struct Backdrop {
     world: Option<Arc<World>>,
+    /// The next, if it can be made.
     made: Option<JoinHandle<Option<World>>>,
+    /// The things of the one after it.
+    next: Option<Vec<Thing>>,
     watch: Watch,
 }
 
 impl Backdrop {
-    /// Begins to make it, for `gpu`.
-    pub fn begin(gpu: &Gpu) -> Backdrop {
+    /// Begins to make the first, of these things, for `gpu`.
+    pub fn begin(gpu: &Gpu, things: Vec<Thing>) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
-        let makes = move || {
+        let made = made(move || {
             // SAFETY: the GPU's own, which is valid for good.
-            let world = unsafe { World::new(device, &memory, render_pass, Textures::compute(), &[]) };
-            world.inspect_err(|e| eprintln!("no world behind the panels: {e}")).ok()
-        };
-        let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
-        let made = thread::Builder::new().name("backdrop".into()).spawn(makes);
-        Backdrop { world: None, made: made.inspect_err(failed).ok(), watch: Watch::new(0) }
+            let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
+            let ground = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")).ok()?;
+            Some(World::new(Arc::new(ground), &things))
+        });
+        Backdrop { world: None, made, next: None, watch: Watch::new(0) }
+    }
+
+    /// Has these things in it from the next world on. Those of one not begun yet are passed over.
+    pub fn change(&mut self, things: Vec<Thing>) {
+        self.next = Some(things);
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it.
@@ -220,68 +227,84 @@ impl Backdrop {
         }
     }
 
-    /// The world, once it is made: the frames then copy it to the GPU, and show it once it is there.
+    /// The newest world that is made: the frames then copy it to the GPU, and show it once it is there.
     pub fn world(&mut self) -> Option<&Arc<World>> {
         if let Some(made) = self.made.take_if(|made| made.is_finished()) {
             // Its panic is said by itself.
-            self.world = made.join().ok().flatten().map(Arc::new);
-            self.watch.changed(self.world.as_ref().map_or(0, |world| world.steps.len()));
+            if let Ok(Some(world)) = made.join() {
+                self.watch.changed(world.steps.len());
+                world.step.store(self.watch.step(), Ordering::Relaxed);
+                self.world = Some(Arc::new(world));
+            }
+        }
+        if self.made.is_none()
+            && let Some(world) = &self.world
+            && let Some(things) = self.next.take()
+        {
+            let ground = world.ground.clone();
+            self.made = made(move || Some(World::new(ground, &things)));
         }
         self.world.as_ref()
     }
 }
 
+/// A thread that `makes` a world, if there is one to be had.
+fn made(makes: impl FnOnce() -> Option<World> + Send + 'static) -> Option<JoinHandle<Option<World>>> {
+    let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
+    thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed).ok()
+}
+
 /// A thing at rest in the world.
-pub struct Thing<'a> {
-    pub model: &'a Model,
+pub struct Thing {
+    pub model: Arc<Model>,
     /// Those that the model names, in its order, as `Group::read` gave them.
-    pub groups: &'a [&'a Group],
+    pub groups: Vec<Arc<Group>>,
     /// Where it stands: as seen from the eye, with y up and what is ahead towards -z.
     pub pose: Pose,
 }
 
-/// The world: its sky, its floor, the shade under its things, then these, and what of their pictures is
-/// left to copy to the GPU. Dropped, it is destroyed: once no frame uses it (`Used`).
-pub struct World {
+/// What of a world stays as its things change: its sky and its floor, what draws these, shades and
+/// things, and what of the pictures for them is left to copy to the GPU. Dropped, it is destroyed: once
+/// no world has it.
+struct Ground {
     device: Arc<ash::Device>,
-    layers: Vec<Layer>,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    /// Of the sky, the floor, the shades and the things, in the order that they are drawn in.
+    pipelines: Vec<Pipeline>,
+    sky: Mesh,
+    floor: Mesh,
     pictures: Images,
     /// Of the pictures.
     layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
     left: Mutex<Vec<Staging>>,
-    /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
-    /// how many of them it is drawn at.
-    steps: Vec<String>,
-    step: AtomicUsize,
 }
 
-impl World {
-    /// The world with these pictures, of which nothing is copied yet, and things. A thing is not drawn,
-    /// and the log says so, that is not a whole model, is too small or too large, reaches past the sky,
-    /// has nothing to be seen, or is one too many.
+impl Ground {
+    /// That with these pictures, of which nothing is copied yet.
     ///
     /// # Safety
     /// `device` is valid, `memory` its GPU's, and `render_pass` its.
-    pub(super) unsafe fn new(
+    unsafe fn new(
         device: Arc<ash::Device>,
-        memory: &vk::PhysicalDeviceMemoryProperties,
+        memory: vk::PhysicalDeviceMemoryProperties,
         render_pass: vk::RenderPass,
         Textures { tiles, leaves, sky, clouds, light }: Textures,
-        things: &[Thing],
-    ) -> Result<World> {
+    ) -> Result<Ground> {
         // As `world.wgsl` has them.
         let pictures = [tiles, leaves, sky, clouds, light];
-        // SAFETY: as the caller ensures; no padding in a `Vertex`, nor in a `Shade` or a `Corner`: they
-        // are of floats, and of four bytes.
+        // SAFETY: as the caller ensures; no padding in a `Vertex`, which is of floats.
         unsafe {
             let (mut textures, mut left) = (Vec::new(), Vec::new());
             for Texture { size, levels } in pictures {
                 let levels: Vec<_> = levels.iter().map(|level| level.as_flattened()).collect();
-                let (texture, staging) = staged(&device, memory, vk::Format::R8G8B8A8_UNORM, size, &levels, PART)?;
+                let (texture, staging) = staged(&device, &memory, vk::Format::R8G8B8A8_UNORM, size, &levels, PART)?;
                 textures.push(texture);
                 left.push(staging);
             }
+            let [sky, floor] =
+                [dome(), floor()].map(|(corners, triangles)| mesh(&device, &memory, &corners, &triangles));
+            let (sky, floor) = (sky?, floor?);
             let repeated = linear(vk::SamplerAddressMode::REPEAT);
             let (layout, sampler) = set_layout(&device, textures.len() as u32, &repeated)?;
             let pictures = images(&device, layout, textures).inspect_err(|_| {
@@ -289,25 +312,98 @@ impl World {
                 device.destroy_sampler(sampler, None);
             })?;
             // Before the rest that may fail, so that all of it goes with it.
-            let (layers, left, steps) = (Vec::new(), Mutex::new(left), Vec::new());
-            let mut world = World { device, layers, pictures, layout, sampler, left, steps, step: AtomicUsize::new(0) };
-            let [sky, floor] =
-                [dome(), floor()].map(|(corners, triangles)| mesh(&world.device, memory, &corners, &triangles));
-            let always = |mesh| (0..usize::MAX, mesh);
-            let [shades, things] = world.meshes(memory, things);
-            let shaded = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
-            let lit = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
-            world.add(render_pass, draws(c"vs_sky", c"fs_sky"), vec![always(sky?)])?;
-            world.add(render_pass, draws(c"vs_floor", c"fs_floor"), vec![always(floor?)])?;
-            world.add(render_pass, shaded, shades)?;
-            world.add(render_pass, lit, things)?;
-            Ok(world)
+            let (pipelines, left) = (Vec::new(), Mutex::new(left));
+            let mut ground = Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left };
+            let sets = &[layout];
+            for draws in [
+                draws(c"vs_sky", c"fs_sky"),
+                draws(c"vs_floor", c"fs_floor"),
+                Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") },
+                Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") },
+            ] {
+                ground.pipelines.push(pipeline(&ground.device, render_pass, &Draws { sets, ..draws })?);
+            }
+            Ok(ground)
         }
+    }
+
+    /// The meshes of the `nth` thing's shade, and of the thing in high detail and in low, as far as it has
+    /// them, with so much `left` for things and for shades, of which it takes what is drawn at first.
+    fn meshes(
+        &self,
+        nth: usize,
+        thing: &Thing,
+        (left, unshaded): &mut ([usize; 3], f32),
+    ) -> Result<(Weighs, [Option<Mesh>; 3])> {
+        let shapes = thing.placed(left)?;
+        let corners = &shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.corners;
+        let under = Shade::under(corners);
+        let mut shade = None;
+        if under[0].dark > 0.0 {
+            shade = Shade::fitted(under, unshaded);
+            if shade.is_none() {
+                eprintln!("thing {nth} of the world has no shade: there is too much of it already");
+            }
+        }
+        let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
+        let weighs = Weighs { nth, triangles, shaded: shade.is_some(), away: away(corners) };
+        let (device, memory) = (&self.device, &self.memory);
+        // SAFETY: its device, which is valid; no padding in a `Shade` or a `Corner`: they are of floats, and
+        // of four bytes.
+        let shade = shade.map(|shade| unsafe { mesh(device, memory, &shade, &grid(1, 1)) });
+        let [high, low] = shapes.map(|shape| {
+            // SAFETY: as above.
+            shape.map(|Shape { corners, triangles }| unsafe { mesh(device, memory, &corners, &triangles) })
+        });
+        Ok((weighs, [shade.transpose()?, high.transpose()?, low.transpose()?]))
+    }
+}
+
+/// The world: its ground, the shade under its things, then these. Dropped, it is destroyed: once no
+/// frame uses it (`Used`).
+pub struct World {
+    ground: Arc<Ground>,
+    shades: Meshes,
+    things: Meshes,
+    /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
+    /// how many of them it is drawn at.
+    steps: Vec<String>,
+    step: AtomicUsize,
+}
+
+impl World {
+    /// The world of these things, on this ground. A thing is not drawn, and the log says so, that is not a
+    /// whole model, is too small or too large, reaches past the sky, has nothing to be seen, or is one too
+    /// many, or whose mesh can't be made.
+    fn new(ground: Arc<Ground>, things: &[Thing]) -> World {
+        if things.len() > GIVEN {
+            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
+        }
+        let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
+        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
+            let mut less = left;
+            match ground.meshes(nth, thing, &mut less) {
+                Ok((weighs, meshes)) => {
+                    left = less;
+                    weights.push(weighs);
+                    made.push(meshes);
+                }
+                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
+            }
+        }
+        let (steps, drawn) = steps(&weights);
+        let (mut shades, mut things) = (Meshes::new(), Meshes::new());
+        for ([shade, high, low], [shaded, highs, lows]) in made.into_iter().zip(drawn) {
+            shades.extend(shade.map(|mesh| (shaded, mesh)));
+            things.extend(high.map(|mesh| (highs, mesh)));
+            things.extend(low.map(|mesh| (lows, mesh)));
+        }
+        World { ground, shades, things, steps, step: AtomicUsize::new(0) }
     }
 
     /// Whether all of it is copied: it can be drawn.
     pub fn is_there(&self) -> bool {
-        lock(&self.left).is_empty()
+        lock(&self.ground.left).is_empty()
     }
 
     /// Records in `commands` that as much of it is copied as there is of `most` bytes, which it takes
@@ -318,13 +414,13 @@ impl World {
     /// others that use it.
     pub(super) unsafe fn copy(&self, commands: vk::CommandBuffer, most: &mut u64) {
         // SAFETY: as the caller ensures.
-        lock(&self.left).iter_mut().for_each(|left| unsafe { left.copy(commands, most) });
+        lock(&self.ground.left).iter_mut().for_each(|left| unsafe { left.copy(commands, most) });
     }
 
     /// Told that the commands which copy are submitted. What it was copied from, of the pictures that
     /// are now there: no longer to be used once they are done.
     pub(super) fn submitted(&self) -> Vec<Staging> {
-        lock(&self.left).extract_if(.., Staging::submitted).collect()
+        lock(&self.ground.left).extract_if(.., Staging::submitted).collect()
     }
 
     /// Gives way to the panels by so many of its `steps` from the next frame on, and says why: the last
@@ -344,107 +440,32 @@ impl World {
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass.
     pub(super) unsafe fn record(&self, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
-        let (device, graphics) = (&self.device, vk::PipelineBindPoint::GRAPHICS);
+        let Ground { device, pipelines, sky, floor, pictures, .. } = &*self.ground;
         let (told, step) = (told(eye, time), self.step.load(Ordering::Relaxed));
-        for Layer { pipeline, meshes } in &self.layers {
+        let layers = [vec![sky], vec![floor], drawn_at(step, &self.shades), drawn_at(step, &self.things)];
+        for (&Pipeline { layout, handle }, meshes) in pipelines.iter().zip(layers) {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
-                device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
-                device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[self.pictures.set], &[]);
-                device.cmd_push_constants(commands, pipeline.layout, STAGES, 0, bytes(&told));
-                for (_, mesh) in meshes.iter().filter(|(steps, _)| steps.contains(&step)) {
+                let graphics = vk::PipelineBindPoint::GRAPHICS;
+                device.cmd_bind_pipeline(commands, graphics, handle);
+                device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[pictures.set], &[]);
+                device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&told));
+                for mesh in meshes {
                     mesh.bind(commands);
                     device.cmd_draw_indexed(commands, mesh.indices, 1, 0, 0, 0);
                 }
             }
         }
     }
-
-    /// The meshes of the shades under these things, and those of the things: from here on it can give
-    /// way by them. One that can't be made costs its thing alone.
-    ///
-    /// # Safety
-    /// As `new` says.
-    unsafe fn meshes(&mut self, memory: &vk::PhysicalDeviceMemoryProperties, things: &[Thing]) -> [Meshes; 2] {
-        if things.len() > GIVEN {
-            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
-        }
-        let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
-        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
-            let mut less = left;
-            // SAFETY: as the caller ensures.
-            match unsafe { self.made(memory, nth, thing, &mut less) } {
-                Ok((weighs, meshes)) => {
-                    left = less;
-                    weights.push(weighs);
-                    made.push(meshes);
-                }
-                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
-            }
-        }
-        let (says, drawn) = steps(&weights);
-        self.steps = says;
-        let (mut shades, mut shapes) = (Meshes::new(), Meshes::new());
-        for ([shade, high, low], [shaded, highs, lows]) in made.into_iter().zip(drawn) {
-            shades.extend(shade.map(|mesh| (shaded, mesh)));
-            shapes.extend(high.map(|mesh| (highs, mesh)));
-            shapes.extend(low.map(|mesh| (lows, mesh)));
-        }
-        [shades, shapes]
-    }
-
-    /// The meshes of the `nth` thing's shade, and of the thing in high detail and in low, as far as it has
-    /// them, with so much `left` for things and for shades, of which it takes what is drawn at first.
-    ///
-    /// # Safety
-    /// As `new` says.
-    unsafe fn made(
-        &self,
-        memory: &vk::PhysicalDeviceMemoryProperties,
-        nth: usize,
-        thing: &Thing,
-        (left, unshaded): &mut ([usize; 3], f32),
-    ) -> Result<(Weighs, [Option<Mesh>; 3])> {
-        let shapes = thing.placed(left)?;
-        let corners = &shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.corners;
-        let under = Shade::under(corners);
-        let mut shade = None;
-        if under[0].dark > 0.0 {
-            shade = Shade::fitted(under, unshaded);
-            if shade.is_none() {
-                eprintln!("thing {nth} of the world has no shade: there is too much of it already");
-            }
-        }
-        let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
-        let weighs = Weighs { nth, triangles, shaded: shade.is_some(), away: away(corners) };
-        // SAFETY: as in `new`.
-        let shade = shade.map(|shade| unsafe { mesh(&self.device, memory, &shade, &grid(1, 1)) });
-        let [high, low] = shapes.map(|shape| {
-            // SAFETY: as in `new`.
-            shape.map(|Shape { corners, triangles }| unsafe { mesh(&self.device, memory, &corners, &triangles) })
-        });
-        Ok((weighs, [shade.transpose()?, high.transpose()?, low.transpose()?]))
-    }
-
-    /// Adds the layer of these meshes, drawn as `draws` says.
-    ///
-    /// # Safety
-    /// As `new` says.
-    unsafe fn add(&mut self, render_pass: vk::RenderPass, draws: Draws, meshes: Meshes) -> Result<()> {
-        // SAFETY: as the caller ensures.
-        let pipeline = unsafe { pipeline(&self.device, render_pass, &Draws { sets: &[self.layout], ..draws })? };
-        self.layers.push(Layer { pipeline, meshes });
-        Ok(())
-    }
 }
 
-impl Drop for World {
+impl Drop for Ground {
     fn drop(&mut self) {
         // SAFETY: they are its own, and not in use.
         unsafe {
-            for Layer { pipeline: Pipeline { layout, handle }, .. } in &self.layers {
-                self.device.destroy_pipeline(*handle, None);
-                self.device.destroy_pipeline_layout(*layout, None);
+            for &Pipeline { layout, handle } in &self.pipelines {
+                self.device.destroy_pipeline(handle, None);
+                self.device.destroy_pipeline_layout(layout, None);
             }
             self.device.destroy_descriptor_set_layout(self.layout, None);
             self.device.destroy_sampler(self.sampler, None);
@@ -459,14 +480,12 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
     Draws { shaders: SHADERS, vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
 }
 
-/// What of the world is drawn alike.
-struct Layer {
-    pipeline: Pipeline,
-    meshes: Meshes,
-}
-
 /// Each with the steps of its world that it is drawn at.
 type Meshes = Vec<(Range<usize>, Mesh)>;
+
+fn drawn_at(step: usize, meshes: &Meshes) -> Vec<&Mesh> {
+    meshes.iter().filter(|(steps, _)| steps.contains(&step)).map(|(_, mesh)| mesh).collect()
+}
 
 /// Corners in the world, and the triangles between them, each by three of their numbers.
 struct Shape {
@@ -525,13 +544,13 @@ fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
     (says, drawn)
 }
 
-impl Thing<'_> {
+impl Thing {
     /// Its shape in high detail and in low, as far as it has them: only in low where it looks small, or
     /// there is no room for more. With so many things, corners and triangles `left`, what the first of
     /// these takes is gone. It is at rest. What there is no room for is refused before any of its corners
     /// is placed.
     fn placed(&self, left: &mut [usize; 3]) -> Result<[Option<Shape>; 2]> {
-        self.model.check(self.groups)?;
+        self.model.check(&self.groups.iter().map(|group| &**group).collect::<Vec<_>>())?;
         let Pose { at, turn, scale } = self.pose;
         if !at.iter().all(|c| c.is_finite()) || !turn.iter().map(|c| c * c).sum::<f32>().is_normal() {
             return Err("it is nowhere, or faces nowhere".into());
@@ -561,7 +580,7 @@ impl Thing<'_> {
 
     /// The groups that it has in this detail, and how its model places each.
     fn groups_in(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
-        let groups = self.model.groups.iter().zip(self.groups.iter().copied());
+        let groups = self.model.groups.iter().zip(self.groups.iter().map(|group| &**group));
         groups.filter(move |(placed, _)| placed.detail == detail)
     }
 
@@ -731,6 +750,11 @@ pub(super) mod tests {
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
     }
 
+    fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
+        let groups = groups.iter().map(|&group| Arc::new(group.clone())).collect();
+        Thing { model: Arc::new(model.clone()), groups, pose }
+    }
+
     /// A thing that has both details is drawn in high while it looks large, by its size as by its
     /// distance, and can then thin out; it is in low from further on, or where there is no room for the
     /// high. One with a single detail is drawn in that.
@@ -743,7 +767,7 @@ pub(super) mod tests {
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
         let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize| {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
-            let shapes = Thing { model, groups, pose }.placed(&mut [1, 100, room]).unwrap();
+            let shapes = thing(model, groups, pose).placed(&mut [1, 100, room]).unwrap();
             shapes.map(|shape| shape.map_or(0, |shape| shape.triangles.len() / 3))
         };
         assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [[12, 1], [0, 1]]);
@@ -761,9 +785,9 @@ pub(super) mod tests {
         // A quarter turn to the left, and twice as large.
         let turn = [0.0, 0.5f32.sqrt(), 0.0, 0.5f32.sqrt()];
         let pose = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
-        let thing = Thing { model: &model, groups: &[&group], pose };
+        let cube = thing(&model, &[&group], pose);
         let mut left = [3, 60, 30];
-        let [None, Some(Shape { corners, triangles })] = thing.placed(&mut left).unwrap() else { panic!() };
+        let [None, Some(Shape { corners, triangles })] = cube.placed(&mut left).unwrap() else { panic!() };
         assert_eq!((corners.len(), triangles.len(), left), (24, 36, [2, 36, 18]));
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
         for (corner, from) in corners.iter().zip(&group.corners) {
@@ -781,15 +805,19 @@ pub(super) mod tests {
             assert_eq!(left, before);
         };
         for left in [[0, 36, 18], [2, 23, 18], [2, 36, 11]] {
-            refused(&thing, left);
+            refused(&cube, left);
         }
-        refused(&Thing { pose: Pose { at: [0.0, 0.0, -SKY], ..pose }, ..thing }, left);
-        refused(&Thing { pose: Pose { scale: [2.0, 0.0, 2.0], ..pose }, ..thing }, left);
-        refused(&Thing { pose: Pose { turn: [0.0; 4], ..pose }, ..thing }, left);
-        refused(&Thing { pose: Pose { at: [0.0, f32::NAN, 0.0], ..pose }, ..thing }, left);
-        refused(&Thing { groups: &[], ..thing }, left);
+        for pose in [
+            Pose { at: [0.0, 0.0, -SKY], ..pose },
+            Pose { scale: [2.0, 0.0, 2.0], ..pose },
+            Pose { turn: [0.0; 4], ..pose },
+            Pose { at: [0.0, f32::NAN, 0.0], ..pose },
+        ] {
+            refused(&thing(&model, &[&group], pose), left);
+        }
+        refused(&thing(&model, &[], pose), left);
         let nothing = Model { groups: vec![], ..model.clone() };
-        refused(&Thing { model: &nothing, groups: &[], pose }, left);
+        refused(&thing(&nothing, &[], pose), left);
     }
 
     /// A world gives way by what is seen least, each step a thing's detail, its shade or itself; and by
@@ -835,8 +863,7 @@ pub(super) mod tests {
     fn the_shade_is_under_its_thing() {
         let (model, group) = cube(Material::Satin, Detail::High);
         let shade = |up| {
-            let thing =
-                Thing { model: &model, groups: &[&group], pose: Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY } };
+            let thing = thing(&model, &[&group], Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY });
             Shade::under(&thing.placed(&mut MOST.clone()).unwrap()[0].as_ref().unwrap().corners)
         };
         // Its underside is half a metre above the model's origin.

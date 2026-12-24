@@ -147,7 +147,8 @@ impl Window {
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
-                let backdrop = self.has_world.then(|| self.backdrop.get_or_insert_with(|| Backdrop::begin(&self.gpu)));
+                let backdrop =
+                    self.has_world.then(|| self.backdrop.get_or_insert_with(|| Backdrop::begin(&self.gpu, Vec::new())));
                 let world = backdrop.and_then(Backdrop::world);
                 self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;

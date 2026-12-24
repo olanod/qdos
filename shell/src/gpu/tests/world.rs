@@ -6,7 +6,6 @@ use std::{
 };
 
 use models::{Detail, Material, Pose};
-use scenery::Textures;
 use speech::Language;
 
 use super::{pictures::write, *};
@@ -34,27 +33,33 @@ fn turned(left: f32) -> Quat {
     Quat::from_rotation_vector([0.0, left, 0.0])
 }
 
-/// A world, all of it on the GPU.
+/// The world without a thing, all of it on the GPU.
 fn world(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
-    let mut backdrop = Backdrop::begin(gpu);
+    there(card, gpu, made(&mut Backdrop::begin(gpu, Vec::new())))
+}
+
+/// The world with a cube in it, all of it on the GPU.
+fn with_a_cube(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
+    there(card, gpu, made(&mut Backdrop::begin(gpu, vec![a_cube()])))
+}
+
+/// A cube half a metre wide that glows red: half a metre over the floor, and nearer than the first
+/// panel, whose left corner it is before.
+fn a_cube() -> Thing {
+    let (model, group) = cube(Material::Glows, Detail::High);
+    let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
+    Thing { model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+}
+
+/// The world that `backdrop` makes, once it is made.
+fn made(backdrop: &mut Backdrop) -> Arc<World> {
     loop {
         assert!(backdrop.again().is_some(), "none is made");
-        if let Some(world) = backdrop.world() {
-            return there(card, gpu, world.clone());
+        if let Some(world) = backdrop.world().cloned() {
+            return world;
         }
         thread::sleep(Duration::from_millis(1));
     }
-}
-
-/// The world with a cube in it, half a metre wide, that glows red: half a metre over the floor,
-/// and nearer than the first panel, whose left corner it is before. All of it is on the GPU.
-fn with_a_cube(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
-    let (model, group) = cube(Material::Glows, Detail::High);
-    let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
-    let cube = Thing { model: &model, groups: &[&group], pose };
-    // SAFETY: the GPU's own.
-    let world = unsafe { World::new(gpu.device.clone(), &gpu.memory, gpu.render_pass, Textures::compute(), &[cube]) };
-    there(card, gpu, Arc::new(world.unwrap()))
 }
 
 /// This world, once frames have copied all of it to the GPU.
@@ -189,7 +194,7 @@ fn a_world_comes_a_part_a_frame() {
     let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
     let there = world(&card, &gpu);
     let whole = shown(&card, &gpu, &scene, Some(&there));
-    let mut backdrop = Backdrop::begin(&gpu);
+    let mut backdrop = Backdrop::begin(&gpu, Vec::new());
     while backdrop.world().is_none() {
         assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
         thread::sleep(Duration::from_millis(1));
@@ -304,4 +309,37 @@ fn a_world_gives_way_to_the_panels() {
     let left = steps.each_ref().map(|shows| differs(&none, shows));
     assert!(differs(&none, &all) > left[0] && left[0] > 100 && left[1] == 0, "{left:?}");
     assert!(steps[2] == all);
+}
+
+/// A world's things change without a frame that shows no world: the last one shows until the next is made,
+/// of the newest things, on the same ground, of which nothing is copied again. It is let go of then.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_changes_its_things_on_its_ground() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene::new(Duration::ZERO, turned(0.5), FOV, None, &nothing);
+    let mut backdrop = Backdrop::begin(&gpu, Vec::new());
+    let bare = there(&card, &gpu, made(&mut backdrop));
+    let far = Thing { pose: Pose { at: [0.0, 0.0, 9.0], ..Pose::IDENTITY }, ..a_cube() };
+    for things in [vec![far], vec![a_cube()]] {
+        backdrop.change(things);
+    }
+    let changed = loop {
+        let world = backdrop.world().unwrap();
+        assert!(world.is_there());
+        if !Arc::ptr_eq(world, &bare) {
+            break world.clone();
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    let shows = |world: &Arc<World>| {
+        let pixel = shown(&card, &gpu, &scene, Some(world));
+        (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))).map(|(x, y)| pixel(x, y)).collect::<Vec<_>>()
+    };
+    assert!(shows(&changed) == shows(&with_a_cube(&card, &gpu)));
+    assert!(shows(&changed) != shows(&bare));
+    let last = Arc::downgrade(&bare);
+    drop(bare);
+    assert!(last.upgrade().is_none());
 }

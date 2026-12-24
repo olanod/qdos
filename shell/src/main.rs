@@ -205,7 +205,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let wanted = views.has_world() && display.shows_worlds(&gpu);
-            let backdrop = wanted.then(|| backdrop.get_or_insert_with(|| Backdrop::begin(&gpu)));
+            let backdrop = wanted.then(|| backdrop.get_or_insert_with(|| Backdrop::begin(&gpu, Vec::new())));
             let world = backdrop.and_then(|backdrop| {
                 backdrop.took(frame.time, took);
                 backdrop.world()
