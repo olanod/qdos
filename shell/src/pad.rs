@@ -20,7 +20,7 @@
 //! Over the keys are words that complete the one typed so far (`words`), but never in a
 //! password. Nor is there a key to speak there; elsewhere it is beside Space, if the system can hear
 //! the user, with one for the language. As they speak it shows how loud they are, as a `voice::Wave`
-//! drawn on it, which takes no layout, and ends that. What was said, or pasted, can be taken back
+//! drawn on it, which takes no layout, and a press on it ends that. What was said, or pasted, can be taken back
 //! by a key as long as it is what was typed last. What is typed, and which key is pressed, is never
 //! logged. An app may draw keys that look like these, and gains nothing by it: these type only in its
 //! own fields.
@@ -299,7 +299,8 @@ impl Pad {
     }
 
     /// Draws the wave, if there is one, on its key in this `level`: as a part of that, which stands out and
-    /// goes down with it. No key has anything else that is told by where it is in the ink.
+    /// goes down with it. The keys are in the ink in the order they are raised in, and none has anything else
+    /// that is told by its place there.
     fn waves(&self, level: &mut panels::Level) {
         let key = self.does.iter().position(|&does| does == Does::Speaks);
         let target = key.and_then(|nth| self.view.targets().get(nth)).map(|&(target, _)| target);
@@ -527,13 +528,13 @@ pub(crate) mod tests {
             (pad.drawn(), pad.view.targets().to_vec())
         };
         let wave = |level| Some(voice::tests::wave(level));
-        let ((_, keys), (quiet, still), (loud, _)) = (heard(None), heard(wave(0)), heard(wave(255)));
+        let ((none, keys), (loud, still)) = (heard(None), heard(wave(255)));
         assert_eq!(keys, still);
         let inks = |level: &panels::Level| -> Vec<_> {
             level.raised.iter().map(|key| (key.target, key.rect, level.ink[key.ink.clone()].to_vec())).collect()
         };
-        let (quiet, loud) = (inks(&quiet), inks(&loud));
-        let other: Vec<_> = quiet.iter().zip(&loud).filter(|(quiet, loud)| quiet != loud).collect();
+        let (none, loud) = (inks(&none), inks(&loud));
+        let other: Vec<_> = none.iter().zip(&loud).filter(|(none, loud)| none != loud).collect();
         let [(&(on, rect, _), (.., bars))] = other[..] else { panic!("{} keys", other.len()) };
         assert_eq!(on, Some(keys[pad.does.iter().position(|&does| does == Does::Speaks).unwrap()].0));
         let [[left, top], [right, bottom]] = rect;
