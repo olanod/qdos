@@ -117,10 +117,8 @@ impl Keyboard {
                 *keymap = keymap.other();
                 return None;
             }
-            // The key that types a z in this layout.
-            code if self.held & CTRL != 0 && self.held & !CTRL == 0 && keymap.character(code, false) == Some('z') => {
-                return (state == KeyState::Pressed).then_some((Key::Undo, false));
-            }
+            // Where both layouts have the z.
+            codes::KEY_Z if state == KeyState::Pressed && self.held & CTRL != 0 && self.held & !CTRL == 0 => Key::Undo,
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
             codes::KEY_TAB if shift => Key::BackTab,
             codes::KEY_TAB => Key::Tab,
@@ -217,6 +215,15 @@ mod tests {
             let events = [(modifier, 1), (tab, 1), (enter, 1), (codes::KEY_A, 1), (modifier, 0), (tab, 1)];
             assert_eq!(typed(&mut keyboard, &events), [Key::Tab]);
         }
+    }
+
+    /// Ctrl+Z takes back, once a press, and with nothing else held.
+    #[test]
+    fn ctrl_z_takes_back() {
+        let z = [1, 2, 0].map(|value| (codes::KEY_Z, value));
+        assert_eq!(typed(&mut keyboard(), &[&[(codes::KEY_RIGHTCTRL, 1)], &z[..]].concat()), [Key::Undo]);
+        let both = [(codes::KEY_LEFTCTRL, 1), (codes::KEY_LEFTSHIFT, 1)];
+        assert_eq!(typed(&mut keyboard(), &[&both, &z[..]].concat()), []);
     }
 
     /// The same keys, every letter's among them, in each layout, and Meta+Space between.
