@@ -179,33 +179,31 @@ struct Told {
     sway: [f32; 2],
 }
 
+/// The things of a world. Others are other `Things`, also if a single one has changed.
+pub type Things = Arc<[Thing]>;
+
 /// The world behind the panels, and the next, as its things change: a thread makes each, as that takes a
 /// while. It is only a backdrop: if none can be made, that is said, and all goes on without.
 pub struct Backdrop {
     world: Option<Arc<World>>,
     /// The next, if it can be made.
     made: Option<JoinHandle<Option<World>>>,
-    /// The things of the one after it.
-    next: Option<Vec<Thing>>,
+    /// What is in the world made last, or in the next.
+    things: Things,
     watch: Watch,
 }
 
 impl Backdrop {
-    /// Begins to make the first, of these things, for `gpu`.
-    pub fn begin(gpu: &Gpu, things: Vec<Thing>) -> Backdrop {
+    /// Begins to make the first, without a thing, for `gpu`.
+    pub fn begin(gpu: &Gpu) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
         let made = made(move || {
             // SAFETY: the GPU's own, which is valid for good.
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
             let ground = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")).ok()?;
-            Some(World::new(Arc::new(ground), &things))
+            Some(World::new(Arc::new(ground), &[]))
         });
-        Backdrop { world: None, made, next: None, watch: Watch::new(0) }
-    }
-
-    /// Has these things in it from the next world on. Those of one not begun yet are passed over.
-    pub fn change(&mut self, things: Vec<Thing>) {
-        self.next = Some(things);
+        Backdrop { world: None, made, things: Things::default(), watch: Watch::new(0) }
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it.
@@ -227,24 +225,36 @@ impl Backdrop {
         }
     }
 
-    /// The newest world that is made: the frames then copy it to the GPU, and show it once it is there.
-    pub fn world(&mut self) -> Option<&Arc<World>> {
-        if let Some(made) = self.made.take_if(|made| made.is_finished()) {
-            // Its panic is said by itself.
-            if let Ok(Some(world)) = made.join() {
-                self.watch.changed(world.steps.len());
-                world.step.store(self.watch.step(), Ordering::Relaxed);
-                self.world = Some(Arc::new(world));
-            }
-        }
-        if self.made.is_none()
-            && let Some(world) = &self.world
-            && let Some(things) = self.next.take()
+    /// The world to show, if one is to be shown, which `things` are to be in. The frames copy it to the GPU,
+    /// and show it once it is there. As others are to be in it, it is the last one until the next is made;
+    /// but if none is to be shown, the things go at once, so that the next doesn't begin with them.
+    pub fn world(&mut self, things: Option<&Things>) -> Option<&Arc<World>> {
+        // Its panic is said by itself.
+        if let Some(made) = self.made.take_if(|made| made.is_finished())
+            && let Ok(Some(world)) = made.join()
         {
-            let ground = world.ground.clone();
-            self.made = made(move || Some(World::new(ground, &things)));
+            self.becomes(world);
         }
-        self.world.as_ref()
+        let ground = self.world.as_ref()?.ground.clone();
+        match things {
+            None if !self.things.is_empty() => {
+                (self.made, self.things) = (None, Things::default());
+                self.becomes(World::new(ground, &[]));
+            }
+            Some(things) if self.made.is_none() && !Arc::ptr_eq(things, &self.things) => {
+                self.things = things.clone();
+                let things = things.clone();
+                self.made = made(move || Some(World::new(ground, &things)));
+            }
+            _ => {}
+        }
+        self.world.as_ref().filter(|_| things.is_some())
+    }
+
+    fn becomes(&mut self, world: World) {
+        self.watch.changed(world.steps.len());
+        world.step.store(self.watch.step(), Ordering::Relaxed);
+        self.world = Some(Arc::new(world));
     }
 }
 

@@ -63,10 +63,13 @@ impl Watch {
         self.step
     }
 
-    /// Told that the world is another now, that can give way by so many `steps`: it goes on at the same
-    /// step, as one that changes each second would be too much for most of it if it began anew.
+    /// Told that the world is another now, that can give way by so many `steps`. All goes on, as a world
+    /// may change ten times a second: the step, the last frames and the wait. Only what a step saved is
+    /// not known of this one.
     pub fn changed(&mut self, steps: usize) {
-        *self = Watch { step: self.step.min(steps), ..Watch::new(steps) };
+        self.step = self.step.min(steps);
+        self.saved = vec![Duration::ZERO; steps];
+        self.before = None;
     }
 
     /// Told, at `now`, how long the GPU `took` for the last frame, if that is known. If it takes a step
@@ -89,7 +92,8 @@ impl Watch {
         let mut longest: Vec<_> = self.last.iter().copied().collect();
         longest.sort_by(|a, b| b.cmp(a));
         longest.truncate(OVER);
-        let over = longest.len() == OVER && longest.iter().all(|&took| took > BOUND);
+        // The newest too, as the others may be of another world.
+        let over = longest.len() == OVER && longest.iter().chain(self.last.back()).all(|&took| took > BOUND);
         let mean = longest.iter().sum::<Duration>() / longest.len().max(1) as u32;
         if (over || self.last.len() == LAST)
             && let Some(before) = self.before.take()
@@ -246,7 +250,37 @@ mod tests {
         assert_eq!(row.goes(60.0, |nth, _| (nth % 3 > 0).then_some(4.0)).len(), 1);
     }
 
-    /// Another world goes on at the step of the last, but no lower than it has, and may go up after 5 s.
+    /// A world that changes all the time gives way as one that doesn't, down and up again, and however slow
+    /// its frames are. And the changes don't shorten a wait that has grown.
+    #[test]
+    fn a_world_that_changes_gives_way_too() {
+        for often in [1, 3, 6] {
+            let mut row = Row::new(3);
+            let mut goes = |frames: usize, took: [f32; 4]| -> Vec<_> {
+                let changes = (0..frames / often).flat_map(|_| {
+                    row.0.changed(3);
+                    row.goes(often as f32 / 60.0 + 0.001, |_, step| Some(took[step]))
+                });
+                changes.map(|(_, step)| step).collect()
+            };
+            assert_eq!(goes(60, [20.0, 17.0, 11.0, 9.0]), [1, 2], "{often}");
+            assert_eq!(goes(900, [8.0, 7.0, 6.0, 5.0]), [1, 0], "{often}");
+            // It fails each time that it goes up: after 5 s, 10, 20 and so on, not 120 times in 10 minutes.
+            let ups = goes(36_000, [14.0, 10.0, 9.0, 8.0]).iter().filter(|&&step| step == 0).count();
+            assert!((3..9).contains(&ups), "{often}: {ups}");
+        }
+    }
+
+    /// One that is no longer too much gives way no further for the frames of the last.
+    #[test]
+    fn the_last_world_is_not_held_against_the_next() {
+        let mut row = Row::new(1);
+        assert_eq!(row.goes(2.0, |_, _| Some(20.0)).len(), 1);
+        row.0.changed(4);
+        assert_eq!(row.goes(2.0, |_, _| Some(9.0)), []);
+    }
+
+    /// Another world goes on at the step of the last, but no lower than it has, and goes up within 10 s.
     #[test]
     fn a_change_keeps_the_step() {
         let mut row = Row::new(4);
@@ -255,6 +289,6 @@ mod tests {
         assert_eq!(row.0.step(), 4);
         row.0.changed(2);
         assert_eq!(row.0.step(), 2);
-        assert_eq!(row.goes(6.0, |_, _| Some(6.0)).len(), 1);
+        assert_eq!(row.goes(10.0, |_, _| Some(6.0)).len(), 1);
     }
 }
