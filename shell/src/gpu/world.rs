@@ -359,7 +359,7 @@ fn turn(&Pose { turn: [x, y, z, w], .. }: &Pose) -> Quat {
 fn told(eye: &Eye, time: Duration) -> Told {
     let through = |period: Duration| time.div_duration_f64(period).fract() as f32;
     let sway = SWAYS.map(|period| SWAY * (TAU * through(period)).sin());
-    Told { clip: eye.world, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, _pad: 0.0, sway }
+    Told { clip: eye.world_behind, eye: eye.at, drift: through(DRIFTS), horizon: HORIZON, _pad: 0.0, sway }
 }
 
 /// The floor: rings round the viewer, closer together near by, as the haze is reckoned at their
@@ -496,7 +496,8 @@ pub(super) mod tests {
     /// 5 mm of the floor and a fiftieth of a degree of the sky from a window's picture to its next.
     #[test]
     fn it_moves_slowly_and_smoothly() {
-        let eye = Eye { x: 0, width: 1, at: [0.0; 3], world: Default::default(), on_head: Default::default() };
+        let [world, world_behind, on_head] = Default::default();
+        let eye = Eye { x: 0, width: 1, at: [0.0; 3], world, world_behind, on_head };
         for start in [Duration::ZERO, Duration::from_secs(30 * 24 * 3600)] {
             for nth in 0..200 {
                 let [now, next] = [nth, nth + 1].map(|nth| told(&eye, start + nth * Duration::from_millis(100)));

@@ -93,7 +93,7 @@ fn add_products<const N: usize>(sums: &mut [f32; N], a: &[f32; N], b: &[f32; N])
 }
 
 /// The sum of the products of `a` and `b`, made as 32 sums side by side.
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<32>(), b.as_chunks::<32>());
     let mut sums = [0.0; 32];
     a.iter().zip(b).for_each(|(a, b)| add_products(&mut sums, a, b));

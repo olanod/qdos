@@ -26,7 +26,8 @@ pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
 /// The longest one `Listen` hears: then it ends, with the text of what it has.
 pub const LISTEN_MAX: Duration = Duration::from_secs(20);
-/// Between two levels, and between two times the words so far, at least.
+/// The least sound between two levels, and between two times the words so far. By the clock
+/// they can come later, and levels several at once, while words or the text are written.
 pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
 pub const WORDS_EVERY: Duration = Duration::from_secs(1);
 
@@ -61,7 +62,7 @@ impl Message for FromVoice {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`]. The first says that the
+    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`] of sound. The first says that the
     /// microphone is open.
     Level(u8),
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
@@ -141,8 +142,12 @@ impl TryFrom<String> for Line {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        // The joiners, the filler of Korean and the selector of emoji show nothing by themselves.
-        let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{3164}' | '\u{fe0f}');
+        // The joiners, the fillers of Korean, the empty braille and the selector of emoji show
+        // nothing by themselves.
+        let blank = |c: char| {
+            let fillers = matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}');
+            c.is_whitespace() || fillers || matches!(c, '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe0f}')
+        };
         if text.len() > LINE_MAX {
             Err("a line that is too long")
         } else if text.contains(is_hidden) {
@@ -232,7 +237,7 @@ mod tests {
         let made = |text: &str| Line::new(text).map(|line| line.as_str().to_owned());
         assert_eq!(made("  one\n two\u{2028}\tthree\u{202e} "), Some("one two three".to_owned()));
         assert_eq!(made(" \n\0 "), None);
-        assert_eq!(made("\u{200d} \u{3164}\u{fe0f}"), None);
+        assert_eq!(made("\u{200d} \u{3164}\u{fe0f}\u{115f}\u{1160}\u{ffa0}\u{2800}"), None);
         assert_eq!(made(&"eight888 ".repeat(300)), Some("eight888 ".repeat(300)[..LINE_MAX].to_owned()));
         // The cut falls behind a space.
         assert_eq!(made(&"sixteen bytes16 ".repeat(300)), Some("sixteen bytes16 ".repeat(128).trim_end().to_owned()));
