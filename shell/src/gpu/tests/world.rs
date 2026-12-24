@@ -50,7 +50,7 @@ fn with_a_cube(card: &OwnedFd, gpu: &Gpu) -> Arc<World> {
 fn a_cube() -> Thing {
     let (model, group) = cube(Material::Glows, Detail::High);
     let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
-    Thing { model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    Thing { nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
 }
 
 /// The first world that `backdrop` makes, for `things`.

@@ -38,7 +38,9 @@ pub mod window;
 mod world;
 
 pub use picture::Picture;
-pub use world::{Backdrop, Things, World};
+#[cfg(test)]
+pub(crate) use world::tests::cube;
+pub use world::{Backdrop, Thing, Things, World};
 
 use picture::{PART, Reader, Used};
 

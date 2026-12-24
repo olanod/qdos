@@ -8,6 +8,7 @@ pub mod keymap;
 mod pad;
 mod pills;
 pub mod scene;
+mod things;
 pub mod views;
 pub mod voice;
 mod watch;

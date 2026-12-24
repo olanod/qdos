@@ -39,8 +39,6 @@ pub struct Window {
     /// does. Whether the last scene had it; and whether the GPU draws one at all.
     backdrop: Option<Backdrop>,
     has_world: bool,
-    /// What is in its world: nothing, as no app can say yet what is.
-    things: Things,
     draws_worlds: bool,
 }
 
@@ -100,7 +98,6 @@ impl Window {
                 next,
                 backdrop: None,
                 has_world: false,
-                things: Things::default(),
                 draws_worlds: is != vk::PhysicalDeviceType::CPU,
             })
         }
@@ -117,12 +114,19 @@ impl Window {
         self.backdrop.as_ref().filter(|_| self.has_world)?.again()
     }
 
-    /// Draws `scene`, with the `world` behind it or its background alone, into the window, now of
+    /// Draws `scene`, with a `world` of these things behind it or its background alone, into the window, now of
     /// `size`, for its next refresh, and calls `shows` just before the desktop is given it. False if it
     /// did not show, as in a window that is minimised: whoever draws only what changed is to draw it
     /// again.
-    pub fn draw(&mut self, size: [u32; 2], scene: &Scene, world: bool, mut shows: impl FnMut()) -> Result<bool> {
-        self.has_world = world && self.draws_worlds;
+    pub fn draw(
+        &mut self,
+        size: [u32; 2],
+        scene: &Scene,
+        world: Option<&Things>,
+        mut shows: impl FnMut(),
+    ) -> Result<bool> {
+        let things = world.filter(|_| self.draws_worlds);
+        self.has_world = things.is_some();
         // Once more if the window changed since the swapchain was made.
         for _ in 0..2 {
             if self.size != Some(size) && !self.resize(size)? {
@@ -153,7 +157,6 @@ impl Window {
                 if self.has_world && self.backdrop.is_none() {
                     self.backdrop = Some(Backdrop::begin(&self.gpu));
                 }
-                let things = self.has_world.then_some(&self.things);
                 let world = self.backdrop.as_mut().and_then(|backdrop| backdrop.world(things));
                 self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
@@ -301,14 +304,15 @@ mod tests {
         for (size, shows) in [([640, 480], true), ([0, 0], false), ([800, 600], true), ([64, 900], true)] {
             for _ in 0..5 {
                 let mut told = false;
-                assert_eq!(window.draw(size, &scene, false, || told = true).unwrap(), shows, "{size:?}");
+                assert_eq!(window.draw(size, &scene, None, || told = true).unwrap(), shows, "{size:?}");
                 assert_eq!(told, shows);
             }
         }
         assert_eq!(window.again(), None);
-        for world in [true, false].repeat(10) {
+        let things = Things::default();
+        for world in [Some(&things), None].repeat(10) {
             assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
-            assert_eq!(window.again().is_some(), world);
+            assert_eq!(window.again().is_some(), world.is_some());
         }
     }
 }

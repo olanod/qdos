@@ -19,6 +19,7 @@ use std::{
 use ash::vk;
 use glasses::Quat;
 use models::{Detail, Group, Material, Model, Placed, Pose, limits};
+use s4_conduit::world::FLOOR;
 use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
@@ -35,8 +36,6 @@ use crate::{
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
 
-/// How high the floor is, below the eyes of someone who sits.
-const FLOOR: f32 = -0.95;
 /// How far away the floor ends, all but in haze there, and the sky is, in metres.
 const FAR: f32 = 60.0;
 const SKY: f32 = 70.0;
@@ -251,7 +250,10 @@ impl Backdrop {
         self.world.as_ref().filter(|_| things.is_some())
     }
 
+    /// Goes on with this world. The log gets what it says that the last one didn't.
     fn becomes(&mut self, world: World) {
+        let last = self.world.as_ref().map_or(&[][..], |last| &last.says);
+        world.says.iter().filter(|says| !last.contains(says)).for_each(|says| eprintln!("{says}"));
         self.watch.changed(world.steps.len());
         world.step.store(self.watch.step(), Ordering::Relaxed);
         self.world = Some(Arc::new(world));
@@ -265,7 +267,10 @@ fn made(makes: impl FnOnce() -> Option<World> + Send + 'static) -> Option<JoinHa
 }
 
 /// A thing at rest in the world.
+#[derive(Clone)]
 pub struct Thing {
+    /// Which of its app's it is, for the log.
+    pub nth: usize,
     pub model: Arc<Model>,
     /// Those that the model names, in its order, as `Group::read` gave them.
     pub groups: Vec<Arc<Group>>,
@@ -337,12 +342,12 @@ impl Ground {
         }
     }
 
-    /// The meshes of the `nth` thing's shade, and of the thing in high detail and in low, as far as it has
+    /// The meshes of the thing's shade, and of the thing in high detail and in low, as far as it has
     /// them, with so much `left` for things and for shades, of which it takes what is drawn at first.
     fn meshes(
         &self,
-        nth: usize,
         thing: &Thing,
+        says: &mut Vec<String>,
         (left, unshaded): &mut ([usize; 3], f32),
     ) -> Result<(Weighs, [Option<Mesh>; 3])> {
         let shapes = thing.placed(left)?;
@@ -352,11 +357,11 @@ impl Ground {
         if under[0].dark > 0.0 {
             shade = Shade::fitted(under, unshaded);
             if shade.is_none() {
-                eprintln!("thing {nth} of the world has no shade: there is too much of it already");
+                says.push(format!("thing {} of the world has no shade: there is too much of it already", thing.nth));
             }
         }
         let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
-        let weighs = Weighs { nth, triangles, shaded: shade.is_some(), away: away(corners) };
+        let weighs = Weighs { nth: thing.nth, triangles, shaded: shade.is_some(), away: away(corners) };
         let (device, memory) = (&self.device, &self.memory);
         // SAFETY: its device, which is valid; no padding in a `Shade` or a `Corner`: they are of floats, and
         // of four bytes.
@@ -375,6 +380,8 @@ pub struct World {
     ground: Arc<Ground>,
     shades: Meshes,
     things: Meshes,
+    /// Why something of it is not drawn, for the log.
+    says: Vec<String>,
     /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
     /// how many of them it is drawn at.
     steps: Vec<String>,
@@ -382,23 +389,24 @@ pub struct World {
 }
 
 impl World {
-    /// The world of these things, on this ground. A thing is not drawn, and the log says so, that is not a
+    /// The world of these things, on this ground. A thing is not drawn, and it says why, that is not a
     /// whole model, is too small or too large, reaches past the sky, has nothing to be seen, or is one too
     /// many, or whose mesh can't be made.
     fn new(ground: Arc<Ground>, things: &[Thing]) -> World {
+        let mut says = Vec::new();
         if things.len() > GIVEN {
-            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
+            says.push(format!("{} things are given for the world: none past {GIVEN} is drawn", things.len()));
         }
         let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
-        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
+        for thing in things.iter().take(GIVEN) {
             let mut less = left;
-            match ground.meshes(nth, thing, &mut less) {
+            match ground.meshes(thing, &mut says, &mut less) {
                 Ok((weighs, meshes)) => {
                     left = less;
                     weights.push(weighs);
                     made.push(meshes);
                 }
-                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
+                Err(e) => says.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
         }
         let (steps, drawn) = steps(&weights);
@@ -408,7 +416,7 @@ impl World {
             things.extend(high.map(|mesh| (highs, mesh)));
             things.extend(low.map(|mesh| (lows, mesh)));
         }
-        World { ground, shades, things, steps, step: AtomicUsize::new(0) }
+        World { ground, shades, things, says, steps, step: AtomicUsize::new(0) }
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -555,6 +563,15 @@ fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
 }
 
 impl Thing {
+    /// Whether it is this one: the same files, in the same place.
+    pub fn is(&self, other: &Thing) -> bool {
+        let same = |(one, other): (&Arc<Group>, &Arc<Group>)| Arc::ptr_eq(one, other);
+        (self.nth, self.pose) == (other.nth, other.pose)
+            && Arc::ptr_eq(&self.model, &other.model)
+            && self.groups.len() == other.groups.len()
+            && self.groups.iter().zip(&other.groups).all(same)
+    }
+
     /// Its shape in high detail and in low, as far as it has them: only in low where it looks small, or
     /// there is no room for more. With so many things, corners and triangles `left`, what the first of
     /// these takes is gone. It is at rest. What there is no room for is refused before any of its corners
@@ -734,8 +751,8 @@ fn grid(across: usize, up: usize) -> Vec<u16> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use models::Part;
+pub(crate) mod tests {
+    use models::{Part, name};
 
     use super::*;
     use crate::scene::{CUBE, Point};
@@ -756,13 +773,13 @@ pub(super) mod tests {
         let group = Group { corners: points.iter().map(corner).collect(), triangles };
         let part = |parent, up| Part { parent, rest: Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }, role: None };
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
-        let groups = vec![Placed { group: [0; 32], part: 1, material, detail }];
+        let groups = vec![Placed { group: name(&group.write().unwrap()), part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
     }
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
         let groups = groups.iter().map(|&group| Arc::new(group.clone())).collect();
-        Thing { model: Arc::new(model.clone()), groups, pose }
+        Thing { nth: 0, model: Arc::new(model.clone()), groups, pose }
     }
 
     /// A thing that has both details is drawn in high while it looks large, by its size as by its

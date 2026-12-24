@@ -1,0 +1,212 @@
+//! What stands in an app's world: its document names the files of each thing, and these come one by one.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use models::{Group, Model, Name};
+use s4_conduit::{Bytes, WORLD_BYTES, s4_protocol::NodeId, world::Named};
+
+use crate::gpu::{Thing, Things};
+
+/// The world of a view, as far as its files came.
+#[derive(Default)]
+pub struct Stands {
+    /// As the document has it, if it has a world.
+    named: Option<Vec<Named>>,
+    /// Those that the document names, as they were read, and how many bytes each was.
+    files: BTreeMap<Name, (File, usize)>,
+    /// What each node shows.
+    shows: Vec<(NodeId, Thing)>,
+    /// The same, as given last.
+    given: Option<Things>,
+    /// Why some are not drawn, as the log has it.
+    refused: Vec<String>,
+}
+
+enum File {
+    Model(Arc<Model>),
+    Group(Arc<Group>),
+    Refused(String),
+}
+
+impl Stands {
+    /// Takes in what the document names now, or that it has no world: the things to show.
+    pub fn named(&mut self, named: Option<Vec<Named>>) -> Option<Things> {
+        if named.is_none() {
+            *self = Stands::default();
+        }
+        self.named = named;
+        self.files.retain(|name, _| self.named.iter().flatten().any(|thing| thing.files.contains(name)));
+        self.things()
+    }
+
+    /// Takes in the file called `name`, if the document names it still: the things to show.
+    pub fn came(&mut self, name: Name, Bytes(bytes): &Bytes) -> Option<Things> {
+        let mut named = self.named.iter().flatten();
+        let is_model = named.clone().any(|thing| thing.files.first() == Some(&name));
+        if is_model || named.any(|thing| thing.files.contains(&name)) {
+            let held: usize = self.files.values().map(|(_, bytes)| bytes).sum();
+            let file = if (held + bytes.len()) as u64 > WORLD_BYTES {
+                Err(format!("the world has files of over {WORLD_BYTES} bytes"))
+            } else if is_model {
+                Model::read(bytes).map(|model| File::Model(Arc::new(model))).map_err(|e| e.to_string())
+            } else {
+                Group::read(bytes).map(|group| File::Group(Arc::new(group))).map_err(|e| e.to_string())
+            };
+            let bytes = if file.is_ok() { bytes.len() } else { 0 };
+            self.files.insert(name, (file.unwrap_or_else(File::Refused), bytes));
+        }
+        self.things()
+    }
+
+    /// The things to show: each as it is named once all its files are there, and until then as its node
+    /// showed last, where it is to be now. They are those given last, unless something differs.
+    fn things(&mut self) -> Option<Things> {
+        let (mut shows, mut refused) = (Vec::new(), Vec::new());
+        for (nth, named) in self.named.as_ref()?.iter().enumerate() {
+            match self.whole(nth, named) {
+                Some(Ok(thing)) => shows.push((named.node, thing)),
+                Some(Err(e)) => refused.push(format!("thing {nth} of the world is not drawn: {e}")),
+                None => {
+                    let last = self.shows.iter().find(|(node, _)| *node == named.node);
+                    shows.extend(last.map(|(node, last)| (*node, Thing { nth, pose: named.pose, ..last.clone() })));
+                }
+            }
+        }
+        refused.iter().filter(|why| !self.refused.contains(why)).for_each(|why| eprintln!("{why}"));
+        (self.shows, self.refused) = (shows, refused);
+        let same = |given: &Things| {
+            given.len() == self.shows.len() && given.iter().zip(&self.shows).all(|(given, (_, thing))| given.is(thing))
+        };
+        if !self.given.as_ref().is_some_and(same) {
+            self.given = Some(self.shows.iter().map(|(_, thing)| thing.clone()).collect());
+        }
+        self.given.clone()
+    }
+
+    /// The `nth` thing, if all its files are there, or why it will never be drawn.
+    fn whole(&self, nth: usize, Named { files, pose, .. }: &Named) -> Option<Result<Thing, &str>> {
+        let Some((model, names)) = files.split_first() else {
+            return Some(Err("the document has no files for it, or no pose"));
+        };
+        let model = match &self.files.get(model)?.0 {
+            File::Model(model) => model.clone(),
+            File::Group(_) => return Some(Err("its first file is no model")),
+            File::Refused(why) => return Some(Err(why)),
+        };
+        if !model.groups.iter().map(|placed| &placed.group).eq(names) {
+            return Some(Err("its files are not those that its model names"));
+        }
+        let group = |name| match &self.files.get(name)?.0 {
+            File::Group(group) => Some(Ok(group.clone())),
+            File::Model(_) => Some(Err("a model is among its groups")),
+            File::Refused(why) => Some(Err(why.as_str())),
+        };
+        let groups = names.iter().map(group).collect::<Option<Result<_, _>>>()?;
+        Some(groups.map(|groups| Thing { nth, model, groups, pose: *pose }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use models::{Detail, Material, Pose, name};
+
+    use super::*;
+    use crate::gpu::cube;
+
+    /// The files of a cube of this material: its model's, and its group's, which all have.
+    fn files(material: Material) -> [Vec<u8>; 2] {
+        let (model, group) = cube(material, Detail::High);
+        model.files(&[&group]).unwrap().try_into().unwrap()
+    }
+
+    /// The thing of `node`, of these files, so far to the right.
+    fn thing(node: NodeId, files: &[Vec<u8>], right: f32) -> Named {
+        let pose = Pose { at: [right, 0.0, -3.0], ..Pose::IDENTITY };
+        Named { node, files: files.iter().map(|file| name(file)).collect(), pose }
+    }
+
+    /// Of each thing that shows: which it is, its material, and how far to the right it is.
+    fn shows(things: Option<Things>) -> Vec<(usize, Material, f32)> {
+        things.unwrap().iter().map(|thing| (thing.nth, thing.model.groups[0].material, thing.pose.at[0])).collect()
+    }
+
+    fn came(stands: &mut Stands, file: &[u8]) -> Vec<(usize, Material, f32)> {
+        shows(stands.came(name(file), &Bytes(file.to_vec())))
+    }
+
+    /// A thing shows once all its files are there, in whatever order they come. As it is to look
+    /// otherwise it shows as before until those files are there, but at its new place.
+    #[test]
+    fn a_thing_shows_once_it_is_whole() {
+        use Material::{Metal, Satin};
+        let [satin, metal] = [Satin, Metal].map(files);
+        let mut stands = Stands::default();
+        assert!(shows(stands.named(Some(vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)]))).is_empty());
+        assert!(came(&mut stands, &metal[1]).is_empty());
+        assert_eq!(came(&mut stands, &metal[0]), [(1, Metal, 1.0)]);
+        assert_eq!(came(&mut stands, &satin[0]), [(0, Satin, 0.0), (1, Metal, 1.0)]);
+        stands.named(Some(vec![thing(7, &satin, 0.0)]));
+        assert_eq!(shows(stands.named(Some(vec![thing(7, &metal, 2.0)]))), [(0, Satin, 2.0)]);
+        assert_eq!(came(&mut stands, &metal[0]), [(0, Metal, 2.0)]);
+        assert!(stands.named(None).is_none());
+        // One that was on its way as the world went.
+        assert!(stands.came(name(&metal[1]), &Bytes(metal[1].clone())).is_none());
+        assert!(shows(stands.named(Some(vec![thing(7, &metal, 2.0)]))).is_empty(), "nothing is kept of a world gone");
+    }
+
+    /// They are the same things, for which no other world is made, unless something differs.
+    #[test]
+    fn things_that_stay_are_the_same() {
+        let satin = files(Material::Satin);
+        let mut stands = Stands::default();
+        let named = |right| Some(vec![thing(7, &satin, right)]);
+        stands.named(named(0.0));
+        stands.came(name(&satin[0]), &Bytes(satin[0].clone()));
+        let first = stands.came(name(&satin[1]), &Bytes(satin[1].clone())).unwrap();
+        // A file that nothing names, too.
+        let other = stands.came([0; 32], &Bytes(vec![])).unwrap();
+        assert!(Arc::ptr_eq(&first, &stands.named(named(0.0)).unwrap()) && Arc::ptr_eq(&first, &other));
+        assert!(!Arc::ptr_eq(&first, &stands.named(named(0.1)).unwrap()));
+    }
+
+    /// One whose files are not a model and the groups that it names is not drawn, and the others are.
+    #[test]
+    fn a_broken_thing_is_left_out() {
+        let [satin, metal] = [Material::Satin, Material::Metal].map(files);
+        let [model, group] = satin;
+        for (files, why) in [
+            (vec![], "the document has no files for it"),
+            (vec![model.clone()], "its files are not those"),
+            (vec![model.clone(), group.clone(), group.clone()], "its files are not those"),
+            (vec![model, vec![1, 2, 3]], "its files are not those"),
+            (vec![vec![9; 10]], ""),
+        ] {
+            let mut stands = Stands::default();
+            let named = Some(vec![thing(1, &files, 0.0), thing(2, &metal, 0.0)]);
+            stands.named(named.clone());
+            for file in files.iter().chain(&metal) {
+                stands.came(name(file), &Bytes(file.clone()));
+            }
+            assert_eq!(shows(stands.named(named)), [(1, Material::Metal, 0.0)]);
+            let says = format!("thing 0 of the world is not drawn: {why}");
+            assert!(stands.refused.len() == 1 && stands.refused[0].starts_with(&says), "{:?}", stands.refused);
+        }
+    }
+
+    /// There is room for so many bytes of files, and what goes leaves its own to others.
+    #[test]
+    fn a_world_has_room_for_so_many_bytes() {
+        let satin = files(Material::Satin);
+        let mut stands = Stands::default();
+        let named = Some(vec![thing(1, &satin, 0.0)]);
+        stands.named(named.clone());
+        let model = File::Model(Arc::new(Model::read(&satin[0]).unwrap()));
+        stands.files.insert(name(&satin[0]), (model, WORLD_BYTES as usize - satin[1].len() + 1));
+        assert!(came(&mut stands, &satin[1]).is_empty());
+        assert!(stands.refused[0].contains("bytes"));
+        stands.named(Some(vec![]));
+        stands.named(named);
+        came(&mut stands, &satin[0]);
+        assert_eq!(came(&mut stands, &satin[1]).len(), 1);
+    }
+}

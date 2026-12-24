@@ -11,6 +11,7 @@ publish = false
 description = "An app's S4 view over a conduit: the app's side and the shell's"
 
 [dependencies]
+models = { path = "../models" }
 qdos = { path = "../../qdos" }
 rustix = { workspace = true, features = ["event"] }
 s4-protocol.workspace = true
