@@ -33,26 +33,27 @@ impl Weights {
         file.fill(&mut len)?;
         let header = u64::from_le_bytes(len);
         if header > HEADER_MAX {
-            return Err(wrong(format!("a header of {header} bytes")));
+            return Err(file.wrong("its header is too long"));
         }
         let mut json = vec![0; header as usize];
         file.fill(&mut json)?;
-        let mut entries: Map<String, Value> = serde_json::from_slice(&json)?;
-        entries.remove("__metadata__");
-        let entries = entries.into_iter().map(|(name, entry)| Ok((name, Entry::deserialize(entry)?)));
-        let mut entries: Vec<_> = entries.collect::<io::Result<_>>()?;
+        let entries = serde_json::from_slice(&json).and_then(|mut entries: Map<String, Value>| {
+            entries.remove("__metadata__");
+            entries.into_iter().map(|(name, entry)| Ok((name, Entry::deserialize(entry)?))).collect()
+        });
+        let mut entries: Vec<_> = entries.map_err(|_| file.wrong("its header is none"))?;
         entries.sort_by_key(|(_, entry)| entry.data_offsets);
 
         let mut tensors = HashMap::new();
         // Each tensor begins where the one before ended.
         let mut at = 0;
         let mut buf = vec![0; 64 << 10];
-        for (name, Entry { dtype, shape, data_offsets }) in entries {
+        for (i, (name, Entry { dtype, shape, data_offsets })) in entries.into_iter().enumerate() {
             let len = shape.iter().try_fold(1usize, |len, side| len.checked_mul(*side));
-            let len = len.filter(|len| (1..=file.len() / 4).contains(len)).unwrap_or_default();
+            let len = len.filter(|len| (1..=file.left() / 4).contains(len)).unwrap_or_default();
             // One of no numbers is no part of a model, and would have rows of no width.
             if dtype != "F32" || len == 0 || data_offsets != [at, at + 4 * len as u64] {
-                return Err(wrong(format!("{name} is not what its shape says")));
+                return Err(file.wrong(&format!("its tensor {i} is not what its shape says")));
             }
             at += 4 * len as u64;
             let mut numbers = Vec::with_capacity(len);
