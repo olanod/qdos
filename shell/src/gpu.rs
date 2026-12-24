@@ -15,7 +15,7 @@ use std::{
     collections::HashSet,
     ffi::CStr,
     io::Cursor,
-    mem,
+    mem::{self, ManuallyDrop},
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     path::Path,
     ptr, slice,
@@ -94,13 +94,13 @@ pub struct Gpu {
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
-    cube: Mesh,
+    cube: ManuallyDrop<Mesh>,
     /// What draws the opaque quads, the blended ones, and pictures; and the atlas, as the blended
     /// ones' fragment shader samples it.
     opaque: Pipeline,
     blended: Pipeline,
     pictured: Pipeline,
-    atlas: vk::DescriptorSet,
+    atlas: ManuallyDrop<Images>,
     reader: Reader,
     commands: vk::CommandPool,
     /// As the driver names it.
@@ -124,8 +124,11 @@ struct Pipeline {
 }
 
 /// Triangles, in a buffer: their corners, then, from `indices_at` on, so many indices of them.
+/// Dropped, it is destroyed: once nothing uses it.
 struct Mesh {
+    device: Arc<ash::Device>,
     buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
     indices_at: u64,
     indices: u32,
 }
@@ -134,12 +137,22 @@ impl Mesh {
     /// Binds the corners as the first vertex buffer, and the indices, to draw `indices` of them.
     ///
     /// # Safety
-    /// It is of `device`, as `commands` are, which are being recorded.
-    unsafe fn bind(&self, device: &ash::Device, commands: vk::CommandBuffer) {
+    /// `commands` are of its device, being recorded.
+    unsafe fn bind(&self, commands: vk::CommandBuffer) {
         // SAFETY: as the caller ensures.
         unsafe {
-            device.cmd_bind_vertex_buffers(commands, 0, &[self.buffer], &[0]);
-            device.cmd_bind_index_buffer(commands, self.buffer, self.indices_at, vk::IndexType::UINT16);
+            self.device.cmd_bind_vertex_buffers(commands, 0, &[self.buffer], &[0]);
+            self.device.cmd_bind_index_buffer(commands, self.buffer, self.indices_at, vk::IndexType::UINT16);
+        }
+    }
+}
+
+impl Drop for Mesh {
+    fn drop(&mut self) {
+        // SAFETY: they are its own, and not in use.
+        unsafe {
+            self.device.destroy_buffer(self.buffer, None);
+            self.device.free_memory(self.memory, None);
         }
     }
 }
@@ -257,10 +270,10 @@ impl Gpu {
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
             let size = [atlas.width, atlas.height];
-            let view = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
+            let texture = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
             let sampler = linear(vk::SamplerAddressMode::CLAMP_TO_EDGE);
-            let texture_layout = set_layout(&device, 1, &sampler)?;
-            let (_, atlas) = descriptor_set(&device, texture_layout, &[view])?;
+            let (texture_layout, _) = set_layout(&device, 1, &sampler)?;
+            let atlas = ManuallyDrop::new(images(&device, texture_layout, vec![texture])?);
             let depth = depth_format(instance, physical);
             let render_pass = render_pass(&device, depth)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
@@ -318,7 +331,7 @@ impl Gpu {
             let made = |draws| pipeline(&device, render_pass, draws);
             let (boxes, opaque, blended, pictured) = (made(&boxes)?, made(&opaque)?, made(&quads)?, made(&pictured)?);
             let reader = Reader::new(device.clone(), memory, texture_layout)?;
-            let cube = mesh(&device, &memory, &CUBE.0, &CUBE.1)?;
+            let cube = ManuallyDrop::new(mesh(&device, &memory, &CUBE.0, &CUBE.1)?);
             Ok(Gpu {
                 device,
                 family,
@@ -470,7 +483,14 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            let used = Used { device: device.clone(), drawn, pictures: Vec::new(), copies: false, copied: Vec::new() };
+            let used = Used {
+                device: device.clone(),
+                drawn,
+                pictures: Vec::new(),
+                world: None,
+                copies: false,
+                copied: Vec::new(),
+            };
             Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown, used })
         }
     }
@@ -479,9 +499,9 @@ impl Gpu {
     /// `TIMEOUT` for that: of its boxes those `Scene::instances` gives, and of its
     /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
     /// the target, with the `world`, if any, behind them: on the canvas that the target was
-    /// given for one (`apart`), or else in the frame itself. Returns the frame submitted, or
-    /// none if it is drawn already.
-    pub fn draw(&self, target: &mut Target, scene: &Scene, world: Option<&World>) -> Result<Option<Frame>> {
+    /// given for one (`apart`), or else in the frame itself. As long as it is not all there, a part of
+    /// it is copied instead. Returns the frame submitted, or none if it is drawn already.
+    pub fn draw(&self, target: &mut Target, scene: &Scene, world: Option<&Arc<World>>) -> Result<Option<Frame>> {
         // SAFETY: valid handles and structures, as in `open`.
         unsafe {
             // Handed to the display, which reads them as they are: their contents are kept.
@@ -514,20 +534,29 @@ impl Gpu {
         // SAFETY: as in `open`.
         unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }
             .map_err(failed("submitting a frame"))?;
-        let Used { pictures, copied, .. } = &mut target.used;
+        let Used { pictures, world, copied, .. } = &mut target.used;
         copied.extend(pictures.iter().filter_map(|picture| picture.submitted()));
+        copied.extend(world.iter().flat_map(|world| world.submitted()));
         Ok(())
     }
 
-    /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what was
-    /// read is copied, first of what was read first; the frame uses them from now on.
+    /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what is
+    /// not copied yet is: of the `world`, then of what was read, first of what was read first. The frame
+    /// uses them from now on.
     ///
     /// # Safety
     /// `commands` are being recorded outside a render pass, and submitted before any others that use
-    /// those pictures, and `used` is kept until they are done.
-    unsafe fn bring(&self, commands: vk::CommandBuffer, scene: &Scene, used: &mut Used) {
+    /// those pictures or the world, and `used` is kept until they are done.
+    unsafe fn bring(&self, commands: vk::CommandBuffer, scene: &Scene, world: Option<&Arc<World>>, used: &mut Used) {
+        let mut most = PART;
+        // First, as it comes once, in half a second: apps could go on sending pictures for ever.
+        if let Some(world) = world {
+            // SAFETY: as the caller ensures.
+            unsafe { world.copy(commands, &mut most) };
+            used.world = Some(world.clone());
+        }
         // Once each, in however many places.
-        let (mut most, mut seen) = (PART, HashSet::new());
+        let mut seen = HashSet::new();
         let mut pictures: Vec<_> = scene.pictures().filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
         pictures.sort_by_cached_key(|(_, picture)| picture.since());
         for (panel, picture) in pictures {
@@ -549,7 +578,7 @@ impl Gpu {
         &self,
         target: &mut Target,
         scene: &Scene,
-        world: Option<&World>,
+        world: Option<&Arc<World>>,
         layout: vk::ImageLayout,
         family: u32,
     ) -> Result<()> {
@@ -567,7 +596,8 @@ impl Gpu {
                 .map_err(failed("resetting a command buffer"))?;
             let once = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
-            self.bring(commands, scene, &mut target.used);
+            self.bring(commands, scene, world, &mut target.used);
+            let world = world.filter(|world| world.is_there());
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
@@ -617,7 +647,7 @@ impl Gpu {
                 if let Some(world) = world {
                     for eye in &eyes {
                         view(eye, on);
-                        world.record(self, commands, eye, scene.time);
+                        world.record(commands, eye, scene.time);
                     }
                 }
             };
@@ -642,7 +672,7 @@ impl Gpu {
             }
             if instances > 0 {
                 device.cmd_bind_pipeline(commands, graphics, self.boxes.handle);
-                self.cube.bind(device, commands);
+                self.cube.bind(commands);
                 device.cmd_bind_vertex_buffers(commands, 1, &[target.buffer], &[0]);
                 for eye in &eyes {
                     view(eye, &target.canvas);
@@ -671,8 +701,8 @@ impl Gpu {
                 view(eye, &target.canvas);
                 for &(kind, on_head, first, count) in &runs {
                     let (pipeline, set, size, radius) = match kind {
-                        Kind::Solid => (&self.opaque, self.atlas, [0.0; 2], 0.0),
-                        Kind::Ink => (&self.blended, self.atlas, [0.0; 2], 0.0),
+                        Kind::Solid => (&self.opaque, self.atlas.set, [0.0; 2], 0.0),
+                        Kind::Ink => (&self.blended, self.atlas.set, [0.0; 2], 0.0),
                         Kind::Picture { picture, size, radius } => {
                             let Some(set) = picture.set() else { continue };
                             (&self.pictured, set, size, radius)
@@ -805,20 +835,26 @@ unsafe fn mapped(
 /// # Safety
 /// `device` is valid, and `memory` its GPU's; and `V` has no padding.
 unsafe fn mesh<V: Copy>(
-    device: &ash::Device,
+    device: &Arc<ash::Device>,
     memory: &vk::PhysicalDeviceMemoryProperties,
     vertices: &[V],
     indices: &[u16],
 ) -> Result<Mesh> {
     let indices_at = size_of_val(vertices);
     let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
-    // SAFETY: as the caller ensures; mapped for good, as its memory is never freed, and aligned
+    // SAFETY: as the caller ensures; mapped for as long as the memory is there, and aligned
     // to at least 64 bytes, and the indices, after floats, to theirs.
     unsafe {
-        let (buffer, _, at) = mapped(device, memory, indices_at + size_of_val(indices), usage)?;
+        let (buffer, memory, at) = mapped(device, memory, indices_at + size_of_val(indices), usage)?;
         slice::from_raw_parts_mut(at.cast::<V>(), vertices.len()).copy_from_slice(vertices);
         slice::from_raw_parts_mut(at.add(indices_at).cast::<u16>(), indices.len()).copy_from_slice(indices);
-        Ok(Mesh { buffer, indices_at: indices_at as u64, indices: indices.len() as u32 })
+        Ok(Mesh {
+            device: device.clone(),
+            buffer,
+            memory,
+            indices_at: indices_at as u64,
+            indices: indices.len() as u32,
+        })
     }
 }
 
@@ -1044,8 +1080,8 @@ unsafe fn staged(
     }
 }
 
-/// A view of a texture as `staged` says, with its levels in it: copied by a command buffer of `pool` on
-/// `queue`, waited for. It is never destroyed.
+/// A texture as `staged` says, with its levels in it: copied by a command buffer of `pool` on `queue`,
+/// waited for.
 ///
 /// # Safety
 /// `device` is valid, `memory` its GPU's, and `queue` and `pool` its.
@@ -1057,7 +1093,7 @@ unsafe fn upload(
     format: vk::Format,
     size: [u32; 2],
     levels: &[&[u8]],
-) -> Result<vk::ImageView> {
+) -> Result<Texture> {
     // SAFETY: as the caller ensures; what is destroyed is not in use once the GPU's
     // work is waited for.
     unsafe {
@@ -1074,9 +1110,7 @@ unsafe fn upload(
         wait(device, fence)?;
         device.destroy_fence(fence, None);
         device.free_command_buffers(pool, &commands);
-        let view = texture.view;
-        mem::forget(texture);
-        Ok(view)
+        Ok(texture)
     }
 }
 
@@ -1089,7 +1123,7 @@ fn linear(address: vk::SamplerAddressMode) -> vk::SamplerCreateInfo<'static> {
 }
 
 /// The layout of a fragment shader's descriptor set, as `quads.wgsl` and `world.wgsl` have it: so many
-/// `images`, one a binding from 0 on, and at the next the `sampler` of them all.
+/// `images`, one a binding from 0 on, and at the next the `sampler` of them all; and that, which it needs.
 ///
 /// # Safety
 /// `device` is valid.
@@ -1097,7 +1131,7 @@ unsafe fn set_layout(
     device: &ash::Device,
     images: u32,
     sampler: &vk::SamplerCreateInfo,
-) -> Result<vk::DescriptorSetLayout> {
+) -> Result<(vk::DescriptorSetLayout, vk::Sampler)> {
     // SAFETY: as the caller ensures.
     unsafe {
         let samplers = [device.create_sampler(sampler, None).map_err(failed("creating the sampler"))?];
@@ -1109,27 +1143,40 @@ unsafe fn set_layout(
         let mut bindings: Vec<_> = (0..images).map(image).collect();
         bindings.push(binding(images, vk::DescriptorType::SAMPLER).immutable_samplers(&samplers));
         let layout = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        device.create_descriptor_set_layout(&layout, None).map_err(failed("creating the set layout"))
+        let layout = device.create_descriptor_set_layout(&layout, None).map_err(failed("creating the set layout"))?;
+        Ok((layout, samplers[0]))
     }
 }
 
-/// A set of `layout`, a `set_layout`, with the images of `views`, as many as that has; and the pool it
-/// is of, of its own. Nothing is left of it if that fails.
+/// Textures as a fragment shader's descriptor set, of a pool of its own. Dropped, they are destroyed:
+/// once nothing uses them.
+struct Images {
+    textures: Vec<Texture>,
+    pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        let Some(Texture { device, .. }) = self.textures.first() else { return };
+        // SAFETY: it is its own, and not in use.
+        unsafe { device.destroy_descriptor_pool(self.pool, None) };
+    }
+}
+
+/// `textures` as a set of `layout`, a `set_layout`, which has as many. Nothing is left of it if that
+/// fails.
 ///
 /// # Safety
 /// `device` is valid, and the rest its.
-unsafe fn descriptor_set(
-    device: &ash::Device,
-    layout: vk::DescriptorSetLayout,
-    views: &[vk::ImageView],
-) -> Result<(vk::DescriptorPool, vk::DescriptorSet)> {
+unsafe fn images(device: &ash::Device, layout: vk::DescriptorSetLayout, textures: Vec<Texture>) -> Result<Images> {
     let (image, filter) = (vk::DescriptorType::SAMPLED_IMAGE, vk::DescriptorType::SAMPLER);
-    let count = views.len() as u32;
+    let count = textures.len() as u32;
     let sizes =
         [(image, count), (filter, 1)].map(|(ty, descriptor_count)| vk::DescriptorPoolSize { ty, descriptor_count });
     let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-    let images: Vec<_> =
-        views.iter().map(|&view| [vk::DescriptorImageInfo::default().image_view(view).image_layout(read)]).collect();
+    let info = |of: &Texture| [vk::DescriptorImageInfo::default().image_view(of.view).image_layout(read)];
+    let images: Vec<_> = textures.iter().map(info).collect();
     // SAFETY: as the caller ensures.
     unsafe {
         let pool = vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes);
@@ -1141,7 +1188,7 @@ unsafe fn descriptor_set(
         let write = vk::WriteDescriptorSet::default().dst_set(set).descriptor_type(image);
         let writes: Vec<_> = (0..).zip(&images).map(|(n, image)| write.dst_binding(n).image_info(image)).collect();
         device.update_descriptor_sets(&writes, &[]);
-        Ok((pool, set))
+        Ok(Images { textures, pool, set })
     }
 }
 

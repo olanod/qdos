@@ -108,9 +108,10 @@ impl Window {
         &self.gpu.name
     }
 
-    /// Whether a world is behind the scene drawn last, or will be: it goes on by itself.
-    pub fn has_world(&self) -> bool {
-        self.has_world && self.backdrop.as_ref().is_some_and(Backdrop::goes_on)
+    /// How long after the scene drawn last the next is due, as a world is behind it, or will be, which
+    /// goes on by itself.
+    pub fn again(&self) -> Option<Duration> {
+        self.backdrop.as_ref().filter(|_| self.has_world)?.again()
     }
 
     /// Draws `scene`, with the `world` behind it or its background alone, into the window, now of
@@ -146,8 +147,8 @@ impl Window {
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
-                let backdrop = self.has_world.then(|| self.backdrop.get_or_insert_with(Backdrop::begin));
-                let world = backdrop.and_then(|backdrop| backdrop.world(&self.gpu));
+                let backdrop = self.has_world.then(|| self.backdrop.get_or_insert_with(|| Backdrop::begin(&self.gpu)));
+                let world = backdrop.and_then(Backdrop::world);
                 self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
                 let present = vk::PresentInfoKHR::default()
@@ -298,10 +299,10 @@ mod tests {
                 assert_eq!(told, shows);
             }
         }
-        assert!(!window.has_world());
+        assert_eq!(window.again(), None);
         for world in [true, false].repeat(10) {
             assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
-            assert_eq!(window.has_world(), world);
+            assert_eq!(window.again().is_some(), world);
         }
     }
 }
