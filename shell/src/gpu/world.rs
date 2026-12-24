@@ -244,6 +244,7 @@ impl Drop for Backdrop {
 
 /// A thing at rest in the world.
 pub struct Thing<'a> {
+    /// As `Model::read` accepted it: only then has each part its parent before it, so that the way up ends.
     pub model: &'a Model,
     /// Those that the model names, in its order, as `Group::read` gave them.
     pub groups: &'a [&'a Group],
