@@ -36,6 +36,9 @@ const DARK: [u8; 3] = [17, 44, 37];
 /// has none.
 const SHADE: f32 = 0.6;
 const HIGH: f32 = 1.5;
+/// How large a thing `looks` at the least to be drawn in high detail. A little larger, and one sees
+/// its low detail in the glasses; much smaller, and the high one is a waste.
+const SMALL: f32 = 0.22;
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -102,11 +105,7 @@ impl Shade {
 
     /// That of a thing with those corners, round and a little wider than it.
     fn under(corners: &[Corner]) -> [Shade; 4] {
-        let ends = |axis: usize| {
-            let along = corners.iter().map(|corner| corner.at[axis]);
-            along.fold([f32::MAX, f32::MIN], |[low, high], at| [low.min(at), high.max(at)])
-        };
-        let ([left, right], [bottom, _], [back, front]) = (ends(0), ends(1), ends(2));
+        let [[left, right], [bottom, _], [back, front]] = ends(corners);
         let dark = SHADE * (1.0 - (bottom - FLOOR) / HIGH).clamp(0.0, 1.0);
         [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|out| {
             let [x, z] = [(left, right, out[0]), (back, front, out[1])]
@@ -268,13 +267,32 @@ impl Part {
 
 impl Thing<'_> {
     /// Its corners in the world, and the triangles between them, as the `nth` thing, with so many
-    /// corners and triangles `left`: what it takes of these is gone. It is at rest and in high
-    /// detail, or in low if it has no other.
+    /// corners and triangles `left`: what it takes of these is gone. It is at rest, and in low
+    /// detail where it looks small, as far as it has both.
     fn placed(&self, nth: usize, left: &mut [usize; 2]) -> Result<(Vec<Corner>, Vec<u16>)> {
+        self.model.check(self.groups)?;
+        let [high, low] = [Detail::High, Detail::Low].map(|detail| self.in_detail(detail));
+        let small = high.0.is_empty() || !low.0.is_empty() && looks(&low.0) < SMALL;
+        let (corners, triangles) = if small { low } else { high };
+        let within = |corner: &Corner| corner.at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
+        if !corners.iter().all(within) {
+            return Err("it reaches past the sky".into());
+        }
+        if triangles.is_empty() {
+            return Err("nothing of it is to be seen".into());
+        }
+        let takes = [corners.len(), triangles.len() / 3];
+        let rest = [0, 1].map(|n| left[n].checked_sub(takes[n]));
+        let ([Some(corners_left), Some(triangles_left)], true) = (rest, nth < limits::THINGS) else {
+            return Err("with it there would be too many things, corners or triangles".into());
+        };
+        *left = [corners_left, triangles_left];
+        Ok((corners, triangles))
+    }
+
+    /// The corners and triangles that it has in this detail.
+    fn in_detail(&self, detail: Detail) -> (Vec<Corner>, Vec<u16>) {
         let Thing { model, groups, pose } = self;
-        model.check(groups)?;
-        let high = model.groups.iter().any(|placed| placed.detail == Detail::High);
-        let detail = if high { Detail::High } else { Detail::Low };
         let shown = model.groups.iter().zip(*groups).filter(|(placed, _)| placed.detail == detail);
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         for (placed, group) in shown {
@@ -302,21 +320,23 @@ impl Thing<'_> {
                 corners.push(Corner { at: moved(pose, at), normal: faced(pose, normal), colour: [r, g, b, ball] });
             }
         }
-        let within = |corner: &Corner| corner.at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
-        if !corners.iter().all(within) {
-            return Err("it reaches past the sky".into());
-        }
-        if triangles.is_empty() {
-            return Err("nothing of it is to be seen".into());
-        }
-        let takes = [corners.len(), triangles.len() / 3];
-        let rest = [0, 1].map(|n| left[n].checked_sub(takes[n]));
-        let ([Some(corners_left), Some(triangles_left)], true) = (rest, nth < limits::THINGS) else {
-            return Err("with it there would be too many things, corners or triangles".into());
-        };
-        *left = [corners_left, triangles_left];
-        Ok((corners, triangles))
+        (corners, triangles)
     }
+}
+
+/// The least and the most of these corners along each axis.
+fn ends(corners: &[Corner]) -> [[f32; 2]; 3] {
+    [0, 1, 2].map(|axis| {
+        let along = corners.iter().map(|corner| corner.at[axis]);
+        along.fold([f32::MAX, f32::MIN], |[low, high], at| [low.min(at), high.max(at)])
+    })
+}
+
+/// How large what has these corners looks from the eye, about: its longest side to its distance.
+fn looks(corners: &[Corner]) -> f32 {
+    let ends = ends(corners);
+    let longest = ends.map(|[low, high]| high - low).into_iter().fold(0.0, f32::max);
+    longest / ends.map(|[low, high]| (low + high) / 2.0).iter().map(|c| c * c).sum::<f32>().sqrt()
 }
 
 /// Where `pose` has what is `at` in it, and which way it has what faces `normal`.
@@ -404,6 +424,24 @@ pub(super) mod tests {
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
         let groups = vec![Placed { group: [0; 32], part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
+    }
+
+    /// A thing that has both details is drawn in high while it looks large, by its size as by its
+    /// distance, and in low from further on; one with a single detail is drawn in that.
+    #[test]
+    fn a_thing_that_looks_small_is_in_low_detail() {
+        let (high, group) = cube(Material::Satin, Detail::High);
+        let mut both = high.clone();
+        both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
+        // The low one of a single triangle, so that it is told apart.
+        let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
+        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32| {
+            let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..REST };
+            Thing { model, groups, pose }.placed(0, &mut [100; 2]).unwrap().1.len() / 3
+        };
+        assert_eq!([4.0, 5.0].map(|away| triangles(&both, &[&group, &low], away, 1.0)), [12, 1]);
+        assert_eq!([4.0, 5.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0)), [12, 1]);
+        assert_eq!(triangles(&high, &[&group], 5.0, 1.0), 12);
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
