@@ -1032,6 +1032,7 @@ unsafe fn staged(
         let mut texture = Texture { device: device.clone(), image, memory: backing, view: vk::ImageView::null() };
         texture.view = view(device, image, format, vk::ImageSubresourceRange { level_count: count, ..COLOR })?;
         let (buffer, memory, at) = mapped(device, memory, size as usize, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        // Before what may fail, so that the buffer goes with it.
         let staging =
             Staging { device: device.clone(), buffer, memory, image, levels: count, parts, begun: false, recorded: 0 };
         let mut to = slice::from_raw_parts_mut(at, size as usize);

@@ -492,10 +492,10 @@ fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
 /// there are.
 struct Taken<'a> {
     parts: vec::IntoIter<Cow<'a, [Vertex]>>,
-    /// The one being taken, and how many of it are.
+    /// The one being taken, and how many of it are taken.
     part: Cow<'a, [Vertex]>,
     at: usize,
-    /// How many are of all.
+    /// How many are taken of all.
     all: usize,
 }
 
@@ -807,10 +807,12 @@ impl Scene<'_> {
                 for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
                     let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
                     let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
+                        // Its alt shows, and its own quad is left out.
                         ink.extend(parts.to(end));
                         parts.to(after).for_each(drop);
                         continue;
                     };
+                    // Its alt is left out, and its own quad is the picture's.
                     ink.extend(parts.to(start));
                     parts.to(end).for_each(drop);
                     let kind = Kind::Picture { picture, size: *size, radius: *radius };
@@ -1710,7 +1712,7 @@ pub(crate) mod tests {
         let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
         let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
         assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
-        // Also where some of them are in what moves.
+        // Also where some of them are in what moves, and those did move.
         let moving = Moving { solid: 0..0, ink: 1..6, motion: Motion::Turns, left: 5.0, right: 5.0 };
         let moves = [Level { moving: vec![(moving, Went::default())], ..level[0].clone() }];
         let scene = Scene { world: vec![&moves], time: TURN / 3, ..scene };
