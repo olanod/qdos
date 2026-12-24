@@ -460,7 +460,9 @@ impl Views {
     /// Whether the user sees the marker. The microphone is to be open only if they do: a field that they
     /// picked and are still in listens again once they see it again.
     pub fn marker_seen(&self, seen: bool) {
-        self.voice.seen(seen);
+        if !self.voice.seen(seen) {
+            return;
+        }
         for view in self.views.iter().flatten() {
             view.inputs.give(Input::Seen);
         }
@@ -4914,6 +4916,17 @@ pub(crate) mod tests {
             viewer.input(client, [Input::Seen], Instant::now()).unwrap();
             assert_eq!(spoken.ear.is_asked_nothing(), changes);
         }
+    }
+
+    /// The views are told that the user sees the marker, or no more, only once: a shell says it at each turn.
+    #[test]
+    fn the_views_are_told_once_that_the_marker_is_seen() {
+        let ((giver, inputs), mut views) = (inputs().unwrap(), Views::default());
+        views.views[0] = Some(unserved(0, giver));
+        for seen in [true, true, false, false, true, true] {
+            views.marker_seen(seen);
+        }
+        assert_eq!(inputs.take().unwrap(), [Input::Seen; 2]);
     }
 
     /// The last words go where they were said, though the user picked a field elsewhere by then, which listens

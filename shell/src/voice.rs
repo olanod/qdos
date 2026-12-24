@@ -241,13 +241,14 @@ impl Voice {
     }
 
     /// Whether the user sees the marker. The microphone is to be open only if they do: as it goes from their
-    /// sight it closes, and only the text of what they said by then still comes.
-    pub(crate) fn seen(&self, seen: bool) {
+    /// sight it closes, and only the text of what they said by then still comes. Whether that changed.
+    pub(crate) fn seen(&self, seen: bool) -> bool {
         let mut state = self.lock();
-        state.unseen = !seen;
+        let changed = mem::replace(&mut state.unseen, !seen) == seen;
         if !seen {
             state.finish();
         }
+        changed
     }
 
     /// Whether a process hears.
