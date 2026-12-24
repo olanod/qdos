@@ -660,7 +660,7 @@ pub fn painted(size: [u32; 2], colour: impl Fn([f32; 2]) -> [f32; 4]) -> Picture
 fn sent(shown: Shown, pictures: &[Picture]) -> Shown {
     let pictures: Vec<_> = pictures
         .iter()
-        .map(|picture| Arc::new(gpu::Picture::new(picture.name(), File(picture.bytes().to_vec()))))
+        .map(|picture| Arc::new(gpu::Picture::new(picture.reference(), File(picture.bytes().to_vec()))))
         .collect();
     let mut levels = shown.levels.to_vec();
     for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {

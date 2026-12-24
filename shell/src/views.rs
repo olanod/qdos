@@ -1873,7 +1873,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let small = view::image_at::<()>(Id::root("small"), "Beans", &self.0);
             let mut small = s4_rui::View::new(small).into_protocol();
-            small.props.insert("picture".into(), PictureRef { width: 1, height: 1, ..self.0.name() }.into());
+            small.props.insert("picture".into(), PictureRef { width: 1, height: 1, ..self.0.reference() }.into());
             let small = s4_rui::Node::from_protocol(small);
             s4_rui::View::new(view::column().child(small).child(view::image("Beans", &self.0)))
         }
@@ -1892,7 +1892,7 @@ pub(crate) mod tests {
             // Such a file comes only from an app that sends it by other means than S4's.
             assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
             let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
-            assert_eq!(pictures, if kept { vec![beans.name()] } else { Vec::new() });
+            assert_eq!(pictures, if kept { vec![beans.reference()] } else { Vec::new() });
         }
     }
 
@@ -1906,21 +1906,21 @@ pub(crate) mod tests {
         let handed = |steps: &Steps| {
             let shown = lock(&steps.viewer.shared).shown.clone();
             let [(place, picture)] = &shown.levels[0].pictures[..] else { panic!("{:?}", shown.levels[0].pictures) };
-            assert_eq!(place.of, beans.name());
+            assert_eq!(place.of, beans.reference());
             picture.clone()
         };
         steps.settle();
         let picture = Arc::downgrade(&handed(&steps).unwrap());
-        assert_eq!(picture.upgrade().unwrap().of, beans.name());
-        let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.name(), file(of));
+        assert_eq!(picture.upgrade().unwrap().of, beans.reference());
+        let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
         assert!(!keep(&beans), "twice");
         assert!(!keep(&png(301, 200)), "not named");
-        assert!(!steps.viewer.keep(&steps.client, beans.name(), file(&png(301, 200))), "of another size than is named");
+        assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&png(301, 200))), "of another size than is named");
         let large = png(4096, 1024);
-        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.name(), file(&large)));
-        assert!(!steps.viewer.keep(&steps.client, beans.name(), file(&beans)), "no room");
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.reference(), file(&large)));
+        assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&beans)), "no room");
         steps.viewer.pictures.clear();
-        assert!(steps.viewer.keep(&steps.client, beans.name(), file(&beans)));
+        assert!(steps.viewer.keep(&steps.client, beans.reference(), file(&beans)));
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
         steps.lay_out();

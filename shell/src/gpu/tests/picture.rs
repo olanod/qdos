@@ -21,8 +21,8 @@ fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: 
         quad(at, [[0.0; 2], [1.0; 2]], [255; 3]),
         quad([at[0], at[0].map(|from| from + 40.0)], panels::SOLID, AFTER),
     ];
-    let picture = Arc::new(Picture::new(png.name(), File(png.bytes().to_vec())));
-    let pictures = vec![(Pictured { of: png.name(), instead: 0..1, size, radius }, Some(picture))];
+    let picture = Arc::new(Picture::new(png.reference(), File(png.bytes().to_vec())));
+    let pictures = vec![(Pictured { of: png.reference(), instead: 0..1, size, radius }, Some(picture))];
     let solid = placed(0, &[quad(whole, panels::SOLID, ground)]);
     let level = Level { solid, ink: placed(0, &ink), pictures, ..Level::default() };
     let mut panels = Panels::default();
