@@ -22,7 +22,7 @@ use std::{
 
 use conduits::decode;
 use qdos::{
-    CONNECTION_FD, Request, SystemEnd,
+    CONNECTION_FD, Power, SystemEnd,
     apps::{self, App, Grant, Name},
 };
 use rustix::{
@@ -174,7 +174,7 @@ impl Essential {
 /// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
 /// its requests to `requests`. One that ends is started again after a wait. Returns
 /// them, and a receiver of what became of their essential ones.
-pub fn start(bus: Bus, requests: mpsc::Sender<Request>, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
+pub fn start(bus: Bus, requests: mpsc::Sender<Power>, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
     let manifest = manifest(std::fs::read(apps::MANIFEST));
     let (essential, receiver) = watch::channel(manifest.as_deref().map_or_else(Essential::broken, Essential::of));
     let apps = manifest.unwrap_or_default();
@@ -196,7 +196,7 @@ pub type Cgroup = fn(&str, u32) -> io::Result<Option<OwnedFd>>;
 #[derive(Clone)]
 struct Shared {
     bus: Bus,
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<Power>,
     essential: watch::Sender<Essential>,
     cgroup: Cgroup,
     mailboxes: Mailboxes,
@@ -431,7 +431,7 @@ impl Process {
         &self,
         mut connection: Connection,
         bus: &Bus,
-        requests: &mpsc::Sender<Request>,
+        requests: &mpsc::Sender<Power>,
         stop: &mut oneshot::Receiver<()>,
     ) -> Result<(), Failure<Fault>> {
         let Process { name, child, .. } = self;

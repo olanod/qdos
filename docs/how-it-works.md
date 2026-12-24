@@ -47,7 +47,9 @@ ends ("Health and the watchdog").
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
   their USB device that holds their model's interfaces, claimed from their drivers
   (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
-  `speaker`, the sound streams, described below. The events of the
+  `speaker`, the sound streams, described below; `world`, to fill all that the user sees
+  around the panels: the system tells each app that has a conduit to its holder, so that
+  the shell knows whose world to draw. It draws none yet. The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`
   has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -97,6 +99,12 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a
   list and a turning box), the stress app (`stress/`) and the shell. The system
   daemon links none of it, which `just test` checks.
+
+An app may ask for a file of the user's to read, by the endings of the names it knows
+(`Request::File`). It needs no grant, as the user is to choose the file. It gets a
+read-only descriptor and the file's name, but never where the file is; or else the reason
+why there is none. The system has nothing yet to let the user choose with, and answers
+`NoPicker`.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
@@ -357,12 +365,18 @@ it out, as the VMs have no GPU it draws with.
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
-  started with its connection as the system does, and a conduit to the shell is all it gets
-  on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. As
-  the user closes it, an app that says it has something unsaved
-  ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and end itself, and the
-  line above its view says how to end it all the same ([views.rs](../shell/src/views.rs)). The
+  started with its connection as the system does. A conduit to the shell and the files it asks
+  for are all it gets on that ([apps.rs](../window/src/apps.rs)), but it is not confined, as it
+  runs as the user. The user chooses such a file in the desktop's own dialog, which names the
+  app: the desktop's portal opens it over the session's bus
+  ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
+  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog
+  at a time, and no next one for a while after one that closed without a file. The window opens
+  the file itself. Without a portal the answer is `NoPicker`. Once the last app ended, the
+  window closes, unless one crashed: then it says which, and stays. As the user closes it, an
+  app that says it has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked
+  to settle that and end itself, and the line above its view says how to end it all the same
+  ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the

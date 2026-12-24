@@ -2439,6 +2439,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
+name = "pictures"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "png",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2534,6 +2542,13 @@ name = "portable-atomic"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
+
+[[package]]
+name = "portal"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+]
 
 [[package]]
 name = "posix-regex"
@@ -2760,6 +2775,7 @@ dependencies = [
  "copypasta",
  "glasses",
  "panels",
+ "portal",
  "qdos",
  "qdos-shell",
  "rustix 1.1.4",

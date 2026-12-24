@@ -10,7 +10,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use qdos::apps::{App, Name};
+use qdos::{
+    Update,
+    apps::{App, Grant, Name},
+};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
 use tokio::sync::Notify;
 use tracing::warn;
@@ -21,6 +24,8 @@ pub struct Mailboxes {
     /// The apps at the other end of each app's conduits, whichever end named the
     /// other.
     others: Arc<BTreeMap<Name, BTreeSet<Name>>>,
+    /// The app that may show a world, if any.
+    world: Option<Name>,
     /// The apps connected, each with what waits for it.
     connected: Arc<Mutex<BTreeMap<Name, Waiting>>>,
 }
@@ -51,7 +56,8 @@ impl Mailboxes {
                 others.entry(other.clone()).or_default().insert(app.name.clone());
             }
         }
-        Mailboxes { others: Arc::new(others), connected: Arc::default() }
+        let world = apps.iter().find(|app| app.grants.contains(&Grant::World)).map(|app| app.name.clone());
+        Mailboxes { others: Arc::new(others), world, connected: Arc::default() }
     }
 
     /// Connects `app`: a conduit is opened with each other app connected, and its two
@@ -98,10 +104,16 @@ impl Mailbox {
         self.wake.notified().await;
     }
 
-    /// The ends that wait for the app, each with the app at the other end.
-    pub fn take(&self) -> impl Iterator<Item = (Name, OwnedFd)> + use<> {
+    /// The ends that wait for the app, each in the update that tells it of the app at the
+    /// other end.
+    pub fn take(&self) -> impl Iterator<Item = Update> + use<> {
         let ends = self.mailboxes.lock().get_mut(&self.app).map(|waiting| mem::take(&mut waiting.ends));
-        ends.into_iter().flatten()
+        let world = self.mailboxes.world.clone();
+        ends.into_iter().flatten().map(move |(app, socket)| Update::Conduit {
+            world: world.as_ref() == Some(&app),
+            app,
+            socket,
+        })
     }
 }
 
@@ -185,7 +197,11 @@ pub mod tests {
 
     /// The ends that wait for `mailbox`'s app, by the app at the other end.
     fn ends(mailbox: &Mailbox) -> Vec<(String, OwnedFd)> {
-        mailbox.take().map(|(app, end)| (app.to_string(), end)).collect()
+        let end = |update| match update {
+            Update::Conduit { app, socket, .. } => (app.to_string(), socket),
+            update => panic!("{update:?}"),
+        };
+        mailbox.take().map(end).collect()
     }
 
     /// The end of a new conduit to `other`, the one end that waits for `mailbox`'s app.
@@ -221,6 +237,20 @@ pub mod tests {
         let b = mailboxes.connect(&name("b"));
         assert!(joined(&opened(&a, "b"), &opened(&b, "a")));
         assert!(ends(&a).is_empty() && ends(&b).is_empty() && ends(&c).is_empty());
+    }
+
+    /// The app at the other end of a conduit to one that may show a world is told so, and that
+    /// one nothing of the kind.
+    #[test]
+    fn an_app_is_told_who_may_show_a_world() {
+        let b = App { grants: vec![Grant::World], ..app("b", &["a"]) };
+        let mailboxes = Mailboxes::new(&[app("a", &[]), b]);
+        let (a, b) = (mailboxes.connect(&name("a")), mailboxes.connect(&name("b")));
+        let told = |mailbox: &Mailbox| match mailbox.take().next() {
+            Some(Update::Conduit { app, world, .. }) => (app.to_string(), world),
+            got => panic!("{got:?}"),
+        };
+        assert_eq!([told(&a), told(&b)], [("b".into(), true), ("a".into(), false)]);
     }
 
     /// Once its ends are out, the system holds no copy of a conduit: it lasts past
