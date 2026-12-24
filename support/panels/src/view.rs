@@ -69,6 +69,10 @@ const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
+/// How wide the frame of a chosen card, row or column is, in pixels; and the room around what is in
+/// it, with the focus's ring outside the frame and a gap inside.
+pub(crate) const FRAME: f32 = 3.0 * BORDER;
+pub(crate) const FRAMED: f32 = RING + RING_GAP + FRAME + RING_GAP;
 /// How wide a field's caret is, in pixels, and how far along the field it is, of its width,
 /// while there is more text after it than shows; the role of a placeholder; and what shows for
 /// a character of a password.
@@ -412,14 +416,15 @@ impl Pen {
     /// as that one is to show. If `focused`, the focus's ring is the first, whatever
     /// else it has.
     fn surface(&mut self, rect: Rect, surface: &Surface, ground: Role, focused: bool) -> Option<()> {
-        let &Surface { fill, border, radius, .. } = surface;
+        let &Surface { fill, border, framed, radius, .. } = surface;
         let ring = |role| focused.then_some(role);
         let fill = fill.or(border.map(|_| ground));
         // Most boxes only hold others: these need not look for ink under them.
         if fill.is_none() && !focused {
             return Some(());
         }
-        let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
+        let border = (border, if framed { FRAME } else { BORDER });
+        let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), border, (fill, 0.0)];
         self.goes_over(rect);
         let mut within = 0.0;
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
