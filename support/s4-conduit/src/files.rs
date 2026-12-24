@@ -72,9 +72,10 @@ impl Files {
     /// gives the app what `got` makes of it, or of why there is none. That may take minutes, and it
     /// goes on though the shell opens the view anew. An app asks as the user wants a file.
     ///
-    /// The user chooses one file at a time: an app that asks again meanwhile gets the one that they
-    /// choose then, whatever `endings` it now has. If it ends the effect instead, the file comes to
-    /// nothing, though what the user chooses in stays open.
+    /// The user chooses one file at a time. If the app asks again meanwhile, they are not asked twice:
+    /// the one they choose then is for what it asked last. If that has other `endings`, or if the app
+    /// ends the effect, the file comes to nothing, though what the user chooses in stays open, and
+    /// only after that are they asked for the other endings.
     pub fn choose<M>(
         &self,
         endings: Endings,
@@ -82,10 +83,11 @@ impl Files {
     ) -> Effect<M> {
         let [service, choose] = self.asks.clone();
         let endings = Value::Array(endings.iter().map(|ending| Value::from(&**ending)).collect());
-        let files = self.clone();
+        let answer = Arc::clone(&self.answer);
         Effect::host_service(Files::KEY, service, choose, endings, move |_| {
             // None only if another host than that of these `Files` runs the app.
-            got(files.take().unwrap_or(Err(NoFile::NoPicker)))
+            let answer = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+            got(answer.unwrap_or(Err(NoFile::NoPicker)))
         })
     }
 
@@ -99,13 +101,8 @@ impl Files {
         (self.asks == [service, operation]).then_some(endings)?.try_into().ok()
     }
 
-    /// Puts the `answer` there for the effect that ends next.
+    /// Leaves the `answer` there for the effect that ends next.
     pub(crate) fn put(&self, answer: Answer) {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
-    }
-
-    /// Takes the answer that was put there, unless an effect did.
-    pub(crate) fn take(&self) -> Option<Answer> {
-        self.answer.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }

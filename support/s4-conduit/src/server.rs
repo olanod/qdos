@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    mem,
     ops::ControlFlow,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::Arc,
@@ -58,19 +57,20 @@ pub struct Server {
     due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
     looks: bool,
-    /// What the app asks for files by, if a host runs it, and the one that it asked for.
+    /// What the app asks for files by, if a host runs it.
     files: Option<Files>,
+    /// The endings of the file that the app waits for. Each session has it say so again, as the last
+    /// may have ended before a command of the app's was run.
+    wants: Option<Endings>,
+    /// The request that the system has, one at a time, until the app is given what came of it.
     asked: Option<Asked>,
 }
 
-/// A file that the app asked for. If it doesn't want it any more, that is only seen as it is given.
-enum Asked {
-    /// The system is yet to be asked.
-    Due(Endings),
-    /// The system was asked, and is yet to reply.
-    Sent,
-    /// The app is yet to get it.
-    Answered(Result<Chosen, NoFile>),
+/// A request to the system for a file.
+struct Asked {
+    endings: Endings,
+    /// The system's reply, once it came.
+    file: Option<Result<Chosen, NoFile>>,
 }
 
 /// A flow, which holds a place among the session's open flows until it closes or
@@ -98,6 +98,7 @@ impl Server {
             due: None,
             looks: false,
             files: None,
+            wants: None,
             asked: None,
         })
     }
@@ -107,29 +108,32 @@ impl Server {
         Server { files: Some(files), ..self }
     }
 
-    /// Asks the `system` for a file, if the app newly wants one.
+    /// Asks the `system` for the file that the app wants, unless another request waits.
     pub(crate) fn ask(&mut self, system: &System) -> Result<(), Error> {
-        if let Some(Asked::Due(endings)) = &mut self.asked {
-            system.request(Request::File(mem::take(endings)))?;
-            self.asked = Some(Asked::Sent);
+        if self.asked.is_none()
+            && let Some(endings) = &self.wants
+        {
+            system.request(Request::File(endings.clone()))?;
+            self.asked = Some(Asked { endings: endings.clone(), file: None });
         }
         Ok(())
     }
 
-    /// Takes the system's `reply`, which is to the one request there is, for the app to get once the
-    /// shell sees the view.
+    /// Takes the system's `reply` to the request, for the app to get once the shell sees the view.
     pub(crate) fn replied(&mut self, reply: Reply) {
-        self.asked = Some(Asked::Answered(match reply {
-            Reply::File(file) => file,
-            Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
-        }));
+        if let Some(asked) = &mut self.asked {
+            asked.file = Some(match reply {
+                Reply::File(file) => file,
+                Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
+            });
+        }
     }
 
     /// Serves the view over the conduit `socket` in place of the last, in a new
     /// session, which waits for the shell's hello. The app's state stays.
     pub fn reconnect(&mut self, socket: OwnedFd) -> Result<(), Error> {
         self.link = Link::new(socket, Peer::Server)?;
-        (self.flows, self.last_flow) = (BTreeMap::new(), 0);
+        (self.flows, self.last_flow, self.wants) = (BTreeMap::new(), 0, None);
         Ok(())
     }
 
@@ -142,7 +146,7 @@ impl Server {
     /// for it to look, or to get a file. Only while the shell sees the view.
     pub fn timeout(&self) -> Option<Duration> {
         let now = Instant::now();
-        let at_once = self.looks || matches!(self.asked, Some(Asked::Answered(_)));
+        let at_once = self.looks || self.asked.as_ref().is_some_and(|asked| asked.file.is_some());
         let due = if at_once { Some(now) } else { self.due };
         Some(due.filter(|_| self.is_seen())?.saturating_duration_since(now))
     }
@@ -151,9 +155,9 @@ impl Server {
         self.link.state.phase() == Phase::Active
     }
 
-    /// Runs the app's timers if they are due, or else takes the next message from
-    /// the shell if one is there, or else has the app look if it is to, or get a file, and sends
-    /// what the app makes of it: breaks once the app exits. A turn takes one message, so S4
+    /// Gives the app the file that came for it, or else runs its timers if they are due, or else
+    /// takes the next message from the shell if one is there, or else has the app look if it is to,
+    /// and sends what the app makes of it: breaks once the app exits. A turn takes one message, so S4
     /// checks each event against all that the app sent for those before it.
     ///
     /// A stale event is dropped and acknowledged with a patch. A press or a
@@ -170,7 +174,12 @@ impl Server {
     /// only this session. Any other error ends the view, such as a fatal error
     /// from the shell, or a document over its limits, which the shell is told of.
     pub fn turn(&mut self) -> Result<ControlFlow<()>, Error> {
-        let turn = if self.is_seen() && self.due.is_some_and(|due| due <= Instant::now()) {
+        let seen = self.is_seen();
+        // First, for it to go to what the app asked before it came.
+        let answered = self.asked.take_if(|asked| seen && asked.file.is_some());
+        let turn = if let Some(Asked { endings, file: Some(file) }) = answered {
+            self.give(&endings, file)
+        } else if seen && self.due.is_some_and(|due| due <= Instant::now()) {
             self.due = None;
             self.session.tick().map_err(Error::Session).and_then(|turn| self.finish(turn))
         } else {
@@ -179,12 +188,11 @@ impl Server {
                 Ok(Some((Message::Event(event), Observe::DropStale))) => {
                     self.session.acknowledge(event.sequence).map_err(Error::Session).and_then(|turn| self.finish(turn))
                 }
-                Ok(None) if self.looks && self.is_seen() => {
+                Ok(None) if self.looks && seen => {
                     self.looks = false;
                     let turn = self.session.deliver_subscription(WOKEN, SubscriptionEvent::Tick);
                     turn.map_err(Error::Session).and_then(|turn| self.finish(turn))
                 }
-                Ok(None) if self.is_seen() => self.give(),
                 Ok(Some(_) | None) => Ok(ControlFlow::Continue(())),
                 Err(e) => Err(e),
             }
@@ -192,17 +200,16 @@ impl Server {
         turn.map_err(|e| self.link.end(e))
     }
 
-    /// Gives the app the file that came, or why there is none, if either did.
-    fn give(&mut self) -> Result<ControlFlow<()>, Error> {
-        let answered = self.asked.take_if(|asked| matches!(asked, Asked::Answered(_)));
-        let (Some(files), Some(Asked::Answered(file))) = (&self.files, answered) else {
+    /// Gives the app the `file` with one of the `endings`, or why there is none. It is closed if the
+    /// app doesn't want it any more, or wants one with other endings.
+    fn give(&mut self, endings: &Endings, file: Result<Chosen, NoFile>) -> Result<ControlFlow<()>, Error> {
+        let wanted = self.wants.take_if(|wants| wants == endings);
+        let (Some(files), Some(_)) = (&self.files, wanted) else {
             return Ok(ControlFlow::Continue(()));
         };
         files.put(file.map(Arc::new));
         let ends = EffectOutput::HostService(Ok(Value::Null));
         let turn = self.session.complete_effect(&EffectKey(Files::KEY.into()), ends);
-        // Still there if the app had ended the effect: the file is closed.
-        files.take();
         self.finish(turn.map_err(Error::Session)?)
     }
 
@@ -300,11 +307,11 @@ impl Server {
             {
                 self.offer(key, spec, parameters)
             }
-            // The user is not asked twice: neither for a second effect, nor for the same one, which a
-            // new session starts again.
-            HostCommand::StartEffect { request: request @ EffectRequest::HostService { .. }, .. } => {
+            HostCommand::StartEffect { key, request: request @ EffectRequest::HostService { .. } }
+                if key.0 == Files::KEY =>
+            {
                 let endings = self.files.as_ref().and_then(|files| files.asked(request)).ok_or(Error::Effect)?;
-                self.asked.get_or_insert(Asked::Due(endings));
+                self.wants = Some(endings);
                 Ok(None)
             }
             HostCommand::SendFlow { flow, bytes } => {
@@ -325,6 +332,9 @@ impl Server {
                 Ok(None)
             }
             HostCommand::CancelEffect { key } => {
+                if key.0 == Files::KEY {
+                    self.wants = None;
+                }
                 for flow in self.flows.values_mut() {
                     if matches!(flow, Flow::Offered(offered) if *offered == key) {
                         *flow = Flow::Cancelled;
