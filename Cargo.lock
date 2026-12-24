@@ -3297,6 +3297,9 @@ dependencies = [
 [[package]]
 name = "scenery"
 version = "0.1.0"
+dependencies = [
+ "pictures",
+]
 
 [[package]]
 name = "scoped-tls"

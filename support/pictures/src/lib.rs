@@ -7,8 +7,9 @@
 //! A palette's colours may be see-through; a single colour that stands for it (`tRNS` without a
 //! palette) may not be there. Its colours are taken as sRGB, whatever it says of them.
 //!
-//! No checksum in it is checked: whoever sent the file said its hash, which is for the caller to
-//! compare.
+//! No checksum in it is reckoned, neither PNG's own nor that of its compressed data: whoever sent the
+//! file said its hash, which is for the caller to compare. A chunk between two of its data's is
+//! skipped and they are joined, which PNG does not allow, and other readers refuse.
 //!
 //! `miniz_oxide` inflates it, whose own code may index and panic. It is held good as it has no
 //! `unsafe`, writes only into the rows it is given, of a length known before, and came through two
@@ -33,8 +34,7 @@ pub const MAX_PIXELS: u32 = 1 << 22;
 /// pixels is right where some are see-through.
 pub type Pixel = [u8; 4];
 
-/// A picture's pixels, row by row from the top: in its own size, then in smaller and smaller levels,
-/// each half as wide and high as the last, down to one that is a single pixel wide or high.
+/// A picture's pixels, row by row from the top: in its own size, then its smaller [`levels`].
 pub struct Picture {
     pub levels: Vec<Vec<Pixel>>,
 }
@@ -132,11 +132,17 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
         }
         above = row;
     }
+    Ok(Picture { levels: levels(pixels, width).collect() })
+}
+
+/// `pixels`, `width` in a row, then the levels after them, each half as wide and high as the last, down
+/// to one that is a single pixel wide or high.
+pub fn levels(pixels: Vec<Pixel>, width: usize) -> impl Iterator<Item = Vec<Pixel>> {
     let levels = iter::successors(Some((pixels, width)), |(last, width)| {
         let half = half(last, *width);
         (!half.is_empty()).then_some((half, width / 2))
     });
-    Ok(Picture { levels: levels.map(|(level, _)| level).collect() })
+    levels.map(|(level, _)| level)
 }
 
 /// The next chunk of a file: what it is, and what is in it.
@@ -201,7 +207,7 @@ fn half(level: &[Pixel], width: usize) -> Vec<Pixel> {
             for pixel in [a, b, c, d] {
                 sum.iter_mut().zip(pixel).for_each(|(sum, of)| *sum += u16::from(of));
             }
-            sum.map(|sum| (sum / 4) as u8)
+            sum.map(|sum| ((sum + 2) / 4) as u8)
         }));
     }
     half
