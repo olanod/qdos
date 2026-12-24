@@ -22,8 +22,7 @@ impl Tree {
         let choice = Choice::new(node, "index", "index");
         let radius = CONTROL_RADIUS * line;
         let across = What::Box(Surface { radius, ..QUIET });
-        let style =
-            Style { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, ..self.style(node.layout, at) };
+        let style = Style { flex_wrap: FlexWrap::Wrap, ..self.directed(node.layout, FlexDirection::Row, at) };
         let inside = self.add(choice.all(across), style, at)?;
         let labels = node.children.iter().map(|option| {
             let role = shown_as(option, Role::Text);
@@ -84,6 +83,17 @@ mod tests {
         let view = drawn(&layout, None);
         assert_in_panel(&view);
         assert!(view.targets().iter().all(|(_, shown)| shown.is_some_and(|[from, to]| near(to[1] - from[1], ROW))));
+    }
+
+    /// Options that wrap are as far under each other as beside, if the app sets them apart.
+    #[test]
+    fn segments_set_apart_are_so_both_ways() {
+        let days = view::segmented(["Monday", "Tuesday", "Wednesday"], 0, |_| ()).width_units(30.0);
+        let mut document = document(view::column().child(days));
+        document.root.children[0].layout.gap = 1.0.try_into().unwrap();
+        let layout = laid_out(&document);
+        let [first, second, third] = ["Monday", "Tuesday", "Wednesday"].map(|day| around(&layout, day).rect);
+        assert!(near(second[0][0] - first[1][0], CH) && near(third[0][1] - first[1][1], CH), "{first:?} {third:?}");
     }
 
     /// Options whose labels are cut, as the document has too much text, are only as wide as

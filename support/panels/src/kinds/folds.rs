@@ -14,8 +14,8 @@ use crate::{
 
 /// How wide a chevron is with its gap, in ems: how far in what a row holds is set.
 const CHEVRON: f32 = 1.0 + ICON_GAP;
-/// What is below what a section holds, in lines: more than there is between rows of buttons in it,
-/// so that they read as one, apart from the next section.
+/// What is below what a section holds, in lines: more than there is between rows of buttons up to a
+/// `ch` apart, so that they read as one, clear of the next section.
 const BELOW: f32 = 0.75;
 
 impl Tree {
@@ -111,7 +111,8 @@ mod tests {
         assert_eq!([0, 1, 2].map(|row| app.press(row)), [Some(1), Some(2), Some(3)]);
     }
 
-    /// Rows of buttons in an open section are nearer to each other than to the next section.
+    /// Rows of buttons in an open section, a `ch` apart, are nearer to each other than to the next
+    /// section, by a quarter at least.
     #[test]
     fn what_a_section_holds_reads_as_one() {
         let row = view::row()
