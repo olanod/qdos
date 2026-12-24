@@ -189,7 +189,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
   under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
-  it was too soon. The log has a line for each step, and says which thing is gone and why.
+  it was too soon. The log says how far it gives way, which thing is gone, and why.
+- **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
+  ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the
+  shell's log slowly, and a full pipe would hold the panels up.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every

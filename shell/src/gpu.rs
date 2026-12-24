@@ -39,6 +39,7 @@ pub mod window;
 mod world;
 
 pub use picture::Picture;
+pub(crate) use world::GIVEN;
 #[cfg(test)]
 pub(crate) use world::tests::cube;
 pub use world::{Backdrop, Thing, Things, World};

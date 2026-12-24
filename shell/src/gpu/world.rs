@@ -11,10 +11,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ash::vk;
@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     Result,
+    rare::Rare,
     scene::Eye,
     watch::{self, Watch},
 };
@@ -73,8 +74,10 @@ const SMALL: f32 = 0.17;
 /// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
 /// it has 4 left beside the panels and the rest of a world.
 const MOST: [usize; 3] = [32, 40_000, 50_000];
-/// How many of the things that a world is given are looked at.
-const GIVEN: usize = 64;
+/// How many of the things that an app names in its world are looked at.
+pub(crate) const GIVEN: usize = 64;
+/// How many of a world's faults a line of the log has.
+const FAULTS: usize = 3;
 
 /// A corner of the floor, or of the sky from the eye, and where in its first picture.
 #[repr(C)]
@@ -186,17 +189,20 @@ struct Told {
 pub struct Things {
     pub floor: bool,
     each: Arc<[Thing]>,
+    /// Why others are not among them, for the log.
+    pub refused: Arc<[String]>,
 }
 
 impl Things {
     pub fn new(floor: bool, each: impl IntoIterator<Item = Thing>) -> Things {
-        Things { floor, each: each.into_iter().collect() }
+        Things { floor, each: each.into_iter().collect(), refused: Arc::default() }
     }
 
     /// Whether they are these, and not only like them; but none are as good as none.
     pub fn are(&self, other: &Things) -> bool {
         let none = self.is_empty() && other.is_empty();
-        self.floor == other.floor && (none || Arc::ptr_eq(&self.each, &other.each))
+        let same = self.floor == other.floor && self.refused == other.refused;
+        same && (none || Arc::ptr_eq(&self.each, &other.each))
     }
 }
 
@@ -232,8 +238,11 @@ pub struct Backdrop {
 enum Asked {
     /// To make a world of these things, and where it is to go.
     Make(Things, Sender<World>),
-    /// To free one that is done with: so many meshes at once would hold a frame up.
+    /// To free what is done with: so much at once would hold a frame up.
     Free(Box<dyn Send>),
+    /// To have the log say how far the world gives way; or nothing more of the last world, as that is gone.
+    Says(String),
+    Gone,
 }
 
 impl Backdrop {
@@ -247,18 +256,36 @@ impl Backdrop {
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
             let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };
             let ground = Arc::new(ground);
-            while let Ok(first) = asked.recv() {
+            // Of what is not drawn at all, and of what is left out for the panels.
+            let mut log = [Rare::default(), Rare::default()];
+            loop {
+                let now = Instant::now();
+                log.iter_mut().filter_map(|line| line.due(now)).for_each(|line| eprintln!("{line}"));
+                let first = match log.iter().filter_map(|line| line.after(now)).min() {
+                    Some(after) => asked.recv_timeout(after),
+                    None => asked.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+                    return;
+                }
                 // Only the one asked for last is waited for.
                 let mut last = None;
-                for one in iter::once(first).chain(asked.try_iter()) {
+                for one in first.into_iter().chain(asked.try_iter()) {
                     match one {
                         Asked::Make(things, next) => last = Some((things, next)),
                         Asked::Free(done) => drop(done),
+                        Asked::Says(line) => log[1].says(Some(line)),
+                        Asked::Gone => {
+                            last = None;
+                            log.iter_mut().for_each(|line| line.says(None));
+                        }
                     }
                 }
                 if let Some((things, next)) = last {
+                    let (world, faults) = World::new(ground.clone(), &things);
+                    log[0].says(in_a_line(&faults));
                     // One that nobody waits for any more is dropped here.
-                    let _ = next.send(World::new(ground.clone(), &things));
+                    let _ = next.send(world);
                 }
             }
         };
@@ -283,7 +310,8 @@ impl Backdrop {
         if let Some(world) = &self.world
             && let Some(took) = self.watch.frame(now, took)
         {
-            world.gives_way(self.watch.step(), took);
+            let line = world.gives_way(self.watch.step(), took);
+            line.into_iter().for_each(|line| self.asks(Asked::Says(line)));
         }
     }
 
@@ -302,55 +330,51 @@ impl Backdrop {
             Some(Err(TryRecvError::Empty)) | None => {}
         }
         let world = self.world.as_ref()?;
-        let bare = |floor| World::new(world.ground.clone(), &Things::new(floor, []));
+        let bare = |floor| World::new(world.ground.clone(), &Things::new(floor, [])).0;
+        let nothing = Things::new(self.things.floor, []);
         match things {
-            None if !self.things.is_empty() => {
+            None if !self.things.are(&nothing) => {
                 let bare = bare(self.things.floor);
-                self.things = Things::new(self.things.floor, []);
-                // It may have come by now.
-                let made = self.made.take();
-                self.free(made);
+                // The next may have come by now.
+                let done = (mem::replace(&mut self.things, nothing), self.made.take());
+                self.asks(Asked::Free(Box::new(done)));
                 self.becomes(bare);
+                self.asks(Asked::Gone);
             }
             Some(things) if self.made.is_none() && !things.are(&self.things) => {
                 if self.things.is_empty() && things.floor != self.things.floor {
                     let bare = bare(things.floor);
                     self.becomes(bare);
                 }
-                self.things = things.clone();
-                self.made = self.maker.as_ref().map(|(ask, _)| {
-                    let (next, made) = mpsc::channel();
-                    // Without the thread `made` says so.
-                    let _ = ask.send(Asked::Make(things.clone(), next));
-                    made
-                });
+                let last = mem::replace(&mut self.things, things.clone());
+                self.asks(Asked::Free(Box::new(last)));
+                let (next, made) = mpsc::channel();
+                self.asks(Asked::Make(things.clone(), next));
+                // Without the thread it says so.
+                self.made = Some(made);
             }
             _ => {}
         }
         self.world.as_ref().filter(|_| things.is_some())
     }
 
-    /// Goes on with this world. The log gets what it says that the last one didn't.
-    fn becomes(&mut self, mut world: World) {
+    /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
+    fn becomes(&mut self, world: World) {
         let (step, steps) = (self.watch.step(), world.steps.len());
         if let Some(last) = step.min(steps).checked_sub(1) {
             let what = &world.steps[last];
-            let says =
-                format!("The world comes at step {} of {steps}, as frames took the GPU too long: {what}", last + 1);
-            world.says.push(says);
+            let line = format!("The world comes as it gives way by {} of {steps} steps. The last: {what}", last + 1);
+            self.asks(Asked::Says(line));
         }
-        let last = self.world.as_ref().map_or(&[][..], |last| &last.says);
-        world.says.iter().filter(|says| !last.contains(says)).for_each(|says| eprintln!("{says}"));
         self.watch.changed(steps);
         world.step.store(step, Ordering::Relaxed);
         let last = self.world.replace(Arc::new(world));
-        self.free(last);
+        self.asks(Asked::Free(Box::new(last)));
     }
 
-    /// Has the thread free what is done with. The last frames may still use it: then they are who frees it.
-    fn free(&self, done: impl Send + 'static) {
+    fn asks(&self, one: Asked) {
         if let Some((ask, _)) = &self.maker {
-            let _ = ask.send(Asked::Free(Box::new(done)));
+            let _ = ask.send(one);
         }
     }
 }
@@ -452,7 +476,7 @@ impl Ground {
         &self,
         thing: &Thing,
         floor: bool,
-        says: &mut Vec<String>,
+        faults: &mut Vec<String>,
         (left, unshaded): &mut ([usize; 3], f32),
         others: [usize; 3],
     ) -> Result<(Weighs, [Option<Mesh>; 3])> {
@@ -463,7 +487,7 @@ impl Ground {
         if floor && !about && under[0].dark > 0.0 {
             shade = Shade::fitted(under, unshaded);
             if shade.is_none() {
-                says.push(format!("thing {} of the world has no shade: there is too much of it already", thing.nth));
+                faults.push(format!("thing {} of the world has no shade: there is too much of it already", thing.nth));
             }
         }
         let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
@@ -488,8 +512,6 @@ pub struct World {
     floor: bool,
     shades: Meshes,
     things: Meshes,
-    /// Why something of it is not drawn, for the log.
-    says: Vec<String>,
     /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
     /// how many of them it is drawn at.
     steps: Vec<String>,
@@ -497,26 +519,22 @@ pub struct World {
 }
 
 impl World {
-    /// The world of these things, on this ground. A thing is not drawn, and it says why, that is not a
+    /// The world of these things, on this ground, and what of them is not drawn, and why: what is not a
     /// whole model, is too small or too large, reaches too far, has nothing to be seen, or is one too
     /// many, or whose mesh can't be made.
-    fn new(ground: Arc<Ground>, things: &Things) -> World {
-        let (floor, mut says) = (things.floor, Vec::new());
-        if things.len() > GIVEN {
-            says.push(format!("{} things are given for the world: none past {GIVEN} is drawn", things.len()));
-        }
+    fn new(ground: Arc<Ground>, things: &Things) -> (World, Vec<String>) {
+        let (floor, mut faults) = (things.floor, things.refused.to_vec());
         let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
-        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
+        for (nth, thing) in things.iter().enumerate() {
             let mut less = left;
-            let others = things.iter().take(GIVEN).skip(nth + 1).map(Thing::least);
-            let others = others.fold([0; 3], |all, one| [0, 1, 2].map(|n| all[n] + one[n]));
-            match ground.meshes(thing, floor, &mut says, &mut less, others) {
+            let others = beside(thing, things[nth + 1..].iter(), left.0);
+            match ground.meshes(thing, floor, &mut faults, &mut less, others) {
                 Ok((weighs, meshes)) => {
                     left = less;
                     weights.push(weighs);
                     made.push(meshes);
                 }
-                Err(e) => says.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
+                Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
         }
         let (steps, drawn) = steps(&weights);
@@ -526,7 +544,7 @@ impl World {
             things.extend(high.map(|mesh| (highs, mesh)));
             things.extend(low.map(|mesh| (lows, mesh)));
         }
-        World { ground, floor, shades, things, says, steps, step: AtomicUsize::new(0) }
+        (World { ground, floor, shades, things, steps, step: AtomicUsize::new(0) }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -551,18 +569,18 @@ impl World {
         lock(&self.ground.left).extract_if(.., Staging::submitted).collect()
     }
 
-    /// Gives way to the panels by so many of its `steps` from the next frame on, and says why: the last
-    /// frames `took` the GPU so long.
-    pub(super) fn gives_way(&self, step: usize, took: Duration) {
+    /// Gives way to the panels by so many of its `steps` from the next frame on: what the log is to say of
+    /// it, as the last frames `took` the GPU so long. None if nothing can be left out of it.
+    pub(super) fn gives_way(&self, step: usize, took: Duration) -> Option<String> {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
-        // None if nothing can be left out of it.
-        let Some(what) = self.steps.get(step.min(before)) else { return };
-        if step > before {
-            let bound = watch::BOUND.as_millis();
-            eprintln!("The world gives way, as frames take the GPU {took:.1} ms of {bound}: {what}");
+        let what = self.steps.get(step.min(before))?;
+        let (bound, steps) = (watch::BOUND.as_millis(), self.steps.len());
+        let frames = format!("frames take the GPU {took:.1} ms of {bound}");
+        Some(if step > before {
+            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
         } else {
-            eprintln!("The world has room again, as frames take the GPU {took:.1} ms. Until now: {what}");
-        }
+            format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
+        })
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set.
@@ -615,6 +633,24 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
     Draws { shaders: SHADERS, vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
 }
 
+/// What the things after `thing` take at the least, as far as there is room for them beside it, with so
+/// much `left`.
+fn beside<'a>(thing: &Thing, after: impl Iterator<Item = &'a Thing>, left: [usize; 3]) -> [usize; 3] {
+    let least = thing.least();
+    after.map(Thing::least).fold([0; 3], |all, one| {
+        let with = [0, 1, 2].map(|n| all[n] + one[n]);
+        if (0..3).all(|n| least[n] + with[n] <= left[n]) { with } else { all }
+    })
+}
+
+/// The first of the `faults` in a line, and how many there are more.
+fn in_a_line(faults: &[String]) -> Option<String> {
+    let (first, more) = faults.split_at(faults.len().min(FAULTS));
+    let more = (!more.is_empty()).then(|| format!("and {} more faults", more.len()));
+    let line = first.iter().cloned().chain(more).collect::<Vec<_>>().join("; ");
+    (!line.is_empty()).then_some(line)
+}
+
 /// Each with the steps of its world that it is drawn at.
 type Meshes = Vec<(Range<usize>, Mesh)>;
 
@@ -641,9 +677,10 @@ struct Weighs {
 }
 
 /// The steps by which a world of these things gives way, by what is seen least, and what each leaves out:
-/// high detail, but for that of the nearest thing which has both and isn't about the viewer; the shades; that too; and then thing by thing,
-/// the one of the most triangles first, but what is about the viewer after all others. And at how many
-/// steps taken each thing's shade is drawn, and the thing in high detail and in low.
+/// high detail, but for that of the nearest thing which has both and isn't about the viewer; the shades;
+/// that too; and then thing by thing, the one of the most triangles first, but what is about the viewer
+/// after all others. And at how many steps taken each thing's shade is drawn, and the thing in high detail
+/// and in low.
 fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
     let both = (0..things.len()).filter(|&n| things[n].triangles.iter().all(Option::is_some));
     // A ground of both is not what one looks at, near as it is.
@@ -952,6 +989,28 @@ pub(crate) mod tests {
             [[0, 1], [12, 1]]
         );
         assert_eq!(triangles(&high, &[&group], 5.0, 1.0, 12, [1, 3, 1]), [12, 0]);
+    }
+
+    /// Things that there is no room for don't take the high detail of one that there is; the others do.
+    #[test]
+    fn room_is_left_for_what_fits() {
+        let (model, group) = cube(Material::Satin, Detail::High);
+        let [first, second] = [0.0, 1.0].map(|_| thing(&model, &[&group], Pose::IDENTITY));
+        let one = first.least();
+        let left = |things: usize| one.map(|of| things * of);
+        let after = || iter::repeat_n(&second, 40);
+        assert_eq!(beside(&first, after(), left(3)), left(2));
+        assert_eq!(beside(&first, after(), left(1)), [0; 3]);
+        assert_eq!(beside(&first, after().take(1), left(3)), one);
+    }
+
+    /// However many faults a world has, the log's line is short.
+    #[test]
+    fn faults_are_in_one_line() {
+        let faults = |n: usize| in_a_line(&vec!["a fault".to_owned(); n]);
+        assert!(faults(0).is_none());
+        assert_eq!(faults(2).unwrap(), "a fault; a fault");
+        assert_eq!(faults(65).unwrap(), "a fault; a fault; a fault; and 62 more faults");
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It

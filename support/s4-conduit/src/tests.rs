@@ -255,7 +255,8 @@ impl App for Size {
     fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
 }
 
-/// Whether it has a world, which it shows and tells, without a floor and with a tree in it, and a button that changes that.
+/// Whether it has a world, which it shows and tells, without a floor and with a tree in it, and a button that
+/// changes that.
 struct Garden(bool);
 
 impl Garden {

@@ -1023,7 +1023,8 @@ impl Viewer {
                     let world = client.world();
                     let files: BTreeSet<_> =
                         world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
-                    *self.shared.world() = self.stands.named(world);
+                    let things = self.stands.named(world);
+                    self.shows_things(things);
                     let named = named(client);
                     // For the log. Each counts once.
                     let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
@@ -1042,7 +1043,10 @@ impl Viewer {
                     self.posed = true;
                 }
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
-                Some(Received::File { name, bytes }) => *self.shared.world() = self.stands.came(name, &bytes),
+                Some(Received::File { name, bytes }) => {
+                    let things = self.stands.came(name, &bytes);
+                    self.shows_things(things);
+                }
             }
         }
         if !self.changed {
@@ -1052,6 +1056,12 @@ impl Viewer {
             }
         }
         Ok(())
+    }
+
+    /// Gives the frames what stands in the world. What stood there is freed only once they can go on.
+    fn shows_things(&self, things: Option<Things>) {
+        let last = mem::replace(&mut *self.shared.world(), things);
+        drop(last);
     }
 
     /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks

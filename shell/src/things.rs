@@ -1,29 +1,29 @@
 //! What stands in an app's world: its document names the files of each thing, and these come one by one.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use models::{Group, Model, Name};
 use s4_conduit::{
     Bytes, WORLD_BYTES,
-    s4_protocol::NodeId,
     world::{Named, World},
 };
 
-use crate::gpu::{Thing, Things};
+use crate::gpu::{GIVEN, Thing, Things};
 
 /// The world of a view, as far as its files came.
 #[derive(Default)]
 pub struct Stands {
     /// As the document has it, if it has a world.
     named: Option<World>,
-    /// Those that the document names, as they were read, and how many bytes each was.
+    /// Those that the document names or that show still, as they were read, and how many bytes each was.
     files: BTreeMap<Name, (File, usize)>,
-    /// What each node shows.
-    shows: Vec<(NodeId, Thing)>,
+    /// What shows, each as the document named it then.
+    shows: Vec<(Named, Thing)>,
     /// The same, as given last.
     given: Option<Things>,
-    /// Why some are not drawn, as the log has it.
-    refused: Vec<String>,
 }
 
 enum File {
@@ -39,8 +39,6 @@ impl Stands {
             *self = Stands::default();
         }
         self.named = named;
-        let named = self.named.iter().flat_map(|world| &world.things);
-        self.files.retain(|name, _| named.clone().any(|thing| thing.files.contains(name)));
         self.things()
     }
 
@@ -48,9 +46,16 @@ impl Stands {
     pub fn came(&mut self, name: Name, Bytes(bytes): &Bytes) -> Option<Things> {
         let mut named = self.named.iter().flat_map(|world| &world.things);
         let is_model = named.clone().any(|thing| thing.files.first() == Some(&name));
-        if is_model || named.any(|thing| thing.files.contains(&name)) {
-            let held: usize = self.files.values().map(|(_, bytes)| bytes).sum();
-            let file = if (held + bytes.len()) as u64 > WORLD_BYTES {
+        let is_named = is_model || named.any(|thing| thing.files.contains(&name));
+        if is_named && matches!(self.files.get(&name), None | Some((File::Refused(_), _))) {
+            if !self.has_room(bytes.len()) {
+                // What shows only until another body has come goes first.
+                let named: BTreeSet<_> =
+                    self.named.iter().flat_map(|world| &world.things).flat_map(|t| &t.files).collect();
+                self.shows.retain(|(shown, _)| shown.files.iter().all(|file| named.contains(file)));
+                self.files.retain(|name, _| named.contains(name));
+            }
+            let file = if !self.has_room(bytes.len()) {
                 Err(format!("the world has files of over {WORLD_BYTES} bytes"))
             } else if is_model {
                 Model::read(bytes).map(|model| File::Model(Arc::new(model))).map_err(|e| e.to_string())
@@ -63,31 +68,45 @@ impl Stands {
         self.things()
     }
 
+    /// Whether there is room for a file of so many `bytes`.
+    fn has_room(&self, bytes: usize) -> bool {
+        self.files.values().map(|(_, bytes)| bytes).sum::<usize>() + bytes <= WORLD_BYTES as usize
+    }
+
     /// The things to show: each as it is named once all its files are there, and until then as its node
     /// showed last, where it is to be now. They are those given last, unless something differs.
     fn things(&mut self) -> Option<Things> {
         let World { floor, things } = self.named.as_ref()?;
         let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
-        for (nth, named) in things.iter().enumerate() {
+        if things.len() > GIVEN {
+            refused.push(format!("the world has {} things: none past {GIVEN} is drawn", things.len()));
+        }
+        for (nth, named) in things.iter().enumerate().take(GIVEN) {
             match self.whole(nth, named) {
-                Some(Ok(thing)) => shows.push((named.node, thing)),
+                Some(Ok(thing)) => shows.push((named.clone(), thing)),
                 Some(Err(e)) => refused.push(format!("thing {nth} of the world is not drawn: {e}")),
                 None => {
-                    let last = self.shows.iter().find(|(node, _)| *node == named.node);
-                    shows.extend(
-                        last.zip(named.pose).map(|((node, last), pose)| (*node, Thing { nth, pose, ..last.clone() })),
-                    );
+                    let last = self.shows.iter().find(|(shown, _)| shown.node == named.node);
+                    let there = |((shown, last), pose): (&(Named, Thing), _)| {
+                        (shown.clone(), Thing { nth, pose, ..last.clone() })
+                    };
+                    shows.extend(last.zip(named.pose).map(there));
                 }
             }
         }
-        refused.iter().filter(|why| !self.refused.contains(why)).for_each(|why| eprintln!("{why}"));
-        (self.shows, self.refused) = (shows, refused);
+        self.shows = shows;
+        let used: BTreeSet<_> =
+            things.iter().chain(self.shows.iter().map(|(shown, _)| shown)).flat_map(|t| &t.files).collect();
+        self.files.retain(|name, _| used.contains(name));
         let same = |given: &Things| {
-            let as_many = given.floor == floor && given.len() == self.shows.len();
+            let as_many = given.floor == floor && given.len() == self.shows.len() && *given.refused == refused;
             as_many && given.iter().zip(&self.shows).all(|(given, (_, thing))| given.is(thing))
         };
         if !self.given.as_ref().is_some_and(same) {
-            self.given = Some(Things::new(floor, self.shows.iter().map(|(_, thing)| thing.clone())));
+            let shows = self.shows.iter().map(|(_, thing)| thing.clone());
+            let mut given = Things::new(floor, shows);
+            given.refused = refused.into();
+            self.given = Some(given);
         }
         self.given.clone()
     }
@@ -118,6 +137,7 @@ impl Stands {
 #[cfg(test)]
 mod tests {
     use models::{Detail, Material, Pose, name};
+    use s4_conduit::s4_protocol::NodeId;
 
     use super::*;
     use crate::gpu::cube;
@@ -137,6 +157,10 @@ mod tests {
     /// Of each thing that shows: which it is, its material, and how far to the right it is.
     fn shows(things: Option<Things>) -> Vec<(usize, Material, f32)> {
         things.unwrap().iter().map(|thing| (thing.nth, thing.model.groups[0].material, thing.pose.at[0])).collect()
+    }
+
+    fn refused(stands: &Stands) -> Vec<String> {
+        stands.given.as_ref().unwrap().refused.to_vec()
     }
 
     fn world(things: Vec<Named>) -> Option<World> {
@@ -178,7 +202,7 @@ mod tests {
             let mut stands = Stands::default();
             stands.named(world(vec![begins.clone()]));
             satin.iter().for_each(|file| _ = came(&mut stands, file));
-            assert!(shows(stands.named(world(vec![nowhere.clone()]))).is_empty() && stands.refused.len() == 1);
+            assert!(shows(stands.named(world(vec![nowhere.clone()]))).is_empty() && refused(&stands).len() == 1);
             assert_eq!(shows(stands.named(world(vec![somewhere.clone()]))), [(0, Material::Satin, 1.0)]);
         }
     }
@@ -220,7 +244,8 @@ mod tests {
             }
             assert_eq!(shows(stands.named(named)), [(1, Material::Metal, 0.0)]);
             let says = format!("thing 0 of the world is not drawn: {why}");
-            assert!(stands.refused.len() == 1 && stands.refused[0].starts_with(&says), "{:?}", stands.refused);
+            let refused = refused(&stands);
+            assert!(refused.len() == 1 && refused[0].starts_with(&says), "{refused:?}");
         }
     }
 
@@ -234,10 +259,48 @@ mod tests {
         let model = File::Model(Arc::new(Model::read(&satin[0]).unwrap()));
         stands.files.insert(name(&satin[0]), (model, WORLD_BYTES as usize - satin[1].len() + 1));
         assert!(came(&mut stands, &satin[1]).is_empty());
-        assert!(stands.refused[0].contains("bytes"));
+        assert!(refused(&stands)[0].contains("bytes"));
         stands.named(world(vec![]));
         stands.named(named);
         came(&mut stands, &satin[0]);
         assert_eq!(came(&mut stands, &satin[1]).len(), 1);
+    }
+
+    /// What shows only until another body has come takes room too, and goes if that needs it. A file that comes
+    /// again takes none.
+    #[test]
+    fn what_is_kept_to_show_is_counted() {
+        let [satin, metal] = [Material::Satin, Material::Metal].map(files);
+        let never = vec![vec![9; 10]];
+        for (spare, stays) in [(metal[0].len(), true), (metal[0].len() - 1, false)] {
+            let mut stands = Stands::default();
+            stands.named(world(vec![thing(1, &satin, 0.0)]));
+            satin.iter().for_each(|file| _ = came(&mut stands, file));
+            stands.files.get_mut(&name(&satin[0])).unwrap().1 = WORLD_BYTES as usize - satin[1].len() - spare;
+            assert_eq!(came(&mut stands, &satin[0]), [(0, Material::Satin, 0.0)]);
+            let next = world(vec![thing(1, &never, 0.0), thing(2, &metal, 0.0)]);
+            assert_eq!(shows(stands.named(next)), [(0, Material::Satin, 0.0)]);
+            let last = stays.then_some((0, Material::Satin, 0.0));
+            assert_eq!(
+                came(&mut stands, &metal[0]),
+                Vec::from_iter(last.into_iter().chain([(1, Material::Metal, 0.0)]))
+            );
+            stands.named(world(vec![thing(2, &metal, 0.0)]));
+            assert_eq!(stands.files.len(), 2, "nothing is kept of what has gone");
+        }
+    }
+
+    /// One past those that are looked at has its files, which no app sends again, and shows once it is one of
+    /// the first.
+    #[test]
+    fn a_world_shows_so_many_things() {
+        let satin = files(Material::Satin);
+        let mut stands = Stands::default();
+        let mut things: Vec<_> = (0..GIVEN as u64).map(|node| thing(node, &[], 0.0)).collect();
+        things.push(thing(1000, &satin, 0.0));
+        stands.named(world(things.clone()));
+        satin.iter().for_each(|file| assert!(came(&mut stands, file).is_empty()));
+        assert_eq!(refused(&stands).len(), 1 + GIVEN);
+        assert_eq!(shows(stands.named(world(things.split_off(1)))), [(GIVEN - 1, Material::Satin, 0.0)]);
     }
 }

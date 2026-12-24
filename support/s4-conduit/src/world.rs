@@ -64,8 +64,9 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
 /// eye of who looks straight ahead, with x to the right, y up, and what is ahead towards -z.
 ///
-/// It shows once its files have come, and as another body's come it keeps the last until all are there. The
-/// shell doesn't draw one that is out of the bounds of [`models::limits`], reaches further than [`REACH`],
+/// It shows once its files have come, and as another body's come it keeps the last until all are there, if
+/// there is room for both. That goes by the node: give things that come and go a key each. The shell
+/// doesn't draw one that is out of the bounds of [`models::limits`], reaches further than [`REACH`],
 /// or is too much beside the others, and its log says why.
 pub fn thing<M>(body: &Body, pose: Pose) -> Result<NodeBuilder<M>, BuildError> {
     let Pose { at, turn, scale } = pose;

@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod keymap;
 mod pad;
 mod pills;
+mod rare;
 pub mod scene;
 mod things;
 pub mod views;
