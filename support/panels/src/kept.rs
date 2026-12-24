@@ -1,6 +1,7 @@
 //! What the renderer keeps of a view from one layout of its document to the next: where
 //! the user is in it. The layout is what the app says, and this is what the user does with
-//! it, which changes how the layout is drawn, never the layout.
+//! it, which changes how the layout is drawn. The layout itself goes by it only for where the lines
+//! of splitters are ([`Layout::is_stale`]).
 //!
 //! It is kept by node. A node's id is its place unless its app keys it, so after an item
 //! before it goes, it may name the next one: the focus's ring shows where the focus is.
@@ -22,10 +23,11 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
     Part, Target, Way,
+    kinds::RATIO,
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
-    typing::Typing,
+    typing::{TYPED, Typing},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -48,6 +50,8 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
+    /// The scroll a key last scrolled, until it was asked for.
+    pub(crate) scrolled_by_key: Option<NodeId>,
     /// What was pressed, until it is let go.
     pub(crate) pressed: Option<Target>,
     /// Whether nothing stands out of its level.
@@ -131,7 +135,7 @@ pub(crate) struct Scrolled {
     pub past: f64,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
-    /// Whether there is more above, and below.
+    /// Whether there is more above, and below: once it moves, there is where it came from.
     pub more: [bool; 2],
     /// What the app is to know shows, and what it was told.
     pub seen: Option<Seen>,
@@ -148,12 +152,15 @@ pub(crate) struct Seen {
     pub first: u64,
     pub last: u64,
     pub offset: f64,
+    /// Whether it is at the edge that it follows.
+    pub follow: bool,
 }
 
 impl Seen {
-    /// Whether the items are the same.
+    /// Whether the items are the same, and it follows an edge or not as the other.
     fn is(&self, other: &Seen) -> bool {
-        (self.node, self.epoch, self.first, self.last) == (other.node, other.epoch, other.first, other.last)
+        let what = |seen: &Seen| (seen.node, seen.epoch, seen.first, seen.last, seen.follow);
+        what(self) == what(other)
     }
 }
 
@@ -161,8 +168,17 @@ impl Scrolled {
     /// What the app is to be told of it.
     fn report(&self) -> Option<UiEvent> {
         let seen = self.seen.filter(|seen| !self.told.as_ref().is_some_and(|(told, _)| told.is(seen)))?;
-        let Seen { node, epoch, first, last, offset } = seen;
-        Some(UiEvent::Scrolled { node, item: first, offset, follow: false, first, last, epoch })
+        let Seen { node, epoch, first, last, offset, follow } = seen;
+        Some(UiEvent::Scrolled { node, item: first, offset, follow, first, last, epoch })
+    }
+
+    /// Whether there is more that `way`.
+    pub fn goes(&self, way: Way) -> bool {
+        let [above, below] = self.more;
+        match way {
+            Way::Up => above,
+            Way::Down => below,
+        }
     }
 }
 
@@ -199,15 +215,15 @@ impl Kept {
             (self.focus, self.moved) = (to, true);
             self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
-                self.open = None;
+                self.shut();
             }
         }
     }
 
-    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing, or has
-    /// something open that it is not in.
+    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing or heard where it
+    /// is, or has something open that it is not in.
     pub fn rest_on(&mut self, target: Target) {
-        if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+        if !self.is_at_work() && (!self.any_opened() || self.holds(target)) {
             self.by_keys = false;
             self.focus_on(Some(target));
         }
@@ -239,6 +255,11 @@ impl Kept {
         self.more(node, way) || self.gazed == Some(Target { node, part: Part::Scroll(way) })
     }
 
+    /// The scroll that a key scrolled since this was last asked, if any, the last of them.
+    pub fn scrolled_by_key(&mut self) -> Option<NodeId> {
+        self.scrolled_by_key.take()
+    }
+
     /// Whether anything changed since the view was last drawn.
     pub fn changed(&self) -> bool {
         self.moved || self.redraw
@@ -265,11 +286,26 @@ impl Kept {
         (self.open, self.redraw) = (Some(node), true);
     }
 
-    /// Closes what is open, if anything: the focus goes back from there to what opened it.
+    /// Forgets what is open, if anything, and what the user looked for there: which it was.
+    fn shut(&mut self) -> Option<NodeId> {
+        let node = self.open.take()?;
+        self.texts.remove(&node);
+        Some(node)
+    }
+
+    /// What is open, and what the user looks for there, if they do.
+    pub(crate) fn sought(&self) -> Option<(NodeId, &str)> {
+        let node = self.open?;
+        Some((node, &self.texts.get(&node)?.value))
+    }
+
+    /// Closes what is open, if anything: the focus goes back from there to what opened it, and the
+    /// user types there no more.
     pub(crate) fn close(&mut self) {
-        let Some(node) = self.open.take() else { return };
+        let Some(node) = self.shut() else { return };
         self.redraw = true;
         if self.focus.is_some_and(|focus| focus.node == node) {
+            self.set_typing(false);
             self.focus_on(Some(Target { node, part: Part::Whole }));
         }
     }
@@ -278,8 +314,17 @@ impl Kept {
     /// answers, or else what it is in the document, if any.
     pub(crate) fn value(&self, item: &Item) -> Option<Option<f64>> {
         let ((by, value), node) = (item.value?, item.node?);
+        if by == TYPED {
+            return Some(self.texts.get(&node).map(|given| given.value.len() as f64).or(value));
+        }
         let given = self.values.iter().find(|((at, name), _)| *at == node && name.as_str() == by);
         Some(given.map_or(value, |(_, given)| number(&given.value)))
+    }
+
+    /// The share the user gave the first side of each splitter, until the app answers.
+    pub(crate) fn shares(&self) -> BTreeMap<NodeId, f64> {
+        let given = self.values.iter().filter(|((_, name), _)| name.as_str() == RATIO);
+        given.filter_map(|(&(node, _), given)| Some((node, number(&given.value)?))).collect()
     }
 
     /// Keeps the value that `event`, of a press in the document `given_in`, gives its node,
@@ -298,31 +343,33 @@ impl Kept {
         let (values, texts) = (&mut self.values, &mut self.texts);
         let count = values.len() + texts.len();
         values.retain(|&(node, _), given| given.stays(node, documents));
-        texts.retain(|&node, given| given.stays(node, documents));
+        // What the user looks for in what is open is no answer of the app's.
+        texts.retain(|&node, given| self.open == Some(node) || given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
-        let node = self.focus.map(|focus| focus.node);
-        let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
-        self.redraw |= self.typing.heard.take_if(ends).is_some();
+        let Some(node) = self.focus.map(|focus| focus.node) else { return };
+        self.typing.picked.take_if(|picked| !picked.stays(node, documents));
+        if self.typing.heard.take_if(|heard| !heard.stays(node, documents)).is_some() {
+            (self.typing.late, self.redraw) = (None, true);
+        }
     }
 
     /// Whether the scroll `node` has more `way`.
     pub(crate) fn more(&self, node: NodeId, way: Way) -> bool {
-        let [above, below] = self.scrolls.get(&node).map(|scroll| scroll.more).unwrap_or_default();
-        match way {
-            Way::Up => above,
-            Way::Down => below,
-        }
+        self.scrolls.get(&node).is_some_and(|scroll| scroll.goes(way))
     }
 
-    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there.
+    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there. It then has
+    /// more the other way too, at once, so that it follows that edge no more, whatever is laid out
+    /// before it is drawn.
     pub(crate) fn scroll_by(&mut self, node: NodeId, way: Way, by: f64) {
         if self.more(node, way)
             && let Some(scroll) = self.scrolls.get_mut(&node)
         {
-            scroll.past += match way {
-                Way::Up => -by,
-                Way::Down => by,
-            };
+            let [above, below] = &mut scroll.more;
+            match way {
+                Way::Up => (scroll.past, *below) = (scroll.past - by, true),
+                Way::Down => (scroll.past, *above) = (scroll.past + by, true),
+            }
             self.redraw = true;
         }
     }
@@ -362,7 +409,10 @@ impl Kept {
         let changes = self.over_all != over_all;
         if changes {
             self.over_all = over_all;
-            self.close();
+            // One that the user types in, to search it, closes once they are done.
+            if !self.typing.on {
+                self.close();
+            }
         }
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
@@ -434,9 +484,15 @@ impl Kept {
     /// Whether there is anything to [`report`](Self::report).
     pub fn is_due(&self) -> bool {
         self.focus_is_due()
-            || self.texts.values().any(Given::is_due)
+            || self.text_due().is_some()
             || self.values.values().any(Given::is_due)
             || self.scrolls.values().any(|scroll| scroll.report().is_some())
+    }
+
+    /// A text that the app was not told, but not what the user looks for in what is open.
+    fn text_due(&self) -> Option<(NodeId, &Given<String>)> {
+        let mut texts = self.texts.iter().map(|(&node, given)| (node, given));
+        texts.find(|&(node, given)| given.is_due() && !self.opened(node))
     }
 
     fn focus_is_due(&self) -> bool {
@@ -447,8 +503,7 @@ impl Kept {
     /// node the focus is on, the value that a press there gave, and what shows of a collection
     /// it is to send more of.
     pub fn report(&self) -> Option<UiEvent> {
-        let text = self.texts.iter().find(|(_, given)| given.is_due());
-        let text = text.map(|(&node, given)| UiEvent::Input { node, value: given.value.clone() });
+        let text = self.text_due().map(|(node, given)| UiEvent::Input { node, value: given.value.clone() });
         let focus = || self.focus_is_due().then(|| UiEvent::Focus { node: self.focus.map(|target| target.node) });
         let value = || {
             let ((node, name), given) = self.values.iter().find(|(_, given)| given.is_due())?;
@@ -475,8 +530,8 @@ impl Kept {
                     given.sequence = Some(sequence);
                 }
             }
-            &UiEvent::Scrolled { node, first, last, epoch, offset, .. } => {
-                let told = Seen { node, epoch, first, last, offset };
+            &UiEvent::Scrolled { node, first, last, epoch, offset, follow, .. } => {
+                let told = Seen { node, epoch, first, last, offset, follow };
                 let scroll = self.scrolls.values_mut().find(|scroll| scroll.seen.is_some_and(|seen| seen.node == node));
                 if let Some(scroll) = scroll {
                     scroll.told = Some((told, by));

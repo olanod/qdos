@@ -7,21 +7,22 @@
 //! and at no other time. The sound is in memory only until the model has heard it, and neither
 //! it nor what was said goes to a log.
 //!
-//! One thread does all of it but the load of a model. It takes the longest over the text, 2.5 s
-//! for 20 s of quick speech on the board, while the sound waits in the driver's buffer; between
-//! two words of it the shell's next ask is looked for. It is not while sound is heard, which
-//! takes 0.15 s for each second handed in at once: small pieces keep the shell waiting the least.
+//! One thread does all of it but the load of a model. While the model is at work, the microphone and
+//! the shell's asks are attended to between two tokens of a text and between two pieces of sound,
+//! so nothing that is said is lost between two sentences: it waits in memory, for 30 s at most, and
+//! then the shell hears that this was too slow. It takes the longest over a text, 2.5 s for 20 s of
+//! quick speech on the board.
 //!
 //! The microphone does not wait for the model, which loads for a second or more as the shell
-//! first asks: what is said meanwhile is heard once the model is there. After two minutes with
-//! nothing to hear the model's memory is free again.
+//! first asks: what is said meanwhile is heard once the model is there. After two minutes in which
+//! nobody spoke the model's memory is free again, and it is loaded anew once someone does.
 //!
-//! The 20 s and the pause are counted in samples, and the microphone has a clock beside them,
+//! The sentences and the pause are counted in samples, and the microphone has a clock beside them,
 //! which closes one that gives none. Each `Listen` has the microphone started anew, as what the
 //! driver still holds is of the time before.
 //!
-//! What tells that nobody speaks any more is a far smaller model (`finder`), of which `pause`
-//! makes the end of what is said.
+//! What tells that nobody speaks is a far smaller model (`finder`), the only one at work then, of
+//! which `pause` makes the end of each sentence.
 //!
 //! The way through the model: the sound comes in pieces (`engine`); the encoder makes a
 //! frame, a row of numbers, of each 20 ms (`encoder`); the decoder writes the text a token at

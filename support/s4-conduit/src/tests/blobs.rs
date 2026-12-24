@@ -119,6 +119,38 @@ fn a_picture_that_goes_meanwhile_harms_nothing() {
     }
 }
 
+/// A picture that a button takes away and brings back.
+struct Blinks(Picture, bool);
+
+impl App for Blinks {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let picture = if self.1 { view::row().child(view::image("a bean", &self.0)) } else { view::row() };
+        View::new(view::column().child(picture).button("blink", ()))
+    }
+
+    fn update(&mut self, _: (), _cx: &mut Cx<()>) {
+        self.1 = !self.1;
+    }
+}
+
+/// A picture that goes and comes back before the app is told that its file is taken still comes.
+#[test]
+fn a_picture_that_is_soon_back_comes() {
+    let bean = file([64, 48], 90, 0);
+    let (mut client, mut server) = connect(Blinks(Picture::png(&bean).unwrap(), true));
+    turn(&mut server);
+    until(&mut client, |client| client.drawing().is_some());
+    for _ in 0..2 {
+        press(&mut client, "blink");
+    }
+    for _ in 0..2 {
+        turn(&mut server);
+    }
+    assert!(files(&mut client, &mut server) == [bean]);
+}
+
 /// Past the pictures that the shell takes at once, one comes as another goes.
 #[test]
 fn a_picture_that_goes_gives_its_place_to_another() {
@@ -261,7 +293,7 @@ fn closes(client: &mut Client, script: &Script, code: u16) -> Result<Option<Rece
 }
 
 /// Of what an app offers, the shell takes only a picture that its document names, a PNG of a length
-/// and of sides it may have, and once.
+/// and of sides it may have; and of two offers of it the last alone.
 #[test]
 fn the_shell_takes_what_the_document_names() {
     let [bean, pea] = [1, 2].map(|seed| file([8, 8], 90, seed));
@@ -277,9 +309,8 @@ fn the_shell_takes_what_the_document_names() {
         assert!(!takes(&mut client, &script, offer));
     }
     assert!(takes(&mut client, &script, named(6)));
-    assert!(!takes(&mut client, &script, named(7)));
-    script.say(&Message::ResourceClose(Close { id: 6, code: 0, reason: String::new() }));
-    assert!(takes(&mut client, &script, named(8)));
+    assert!(takes(&mut client, &script, named(7)));
+    assert!(opens(&mut client, &script, 1, 6).is_none() && opens(&mut client, &script, 2, 7).is_some());
     for (sides, taken) in [([MAX_SIDE, 1], true), ([MAX_SIDE + 1, 1], false), ([1, MAX_SIDE + 1], false)] {
         let long = file(sides, 90, 0);
         let (mut client, script) = naming([&long]);

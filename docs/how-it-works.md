@@ -168,8 +168,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the world comes, as a world drawn at the frame's full size is too much for the A733's
   GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's scales only
   with our module, and without it shows black where a test commit says that all is well.
-  Once made, the world's pictures, 31 MB, and the display's two buffers for it stay until
-  the shell ends.
+  A thread makes the world, beside the frames, and these copy its pictures, 31 MB, to the GPU
+  1 MB each, before those of apps: it shows some half a second after it is made. It and the
+  display's two buffers for it then stay until the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -211,7 +212,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses.
+  on the glasses. A strong text is of the same glyphs, their edge a texel further out, and
+  a bit further apart. An app names an icon by S4's name for it, to be before a text or a label
+  ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
+  still gets its label from the app: that is its name, and it shows if the icon is not known.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
   `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
@@ -270,6 +274,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
   freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
   panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
+  A frame draws a level's text and shapes first, of all panels, then each picture once, for all places
+  of one size together; only something that goes over a picture, or a page with very many places to
+  compare, begins this anew ([rounds.rs](../support/panels/src/view/rounds.rs)). By a run on the A7Z each such step costs its GPU
+  some 15 µs, and nothing bounds them yet: one picture in 400 sizes may take 6 ms of each frame.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
@@ -313,37 +321,40 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do; of a long collection the app sends the part it is told shows, with
-  some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
-  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
-  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  PageDown do. A scroll across has them at its sides, and ← and → go along it. Of a long
+  collection the app sends the part it is told shows, with some around it, and bars show where
+  the rest will be. An app may have a scroll follow its
+  end, or its start: it stays there as more comes, until the user scrolls away, and again
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
+  after the user last looked at its scroll or near it, unless they go by the keys there, and
+  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
+  from elsewhere. The select at one that is not there yet presses nothing
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
   only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
   takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
-- **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
-  the other language goes on in that. The words so far show in the field. The user ends it with a
-  pause, or with the same keys again, and the app is told once, of the whole text
-  ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
-  after 20 s of speech; and any other key, or a select, ends it with the words that show, but
-  Escape drops them. The same keys while the text is still being written have the user speak on
-  once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
-  have one to speak, where the system can hear and not in a password. While it listens that key
-  shows how loud the user is, and ends it. One beside it changes the language, which stays so for
-  all fields, and as they speak keeps their words and goes on in the other: the app is told of
-  each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
-  these keys keep their place and only have the marker say why. Another takes the text
-  back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
-  that has the microphone. From the ask on, until that process says it is closed, the shell shows
-  a marker over all else, which also says why there is no text. Where the marker can't be seen,
-  with the display gone, or the window hidden or not in front, a dictation ends with the words
-  that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that
-  the user speaks, and nothing said is logged. In a window the same process hears, if the window's
-  `Settings` name it. It is started with `desktop` then, and takes the microphone that the user
-  chose for their desktop from its sound server, PulseAudio or PipeWire
+- **Dictation:** a text field that the user picks, by a press, a click or a key, listens
+  until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
+  nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
+  has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
+  so far show in the field, and at a pause the app is told of the whole sentence at once
+  ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
+  types meanwhile goes in after what they said by then. A press that sends the text or leaves
+  the field, as Enter, Tab or a button, closes the microphone and waits until their last words
+  are in, but 3 s at most; Escape drops those ([views.rs](../shell/src/views.rs)). With the
+  glasses alone, the keys on the panel have one to speak, where the system can hear and not
+  in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
+  which stays so for all fields. While they can't speak, as nothing hears any more, these keys
+  keep their place and only have the marker say why. Another takes the text back while there
+  is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
+  microphone. From the ask on, until that process says it is closed, the shell shows a marker
+  over all else, which also says so for some seconds if the listening ends by anything but the
+  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
+  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
+  app is told that the user speaks, and nothing said is logged. In a window the same process
+  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
+  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
@@ -424,8 +435,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
   the desktop has no GPU and draws with the processor there is none, but a plain colour. The world is drawn first and without depth, so that it hides nothing. Its four
   pictures, 31 MB with their smaller levels, are computed as it first shows, on threads
-  of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
-  then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
+  of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on the glasses, with
+  a frame for each part; the plain colour shows until then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does. A conduit to the shell and the files it asks

@@ -41,7 +41,9 @@ fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
     // never over none, where the field is flat.
     let field = textureSample(texels, filtered, abs(corner.uv)).r;
     let half_pixel = max(0.5 * fwidth(field), 1e-3);
-    let inside = smoothstep(0.5 - half_pixel, 0.5 + half_pixel, field);
+    // What is strong has it a texel further out, of the 12 from none of the field to all of it.
+    let edge = select(0.5, 0.5 - 1.0 / 12.0, corner.uv.y < 0.0);
+    let inside = smoothstep(edge - half_pixel, edge + half_pixel, field);
     // What is soft has no edge: it is as see-through as the field says.
     return vec4(corner.color.rgb, corner.color.a * select(inside, field, corner.uv.x < 0.0));
 }

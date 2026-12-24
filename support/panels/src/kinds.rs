@@ -21,7 +21,7 @@ use s4_protocol::{
 use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
-    Icon, Role,
+    Icon, Role, Way,
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
@@ -42,6 +42,7 @@ mod dialog;
 mod field;
 mod folds;
 mod form_field;
+mod icons;
 mod image;
 mod link;
 mod listbox;
@@ -58,6 +59,7 @@ mod select;
 mod skeleton;
 mod slider;
 mod splitter;
+pub(crate) use splitter::RATIO;
 mod status_bar;
 mod stepper;
 mod steps;
@@ -92,7 +94,14 @@ impl Tree {
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
             CoreWidget::Scroll => {
-                let scroll = Item { slice: self.slice(node), ..Item::new(Some(node.id), What::Scroll) };
+                let follows = match node.text("follow") {
+                    Some("start") => Some(Way::Up),
+                    Some("end") => Some(Way::Down),
+                    _ => None,
+                };
+                let across = goes_across(node);
+                let slice = self.slice(node).filter(|_| !across);
+                let scroll = Item { slice, across, follows, ..Item::new(Some(node.id), What::Scroll) };
                 let inside = self.add(scroll, self.scroll(node, at), at)?;
                 self.children(node, inside)
             }
@@ -182,11 +191,14 @@ impl Tree {
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
     /// than its parent gives it, and if it grows with no size of its own, it grows from
     /// nothing, so as not to push its parent open. What is in it starts at its top, so that
-    /// all of it can be scrolled to. Its `axis`, as all scroll vertically, and its `follow`
-    /// are dropped.
+    /// all of it can be scrolled to. One that goes across is as high as what is in it.
     fn scroll(&self, node: &WidgetInstance, at: At) -> Style {
         let mut style = Style { justify_content: Some(JustifyContent::FLEX_START), ..self.style(node.layout, at) };
-        style.overflow.y = Overflow::Hidden;
+        if goes_across(node) {
+            style.overflow.x = Overflow::Hidden;
+        } else {
+            style.overflow.y = Overflow::Hidden;
+        }
         if node.layout.grow.get() > 0.0 && node.layout.width == Length::Auto && node.layout.height == Length::Auto {
             style.flex_basis = Dimension::length(0.0);
         }
@@ -210,8 +222,7 @@ impl Tree {
         if let Some(does) = href.or(node.interaction.invoke.as_ref().map(|_| Does::Activate)) {
             return self.link(node, does, at);
         }
-        let text = node.text("text").unwrap_or_default();
-        let text = self.aligned(text, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
+        let text = self.said(node, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 
@@ -296,6 +307,11 @@ impl Tree {
     fn part(&mut self, what: What, at: At) -> Option<()> {
         self.add(Item::new(None, what), self.style(LayoutSpec::default(), at), at).map(drop)
     }
+}
+
+/// Whether `node`, a scroll, scrolls across.
+fn goes_across(node: &WidgetInstance) -> bool {
+    node.text("axis") == Some("horizontal")
 }
 
 #[cfg(test)]
