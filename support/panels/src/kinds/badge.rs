@@ -36,7 +36,7 @@ impl Tree {
             ..Style::default()
         };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
-        let pill = What::Box(Surface { radius: line, ..PLATE });
+        let pill = What::Box(Surface { radius: line, border: Some(Role::Raised), ..QUIET });
         let inside = self.add(Item::new(None, pill), style, seat)?;
         let tone = tone(node);
         if let Some((icon, role)) = tone {
@@ -76,6 +76,7 @@ mod tests {
     #[test]
     fn a_tone_is_told_by_its_icon() {
         let badge = |tone| view::badge::<()>("Tone", tone);
+        let pill = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
         let icons = [
             None,
             Some(Mark::Icon(Icon::CircleInfo, Role::Muted)),
@@ -85,7 +86,7 @@ mod tests {
         ];
         for (tone, icon) in TONES.into_iter().zip(icons) {
             let label = Mark::Text("Tone", if icon.is_some() { Role::Text } else { Role::Muted });
-            let expected: Vec<_> = [Some(A_PLATE), icon, Some(label)].into_iter().flatten().collect();
+            let expected: Vec<_> = [Some(pill), icon, Some(label)].into_iter().flatten().collect();
             assert_eq!(marks(&laid_out(&document(badge(tone)))), expected);
         }
         assert_readable(TONES.into_iter().fold(view::row(), |row, tone| row.child(badge(tone))));

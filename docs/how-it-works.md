@@ -84,7 +84,8 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 - **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
   shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
-  came from elsewhere, as from a program of its own.
+  came from elsewhere, as from a program of its own. An app with something unsaved declares
+  `CLOSE`, to be asked before the user closes its window.
 - **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
   volume, a rect of the view with boxes in it, shows its fallback where it is not.
   The app's pose flows move the boxes, one for each volume, on the conduit beside
@@ -98,6 +99,12 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a
   list and a turning box), the stress app (`stress/`) and the shell. The system
   daemon links none of it, which `just test` checks.
+
+An app may ask for a file of the user's to read, by the endings of the names it knows
+(`Request::File`). It needs no grant, as the user is to choose the file. It gets a
+read-only descriptor and the file's name, but never where the file is; or else the reason
+why there is none. The system has nothing yet to let the user choose with, and answers
+`NoPicker`.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
@@ -213,16 +220,21 @@ it out, as the VMs have no GPU it draws with.
   may, is one target around those in it
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box. What opens over the rest, as a menu
-  or a dialog, stands in front of it, 5.4 of the panel's pixels between where the two eyes see
-  it, and is drawn as much smaller as it is nearer, so it covers what it is laid out over;
-  what is under a dialog is dimmed, and can't be looked at or pressed: the dialog's ×
-  stands for S4's backdrop, as a slip of the head beside it is no answer
+  with the focus has a brass ring within its box. What is a thing of its own, as a card or
+  what is to press on its own surface, stands out of the panel towards the viewer, with a
+  weak shade around it and an edge that catches the light, and with the focus it comes
+  nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
+  the press brings waits until it was down ([raised.rs](../support/panels/src/view/raised.rs)).
+  What opens over the rest, as a menu or a dialog, stands further in front. How far each is, is in
+  [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its panel, a
+  dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it is laid
+  out over. What is under a dialog is dimmed, and can't be looked at or pressed: the
+  dialog's × stands for S4's backdrop, as a slip of the head beside it is no answer
   ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
   for it: each frame copies those where they are by then, a spinner turned or a switch's
   knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
-  over to a place, as a knob, the pill of the tab chosen or a dialog that rises, is there in
+  over to a place, as a knob, the pill of the tab chosen or what comes nearer, is there in
   130 ms. At most 64 things of a view move, and none once its app has stopped.
   `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
@@ -270,7 +282,14 @@ it out, as the VMs have no GPU it draws with.
   field typed in has gone, with no room for it, or with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
-  focus only once the gaze or Tab puts it there. A scroll with
+  focus only once the gaze or Tab puts it there. If the glasses' button began the typing
+  and there is no keyboard, the shell shows keys of its own by the field, in front of the
+  view ([pad.rs](../shell/src/pad.rs)). As the head turns they come to meet the look, moved
+  by each frame, and what is pressed is the key nearest to it. Over them are common words
+  that complete the one typed, but never in a password
+  ([words.rs](../shell/src/words.rs)). The list is Android's, under Apache 2.0: the image
+  carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
+  window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
@@ -306,8 +325,8 @@ it out, as the VMs have no GPU it draws with.
   down toggles: its up recenters (ahead becomes where the head faces, and the
   shell logs how far it faced from it, the yaw drifted), and its down selects,
   pressing what the gaze is on, or else what is focused, while a picture shows. The
-  glasses report no release, so leaving volume mode by that long press may select once
-  first.
+  glasses report no release, so a press comes up by itself, and leaving volume mode by that
+  long press may select once first.
 - **The mode kept:** the glasses' display is kept in their model's stereo mode, if
   it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
   side by side at 3840x1080. Any other mode, the one they start in or one they
@@ -357,9 +376,18 @@ it out, as the VMs have no GPU it draws with.
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
-  started with its connection as the system does, and a conduit to the shell is all it gets
-  on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. The
+  started with its connection as the system does. A conduit to the shell and the files it asks
+  for are all it gets on that ([apps.rs](../window/src/apps.rs)), but it is not confined, as it
+  runs as the user. The user chooses such a file in the desktop's own dialog, which names the
+  app: the desktop's portal opens it over the session's bus
+  ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
+  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog
+  at a time, and no next one for a while after one that closed without a file. The window opens
+  the file itself. Without a portal the answer is `NoPicker`. Once the last app ended, the
+  window closes, unless one crashed: then it says which, and stays. As the user closes it, an
+  app that says it has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked
+  to settle that and end itself, and the line above its view says how to end it all the same
+  ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the

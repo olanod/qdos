@@ -20,9 +20,10 @@ musl = true
 # The A7Z's GPU runs under a driver that is not conformant yet: a shell that fails
 # does not roll an update back.
 optional = true
-# It draws text with Atkinson Hyperlegible, under the SIL OFL, and links S4, under
-# the AGPL, whose licences go with it.
-licences = ["support/panels/fonts/OFL.txt", "support/s4-conduit/AGPL-3.0.txt"]
+# It draws text with Atkinson Hyperlegible, under the SIL OFL, completes what is typed
+# with words of Android's, under Apache 2.0, and links S4, under the AGPL: their
+# licences go with it.
+licences = ["support/panels/fonts/OFL.txt", "shell/words/NOTICE.txt", "support/s4-conduit/AGPL-3.0.txt"]
 
 [app.test]
 package = "qdos-user-test"

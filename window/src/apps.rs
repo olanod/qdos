@@ -1,7 +1,7 @@
 //! The apps' processes, started as qdos starts one: its connection to the system is its file
 //! descriptor `CONNECTION_FD`, and a conduit to the shell comes over it. The window is no
-//! system, so that conduit is all the app is ever sent: what it asks for is not answered. Nor
-//! is it confined: it runs as the user.
+//! system, so that conduit is all the app is ever sent, but for the answers to what it asks for
+//! ([`requests`](crate::requests)). Nor is it confined: it runs as the user.
 
 use std::{
     mem,
@@ -10,6 +10,10 @@ use std::{
         unix::process::CommandExt,
     },
     process::{Child, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -18,9 +22,11 @@ use qdos::{CONNECTION_FD, SystemEnd, ToUser, Update, VERSION, apps::Name};
 use qdos_shell::{Result, failed};
 use rustix::{
     io::{Errno, dup2, fcntl_dupfd_cloexec, retry_on_intr},
-    net::{AddressFamily, SocketFlags, SocketType, socketpair},
+    net::{AddressFamily, Shutdown, SocketFlags, SocketType, shutdown, socketpair},
     process::{Pid, WaitId, WaitIdOptions, waitid},
 };
+
+use crate::requests;
 
 /// How long the apps have to end, all together, once their connections are closed.
 const ENDS: Duration = Duration::from_secs(1);
@@ -36,7 +42,9 @@ pub struct Apps {
 struct App {
     name: String,
     process: Child,
-    system: Option<SystemEnd>,
+    system: Arc<SystemEnd>,
+    /// Whether the user faces it.
+    faced: Arc<AtomicBool>,
 }
 
 impl Apps {
@@ -44,7 +52,7 @@ impl Apps {
     /// its `name`, as its view would take the place of that one's. Once it ended, `wake` is
     /// called, from a thread of its own.
     pub fn start(&mut self, name: &str, mut app: Command, wake: impl FnOnce() + Send + 'static) -> Result<OwnedFd> {
-        if self.running.iter().any(|app| app.name == name) {
+        if self.runs(name) {
             return Err(format!("two apps are named {name}").into());
         }
         let pair = || {
@@ -52,9 +60,10 @@ impl Apps {
                 .map_err(failed::<Errno>("a conduit for the app"))
         };
         let ((ours, theirs), (view, socket)) = (pair()?, pair()?);
-        let system = SystemEnd::try_from(ours)?;
+        let system = Arc::new(SystemEnd::try_from(ours)?);
         system.send(&ToUser::Hello { version: VERSION })?;
-        system.send(&ToUser::Update(Update::Conduit { app: Name::try_from("shell".to_string())?, world: false, socket }))?;
+        let shell = Name::try_from("shell".to_string())?;
+        system.send(&ToUser::Update(Update::Conduit { app: shell, world: false, socket }))?;
         // Past CONNECTION_FD, for `dup2` to make another descriptor, which outlives `exec`.
         let given = fcntl_dupfd_cloexec(&theirs, CONNECTION_FD + 1)?;
         let connect = move || {
@@ -66,13 +75,28 @@ impl Apps {
         let process = unsafe { app.pre_exec(connect) }.spawn();
         let process = process.map_err(|e| format!("starting {}: {e}", app.get_program().display()))?;
         let id = Pid::from_child(&process);
-        self.running.push(App { name: name.into(), process, system: Some(system) });
+        let faced = Arc::default();
+        self.running.push(App { name: name.into(), process, system: Arc::clone(&system), faced: Arc::clone(&faced) });
+        let asks = name.to_string();
+        thread::Builder::new().name(format!("asks {name}")).spawn(move || {
+            requests::answer(&asks, &system, &faced, |title, endings, wanted| portal::choose(title, endings, wanted))
+        })?;
         thread::Builder::new().name(format!("wait {name}")).spawn(move || {
             // Leaves it for `reap`; if that was first, there is none to wait for.
             let _ = retry_on_intr(|| waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT));
             wake();
         })?;
         Ok(view)
+    }
+
+    /// Says which app the user faces now, if any, by its name.
+    pub fn face(&self, faced: impl Fn(&str) -> bool) {
+        self.running.iter().for_each(|app| app.faced.store(faced(&app.name), Ordering::Relaxed));
+    }
+
+    /// Whether one runs that has the `name`.
+    pub fn runs(&self, name: &str) -> bool {
+        self.running.iter().any(|app| app.name == name)
     }
 
     /// Lets go of those that ended, noting a crash: whether the last just did.
@@ -99,7 +123,10 @@ impl Apps {
 
 impl Drop for Apps {
     fn drop(&mut self) {
-        self.running.iter_mut().for_each(|app| app.system = None);
+        for app in &self.running {
+            // Its thread holds the connection too.
+            let _ = shutdown(&app.system, Shutdown::Both);
+        }
         let until = Instant::now() + ENDS;
         while !self.running.is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));

@@ -75,3 +75,6 @@ lock file and caches them (in the user cache dir), so packing works offline afte
 first run.
 
 Primary hardware target is **aarch64**; x86 QEMU is for dev testing.
+
+qdos is under the GPL-3.0 ([LICENSE](LICENSE)); [docs/how-it-works.md](docs/how-it-works.md) says what else
+holds for the parts with S4 or fonts in them.

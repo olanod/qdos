@@ -68,8 +68,8 @@ pub enum Event {
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
 /// a second open of it is not its master; an input device one app grabs, the
 /// others do not hear; a render node is one user's; an interface one file claims;
-/// most sound streams open once. Until the system shares them (#13). And the user stands in
-/// one world at a time.
+/// most sound streams open once; and the user stands in one world at a time. Until the
+/// system shares them (#13).
 pub const EXCLUSIVE: [Grant; 7] =
     [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses, Grant::Microphone, Grant::Speaker, Grant::World];
 
