@@ -6,10 +6,10 @@
 //! wants it to listen the app keeps a `microphone` open, and at no other time. The sound is
 //! in memory only until the model has heard it, and neither it nor what was said goes to a log.
 //!
-//! One thread does all of it. It takes the longest over the text, 1.5 s for 20 s of sound on
-//! the board, while the sound waits in the driver's buffer; between two words of it the
-//! shell's next ask is looked for. It is not while sound is heard, which takes 0.15 s for each
-//! second handed in at once: small pieces keep the shell waiting the least.
+//! One thread does all of it but the load of a model. It takes the longest over the text, 2.5 s
+//! for 20 s of quick speech on the board, while the sound waits in the driver's buffer; between
+//! two words of it the shell's next ask is looked for. It is not while sound is heard, which
+//! takes 0.15 s for each second handed in at once: small pieces keep the shell waiting the least.
 //!
 //! The microphone does not wait for the model, which loads for a second or more as the shell
 //! first asks: what is said meanwhile is heard once the model is there. After two minutes with
@@ -59,7 +59,7 @@ pub use process::run;
 pub const RATE: usize = 16_000;
 
 /// The most samples that are heard at once: half a second.
-const PIECE: usize = RATE / 2;
+const AT_ONCE: usize = RATE / 2;
 
 /// The samples in `time`.
 const fn samples(time: Duration) -> usize {

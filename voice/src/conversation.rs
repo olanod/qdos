@@ -10,14 +10,19 @@ use std::{
 use conduits::{Error, TrySend};
 use speech::{FromVoice, Heard, LEVEL_EVERY, LISTEN_MAX, Language, Line, NoText, ToVoice, VoiceEnd, WORDS_EVERY};
 
-use crate::{PIECE, engine::Engine, pause::Pause, samples};
+use crate::{
+    AT_ONCE,
+    engine::Engine,
+    pause::{PAUSE, Pause},
+    samples,
+};
 
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
 /// Before the limit no words are begun for so long, so that it is kept by the clock too: on
-/// the board those of 20 s take 1.5 s.
-const LAST: Duration = Duration::from_secs(2);
+/// the board those of 20 s take up to 2.5 s.
+const LAST: Duration = Duration::from_secs(3);
 
 pub struct Conversation {
     shell: VoiceEnd,
@@ -52,6 +57,11 @@ impl Conversation {
         Self { shell, engine: Engine::new(folder), listen: None, next: None }
     }
 
+    #[cfg(test)]
+    pub fn with(shell: VoiceEnd, engine: Engine) -> Self {
+        Self { shell, engine, listen: None, next: None }
+    }
+
     /// Frees the model's memory if nothing was listened to for two minutes; else gives how
     /// long that still takes, and `None` with no model in memory.
     pub fn rest(&mut self) -> Option<Duration> {
@@ -63,36 +73,15 @@ impl Conversation {
         self.listen.as_ref().filter(|listen| !listen.over).map(|listen| listen.id)
     }
 
-    /// Does what the shell asked since the last call, and begins to load the model that it
-    /// takes. An error is the end of the conversation, as it is from the
-    /// calls below: [`Error::Closed`] as the shell went. Nothing is listened to after one.
-    pub fn asked(&mut self) -> Result<(), Error> {
-        let done = self.answer();
-        self.unless_failed(done)
-    }
-
     /// There is no microphone, or it is gone.
     pub fn no_microphone(&mut self) -> Result<(), Error> {
         self.end(Err(NoText::NoMicrophone))
     }
 
-    /// Takes the next `sound` from the microphone, 16 000 samples a second from −1 to 1,
-    /// and answers what there is to answer. A `sound` shorter than [`PIECE`] is all there was
-    /// up to now, and a longer one is not to be.
-    pub fn heard(&mut self, sound: &[f32]) -> Result<(), Error> {
-        let done = self.hear(sound);
-        self.unless_failed(done)
-    }
-
-    /// Writes the text of a `Listen` that heard its end, if there is one, which can take
-    /// seconds, more if the model still loads. The microphone is to be closed before, as the
-    /// shell is told first that it is.
-    pub fn written(&mut self) -> Result<(), Error> {
-        let done = self.write();
-        self.unless_failed(done)
-    }
-
-    fn answer(&mut self) -> Result<(), Error> {
+    /// Does what the shell asked since the last call, and begins to load the model that it
+    /// takes. An error is the end of the conversation, as it is from the other calls,
+    /// [`Error::Closed`] as the shell went: it is to be dropped then, and the microphone closed.
+    pub fn asked(&mut self) -> Result<(), Error> {
         for _ in 0..ASKS {
             let ask = match self.next.take() {
                 Some(ask) => Some(ask),
@@ -125,7 +114,10 @@ impl Conversation {
         Ok(())
     }
 
-    fn hear(&mut self, sound: &[f32]) -> Result<(), Error> {
+    /// Takes the next `sound` from the microphone, 16 000 samples a second from −1 to 1,
+    /// and answers what there is to answer. A `sound` shorter than [`AT_ONCE`] is all there was
+    /// up to now; a longer one keeps the shell waiting for longer.
+    pub fn heard(&mut self, sound: &[f32]) -> Result<(), Error> {
         let Some(listen) = self.listen.as_mut().filter(|listen| !listen.over) else { return Ok(()) };
         let left = samples(LISTEN_MAX) - listen.samples;
         let sound = sound.get(..left).unwrap_or(sound);
@@ -135,7 +127,7 @@ impl Conversation {
         if let Some(level) = listen.level(sound) {
             send(&self.shell, listen.id, Heard::Level(level))?;
         }
-        let finished = listen.finish && sound.len() < PIECE;
+        let finished = listen.finish && sound.len() < AT_ONCE;
         listen.over = finished || listen.samples == samples(LISTEN_MAX) || listen.pause.over();
         let model = match self.engine.model(false) {
             Ok(Some(model)) => model,
@@ -154,24 +146,30 @@ impl Conversation {
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, listen.id, Heard::Words(words))?;
             }
-            return self.answer();
+            return self.asked();
         }
         Ok(())
     }
 
-    fn write(&mut self) -> Result<(), Error> {
+    /// The microphone is closed, or none was open. If a `Listen` heard its end, the shell is told
+    /// so and the text is written, which can take seconds, more if the model still loads.
+    pub fn closed(&mut self) -> Result<(), Error> {
         let Some(listen) = self.listen.as_mut().filter(|listen| listen.over) else { return Ok(()) };
         if !listen.pause.spoke() {
             return self.end(Err(NoText::NothingHeard));
         }
         send(&self.shell, listen.id, Heard::Closed)?;
+        // Without some quiet at its end the model takes a sentence to go on.
+        if listen.finish {
+            listen.waiting.resize(listen.waiting.len() + samples(PAUSE), 0.0);
+        }
         let model = match self.engine.model(true) {
             Ok(Some(model)) => model,
             Ok(None) => return self.end(Err(NoText::NoModel)),
             Err(error) => return self.no_model(&error),
         };
         model.push(&mem::take(&mut listen.waiting));
-        let Some(text) = model.text(stops(&self.shell, listen, &mut self.next)) else { return self.answer() };
+        let Some(text) = model.text(stops(&self.shell, listen, &mut self.next)) else { return self.asked() };
         // The limit may have cut the last word, which is better left out than wrong.
         let text = match text.trim_end().rsplit_once(' ') {
             Some((whole, _)) if listen.samples == samples(LISTEN_MAX) && listen.pause.speaks() => whole,
@@ -185,24 +183,10 @@ impl Conversation {
         self.end(Err(NoText::NoModel))
     }
 
-    /// Ends the `Listen` that runs, if any, with its last answer.
+    /// Ends the `Listen` that runs, if any, with its last answer, and forgets what was heard.
     fn end(&mut self, text: Result<Line, NoText>) -> Result<(), Error> {
-        self.stop().map_or(Ok(()), |listen| send(&self.shell, listen.id, Heard::Ended(text)))
-    }
-
-    /// Forgets the `Listen` that runs, and what was heard for it. That the text and the load of
-    /// a model forget too is a second line.
-    fn stop(&mut self) -> Option<Listen> {
         self.engine.forget();
-        self.listen.take()
-    }
-
-    /// So that no caller keeps the microphone open by an error that it overlooked.
-    fn unless_failed(&mut self, done: Result<(), Error>) -> Result<(), Error> {
-        if done.is_err() {
-            self.stop();
-        }
-        done
+        self.listen.take().map_or(Ok(()), |listen| send(&self.shell, listen.id, Heard::Ended(text)))
     }
 }
 
@@ -244,7 +228,7 @@ fn stops(shell: &VoiceEnd, listen: &Listen, next: &mut Option<ToVoice>) -> impl 
             *next = ask;
             next.is_some()
         }
-        // `answer` meets it again.
+        // `asked` meets it again.
         Err(_) => true,
     }
 }
@@ -292,8 +276,7 @@ mod tests {
             let (shell, voice) = ShellEnd::pair().unwrap();
             let folder = tempfile::tempdir().unwrap();
             let engine = Engine::with(folder.path(), fake::model(folder.path(), pieces, endless));
-            let conversation = Conversation { shell: voice, engine, listen: None, next: None };
-            Self { conversation, shell, folder }
+            Self { conversation: Conversation::with(voice, engine), shell, folder }
         }
 
         fn ask(&mut self, id: u32) {
@@ -311,7 +294,7 @@ mod tests {
         fn hear(&mut self, sound: &[f32]) {
             for piece in sound.chunks(RATE / 20) {
                 self.conversation.heard(piece).unwrap();
-                self.conversation.written().unwrap();
+                self.conversation.closed().unwrap();
             }
         }
 
@@ -399,7 +382,7 @@ mod tests {
         assert_eq!(test.conversation.listens(), None);
         // Once more, as the text is being written.
         test.shell.send(&ToVoice::Finish { id: 1 }).unwrap();
-        test.conversation.written().unwrap();
+        test.conversation.closed().unwrap();
         assert_eq!(test.answers(), [(1, Heard::Ended(Ok(line("hello"))))]);
         // It stops words that are being written, and nobody spoke yet in the next.
         let mut test = Test::new(&["▁on"], true);
@@ -542,8 +525,8 @@ mod tests {
         let (shell, voice) = ShellEnd::pair().unwrap();
         let mut engine = Engine::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/models"));
         engine.slow(Duration::from_secs(4));
-        let conversation = Conversation { shell: voice, engine, listen: None, next: None };
-        let mut test = Test { conversation, shell, folder: tempfile::tempdir().unwrap() };
+        let folder = tempfile::tempdir().unwrap();
+        let mut test = Test { conversation: Conversation::with(voice, engine), shell, folder };
         test.ask(1);
         // Its first voice is at 0.3 s.
         test.hear(&[&fake::clip("en")[RATE / 5..], &fake::silence(2.0)].concat());
@@ -571,11 +554,6 @@ mod tests {
         test.listen(3);
         test.hear(&[fake::clip("en"), fake::silence(2.0)].concat());
         assert!(test.conversation.listens().is_none() && !kept(&mut test), "after the text");
-        test.listen(4);
-        test.hear(some);
-        test.shell = ShellEnd::pair().unwrap().0;
-        assert!(test.conversation.asked().is_err());
-        assert!(!kept(&mut test), "with the shell gone");
     }
 
     /// The shell reads nothing during a whole `Listen` of quick speech.
@@ -597,7 +575,6 @@ mod tests {
             test.shell = ShellEnd::pair().unwrap().0;
             let conversation = &mut test.conversation;
             assert!(if asked { conversation.asked() } else { conversation.heard(&fake::silence(1.0)) }.is_err());
-            assert_eq!(conversation.listens(), None);
         }
     }
 }

@@ -6,7 +6,7 @@ use std::{fmt, ops::RangeInclusive, slice, time::Duration};
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    fd::{AsFd, OwnedFd},
+    fd::{AsFd, BorrowedFd, OwnedFd},
     fs::{OFlags, fcntl_setfl},
     io::{self, Errno, fcntl_dupfd_cloexec},
 };
@@ -341,6 +341,13 @@ impl Player {
     /// afresh.
     pub fn recover(&mut self) -> Result<()> {
         Ok(sys::prepare(&self.stream.file)?)
+    }
+}
+
+/// To wait on with other files: readable once there is a period to read, or the stream failed.
+impl AsFd for Recorder {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.file.as_fd()
     }
 }
 

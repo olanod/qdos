@@ -271,7 +271,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
         let folder = tempfile::tempdir().unwrap();
