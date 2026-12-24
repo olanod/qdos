@@ -169,6 +169,11 @@ it out, as the VMs have no GPU it draws with.
   scales only with our module, and without it shows black where a test commit says that all
   is well. Once made, the world's pictures, 31 MB, and the display's two buffers for it stay
   until the shell ends.
+- **Things** can be in a world, though ours has none yet: models at rest in the format of
+  [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
+  lit by a small picture of the light, looked up by which way a corner faces the eye, and
+  the floor has a soft shade under each. One that takes the world past the `limits` of that
+  crate is not drawn, and the log says so.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every

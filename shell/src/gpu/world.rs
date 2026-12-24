@@ -1,5 +1,5 @@
-//! The world behind the panels: a floor of hexagons under a sky, drawn by `world.wgsl` first of
-//! all, and without depth, so that nothing of an app's is ever behind it. The shade of leaves
+//! The world behind the panels: a floor of hexagons under a sky, and the things on it, drawn by
+//! `world.wgsl` first of all, so that nothing of an app's is ever behind it. The shade of leaves
 //! sways on the floor, and clouds drift.
 
 use std::{
