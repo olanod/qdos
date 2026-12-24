@@ -59,7 +59,9 @@ pub struct Backdrop {
 impl Backdrop {
     /// Begins to make it.
     pub fn begin() -> Backdrop {
-        Backdrop { world: None, textures: Some(thread::spawn(Textures::compute)) }
+        let textures = thread::Builder::new().name("backdrop".into()).spawn(Textures::compute);
+        let failed = |e: &_| eprintln!("no world behind the panels: no thread for its pictures: {e}");
+        Backdrop { world: None, textures: textures.inspect_err(failed).ok() }
     }
 
     /// Whether it is there, or will be.
