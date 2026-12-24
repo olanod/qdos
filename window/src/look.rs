@@ -5,7 +5,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glasses::{NECK, Quat};
-use qdos_shell::scene::{self, PANELS};
+use qdos_shell::scene::{self, PANELS, VIEWPORT};
 
 /// The least there is around a panel, in its pixels: either side of it; and above it, where
 /// the name of its app is, and below.
@@ -47,7 +47,7 @@ impl Look {
 
     /// How high the upper half of the window is at a distance of 1.
     fn half_height(&self) -> f32 {
-        let (panel, [width, height]) = (scene::panel(0), self.size);
+        let (panel, [width, height]) = (scene::panel(0, VIEWPORT), self.size);
         let [left, top, _] = panel.top_left;
         let [half_width, half_height] = [AROUND[0] * panel.pixel - left, AROUND[1] * panel.pixel + top];
         half_height.max(half_width * height / width) / distance()
@@ -55,7 +55,7 @@ impl Look {
 
     /// How many of a panel's pixels one of the window's is, in the middle of both.
     pub fn grain(&self) -> f32 {
-        2.0 * self.half_height() * distance() / scene::panel(0).pixel / self.size[1]
+        2.0 * self.half_height() * distance() / scene::panel(0, VIEWPORT).pixel / self.size[1]
     }
 
     /// Where on `panel` the point `at` of the window is, from its top left, if it is on it.
@@ -63,13 +63,13 @@ impl Look {
         let [width, height] = self.size;
         // From the middle, in halves of the window's height.
         let [right, up] = [(2.0 * x - width) / height, (height - 2.0 * y) / height];
-        scene::gaze_towards(self.orientation(), [right, up, -1.0 / self.half_height()], panel)
+        scene::gaze_towards(self.orientation(), [right, up, -1.0 / self.half_height()], panel, VIEWPORT)
     }
 
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
     /// the nearest that is `open`.
     pub fn pull(&mut self, right: f32, open: [bool; PANELS]) {
-        self.face(self.yaw + right * scene::panel(0).pixel / distance());
+        self.face(self.yaw + right * scene::panel(0, VIEWPORT).pixel / distance());
         let off = |&panel: &usize| self.off(panel).abs();
         self.panel = (0..PANELS).filter(|&panel| open[panel]).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0);
     }
@@ -107,7 +107,7 @@ impl Look {
 
 /// How far the eye is from the middle of the panel it faces.
 fn distance() -> f32 {
-    NECK.to_eye[2] - scene::panel(0).top_left[2]
+    NECK.to_eye[2] - scene::panel(0, VIEWPORT).top_left[2]
 }
 
 #[cfg(test)]
@@ -116,7 +116,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use panels::{Quad, SOLID};
-    use qdos_shell::scene::{Scene, VIEWPORT, placed};
+    use qdos_shell::scene::{Scene, placed};
 
     const SIZES: [[u32; 2]; 4] = [[1280, 800], [800, 600], [3840, 1080], [600, 1200]];
 
@@ -125,7 +125,7 @@ pub(crate) mod tests {
         let nothing = [const { None }; PANELS];
         let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
         let quad = Quad { rect: [at; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
-        let [x, y, z] = placed(panel, &[quad])[0].at;
+        let [x, y, z] = placed(panel, VIEWPORT, &[quad])[0].at;
         let clip = scene.eyes(size)[0].world;
         let [x, y, _, w] = [0, 1, 2, 3].map(|n| clip[0][n] * x + clip[1][n] * y + clip[2][n] * z + clip[3][n]);
         [(1.0 + x / w) / 2.0 * size[0] as f32, (1.0 - y / w) / 2.0 * size[1] as f32]
