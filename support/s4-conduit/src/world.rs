@@ -105,7 +105,7 @@ impl<M> Thing<M> {
     }
 
     /// Once its clip is over, it plays the one of this name: the app need not wait for that. If that one
-    /// ends too, it holds its last pose.
+    /// ends too, it holds its last pose. After a clip that repeats it never comes.
     pub fn then(self, name: &str) -> Self {
         self.says(THEN, Value::Text(name.into()))
     }
@@ -186,7 +186,9 @@ fn named(node: &WidgetInstance) -> Named {
         Some(Value::Array(files)) => files.iter().map(name).collect(),
         _ => None,
     };
-    let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(text.clone()) } else { None };
+    // Of a name that is too long for a clip there is so much that it is still none's.
+    let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
+    let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
     let plays = Plays { clip: text(CLIP), then: text(THEN), again };
     Named { node: node.id, files: files.unwrap_or_default(), pose: pose(node), plays }

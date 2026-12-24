@@ -501,10 +501,20 @@ fn a_part_is_lit_as_it_faces() {
     let by_itself = shows(&model, placed);
     let flat = shows(&model, group.clone());
     model.parts[0].rest = Pose { turn: [turn.x, turn.y, turn.z, turn.w], scale, ..Pose::IDENTITY };
-    let as_part = shows(&model, group);
+    let as_part = shows(&model, group.clone());
     let differs = |from: &[[u8; 3]]| from.iter().zip(&as_part).filter(|(a, b)| !near(**a, **b)).count();
     // Some at its edge may.
     assert!(differs(&by_itself) < 20 && differs(&flat) > 2_000, "{} {}", differs(&by_itself), differs(&flat));
+
+    // Also as the last of five parts, each a hundred times as large as it is in the one before.
+    let (mut small, scale) = (group.clone(), [100.0; 3]);
+    small.corners.iter_mut().for_each(|corner| corner.at = corner.at.map(|at| at / 1e10));
+    let part = |parent| Part { parent, rest: Pose { scale, ..Pose::IDENTITY }, role: None };
+    model.parts = [None, Some(0), Some(1), Some(2), Some(3)].map(part).into();
+    model.groups[0].part = 4;
+    let deep = shows(&model, small);
+    let differ = flat.iter().zip(&deep).filter(|(a, b)| !near(**a, **b)).count();
+    assert!(differ < 20, "{differ}");
 }
 
 /// A thing moves in the world that is there, from when that shows: no other is made for it. As its app names
@@ -514,7 +524,7 @@ fn a_part_is_lit_as_it_faces() {
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn a_thing_moves_in_its_world() {
     let (card, gpu) = open();
-    let [slow, soon] = [100, 30].map(|millis| Some(Duration::from_millis(millis)));
+    let [slow, soon] = [100, 0].map(|millis| Some(Duration::from_millis(millis)));
     let nothing = Panels::default();
     let scene = |seconds: f32| Scene {
         reticle: None,
@@ -558,6 +568,12 @@ fn a_thing_moves_in_its_world() {
         for seconds in [202.0, 203.0, 206.0] {
             at(seconds);
         }
+        assert_eq!(backdrop.again(), moves);
+    }
+    // What its world leaves out for the panels' sake isn't reckoned.
+    for (step, moves) in [(2, slow), (0, soon)] {
+        world.gives_way(step, Duration::ZERO);
+        at(206.2);
         assert_eq!(backdrop.again(), moves);
     }
     // Another body, of the same look and in the same clip.

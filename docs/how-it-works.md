@@ -184,12 +184,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   not drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
   the worst that it lets through takes the A733's GPU more than a frame has.
 - **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
-  one that is to follow it, and a number that it changes for the clip to play again; the shell keeps the time.
-  One clip goes over into the next in 0.3 s, and what repeats begins at another moment for each thing. No world
-  is made for it: the GPU has the corners of each part in the part's own frame, and each frame's buffer has where
-  the parts are, an instance for each. As its place or its body changes, and with that the world, a thing goes on
-  from where it is, by its node. What is reckoned of a thing, its detail and its shade, is as it rests, but how
-  far it reaches is by all its clips. In a window the next frame is due 30 ms after the last while something moves.
+  one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
+  the time. One clip goes over into the next in 0.3 s, and one named meanwhile waits for that. What repeats begins
+  at another moment for each thing. No world is made for it: the GPU has the corners of each part in the part's own
+  frame, and each frame's buffer has where the parts are, an instance for each. As its place or its body changes,
+  and with that the world, a thing goes on from where it is, by its node. What is reckoned of a thing, its detail
+  and its shade, is as it rests, but how far it reaches is by all its clips.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
@@ -474,7 +474,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   shows, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on
   the glasses, with a frame for each part; the plain colour shows until then. Its clouds and
   the shade on its floor move, slowly: at rest the window draws ten
-  pictures a second for them, and none while it is minimised, nor on Wayland while it is out
+  pictures a second for them. While a thing in the world moves it draws as many as the display
+  shows. It draws none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does. A conduit to the shell and the files it asks
   for are all it gets on that ([apps.rs](../window/src/apps.rs)), but it is not confined, as it

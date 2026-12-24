@@ -54,8 +54,6 @@ const DRIFTS: Duration = Duration::from_secs(625);
 /// a pixel or two at most in that time, and their edges are soft. It is also how it comes to show once
 /// it is made, which nothing else tells of.
 const AGAIN: Duration = Duration::from_millis(100);
-/// The same while a thing in it plays a clip: some 30 times a second, whatever the display's pace is.
-const MOVES: Duration = Duration::from_millis(30);
 /// The colour of a thing's screen, as no view is on it yet.
 const DARK: [u8; 3] = [17, 44, 37];
 /// How dark the shade under a thing is that stands on the floor; and how high over it one is that
@@ -301,12 +299,11 @@ impl Backdrop {
         Backdrop { world: None, made: Some(made), maker, things: things.clone(), watch: Watch::new(0) }
     }
 
-    /// How long after a frame with it the next is due: at once as long as each copies a part of it, and sooner
-    /// than else while a thing in it moves. None if it isn't there, nor will be.
+    /// How long after a frame with it the next is due: at once as long as each copies a part of it, and while a
+    /// thing in it moves, so that these are at the display's own pace. None if it isn't there, nor will be.
     pub fn again(&self) -> Option<Duration> {
         match &self.world {
-            Some(world) if !world.is_there() => Some(Duration::ZERO),
-            Some(world) if world.goes_on() => Some(MOVES),
+            Some(world) if !world.is_there() || world.goes_on() => Some(Duration::ZERO),
             world => (world.is_some() || self.made.is_some()).then_some(AGAIN),
         }
     }
@@ -576,7 +573,8 @@ impl World {
         }
         let (steps, drawn) = steps(&weights);
         let (mut shades, mut things) = (Vec::new(), Vec::new());
-        for ((shade, [high, low]), [shaded, highs, lows]) in made.into_iter().zip(drawn) {
+        for (((shade, [high, low]), [shaded, highs, lows]), stands) in made.into_iter().zip(drawn).zip(&mut stands) {
+            stands.gone = highs.end.max(lows.end);
             shades.extend(shade.map(|shade| (shaded, shade)));
             things.extend(high.map(|high| (highs, high)));
             things.extend(low.map(|low| (lows, low)));
@@ -630,8 +628,6 @@ impl World {
             let Some((_, plays)) = plays.iter().find(|(node, _)| *node == stands.node) else { continue };
             for name in [&plays.clip, &plays.then].into_iter().flatten() {
                 if stands.model.clip(name).is_none() {
-                    // No clip has a longer one, and an app may give any.
-                    let name: String = name.chars().take(limits::NAME).collect();
                     faults.push(format!("thing {} of the world has no clip {name:?}", stands.nth));
                 }
             }
@@ -657,15 +653,16 @@ impl World {
         self.goes_on.load(Ordering::Relaxed)
     }
 
-    /// Writes where the parts of its things are at `time`, each in its instance's place.
+    /// Writes where the parts of the things that are drawn are at `time`, each in its instance's place.
     pub(super) fn places(&self, time: Duration, to: &mut [Place]) {
-        let (mut goes_on, mut to) = (false, to.iter_mut());
-        for stands in &mut *lock(&self.stands) {
-            let Stands { node, model, pose, plays, moves, .. } = stands;
-            let poses = moves.poses(*node, model, plays, time);
-            goes_on |= moves.goes_on(model);
-            for (place, to) in Place::all(pose, &model.parts, poses).into_iter().zip(&mut to) {
-                *to = place;
+        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, to);
+        for Stands { node, model, pose, plays, moves, gone, .. } in &mut *lock(&self.stands) {
+            let (to, rest) = left.split_at_mut(model.parts.len());
+            left = rest;
+            if step < *gone {
+                let poses = moves.poses(*node, model, plays, time);
+                goes_on |= moves.goes_on(model);
+                to.copy_from_slice(&Place::all(pose, &model.parts, poses));
             }
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
@@ -781,12 +778,14 @@ struct Stands {
     pose: Pose,
     plays: Plays,
     moves: Moves,
+    /// The step of its world from which on it is not drawn.
+    gone: usize,
 }
 
 impl Stands {
-    /// At rest, until it is told what it plays.
+    /// At rest, until it is told what it plays, and how long it is drawn.
     fn new(&Thing { node, nth, ref model, pose, .. }: &Thing) -> Stands {
-        Stands { node, nth, model: model.clone(), pose, plays: Plays::default(), moves: Moves::default() }
+        Stands { node, nth, model: model.clone(), pose, plays: Plays::default(), moves: Moves::default(), gone: 0 }
     }
 }
 

@@ -13,9 +13,9 @@ use super::Binding;
 
 /// How long one clip takes to go over into the next.
 const SOFT: Duration = Duration::from_millis(300);
-/// How many clips a thing is in at once at the most. An app can name others faster than they go over: the
-/// next then waits until there is room.
-const MOST: usize = 4;
+/// How many clips a thing is in at once at the most, as each has the thread of the frames reckon all its parts. An
+/// app can name others faster than they go over: the next then waits until the last has.
+const MOST: usize = 2;
 
 /// What a thing plays, and how far it is in that.
 #[derive(Default)]

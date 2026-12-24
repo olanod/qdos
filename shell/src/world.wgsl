@@ -117,8 +117,13 @@ struct Place {
 @vertex
 fn vs_thing(point: Point, place: Place) -> Lit {
     let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
-    // What is flat on the part is so in the world, however unevenly its axes are scaled: as in `boxes.wgsl`.
-    let facing = mat3x3(cross(place.y, place.z), cross(place.z, place.x), cross(place.x, place.y));
+    // What is flat on the part is so in the world, however unevenly its axes are scaled: as in `boxes.wgsl`, but
+    // that they may be scaled in several parts in a row, which is too much for a product of two of them, squared.
+    let scale = vec3(length(place.x), length(place.y), length(place.z));
+    let x = place.x / scale.x;
+    let y = place.y / scale.y;
+    let z = place.z / scale.z;
+    let facing = mat3x3(cross(y, z) / scale.x, cross(z, x) / scale.y, cross(x, y) / scale.z);
     let normal = normalize(facing * point.normal);
     // Across and up on the ball, whose middle faces the eye.
     let to_eye = normalize(world.eye - at);
