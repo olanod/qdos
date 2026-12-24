@@ -119,8 +119,8 @@ pub struct Level {
     pub raised: Vec<Raised>,
     /// The pictures in its ink, in the order they are in.
     pub pictures: Vec<Pictured>,
-    /// Where in its ink something goes over a picture before it: from one of these indexes to the
-    /// next, all other ink may be drawn before all pictures, whatever their order.
+    /// Where in its ink something goes over a picture before it, or may: from one of these indexes
+    /// to the next, all other ink may be drawn before all pictures, whatever their order.
     pub rounds: Vec<usize>,
     /// The pills of its scrolls, in the order they are in.
     pub pills: Vec<Pill>,

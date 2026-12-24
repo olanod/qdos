@@ -2,7 +2,8 @@
 //! atlas to a picture, or to another one, costs some 15 µs on the glasses' board, and a grid of
 //! pictures has one after each label. So who draws a level draws in rounds: first a round's ink,
 //! then its pictures, those that are alike together. A new round begins only where something is
-//! drawn over a picture of the round before ([`Level::rounds`]).
+//! drawn over a picture of the round before ([`Level::rounds`]), or where to know that has taken
+//! long enough ([`COMPARED`]).
 //!
 //! That is asked of where things are seen, not only of where they are laid out: what moves is
 //! somewhere in its box, and what stands out is a little aside of what is behind it as the head
@@ -23,6 +24,10 @@ const ASIDE: f32 = 2.0;
 /// goes on to the panel's end.
 const BANDS: usize = 64;
 const BAND: f32 = 32.0;
+/// How many times a round's quads are held against its pictures at the most. Then a new one
+/// begins, which is always right, and far cheaper than what an app could have compared with a row
+/// of tall pictures. A page of 64 pictures with their names takes less than half.
+const COMPARED: usize = 1 << 14;
 
 /// Where something is seen, the innermost of what stands out that it is in, if any, and how far
 /// aside of what isn't in that it may be.
@@ -36,6 +41,8 @@ struct Seen<'a> {
 impl Seen<'_> {
     /// Whether the two may be seen over each other.
     fn meets(&self, other: &Seen) -> bool {
+        #[cfg(test)]
+        tests::MET.set(tests::MET.get() + 1);
         let is_beside = self.on.map(|on| &on.ink) == other.on.map(|on| &on.ink);
         let aside = if is_beside { 0.0 } else { self.aside.max(other.aside) };
         visible(intersect(inset(self.rect, -aside), other.rect)).is_some()
@@ -52,7 +59,9 @@ impl Seen<'_> {
 /// Where the rounds of `level` begin after its first, by index of its ink.
 pub(super) fn rounds(level: &Level) -> Vec<usize> {
     let Level { ink, pictures, moving, raised, .. } = level;
-    let Some(first) = pictures.iter().map(|picture| picture.instead.end).min() else { return Vec::new() };
+    if pictures.is_empty() {
+        return Vec::new();
+    }
     let mut seen: Vec<_> = ink.iter().map(|quad| Seen { rect: covers(quad), on: None, aside: aside(None) }).collect();
     // Those in others come first, and the innermost counts.
     for on in raised.iter().rev().map(Some) {
@@ -72,12 +81,15 @@ pub(super) fn rounds(level: &Level) -> Vec<usize> {
     }
 
     let mut places = pictures.iter().peekable();
-    let (mut rounds, mut since) = (Vec::new(), [const { Vec::<Seen>::new() }; BANDS]);
+    let (mut rounds, mut since, mut left) = (Vec::new(), [const { Vec::<Seen>::new() }; BANDS], COMPARED);
     for (at, one) in seen.iter().enumerate() {
         while places.next_if(|picture| picture.instead.end < at).is_some() {}
         let picture = places.peek().filter(|picture| picture.instead.start <= at);
         let beside = since.get(one.bands()).unwrap_or_default();
-        if at > first && beside.iter().flatten().any(|picture| picture.meets(one)) {
+        let compared = beside.iter().map(Vec::len).sum();
+        let still = left.checked_sub(compared).filter(|_| !beside.iter().flatten().any(|picture| picture.meets(one)));
+        left = still.unwrap_or(COMPARED);
+        if still.is_none() {
             // A picture and what is instead of it stay together.
             rounds.push(picture.map_or(at, |picture| picture.instead.start));
             since.iter_mut().for_each(Vec::clear);
@@ -105,10 +117,17 @@ fn aside(on: Option<&Raised>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use s4_rui::view;
 
     use super::*;
     use crate::view::testing::*;
+
+    thread_local! {
+        /// How often two were held against each other.
+        pub(super) static MET: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn quad(rect: Rect) -> Quad {
         Quad { rect, slant: [0.0; 2], uv: SOLID, color: [255; 4] }
@@ -173,6 +192,23 @@ mod tests {
             let page = Level { raised: vec![raised(ink.clone())], ..near.clone() };
             assert_eq!(rounds(&page), if begins { vec![2] } else { vec![] }, "{ink:?}");
         }
+    }
+
+    /// A row of tall narrow pictures, each with a text beside it that nothing goes over, costs so
+    /// much a round, not the square of their number.
+    #[test]
+    fn a_round_ends_when_much_was_compared() {
+        let tall = |at: usize| quad([[4.0 * at as f32, 0.0], [4.0 * at as f32 + 2.0, 800.0]]);
+        let letter = |at: usize| quad([[4.0 * at as f32 + 2.0, 0.0], [4.0 * at as f32 + 4.0, 16.0]]);
+        let ink: Vec<_> = (0..300).flat_map(|at| [vec![tall(at); 2], vec![letter(at); 8]].concat()).collect();
+        let places: Vec<_> = (0..300).map(|at| 10 * at + 1).collect();
+        let level = level(&ink, &places);
+        MET.set(0);
+        let rounds = rounds(&level);
+        assert!(MET.get() <= (rounds.len() + 1) * COMPARED, "{} compared in {} rounds", MET.get(), rounds.len() + 1);
+        assert!((5..30).contains(&rounds.len()), "{} rounds", rounds.len());
+        // None parts a picture from what is instead of it.
+        assert!(rounds.iter().all(|at| at % 10 != 1), "{rounds:?}");
     }
 
     /// A page of cards with a picture, its name and a button each is drawn in one round, whichever
