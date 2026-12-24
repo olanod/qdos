@@ -19,7 +19,8 @@
 //!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again. In one of several lines Enter begins a line, and while the user types there
-//!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
+//!   ↑ and ↓ go from line to line, and Home and End to the ends of one. In one for a number they
+//!   take it up and down.
 //! - **Words heard so far** in a field, while the user speaks there, are kept as if typed by any
 //!   key, before it does what it does; only Escape takes them away, and does no more then.
 //! - **In a select that can be searched**, while it is open, a character goes to its field, wherever
@@ -59,7 +60,7 @@ use s4_protocol::{NodeId, UiEvent};
 use crate::{
     Kept, Layout, Part, Target, View, Way,
     kept::Given,
-    layout::{Field, Holds, Item, first},
+    layout::{Field, Item, first},
     over::Over,
     press::{Does, Press},
     typing::Said,
@@ -232,9 +233,9 @@ impl Layout {
     }
 
     /// Whether the user can speak in the field with the focus: not if there is none that shows or is
-    /// typed in, nor in one for a password.
+    /// typed in, nor in one for a password or a number.
     pub fn takes_speech(&self, view: &View, kept: &Kept) -> bool {
-        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
+        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds.takes_speech())
     }
 
     /// Takes it that the user speaks from now in the field with the focus, and so types there, if they
@@ -254,8 +255,8 @@ impl Layout {
     /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let focus = kept.focus().filter(|_| kept.typing.heard.is_some());
-        // It may have become a password's since, or none.
-        let field = focus.and_then(|focus| self.field(focus)).filter(|field| field.holds != Holds::Secret);
+        // It may have become one that takes none since, or none.
+        let field = focus.and_then(|focus| self.field(focus)).filter(|field| field.holds.takes_speech());
         let Some((Target { node, .. }, field)) = focus.zip(field) else {
             kept.typing.heard = None;
             return Said::Nowhere;
@@ -302,6 +303,11 @@ impl Layout {
         let node = press.target.node;
         kept.press(press.target);
         let event = press.event(self.value(node, kept));
+        if press.does == Does::Edit
+            && let Some(field) = self.field(Target { node, part: Part::Whole })
+        {
+            kept.edit(node, field, self.version, press.target.part);
+        }
         let opens = press.does == Does::Open && !kept.opened(node);
         if opens {
             kept.open(node);

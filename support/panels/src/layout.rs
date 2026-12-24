@@ -503,10 +503,20 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Holds {
     Line,
+    /// A line for a number, though any text may be in it.
+    Number,
     /// A line that shows a dot for each character.
     Secret,
     /// Lines, wrapped, and Enter begins one.
     Lines,
+}
+
+impl Holds {
+    /// Whether the user can speak there: a password is not to be heard, and what is said comes as words,
+    /// which are no number.
+    pub fn takes_speech(self) -> bool {
+        matches!(self, Holds::Line | Holds::Lines)
+    }
 }
 
 /// Without its text, which may be a password.
