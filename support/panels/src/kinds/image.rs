@@ -175,8 +175,10 @@ mod tests {
     /// What of its box around it has no room is not missing, as nothing shows there; what of the picture is.
     #[test]
     fn a_picture_is_cut_where_it_shows() {
-        for (lines, bottom, cut) in [(20.0, 350.0, false), (22.0, 381.0, true), (30.0, 505.0, true)] {
+        for (lines, cut) in [(20.0, false), (22.0, true), (30.0, true)] {
             let image = image([320, 160]).width_units(10.0).height_units(lines);
+            // 80 pixels high, in the middle.
+            let bottom = (lines as f32 * LINE + 80.0) / 2.0;
             let layout = laid_out(&document(view::column().child(view::row().child(image))));
             let (own, picture, _) = placed(&layout);
             assert!(own[1][1] > HEIGHT && near(picture[1][1], bottom), "{own:?} {picture:?}");
