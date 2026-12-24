@@ -22,8 +22,8 @@ use crate::{
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-pub(crate) use looks::CONTROL_LINES;
 use looks::{ABOVE, BESIDE, HEADING, ROW_RADIUS, SMALL, padding, shown_as, square};
+pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
 mod alert;
@@ -137,8 +137,7 @@ impl Tree {
     /// corners, and the room around what is in it, for the focus's ring to be clear of that,
     /// unless the app gives it a padding: one of zero is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
-        let (mut surface, mut style) = (Surface::default(), self.style(node.layout, at));
-        style.flex_direction = direction;
+        let (mut surface, mut style) = (Surface::default(), self.directed(node.layout, direction, at));
         if node.interaction.invoke.is_some() {
             let Metrics { ch, line, .. } = self.metrics;
             surface.radius = ROW_RADIUS * line;
@@ -148,6 +147,17 @@ impl Tree {
         }
         let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
+    }
+
+    /// `layout`'s style for a column, or for a row. S4 has one gap, and a row's is in `ch` down
+    /// too: the rows of one that wraps are as far apart as what is in them, and read as one. That
+    /// is less than the lines S4 counts for them, so nothing is higher than an app expects.
+    fn directed(&self, layout: LayoutSpec, flex_direction: FlexDirection, at: At) -> Style {
+        let mut style = Style { flex_direction, ..self.style(layout, at) };
+        if flex_direction == FlexDirection::Row {
+            style.gap.height = style.gap.width;
+        }
+        style
     }
 
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more

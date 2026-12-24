@@ -89,8 +89,11 @@ test:
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
     cargo clippy -p panels -F taffy/default -- -D warnings
+    cargo clippy -p portal -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
+    cargo clippy -p speech -- -D warnings
+    cargo clippy -p voice -- -D warnings
     cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
@@ -99,6 +102,38 @@ test:
     cargo clippy -p companion -- -D warnings
     cargo clippy -p bench -- -D warnings
     cargo clippy -p app --all-targets -- -D warnings
+
+# Android's list says of a word how often it is used, from 0 to 255, and flags those that are
+# offensive, abbreviated, technical and so on, which are left out; and so are those of a letter or
+# with other than ASCII letters and apostrophes, and the `unwanted`. Of the others these are all that
+# are used as often as 104 or more, about 10,000. The site gives a file in Base64. It needs gzip.
+# Make shell/words/en.txt, the words the shell completes, from the en_US list of Android's LatinIME.
+words:
+    let repo = "https://android.googlesource.com/platform/packages/inputmethods/LatinIME"; \
+    let commit = "127336e9f29d69607eab55982324b210279ae8c5"; \
+    let sha256 = "0f78dd455b532be169a23f233227b811fabced4b5bd7fc9c40cc05839793bcbd"; \
+    let list = (http get --raw $"($repo)/+/($commit)/dictionaries/en_US_wordlist.combined.gz?format=TEXT" | decode base64); \
+    if ($list | hash sha256) != $sha256 { error make { msg: $"the list's SHA-256 is not ($sha256)" } }; \
+    let unwanted = [Hitler Nazi]; \
+    let word = "^ word=(?<word>[A-Za-z][A-Za-z']+),f=(?<often>[0-9]+),flags=(australian|hand-added)?,originalFreq=[0-9]+(,whitelist=.*)?$"; \
+    $list | ^gzip -dc | lines | parse -r $word | update often { into int } | where often >= 104 and word not-in $unwanted \
+        | sort-by {|it| 0 - $it.often } | uniq-by --ignore-case word | each {|it| $"($it.word)\n" } | str join | save -f shell/words/en.txt
+
+# The models that hear, by the files that `voice` pins, and the test that needs them.
+# Fetch the models, 286 MB, unless they are there, and test that they hear two recorded clips. A file that came wrong is to be deleted.
+hears:
+    let from = [[model revision]; \
+        [moonshine-streaming-tiny f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a] \
+        [moonshine-streaming-tiny-es 215dc49e20d2efcfc438cd788b02920639bd85a0]]; \
+    for it in $from { for name in [model.safetensors tokenizer.json] { \
+        let file = $"target/models/($it.model)/($name)"; \
+        if not ($file | path exists) { \
+            mkdir ($file | path dirname); \
+            http get --raw $"https://huggingface.co/moonshine-ai/($it.model)/resolve/($it.revision)/($name)" | save --raw --force $"($file).part"; \
+            mv $"($file).part" $file \
+        } \
+    } }
+    cargo test -p voice -- --ignored
 
 # ── Companion firmware ───────────────────────────────────────────
 

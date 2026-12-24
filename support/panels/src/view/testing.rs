@@ -15,6 +15,7 @@ pub(crate) const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_wi
 pub(crate) const WIDTH: f32 = VIEWPORT.pixel_width as f32;
 pub(crate) const HEIGHT: f32 = VIEWPORT.pixel_height as f32;
 pub(crate) const EM: f32 = 25.0;
+pub(crate) const CH: f32 = WIDTH / VIEWPORT.columns as f32;
 pub(crate) const LINE: f32 = 31.0;
 /// How high a button and a list's row are.
 pub(crate) const ROW: f32 = 2.0 * LINE;

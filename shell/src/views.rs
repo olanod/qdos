@@ -67,6 +67,10 @@
 //! held arrow while the head turns: who holds a key looks before typing on. While it is so, the
 //! view the head is on says it, if it shows, and to press Escape.
 //!
+//! If the glasses' select began the typing and there is no keyboard, keys on the screen show
+//! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
+//! user looks at them, and one pressed goes the way of a key.
+//!
 //! A window is not closed over what an app has yet to settle with the user, as a text that isn't
 //! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
 //! close (`Views::close`) asks each such app, by that command, to settle it and end, and its view
@@ -102,7 +106,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -111,13 +115,15 @@ use rustix::{
 };
 use s4_conduit::{
     CLOSE, Client, Drawing, Error, Received,
-    s4_protocol::{NodeId, UiEvent},
+    s4_protocol::{UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
-    scene::{self, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
+    keymap::Keymap,
+    pad::Pad,
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -135,6 +141,11 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
+/// How long after the keys on the screen closed, by a press or as their field went, a press does
+/// nothing: what was under them is under the gaze then.
+const DEAF: Duration = Duration::from_millis(400);
+/// How far a field goes beyond its line, up and down, in pixels.
+const FIELD: f32 = 16.0;
 /// How long what is pressed is down, on its way there and there, before it comes up: the glasses
 /// report no release, and a tap on a key is as short.
 const HELD: Duration = Duration::from_millis(130);
@@ -200,6 +211,8 @@ pub struct Views {
     /// Whether there was no view for a key, or no room for it or for a select: the next keys are
     /// for no view, until Escape or a select.
     lost: bool,
+    /// The app that may show a world.
+    world: Option<String>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -225,7 +238,7 @@ struct AppView {
     shared: Arc<Shared>,
     inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
-    told: Option<[f32; 2]>,
+    told: Option<Aim>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
     /// Whether its thread was told last to say that the keys are for no view.
@@ -246,11 +259,11 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
-    /// The glasses' select: a press of the target looked at on the view's panel, if any is
-    /// there.
-    Select([f32; 2]),
+    /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
+    /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
+    Select { aim: Aim, keymap: Option<Keymap>, at: Instant },
     /// Where the gaze is on the view's panel; none once it left.
-    Gaze(Option<[f32; 2]>),
+    Gaze(Option<Aim>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
     Scroll([f32; 2], f64),
     /// The user types no more in the view, as after a select in another.
@@ -338,7 +351,10 @@ impl AppView {
         if self.ended() {
             // Its thread is no more, which would say it.
             let says = closing(asked).unwrap_or("stopped");
-            lock(&self.shared).shown = notice(panel, &format!("{} · {says}", self.app));
+            let shown = &mut lock(&self.shared).shown;
+            if let Some(size) = shown.size() {
+                *shown = notice(panel, size, &format!("{} · {says}", self.app));
+            }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
         }
@@ -370,7 +386,7 @@ impl Views {
             return;
         };
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
-        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, VIEWPORT, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -395,6 +411,21 @@ impl Views {
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
+    }
+
+    /// Has `app` alone show a world behind the panels.
+    pub fn allow_world(&mut self, app: &str) {
+        self.world = Some(app.into());
+    }
+
+    /// Has the `app` that ended show no world: another process may hold its conduit open still.
+    pub fn app_ended(&mut self, app: &str) {
+        self.world.take_if(|world| world == app);
+    }
+
+    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
+    pub fn wants_world(&self) -> bool {
+        self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
     }
 
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
@@ -424,17 +455,18 @@ impl Views {
         self.last.take_if(|_| ends || self.lost);
     }
 
-    /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the
-    /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
-    /// it has yet to take. One there is no room for is lost as a key is.
-    pub fn select(&mut self, ahead: usize, gaze: [f32; 2]) {
+    /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the user
+    /// looks on it, its `aim`. It ends typing in another: the next keys are not for that one, whatever
+    /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
+    /// keys on the screen show, of the layout `keymap`, if any.
+    pub fn select(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
         self.goes_on();
         let last = self.last.take();
         self.lost = false;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.left = !view.give(Input::Select(gaze));
+                view.left = !view.give(Input::Select { aim, keymap, at: Instant::now() });
                 self.lost = view.left;
                 self.last = Some(view.shared.clone()).filter(|_| !self.lost);
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
@@ -508,31 +540,34 @@ impl Views {
         }
     }
 
-    /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
-    /// other view that it is not on its panel: each once the gaze came or left, or moved
-    /// `GAZE_MOVES` pixels since it was told. And has the view on `ahead` say it while the keys
-    /// are for none. A view whose thread has many inputs waiting is told later, as it is that the
-    /// user left, or closes the window: at the next call, which is due if this is false.
-    pub fn gaze(&mut self, ahead: usize, gaze: Option<[f32; 2]>) -> bool {
+    /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
+    /// each other view that they do not look on its panel: each once the look came or left, or moved
+    /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. And has the view on
+    /// `ahead` say it while the keys are for none. A view whose thread has many inputs waiting is
+    /// told later, as it is that the user left, or closes the window: at the next call, which is due
+    /// if this is false.
+    pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
         let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
-            let gaze = gaze.filter(|_| panel == ahead);
-            let moved = match (view.told, gaze) {
-                (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES),
+            let aim = aim.filter(|_| panel == ahead);
+            let moved = match (view.told, aim) {
+                (Some(was), Some(now)) => [(was.gaze, now.gaze), (was.steady, now.steady)]
+                    .iter()
+                    .any(|(was, now)| was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES)),
                 (was, now) => was != now,
             };
-            if moved && view.inputs.give(Input::Gaze(gaze)) {
-                view.told = gaze;
+            if moved && view.inputs.give(Input::Gaze(aim)) {
+                view.told = aim;
             }
             let lost = lost && panel == ahead;
             if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
                 view.says_lost = lost;
             }
             let asked = view.tell_asked(panel);
-            told &= !view.left && (!moved || view.told == gaze) && view.says_lost == lost && asked;
+            told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
         }
         told
     }
@@ -541,12 +576,17 @@ impl Views {
     /// over, if it has a view; and with no view at all, on the first, that there is none.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
         // One for good, for a shell that draws only what changed.
-        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, "Nothing is open yet"));
+        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, VIEWPORT, "Nothing is open yet"));
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
             shown[0] = Some(NOTHING.clone());
         }
         shown
+    }
+
+    /// The panel where the view of `app` is, if it has one.
+    pub fn panel(&self, app: &str) -> Option<usize> {
+        self.views.iter().position(|view| view.as_ref().is_some_and(|view| view.app == app))
     }
 
     /// Each view's app, and the CPU time its thread took since the last call, or
@@ -564,6 +604,7 @@ impl Views {
 /// What a view's thread keeps.
 struct Viewer {
     panel: usize,
+    size: Viewport,
     app: String,
     shared: Arc<Shared>,
     /// As of the `Views`.
@@ -580,42 +621,34 @@ struct Viewer {
     says_lost: bool,
     /// How often its app was asked to close since the user last did anything in a view.
     asked: usize,
-    /// Where the gaze is on the panel, if it is.
-    gaze: Option<[f32; 2]>,
+    /// Where the user looks on the panel, if they do.
+    aim: Option<Aim>,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
-    /// When what is down was pressed: it stays so for `HELD`. And when the first of quick presses
-    /// was down so long, which the next layout waits for: those after it hold none off.
-    pressed: Option<Instant>,
-    up: Instant,
+    /// The keys on the screen, while the user types with them.
+    pad: Option<Pad>,
+    /// Until when a select is taken for a press of what is there no more.
+    deaf: Option<Instant>,
+    /// When what is down comes up: `HELD` after it was pressed.
+    comes_up: Option<Instant>,
+    /// Until when a press holds the next layout off: until it comes up. One before that holds it
+    /// off no longer, so that quick presses show what they do; the page of a key held on a slider,
+    /// which presses at each repeat, may still come as late as the next press lets it.
+    lays_out_from: Instant,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
     /// The view's volumes, and whether its chrome says content was left out, as
     /// last handed over.
     volumes: Volumes,
     cut: bool,
-    /// Whether the document changed since it was last laid out; whether poses came
-    /// since the volumes were last drawn, and when they may be drawn next.
+    /// Whether the document changed since it was last laid out, and when `RELAYOUT` lets it be
+    /// laid out next; whether poses came since the volumes were last drawn, and when they may be
+    /// drawn next.
     changed: bool,
+    next_layout: Instant,
     posed: bool,
     next_draw: Instant,
-}
-
-/// What has a place: the level of a node, what goes over in one, and what is to press.
-#[derive(Clone, Copy, PartialEq)]
-enum Of {
-    Level(NodeId),
-    Going(NodeId),
-    Press(Target),
-}
-
-/// How far in front of the panel a level is, how far from the left what goes over in a node,
-/// or how far out of its level what is to press; and how it came there.
-struct Place {
-    of: Of,
-    at: f32,
-    went: Went,
 }
 
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
@@ -627,11 +660,12 @@ struct Laid {
 }
 
 impl Viewer {
-    /// The view of `app` on `panel`, connecting.
-    fn new(panel: usize, app: &str) -> Viewer {
-        let handover = Handover { shown: notice(panel, &format!("{app} is starting…")), ended: false };
+    /// The view of `app` on `panel`, of this `size`, connecting.
+    fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
+        let handover = Handover { shown: notice(panel, size, &format!("{app} is starting…")), ended: false };
         Viewer {
             panel,
+            size,
             app: app.into(),
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
@@ -649,14 +683,17 @@ impl Viewer {
             lost: false,
             says_lost: false,
             asked: 0,
-            gaze: None,
+            aim: None,
             dwell: None,
-            pressed: None,
-            up: Instant::now(),
+            pad: None,
+            deaf: None,
+            comes_up: None,
+            lays_out_from: Instant::now(),
             places: Vec::new(),
             volumes: Volumes::default(),
             cut: false,
             changed: false,
+            next_layout: Instant::now(),
             posed: false,
             next_draw: Instant::now(),
         }
@@ -676,16 +713,12 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
-        // When the document may be laid out next.
-        let mut next_layout = Instant::now();
+        let mut client = Client::connect(socket, self.size).map_err(|e| ended(&e))?;
         loop {
-            next_layout = next_layout.max(self.up);
-            let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
+            let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
-            let comes_up = self.pressed.map(|at| at + HELD);
-            let due = [layout, draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -704,10 +737,11 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             // Before the page that a press brings, for the spring to go on in that.
-            self.come_up(Instant::now());
-            if self.changed && Instant::now() >= next_layout {
+            let now = Instant::now();
+            self.come_up(now);
+            if self.lays_out_at().is_some_and(|at| now >= at) {
                 self.lay_out(&mut client, inputs)?;
-                next_layout = Instant::now() + RELAYOUT;
+                self.next_layout = Instant::now() + RELAYOUT;
             }
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
@@ -717,6 +751,12 @@ impl Viewer {
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
+    }
+
+    /// When the document is to be laid out again, if it changed: once `RELAYOUT` and a press both
+    /// let it.
+    fn lays_out_at(&self) -> Option<Instant> {
+        self.changed.then_some(self.next_layout.max(self.lays_out_from))
     }
 
     /// Takes what the app sent, up to `RECEIVES` changes of what is drawn: poses
@@ -760,7 +800,7 @@ impl Viewer {
     fn lay_out(&mut self, client: &mut Client, inputs: &Inputs) -> Result<(), &'static str> {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
-        let layout = Layout::new(document, VIEWPORT);
+        let layout = Layout::new(document, self.size);
         self.input(client, inputs.take()?, Instant::now())?;
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.kept.settle(client.documents());
@@ -770,6 +810,7 @@ impl Viewer {
             self.places.clear();
         }
         self.shown = Some(Laid { layout, drawing, view });
+        self.draw();
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
@@ -791,6 +832,8 @@ impl Viewer {
             match input {
                 Input::Gaze(gaze) => drawn |= self.look(gaze, now),
                 Input::Key { key, faced, .. } if !self.lost && self.takes_keys() && (faced || self.kept.typing()) => {
+                    // There is a keyboard after all.
+                    drawn |= self.pad.take().is_some();
                     let elsewhere = !faced && key != Key::Escape;
                     let clipboard = self.clipboard.clone();
                     drawn |=
@@ -819,15 +862,27 @@ impl Viewer {
                     self.taken();
                     drawn |= self.draw();
                 }
-                Input::Select(gaze) => {
-                    drawn |= self.look(Some(gaze), now);
+                Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
+                Input::Select { aim, keymap, at } => {
+                    drawn |= self.look(Some(aim), now);
                     self.dwell = None;
-                    let on = self.gazed();
+                    if self.press_pad(client, aim, at, now)? {
+                        drawn = true;
+                        continue;
+                    }
+                    let (on, typed_in) = (self.gazed(), self.typed_in());
                     drawn |=
                         self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                    // The keys stay as they are while it is the same field.
+                    if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
+                        let was = self.pad.take();
+                        self.pad = keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line, self.size));
+                        drawn |= was.is_some() || self.pad.is_some();
+                        self.draw();
+                    }
                 }
                 Input::Scroll(gaze, by) => {
-                    drawn |= self.look(Some(gaze), now);
+                    drawn |= self.look(Some(gaze.into()), now);
                     // What is under the pointer then takes no focus as it holds still.
                     self.dwell = None;
                     if let Some(shown) = &self.shown {
@@ -863,16 +918,64 @@ impl Viewer {
         Ok(())
     }
 
-    /// Takes the `gaze`, if any, by `now`, and dwells on the target it comes on.
-    /// Whether the view is drawn again, without what stays only while it is looked at.
-    fn look(&mut self, gaze: Option<[f32; 2]>, now: Instant) -> bool {
+    /// Takes where the user looks, their `aim`, if they do, by `now`, and dwells on the target that
+    /// comes on. Whether the view is drawn again, without what stays only while it is looked at.
+    fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
-        self.gaze = gaze;
+        self.aim = aim;
         let on = self.gazed();
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
         }
-        self.draw()
+        let ringed = self.pad.as_mut().is_some_and(|pad| pad.look(aim));
+        self.draw() || ringed
+    }
+
+    /// Presses by `now` the key on the screen that the user looked `at` some time at, if they looked
+    /// at such keys: whether they did.
+    fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
+        let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
+        let keys = pad.press(aim);
+        self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+            let mut asks = None;
+            for key in keys {
+                asks = layout.key(view, kept, key).or(asks);
+            }
+            asks
+        })?;
+        // The key is down for `HELD`, which nothing waits for.
+        self.comes_up = Some(now + HELD);
+        self.deaf = (!self.kept.typing()).then_some(at + DEAF);
+        Ok(true)
+    }
+
+    /// The field that the user is typing in, if it is still there.
+    fn typed_in(&self) -> Option<Target> {
+        self.kept.focus().filter(|_| self.kept.typing() && self.takes_keys())
+    }
+
+    /// Where that shows, if it does: of one of many lines, around the line that the caret is on.
+    fn typed_on(&self) -> Option<Rect> {
+        let (view, field) = (&self.shown.as_ref()?.view, self.typed_in()?);
+        let [[left, top], [right, bottom]] = view.targets().iter().find(|&&(target, _)| target == field)?.1?;
+        let [[_, from], [_, to]] = view.caret()?;
+        Some([[left, top.max(from - FIELD)], [right, bottom.min(to + FIELD)]])
+    }
+
+    /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
+    /// takes them away once the user types no more, or the field has gone, by surprise: a press on
+    /// its way to a key is not for what was under it.
+    fn keep_pad(&mut self) {
+        if self.typed_in().is_none() {
+            if self.pad.take().is_some() && self.kept.typing() {
+                self.deaf = Some(Instant::now() + DEAF);
+            }
+            return;
+        }
+        let line = self.typed_on();
+        if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
+            pad.keep_up(&shown.view, line, self.kept.before_caret(&shown.layout));
+        }
     }
 
     /// Whether there is anything here for a key: the view shows, and what the user is typing in, if
@@ -910,9 +1013,12 @@ impl Viewer {
         // What was pressed before is let go.
         self.kept.release();
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
-        self.pressed = self.kept.pressed().map(|_| now);
-        if self.pressed.is_some() && now >= self.up {
-            self.up = now + HELD;
+        if self.kept.pressed().is_some() {
+            let up = now + HELD;
+            self.comes_up = Some(up);
+            if now >= self.lays_out_from {
+                self.lays_out_from = up;
+            }
         }
         self.lost = elsewhere && !self.kept.typing();
         self.taken();
@@ -952,25 +1058,33 @@ impl Viewer {
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
-        if self.pressed.take_if(|at| now >= *at + HELD).is_some() {
+        if self.comes_up.take_if(|at| now >= *at).is_some() {
             self.kept.release();
-            if self.draw() {
+            let came_up = self.pad.as_mut().is_some_and(Pad::release);
+            if self.draw() || came_up {
                 self.hand_over(false);
             }
         }
     }
 
-    /// The target under the gaze, in the view as last drawn.
+    /// The target under the gaze, in the view as last drawn: none under the keys on the screen.
     fn gazed(&self) -> Option<Target> {
-        self.shown.as_ref()?.view.target(self.gaze?)
+        let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
+        self.shown.as_ref()?.view.target(aim.gaze)
     }
 
-    /// Draws the view again if what is kept of it changed: whether it did.
+    /// Draws the view again if what is kept of it changed: whether it did. It is flat under the
+    /// keys on the screen, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
-        self.kept.look_at(self.gazed());
-        let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return false };
-        shown.view = shown.layout.draw(&mut self.kept);
-        true
+        let mut drawn = false;
+        loop {
+            self.keep_pad();
+            self.kept.look_at(self.gazed());
+            self.kept.flatten(self.pad.is_some());
+            let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
+            shown.view = shown.layout.draw(&mut self.kept);
+            drawn = true;
+        }
     }
 
     /// Tells the app what it is to know of what is kept, and was not told. Whether it was
@@ -1014,20 +1128,23 @@ impl Viewer {
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
     /// notice, if it ended before it was drawn.
     fn hand_over(&mut self, ended: bool) {
+        self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
         let cut = self.left_out(&drawn);
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
-                let mut levels = levels(self.panel, &self.app, view, status);
-                self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
+                let mut levels = levels(self.panel, self.size, &self.app, view, status);
+                let now = clock(ClockId::Monotonic);
+                self.places = go(&mut levels, view.levels(), &self.places, now);
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
+                levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
-            None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
+            None => notice(self.panel, self.size, &format!("{} stopped before it showed anything", self.app)),
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
@@ -1062,7 +1179,9 @@ impl Viewer {
     /// The boxes of the volumes that show in the view as last drawn, on its panel.
     fn volumes_drawn(&self) -> spatial::Drawn {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
-        self.volumes.draw(shown, &scene::panel(self.panel))
+        let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
+        let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
+        self.volumes.draw(&shown, &scene::panel(self.panel, self.size))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -1083,47 +1202,12 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Has what is elsewhere in `levels`, those of `view`, than in the `places` it had, go there
-/// from `now`, and a level that is new rise from the panel: the places now.
-fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
-    let mut there = Vec::new();
-    // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further to the right than `most`.
-    let mut came = |of, at, first, most: f32| {
-        let went = match places.iter().find(|was| was.of == of) {
-            Some(was) if was.at == at => was.went,
-            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
-            None => Went { from: first, since: now },
-        };
-        let went = Went { from: went.from.min(most), ..went };
-        there.push(Place { of, at, went });
-        went
-    };
-    for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
-        for (moving, goes) in &mut level.moving {
-            if let Motion::Goes(node) = moving.motion {
-                // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
-                // place is left of a box.
-                *goes = came(Of::Going(node), moving.left, 0.0, moving.right);
-            }
-        }
-        // What has the focus comes nearer from where it rests, and what is pressed goes down.
-        let rising = on.raised.iter().filter_map(|raised| {
-            let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
-            (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
-        });
-        level.rising = rising.collect();
-    }
-    there
-}
-
-/// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
-/// chrome above it, saying `status`.
-fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, level)).collect();
+/// What `panel`, of this `size`, shows of `app`'s `view`, placed in the world, with on its first
+/// level the chrome above it, saying `status`.
+fn levels(panel: usize, size: Viewport, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
+    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, size, level)).collect();
     if let Some(first) = levels.first_mut() {
-        first.ink.extend(placed(panel, &chrome(app, status)));
+        first.ink.extend(placed(panel, size, &chrome(app, status)));
     }
     levels
 }
@@ -1141,17 +1225,17 @@ fn closing(asked: usize) -> Option<&'static str> {
     CLOSING.get(asked.checked_sub(1)?).copied()
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
-/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
-pub fn notice(panel: usize, text: &str) -> Shown {
-    let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+/// What `panel`, of this `size`, shows with no view drawn: a line of `text` alone, quiet, on its
+/// plate, in the panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
+pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
+    let [width, height] = pixels(size);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
     let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
     let plate = plate([[left, top], [right, below]]);
     let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
     let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
-    let level = Level { panel, ink: placed(panel, &line), ..Level::default() };
+    let level = Level { ink: placed(panel, size, &line), ..Level::empty(panel, size) };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
@@ -1193,7 +1277,7 @@ pub(crate) mod tests {
     use std::ops::ControlFlow;
 
     use glasses::Quat;
-    use panels::{DIP, Part, Rect, Way};
+    use panels::{DIP, Part, Way};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -1207,7 +1291,18 @@ pub(crate) mod tests {
         },
     };
 
-    use crate::scene::{Scene, tests::on};
+    use crate::{
+        pad::tests::at,
+        scene::{
+            Of, PAD, Scene, Went,
+            tests::{on, placed},
+        },
+    };
+
+    /// `levels`, on a panel that asks for nothing.
+    fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
+        super::levels(panel, VIEWPORT, app, view, status)
+    }
 
     /// A count, a + button, and a text of `long` bytes, if any.
     #[derive(Default)]
@@ -1416,7 +1511,7 @@ pub(crate) mod tests {
 
     /// Whether panel `panel` shows the notice `text`, and nothing else.
     fn notes(shown: &Frame, panel: usize, text: &str) -> bool {
-        levels_on(shown, panel) == Some(&notice(panel, text).levels[..])
+        levels_on(shown, panel) == Some(&notice(panel, VIEWPORT, text).levels[..])
     }
 
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
@@ -1438,7 +1533,8 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        assert_eq!(vertices + 6 * 128, (scene::MAX_VERTICES - 12) / PANELS);
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2);
+        assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 
     /// With no view at all, the first panel says that nothing is open. A view speaks for
@@ -1462,10 +1558,32 @@ pub(crate) mod tests {
         assert!(notes(&views.shown(), 1, "demo is starting…"));
     }
 
+    /// A world is to show from the conduit of the app that may show one until that or the app
+    /// ends, whatever the others do.
+    #[test]
+    fn a_world_is_there_while_its_app_is() {
+        let mut views = Views::default();
+        let _other = connect(&mut views, "other", Counter::default());
+        assert!(!views.wants_world());
+        for held in [true, false] {
+            let demo = connect(&mut views, "demo", Counter::default());
+            views.allow_world("demo");
+            views.app_ended("other");
+            assert!(views.wants_world());
+            if held {
+                views.app_ended("demo");
+                assert!(!views.wants_world());
+            }
+            drop(demo);
+            until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
+            assert!(!views.wants_world());
+        }
+    }
+
     /// A notice is on its panel, above its middle and clear of the reticle there.
     #[test]
     fn a_notice_is_clear_of_the_reticle() {
-        let Shown { levels, boxes } = notice(0, "player stopped before it showed anything");
+        let Shown { levels, boxes } = notice(0, VIEWPORT, "player stopped before it showed anything");
         assert!(boxes.is_empty() && !levels[0].ink.is_empty());
         for vertex in &levels[0].ink {
             let [x, y, _] = vertex.at;
@@ -1616,7 +1734,8 @@ pub(crate) mod tests {
         fn connected_on(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
             let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT).unwrap());
-            let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing: inputs().unwrap() };
+            let mut steps =
+                Steps { viewer: Viewer::new(panel, VIEWPORT, "app"), client, server, typing: inputs().unwrap() };
             steps.settle();
             steps
         }
@@ -1639,7 +1758,13 @@ pub(crate) mod tests {
 
         /// Presses the glasses' select with the gaze at `point`.
         fn select(&mut self, point: [u16; 2]) {
-            self.viewer.input(&mut self.client, [Input::Select(gaze_at(point))], Instant::now()).unwrap();
+            self.viewer
+                .input(
+                    &mut self.client,
+                    [Input::Select { aim: gaze_at(point), keymap: None, at: Instant::now() }],
+                    Instant::now(),
+                )
+                .unwrap();
             self.viewer.report(&mut self.client).unwrap();
         }
 
@@ -2067,7 +2192,7 @@ pub(crate) mod tests {
 
     /// A view on `panel` given its `inputs`, with no thread.
     fn unserved(panel: usize, inputs: Giver) -> AppView {
-        let shared = Viewer::new(panel, "app").shared;
+        let shared = Viewer::new(panel, VIEWPORT, "app").shared;
         AppView {
             app: "app".into(),
             shared,
@@ -2095,11 +2220,18 @@ pub(crate) mod tests {
         });
         views.gaze(2, None);
         assert_eq!(two.take().unwrap(), []);
+        let at = |at| Some(Aim::from(at));
         for point in [[100.0, 200.0], [103.9, 197.5], [97.0, 203.0], [104.0, 200.0]] {
-            views.gaze(2, Some(point));
+            views.gaze(2, at(point));
         }
-        assert_eq!(two.take().unwrap(), [[100.0, 200.0], [104.0, 200.0]].map(|point| Input::Gaze(Some(point))));
-        let ten = Some([10.0; 2]);
+        assert_eq!(two.take().unwrap(), [[100.0, 200.0], [104.0, 200.0]].map(|point| Input::Gaze(at(point))));
+        // It moves as far without the head's tremble alone.
+        let [near, far] = [3.0, 5.0].map(|x| Aim { gaze: [104.0, 200.0], steady: [104.0 + x, 200.0] });
+        for aim in [near, far] {
+            views.gaze(2, Some(aim));
+        }
+        assert_eq!(two.take().unwrap(), [Input::Gaze(Some(far))]);
+        let ten = at([10.0; 2]);
         views.gaze(3, ten);
         assert_eq!((two.take().unwrap(), three.take().unwrap()), (vec![Input::Gaze(None)], vec![Input::Gaze(ten)]));
         views.gaze(3, None);
@@ -2189,7 +2321,10 @@ pub(crate) mod tests {
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
         let select = |steps: &mut Steps, point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
+                .unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -2217,7 +2352,10 @@ pub(crate) mod tests {
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
         let mut select = |point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
+                .unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -2501,7 +2639,10 @@ pub(crate) mod tests {
             steps.viewer.kept.focus()
         };
         let select = |steps: &mut Steps, at| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(at))], start).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(at), keymap: None, at: start }], start)
+                .unwrap();
             steps.settle();
             steps.viewer.kept.focus()
         };
@@ -2552,13 +2693,391 @@ pub(crate) mod tests {
         fn update(&mut self, _: (), _: &mut Cx<()>) {}
     }
 
+    /// A name and a password. It asks something, in a dialog, once that is two characters long,
+    /// until it is answered.
+    #[derive(Clone, Default)]
+    pub(crate) struct Joins(Arc<Mutex<Joining>>);
+
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Joining {
+        name: String,
+        password: String,
+        answered: bool,
+        /// Whether it takes no more names: there is a button in the name's place, of the same id.
+        full: bool,
+    }
+
+    #[derive(Clone)]
+    pub(crate) enum Join {
+        Name(String),
+        Password(String),
+        Answer,
+    }
+
+    impl App for Joins {
+        type Message = Join;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Join> {
+            let Joining { name, password, answered, full } = self.0.lock().unwrap().clone();
+            if full {
+                return s4_rui::View::new(
+                    view::column().child(view::button("Too late", Join::Answer).with_id(Id::root("name"))),
+                );
+            }
+            let long = password.len() == 2;
+            let secret = view::field(password, Join::Password).password();
+            let labelled = |label, field: s4_rui::Node<Join>| view::form_field(field).label(view::text(label));
+            let form = view::column()
+                .padding(1.0)
+                .gap(1.0)
+                .child(view::text("Join the seed library"))
+                .child(labelled("Your name", view::field(name, Join::Name).with_id(Id::root("name")).into()))
+                .child(labelled("Password", secret.into()))
+                .child(view::button("Join", Join::Answer));
+            let ask = || view::dialog().header(view::text("Is it yours?")).footer(view::button("Yes", Join::Answer));
+            s4_rui::View::new(if long && !answered { form.child(ask().build()) } else { form })
+        }
+
+        fn update(&mut self, join: Join, _cx: &mut Cx<Join>) {
+            let mut joining = self.0.lock().unwrap();
+            match join {
+                Join::Name(name) => joining.name = name,
+                Join::Password(password) => joining.password = password,
+                Join::Answer => joining.answered = true,
+            }
+        }
+    }
+
+    impl Steps {
+        /// Now, or once a press is no more taken for a second one of the last.
+        fn past_deaf(&self) -> Instant {
+            self.viewer.deaf.unwrap_or_else(Instant::now)
+        }
+
+        /// Presses the glasses' button on the `n`th target, with no keyboard there.
+        fn press(&mut self, n: usize) {
+            self.press_at(gaze_at(self.target(n).1), self.past_deaf());
+        }
+
+        /// The same, looking there, at this time.
+        fn press_at(&mut self, aim: Aim, now: Instant) {
+            let select = Input::Select { aim, keymap: Some(Keymap::default()), at: now };
+            self.viewer.shared.waiting.store(1, Ordering::Relaxed);
+            self.viewer.input(&mut self.client, [select], now).unwrap();
+            assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0);
+            self.viewer.report(&mut self.client).unwrap();
+        }
+
+        /// Presses the keys on the screen of these `labels`, and lets the app answer each.
+        fn tap(&mut self, labels: &[&str]) {
+            for label in labels {
+                self.press_at(at(self.viewer.pad.as_ref().unwrap(), label), self.past_deaf());
+                self.settle();
+                self.lay_out();
+            }
+        }
+
+        /// The keys on the screen, as handed over, but at rest: the last level, if it is theirs.
+        fn pad(&self) -> Option<Level> {
+            let last = lock(&self.viewer.shared).shown.levels.last().cloned()?;
+            let last = Level { rising: Vec::new(), ..last };
+            (last == self.viewer.pad.as_ref()?.at_rest(0)).then_some(last)
+        }
+    }
+
+    /// With the glasses alone, a press of a field opens keys, whose presses type in it, a
+    /// capital and a digit too, until Done; in a password too, which shows as dots.
+    #[test]
+    fn a_name_and_a_password_are_typed_with_the_glasses() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        assert!(steps.pad().is_none());
+        steps.press(0);
+        let name = steps.viewer.kept.focus();
+        assert!(steps.pad().is_some());
+        steps.tap(&["Shift", "R", "o", "x", "Delete", "s", " ", "123", "2", "abc", "a"]);
+        assert_eq!(joins.0.lock().unwrap().name, "Ros 2a");
+        assert!(shows(&steps, "Ros 2a") && steps.pad().is_some());
+        assert_eq!((steps.viewer.kept.focus(), steps.viewer.kept.typing()), (name, true));
+        steps.tap(&["Done"]);
+        assert!(steps.viewer.pad.is_none() && !steps.viewer.kept.typing());
+        assert_eq!(steps.viewer.kept.focus(), name);
+
+        steps.press(1);
+        steps.tap(&["b", "e", "e"]);
+        assert_eq!(steps.viewer.kept.before_caret(&steps.viewer.shown.as_ref().unwrap().layout), None);
+        assert_eq!(joins.0.lock().unwrap().password, "bee");
+        assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
+        steps.tap(&["Enter"]);
+        assert!(steps.viewer.pad.is_none());
+    }
+
+    /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
+    /// nor does what the app shows of them.
+    #[test]
+    fn a_key_goes_down_and_comes_up() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(0);
+        let start = steps.past_deaf() + 10 * HELD;
+        let rising = |steps: &Steps| {
+            let shown = &lock(&steps.viewer.shared).shown;
+            let keys = shown.levels.last().unwrap().rising.iter();
+            keys.map(|(key, went)| (key.is_down(), went.from > 0.0)).collect::<Vec<_>>()
+        };
+        let h = at(steps.viewer.pad.as_ref().unwrap(), "h");
+        steps.viewer.input(&mut steps.client, [Input::Gaze(Some(h))], start).unwrap();
+        // It comes nearer for the ring, and goes down from there.
+        assert_eq!(rising(&steps), [(false, false)]);
+        steps.press_at(h, start);
+        assert_eq!(rising(&steps), [(true, true)]);
+        // At once after the first: that comes up as this goes down.
+        steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "a"), start + HELD / 4);
+        // How far the first had gone by then, and so which way it goes now, is the clock's to say.
+        let down = |steps: &Steps| rising(steps).into_iter().filter(|&(is_down, _)| is_down).collect::<Vec<_>>();
+        assert_eq!(down(&steps), [(true, true)]);
+        assert!(steps.viewer.lays_out_from <= start);
+        steps.settle();
+        steps.lay_out();
+        assert!(shows(&steps, "ha") && down(&steps) == [(true, true)]);
+        steps.viewer.come_up(start + HELD);
+        assert_eq!(down(&steps), [(true, true)]);
+        steps.viewer.come_up(start + HELD / 4 + HELD);
+        assert!(!rising(&steps).is_empty() && down(&steps).is_empty());
+        assert_eq!(joins.0.lock().unwrap().name, "ha");
+    }
+
+    /// A word that is pressed completes the one typed, with a space, which goes again at the end;
+    /// the app hears of it once.
+    #[test]
+    fn a_word_completes_what_is_typed() {
+        let names = Names::new(|text| text);
+        let mut steps = Steps::new(names.clone());
+        steps.press(0);
+        steps.tap(&["t", "the"]);
+        assert_eq!(names.got().0, ["t", "the "]);
+        steps.tap(&["Shift", "G", "r", "Group", "Enter"]);
+        assert_eq!(names.got().0.last().unwrap(), "the Group");
+        assert_eq!(names.got().1, ["the Group"]);
+        // Nothing completes what is in the middle of a word, or selected.
+        for (key, before) in [(Key::Char('s'), Some("the Groups")), (Key::Left, None), (Key::All, None)] {
+            steps.keys(&[key]);
+            let Viewer { kept, shown, .. } = &steps.viewer;
+            assert_eq!(kept.before_caret(&shown.as_ref().unwrap().layout), before, "{key:?}");
+        }
+    }
+
+    /// The space after a word that was completed goes at the end, though the field was pressed again
+    /// meanwhile; and where the app takes no spaces no letter goes for it.
+    #[test]
+    fn a_completed_word_keeps_its_letters() {
+        let apps: [fn(String) -> String; 2] = [|text| text, |text| text.replace(' ', "")];
+        for (takes, again) in apps.into_iter().flat_map(|takes| [(takes, false), (takes, true)]) {
+            let names = Names::new(takes);
+            let mut steps = Steps::new(names.clone());
+            steps.press(0);
+            steps.tap(&["t", "the"]);
+            if again {
+                steps.press(0);
+            }
+            steps.tap(&["Enter"]);
+            assert_eq!(names.got().1, ["the"], "{again}");
+        }
+    }
+
+    /// A second press of the glasses' button right after the one that ended the typing presses
+    /// nothing of what was under the keys; one after that does.
+    #[test]
+    fn a_second_press_of_done_does_nothing() {
+        let mut steps = Steps::new(Joins::default());
+        let (field, at_field) = steps.target(0);
+        steps.press(0);
+        steps.tap(&["Done"]);
+        let ended = steps.viewer.deaf.unwrap() - DEAF;
+        for (after, typing) in [(DEAF / 2, false), (DEAF, true)] {
+            // However late its thread takes it.
+            let aim = gaze_at(at_field);
+            let select = Input::Select { aim, keymap: Some(Keymap::default()), at: ended + after };
+            steps.viewer.input(&mut steps.client, [select], ended + 2 * DEAF).unwrap();
+            assert_eq!((steps.viewer.kept.typing(), steps.viewer.kept.focus()), (typing, Some(field)));
+        }
+    }
+
+    /// Under the keys nothing stands out of the page; it does again once they are gone, whether the
+    /// user is done or the field went.
+    #[test]
+    fn the_page_is_flat_under_the_keys() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let flat = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels()[0].raised.is_empty();
+        assert!(!flat(&steps));
+        for label in ["Done", "a"] {
+            steps.press(0);
+            assert!(flat(&steps));
+            joins.0.lock().unwrap().full = label == "a";
+            steps.tap(&[label]);
+            assert!(steps.viewer.pad.is_none() && !flat(&steps), "{label}");
+        }
+    }
+
+    /// While a dialog that came is over the field, the keys are in front of it, and type; once
+    /// they are done it can be pressed.
+    #[test]
+    fn the_keys_stay_in_front_of_a_dialog() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(1);
+        let password = steps.viewer.kept.focus();
+        steps.tap(&["b", "e"]);
+        let dialog = steps.viewer.shown.as_ref().unwrap().view.levels()[1].height;
+        assert!(dialog > 0.0 && steps.pad().unwrap().surfaces[0].1 > dialog);
+        steps.tap(&["Shift", "E"]);
+        assert_eq!(joins.0.lock().unwrap().password, "beE");
+        assert_eq!(steps.viewer.kept.focus(), password);
+        steps.tap(&["Delete", "Done"]);
+        assert!(steps.viewer.pad.is_none());
+        assert!(!steps.viewer.kept.typing());
+        steps.press(4);
+        steps.settle();
+        assert!(joins.0.lock().unwrap().answered);
+    }
+
+    /// They open for no keyboard's user, nor for what is no field, and go once a key is typed
+    /// on one, a target elsewhere is pressed, the user leaves, or the view ends.
+    #[test]
+    fn the_keys_go_with_what_they_are_for() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.select(steps.target(0).1);
+        assert!(steps.viewer.kept.typing() && steps.viewer.pad.is_none());
+        steps.keys(&[Key::Escape]);
+        steps.press(2);
+        assert!(steps.viewer.pad.is_none());
+        let goes: [fn(&mut Steps); 4] = [
+            |steps| steps.keys(&[Key::Char('a')]),
+            |steps| {
+                steps.tap(&["Shift"]);
+                steps.press(0);
+            },
+            |steps| steps.viewer.input(&mut steps.client, [Input::StopTyping], Instant::now()).unwrap(),
+            |steps| steps.viewer.hand_over(true),
+        ];
+        for (n, goes) in goes.iter().enumerate() {
+            steps.press(1);
+            assert!(steps.pad().is_some(), "{n}");
+            let typed_in = steps.viewer.kept.focus();
+            goes(&mut steps);
+            // A press of another field opens them anew for that.
+            assert_eq!(steps.pad().is_some(), n == 1, "{n}");
+            assert_eq!(steps.viewer.kept.focus() != typed_in, n == 1);
+            if n == 1 {
+                steps.tap(&["b"]);
+                assert_eq!(joins.0.lock().unwrap().name, "b");
+            }
+            steps.keys(&[Key::Escape]);
+        }
+    }
+
+    /// Under the keys, and a key's width around them, the page's targets are not looked at and
+    /// not pressed; a press on nothing leaves the keys as they are, and one beyond is the page's.
+    #[test]
+    fn the_page_is_not_pressed_under_the_keys_nor_near_them() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let join = steps.target(2);
+        steps.press(0);
+        steps.tap(&["Shift"]);
+        // On the button that goes under them, as wide as the panel: their left edge is at 420.
+        let on_join = |x| gaze_at([x, join.1[1]]);
+        for x in [640, 430, 400, 350] {
+            let look = on_join(x);
+            assert_eq!(steps.viewer.shown.as_ref().unwrap().view.target(look.gaze), Some(join.0));
+            steps.viewer.input(&mut steps.client, [Input::Gaze(Some(look))], Instant::now()).unwrap();
+            assert!(steps.viewer.gazed().is_none() && steps.viewer.dwell.is_none(), "{x}");
+        }
+        let was = steps.pad();
+        for x in [390, 350] {
+            steps.press_at(on_join(x), steps.past_deaf());
+            assert!(was.is_some() && steps.pad() == was);
+        }
+        // Between the name and the top of the panel nothing is.
+        steps.press_at(gaze_at([600, 2]), steps.past_deaf());
+        assert!(steps.pad() == was);
+        steps.press_at(on_join(330), steps.past_deaf());
+        steps.settle();
+        assert!(steps.viewer.pad.is_none() && joins.0.lock().unwrap().answered);
+    }
+
+    /// Once the app takes the field away the keys go, and a press on its way to one does nothing.
+    #[test]
+    fn the_keys_go_with_their_field() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(0);
+        joins.0.lock().unwrap().full = true;
+        steps.tap(&["a"]);
+        assert!(steps.viewer.pad.is_none() && !shows(&steps, "Your name"));
+        let ([(_, at_late)], now) = ([steps.target(0)], Instant::now());
+        for (at, answered) in [(now, false), (now + DEAF, true)] {
+            steps.press_at(gaze_at(at_late), at);
+            steps.settle();
+            assert_eq!(joins.0.lock().unwrap().answered, answered);
+        }
+    }
+
+    /// A note of many lines, under a title and a button.
+    struct Note(String);
+
+    impl App for Note {
+        type Message = Option<String>;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<String>> {
+            let field = view::field(self.0.clone(), Some).multiline().height_units(24.0);
+            s4_rui::View::new(view::column().gap(1.0).child(view::text("Beds")).button("Sow", None).child(field))
+        }
+
+        fn update(&mut self, text: Option<String>, _cx: &mut Cx<Option<String>>) {
+            self.0 = text.unwrap_or_default();
+        }
+    }
+
+    /// Of a field with no room for the keys above it nor under it, the line typed on is in sight,
+    /// wherever the caret goes.
+    #[test]
+    fn the_keys_leave_the_line_typed_on_in_sight() {
+        let mut steps = Steps::new(Note(String::new()));
+        steps.press(1);
+        let mut lines = Vec::new();
+        for _ in 0..24 {
+            let line = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+            let pad = steps.viewer.pad.as_ref().unwrap();
+            assert!(!pad.covers(line), "{line:?}");
+            lines.push(line[0][1]);
+            steps.tap(&["Enter"]);
+        }
+        assert!(lines[23] - lines[0] > 300.0, "{lines:?}");
+    }
+
+    /// A box of a volume does not show through the keys that cover it.
+    #[test]
+    fn the_keys_cover_a_volume() {
+        let mut steps = Steps::new(Spinner::default());
+        let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
+        for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
+            let pad = Pad::new(Keymap::default(), field, VIEWPORT);
+            assert_eq!(pad.covers(volume), boxes == 0);
+            steps.viewer.pad = Some(pad);
+            assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);
+        }
+    }
+
     /// The views of two apps, each with a field, shown.
     struct Two {
         views: Views,
         servers: [Option<Server>; 2],
         apps: [Names; 2],
         /// Where the first field of each is.
-        field: [f32; 2],
+        field: Aim,
     }
 
     impl Two {
@@ -2802,7 +3321,7 @@ pub(crate) mod tests {
         two.keys(1, &typing("b"));
         two.gets(1, "b", 0);
         // Where no view is.
-        two.views.select(2, two.field);
+        two.views.select(2, two.field, None);
         two.keys(0, &typing("s"));
         two.gets(0, "secrets", 1);
         two.keys(1, &[Key::BackTab]);
@@ -2810,6 +3329,21 @@ pub(crate) mod tests {
         two.keys(1, &[Key::Enter]);
         two.gets(0, "pass", 2);
         two.gets(1, "b", 0);
+    }
+
+    /// The keys on the screen stay with the view they type in while the head is turned to
+    /// another, until a select there.
+    #[test]
+    fn the_keys_go_as_the_user_goes_to_another_view() {
+        let mut two = Two::new();
+        let count = |shown: &Frame| [0, 1].map(|panel| levels_on(shown, panel).unwrap().len());
+        two.views.select(0, two.field, Some(Keymap::default()));
+        two.until(|_, shown| count(shown) == [2, 1]);
+        two.views.gaze(1, Some(two.field));
+        two.taken();
+        assert_eq!(count(&two.views.shown()), [2, 1]);
+        two.views.select(1, two.field, Some(Keymap::default()));
+        two.until(|_, shown| count(shown) == [1, 2]);
     }
 
     /// After Escape the keys go to the view ahead, however soon, and after Enter once its view
@@ -2860,7 +3394,7 @@ pub(crate) mod tests {
                 let to = on.unwrap_or(ahead);
                 match does {
                     0 => {
-                        two.views.select(ahead, two.field);
+                        two.views.select(ahead, two.field, None);
                         on = Some(ahead);
                     }
                     1 => {
@@ -2901,7 +3435,7 @@ pub(crate) mod tests {
                 let mut two = Two::new();
                 two.on_fields();
                 two.keys(from, &typing("x"));
-                two.views.select(to, two.field);
+                two.views.select(to, two.field, None);
                 two.keys(ahead, &typing("secret"));
                 two.keys(ahead, &[Key::Enter]);
                 two.gets(to, "secret", 1);
@@ -2931,18 +3465,23 @@ pub(crate) mod tests {
             fill(view);
             match key {
                 Some(key) => views.key(ahead, key, false),
-                None => views.select(ahead, at),
+                None => views.select(ahead, at, None),
             }
             assert_eq!(views.lost, lost);
             while !inputs.take().unwrap().is_empty() {}
             if back {
-                views.select(0, at);
+                views.select(0, at, None);
             } else if views.lost {
                 views.key(0, Key::Char('p'), false);
             }
             views.gaze(1, None);
             views.gaze(1, None);
-            assert_eq!(inputs.take().unwrap(), [if back { Input::Select(at) } else { Input::StopTyping }]);
+            let given = inputs.take().unwrap();
+            assert!(match given[..] {
+                [Input::Select { aim, keymap: None, .. }] => back && aim == at,
+                [Input::StopTyping] => !back,
+                _ => false,
+            });
         }
     }
 
@@ -3043,7 +3582,7 @@ pub(crate) mod tests {
                     two.take();
                 }
                 let at = two.steps[1].target(0).1;
-                two.views.select(on, gaze_at(at));
+                two.views.select(on, gaze_at(at), None);
             } else {
                 two.keys(last, &[Key::Escape]);
                 assert_eq!(two.inputs[1].take().unwrap(), []);
@@ -3206,7 +3745,7 @@ pub(crate) mod tests {
             }
             assert_eq!(says_so(&mut two), [[loss != Loss::Gone, false], [false, true], [false; 2]], "{loss:?}");
             if select {
-                two.views.select(2, gaze_at([0; 2]));
+                two.views.select(2, gaze_at([0; 2]), None);
             } else {
                 two.keys(0, &[Key::Escape]);
             }
@@ -3366,7 +3905,7 @@ pub(crate) mod tests {
                 two.keys(1, &typing("cret"));
                 two.keys(1, &[Key::Tab, Key::Enter, Key::Char('c')]);
                 if select {
-                    two.views.select(1, two.field);
+                    two.views.select(1, two.field, None);
                 } else {
                     two.keys(1, &[Key::Escape]);
                 }
@@ -3416,7 +3955,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Rows);
         let ((first, at), start) = (steps.target(0), Instant::now());
         steps.gaze(Some(at), start);
-        steps.viewer.input(&mut steps.client, [Input::Scroll(gaze_at(at), 200.0)], start + DWELL / 2).unwrap();
+        steps.viewer.input(&mut steps.client, [Input::Scroll(gaze_at(at).gaze, 200.0)], start + DWELL / 2).unwrap();
         assert!(steps.viewer.gazed().is_some_and(|under| under != first), "scrolled");
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), None);
@@ -3471,9 +4010,9 @@ pub(crate) mod tests {
         assert!(first.from == -height && first.since <= clock(ClockId::Monotonic), "{first:?}");
         // The gaze meets it where it is laid out.
         let (close, at) = steps.target(1);
-        steps.viewer.gaze = Some(gaze_at(at));
+        steps.viewer.aim = Some(gaze_at(at));
         assert_eq!(steps.viewer.gazed(), Some(close));
-        steps.viewer.gaze = None;
+        steps.viewer.aim = None;
         steps.keys(&[Key::Tab]);
         steps.viewer.hand_over(false);
         assert!(rose(&steps) == first && steps.viewer.kept.focus() != clear);
@@ -3498,7 +4037,7 @@ pub(crate) mod tests {
         let left = |on: usize| views[on].levels()[0].moving[0].left;
         let mut went = |on: usize, now| {
             let mut levels = levels(0, "app", &views[on], None);
-            places = go(&mut levels, &views[on], &places, Duration::from_millis(now));
+            places = go(&mut levels, views[on].levels(), &places, Duration::from_millis(now));
             levels[0].moving[0].1
         };
         let far = left(1) - left(0);
@@ -3512,9 +4051,9 @@ pub(crate) mod tests {
 
         // It doesn't come from where a level of the same node was.
         let dialog = laid_out(view::dialog().header(view::text("Heater")).on_dismiss(()).build());
-        let places = go(&mut levels(0, "app", &dialog, None), &dialog, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &dialog, None), dialog.levels(), &[], Duration::ZERO);
         let mut levels = levels(0, "app", &views[0], None);
-        go(&mut levels, &views[0], &places, Duration::from_secs(1));
+        go(&mut levels, views[0].levels(), &places, Duration::from_secs(1));
         assert_eq!(levels[0].moving[0].1.from, 0.0);
     }
 
@@ -3547,7 +4086,7 @@ pub(crate) mod tests {
             for (late, (on, wide)) in (0..).zip(drawn) {
                 let view = view(on, wide);
                 last = levels(0, "app", &view, None);
-                places = go(&mut last, &view, &places, late * Duration::from_millis(10));
+                places = go(&mut last, view.levels(), &places, late * Duration::from_millis(10));
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
@@ -3592,9 +4131,9 @@ pub(crate) mod tests {
         assert_eq!(knob(&steps), None);
     }
 
-    /// A gaze at `point`.
-    fn gaze_at(point: [u16; 2]) -> [f32; 2] {
-        point.map(f32::from)
+    /// A gaze at `point`, of a head that does not tremble.
+    fn gaze_at(point: [u16; 2]) -> Aim {
+        point.map(f32::from).into()
     }
 
     /// A menu beside a button, and how often that was pressed.
@@ -4091,14 +4630,35 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
-        let places = go(&mut levels(0, "app", &view, None), &view, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &view, None), view.levels(), &[], Duration::ZERO);
         for &key in keys {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
-        go(&mut levels, &view, &places, Duration::ZERO);
+        go(&mut levels, view.levels(), &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
+    }
+
+    /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
+    /// pressed, the last still `down` or not, as `orientation` turns the head, all risen to where
+    /// it rests.
+    pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
+        let mut steps = Steps::new(Joins::default());
+        steps.press(field);
+        steps.tap(labels);
+        if !down {
+            steps.viewer.come_up(Instant::now() + HELD);
+        }
+        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0, VIEWPORT));
+        steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
+        let mut shown = lock(&steps.viewer.shared).shown.clone();
+        let at_rest = |level: &Level| {
+            let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();
+            Level { rose: Went::default(), rising, ..level.clone() }
+        };
+        shown.levels = shown.levels.iter().map(at_rest).collect();
+        shown
     }
 
     /// What the focus leaves goes back as what it comes to rises, and no more is on its way.
@@ -4115,7 +4675,7 @@ pub(crate) mod tests {
             }
             view = layout.draw(&mut kept);
             let (mut levels, now) = (levels(0, "app", &view, None), Duration::from_millis(now));
-            places = go(&mut levels, &view, &places, now);
+            places = go(&mut levels, view.levels(), &places, now);
             levels[0].rising.iter().map(|(raised, went)| (raised.out, went.away(now))).collect::<Vec<_>>()
         };
         let [(high, lift)] = after(Some(Key::Tab), 1000)[..] else { panic!() };
@@ -4138,7 +4698,11 @@ pub(crate) mod tests {
             shown.levels[0].rising.iter().any(|(raised, _)| raised.is_down())
         };
         let (start, (_, at)) = (Instant::now(), steps.target(0));
-        for (n, inputs) in [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select(gaze_at(at))]].iter().enumerate() {
+        for (n, inputs) in
+            [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select { aim: gaze_at(at), keymap: None, at: start }]]
+                .iter()
+                .enumerate()
+        {
             let pressed = start + 10 * HELD * n as u32;
             steps.viewer.input(&mut steps.client, inputs.iter().copied(), pressed).unwrap();
             steps.viewer.come_up(pressed + HELD / 2);
@@ -4149,7 +4713,7 @@ pub(crate) mod tests {
         let first = start + 20 * HELD;
         for quick in [first, first + HELD / 3, first + HELD / 2] {
             steps.viewer.input(&mut steps.client, [faced(Key::Enter)], quick).unwrap();
-            assert!(down(&steps) && steps.viewer.up == first + HELD);
+            assert!(down(&steps) && steps.viewer.lays_out_from == first + HELD);
         }
         steps.keys(&[Key::Tab]);
         assert!(!down(&steps));
@@ -4162,6 +4726,7 @@ pub(crate) mod tests {
         let (start, (target, _)) = (Instant::now(), steps.target(0));
         steps.viewer.input(&mut steps.client, [Key::Tab, Key::Enter].map(faced), start).unwrap();
         steps.settle();
+        assert_eq!(steps.viewer.lays_out_at(), Some(start + HELD));
         steps.viewer.come_up(start + HELD);
         let springs = |steps: &Steps| {
             let place = steps.viewer.places.iter().find(|place| place.of == Of::Press(target)).unwrap();

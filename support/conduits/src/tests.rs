@@ -541,3 +541,30 @@ fn only_a_unix_seqpacket_socket_makes_a_conduit() {
     let (read, _write) = pipe_with(PipeFlags::CLOEXEC).unwrap();
     assert!(App::try_from(read).is_err());
 }
+
+#[test]
+fn what_does_not_show_is_hidden() {
+    let ranges = [
+        ('\0', '\u{1f}'),
+        ('\u{7f}', '\u{9f}'),
+        ('\u{ad}', '\u{ad}'),
+        ('\u{61c}', '\u{61c}'),
+        ('\u{200b}', '\u{200b}'),
+        ('\u{200e}', '\u{200f}'),
+        ('\u{2028}', '\u{202e}'),
+        ('\u{2060}', '\u{206f}'),
+        ('\u{feff}', '\u{feff}'),
+        ('\u{fff9}', '\u{fffb}'),
+        ('\u{e0000}', '\u{e0fff}'),
+    ];
+    let mut hidden: Vec<(char, char)> = Vec::new();
+    for c in ('\0'..=char::MAX).filter(|c| is_hidden(*c)) {
+        match hidden.last_mut() {
+            Some((_, last)) if *last as u32 + 1 == c as u32 => *last = c,
+            _ => hidden.push((c, c)),
+        }
+    }
+    assert_eq!(hidden, ranges);
+    // Letters turned the other way, the joiners of a script and of a family, and a red heart.
+    assert!(!"¿Größe? אפונה می‌خواهم 👩‍👧 ❤️ 時計".contains(is_hidden));
+}

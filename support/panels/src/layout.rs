@@ -50,7 +50,7 @@ use taffy::{
 use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
     commands::{self, Commands},
-    cut, measure,
+    cut, height, measure,
     over::{EDGE, Over},
     press::{Does, Press},
     widest_word, wrap,
@@ -89,6 +89,8 @@ pub struct Layout {
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
+    /// How far it is itself in front of the panel, if it is over another (`height.rs`).
+    pub(crate) height: f32,
     /// How high a line is, in pixels.
     pub(crate) line: f32,
     /// Which document it is of, and the node that one puts the focus on, if any.
@@ -255,6 +257,12 @@ impl Layout {
     /// The value that `node` shows, if any.
     pub(crate) fn value(&self, node: NodeId, kept: &Kept) -> Option<f64> {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
+    }
+
+    /// The same, to be drawn over what is `on` so far in front of the panel, as a level says it: with
+    /// the surface and the edge of what opens over the rest.
+    pub fn over(self, on: f32) -> Layout {
+        Layout { height: height::MOST.min(on + height::KEYS), ..self }
     }
 
     /// Whether what is typed with the focus on `target` goes in it.

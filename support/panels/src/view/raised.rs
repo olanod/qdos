@@ -150,6 +150,9 @@ impl Drawing<'_> {
         within: Inside,
         inner: bool,
     ) -> Option<Raised> {
+        if self.kept.flat {
+            return None;
+        }
         let target = item.target().filter(|_| !inner);
         let rest = match what {
             What::Box(Surface { stands: Stands::Plate, .. }) if !within.plated => height::PLATE,
@@ -168,9 +171,12 @@ impl Drawing<'_> {
 
 /// How what scrolls a scroll stands out, at `rect`: over any plate in the scroll, unless that is
 /// on one itself.
-pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool, pressed: Option<Target>) -> Raised {
+pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool, kept: &Kept) -> Raised {
+    if kept.flat {
+        return Raised::new(rect, None, 0.0, 0.0, None);
+    }
     let rest = if around.plated { height::PRESS } else { height::PLATE + height::PRESS };
-    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 }, pressed)
+    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 }, kept.pressed)
 }
 
 #[cfg(test)]
@@ -316,7 +322,7 @@ mod tests {
         }
     }
 
-    /// The pill of a scroll goes down as it is pressed.
+    /// The pill of a scroll goes down as it is pressed; one with no more that way isn't.
     #[test]
     fn a_pill_is_pressed() {
         let layout = laid_out(&document(more_lines(view::scroll(), 30)));
@@ -326,6 +332,13 @@ mod tests {
         assert_eq!(out(&view).last(), Some(&(Some(down), PLATE + PRESS)));
         layout.select(&view, &mut kept, Some(down));
         assert_eq!(out(&layout.draw(&mut kept)).last(), Some(&(Some(down), -DIP)));
+        // On to the end, where it stays while the user looks at it.
+        kept.look_at(Some(down));
+        for _ in 0..30 {
+            kept.release();
+            layout.select(&layout.draw(&mut kept), &mut kept, Some(down));
+        }
+        assert_eq!(out(&layout.draw(&mut kept)).last(), Some(&(Some(down), PLATE + PRESS + FOCUS)));
     }
 
     /// A shade goes from as dark at any part of the edge to nothing, and none of it is on what
