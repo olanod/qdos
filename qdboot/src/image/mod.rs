@@ -6,7 +6,7 @@
 //! | 2, 3 | `state1`, `state2` | the two copies of the boot state |
 //! | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `cmdline` and maybe `dtb` |
 //! | 6 | `data` | btrfs labelled `qdos`, empty: the root, which `qd.root` names by partition UUID |
-//! | 7 | `models` | FAT32 holding the models of a distro that has some; it lies before `data` |
+//! | 7 | `models` | FAT32 holding the models of a distro that has some |
 //!
 //! The output is a single `.img` file that can be flashed to an SD card or booted in
 //! QEMU. No external tools needed.
@@ -29,14 +29,14 @@ const SECTOR: u64 = 512;
 const MIB: u64 = 1 << 20;
 /// The protective MBR, the GPT header and its entries take the first 34 sectors.
 const TABLE_END: u64 = 34 * SECTOR;
-/// Of an image without models.
+/// Of an image without models. With them it is larger by the partition they are in, and all else
+/// lies where it does without: a card can get them and keep its `data`.
 const DISK_SIZE: u64 = 1 << 30;
-/// By this an image with models is larger.
 const MODELS_SIZE: u64 = 512 * MIB;
 const SLOT_SIZE: u64 = 256 * MIB;
-/// The partitions before `models`, if there are any, and `data`, which takes the rest, in
-/// table order. Their sizes are whole MiB, so all stay aligned when the first is. A state copy
-/// is one 4 KiB blob in a partition of that alignment.
+/// The partitions before `data`, which takes the rest of [`DISK_SIZE`], in table order.
+/// Their sizes are whole MiB, so all stay aligned when the first is. A state copy is one
+/// 4 KiB blob in a partition of that alignment.
 const PARTITIONS: [(&str, [u8; 16], u64); 5] = [
     ("boot", BASIC_DATA, 64 * MIB),
     ("state1", BOOT_STATE, MIB),
@@ -49,12 +49,11 @@ const STATE1: usize = 1;
 const STATE2: usize = 2;
 const SLOT_A: usize = 3;
 const SLOT_B: usize = 4;
-/// Its number is the same with models and without.
 const DATA: usize = 5;
 /// The root filesystem's label, for people: the daemon goes by the partition UUID.
 const ROOT_LABEL: &str = "qdos";
 
-/// The byte offset of each partition of [`PARTITIONS`], then of what follows them.
+/// The byte offset of each partition of [`PARTITIONS`], then of `data`.
 fn offsets(first_partition: u64) -> [u64; 6] {
     let mut at = [first_partition * SECTOR; 6];
     for (i, (_, _, size)) in PARTITIONS.iter().enumerate() {
@@ -117,11 +116,9 @@ pub fn create(
     models: BTreeMap<String, Vec<u8>>,
 ) -> io::Result<String> {
     let at = offsets(first_partition);
-    let models_at = at[DATA];
-    let models_size = if models.is_empty() { 0 } else { MODELS_SIZE };
-    let (data_at, disk_size) = (models_at + models_size, DISK_SIZE + models_size);
-    let last = gpt::last_usable(disk_size);
-    if at[BOOT] < TABLE_END || data_at / SECTOR >= last {
+    let last = gpt::last_usable(DISK_SIZE);
+    let disk_size = if models.is_empty() { DISK_SIZE } else { DISK_SIZE + MODELS_SIZE };
+    if at[BOOT] < TABLE_END || at[DATA] / SECTOR >= last {
         return Err(io::Error::other(format!(
             "partitions from sector {first_partition} do not fit between the partition tables"
         )));
@@ -142,9 +139,9 @@ pub fn create(
         .zip(at.windows(2))
         .map(|(&(name, kind, _), at)| Partition { name, kind, first: at[0] / SECTOR, last: at[1] / SECTOR - 1 })
         .collect();
-    partitions.push(Partition { name: "data", kind: LINUX, first: data_at / SECTOR, last });
+    partitions.push(Partition { name: "data", kind: LINUX, first: at[DATA] / SECTOR, last });
     if !models.is_empty() {
-        let (first, last) = (models_at / SECTOR, data_at / SECTOR - 1);
+        let (first, last) = (DISK_SIZE / SECTOR, gpt::last_usable(disk_size));
         partitions.push(Partition { name: "models", kind: BASIC_DATA, first, last });
     }
 
@@ -160,7 +157,8 @@ pub fn create(
 
     volume(PARTITIONS[BOOT].2, boot)?.write(&mut f, at[BOOT])?;
     if !models.is_empty() {
-        volume(MODELS_SIZE, models)?.write(&mut f, models_at)?;
+        // The table's copy takes the end of the disk.
+        volume(MODELS_SIZE - MIB, models)?.write(&mut f, DISK_SIZE)?;
     }
 
     // As any writer finding no state would write it: committed A, nothing pending, in
@@ -178,7 +176,7 @@ pub fn create(
 
     slot.write_both(&mut f, &at)?;
     f.flush()?;
-    btrfs::format(f.get_ref(), data_at, (last + 1) * SECTOR - data_at, ROOT_LABEL)?;
+    btrfs::format(f.get_ref(), at[DATA], (last + 1) * SECTOR - at[DATA], ROOT_LABEL)?;
     Ok(gpt::guid_text(&guids[DATA]))
 }
 
@@ -302,8 +300,8 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Models get a partition of their own before `data`, by which the image is larger. All else
-    /// is where it is without them, and `data` keeps its number and has its size.
+    /// Models get a partition of their own, by which the image is larger. All else is as it is
+    /// without them.
     #[test]
     fn models_have_a_partition_of_their_own() {
         let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
@@ -338,9 +336,8 @@ mod tests {
         assert_eq!((without[DATA].2, size), (1023, 1024));
 
         let (with, size, start) = table(&[("a.LICENSE", b"the licence"), ("small/weights", b"the weights")]);
-        assert_eq!(with[..DATA], without[..DATA]);
-        assert_eq!(with[DATA..], [("data".into(), 579 + 512, 1535), ("models".into(), 579, 579 + 511)]);
-        assert_eq!(size, 1536);
+        assert_eq!(with[..=DATA], without);
+        assert_eq!((&with[DATA + 1..], size), (&[("models".into(), 1024, 1535)][..], 1536));
         assert_eq!(&start[82..87], b"FAT32");
         for data in [&b"the licence"[..], b"the weights"] {
             assert!(start.windows(data.len()).any(|w| w == data));

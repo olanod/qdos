@@ -468,11 +468,11 @@ external binary.
 
 `boot` is 64 MiB, the slots 256 MiB each, and `data` the rest of a 1 GiB image; on the
 A7Z the partitions start at 16 MiB. `models` is there only if the distro names models:
-it lies before `data`, takes 512 MiB, and makes the image 1.5 GiB. An update leaves it as
-it is, and each model lies in a folder named after it and its revision. Both slots get
-the same bytes. No partition is an EFI System Partition, and the state copies have a type
-GUID of their own, so U-Boot writes to neither of its own accord. qdboot writes the partition table once,
-and nothing on the device rewrites it.
+it follows `data`, which has the same place without it, and the image is 1.5 GiB. An update
+leaves it as it is, and each model lies in a folder named after it and its revision. Both
+slots get the same bytes. No partition is an EFI System Partition, and the state copies
+have a type GUID of their own, so U-Boot writes to neither of its own accord. qdboot
+writes the partition table once, and nothing on the device rewrites it.
 
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
