@@ -210,16 +210,8 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
-        let past = |item: &&Item| {
-            let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
-            let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
-                return false;
-            };
-            right > to_x + 1.0 || bottom > to_y + 1.0
-        };
         let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
-        let cut = cut + items.iter().filter(|item| past(item) || squeezed(item)).count();
+        let cut = cut + items.iter().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -671,7 +663,8 @@ impl Item {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
     }
 
-    /// Whether it is only room for others, with nothing to see of its own.
+    /// Whether it is only room for others, with nothing to see of its own; as it is while it isn't
+    /// turned on: the ring around a page's number is seen only where that page is chosen.
     pub fn is_room(&self) -> bool {
         matches!(self.what, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
     }

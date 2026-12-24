@@ -630,18 +630,41 @@ fn a_text_is_cut_to_what_a_panel_shows() {
     assert!(!drawn(&laid_out(&document(view::column().text("é"))), None).cut());
 }
 
-/// What is past the panel's edge is left out where no scroll brings it, as none does sideways, and
-/// the view says so; but not of empty space, as around the label of a button with no surface.
+/// What is past an edge of where it has room is left out if no scroll brings it, as none does
+/// sideways, and the view says so; but not of empty space, as around the label of a button with no
+/// surface.
 #[test]
-fn what_is_past_the_panel_is_left_out() {
+fn what_has_no_room_is_left_out() {
     let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
     let column = |count| more_lines(view::column(), count);
     assert!(cut(column(13)) && !cut(column(12)));
     let row = || (0..12).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
     assert!(cut(row()) && cut(view::scroll().child(row())) && !cut(row().wrap()));
     assert!(!cut(view::scroll().child(column(13))) && !cut(column(11).padding(1.0)));
+    // Past the first edge, up and aside.
+    assert!(cut(column(13).justify(MainAlign::End)) && cut(row().justify(MainAlign::End)));
     let ghost = || view::button("Undo", ()).variant(ButtonVariant::Ghost);
     assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
+}
+
+/// So is what goes on past a box: a text, past its own, which is as high as the row it is in; what
+/// is too wide for a scroll, though the panel has room; and what opens from inside a scroll, for
+/// which the panel is too low.
+#[test]
+fn what_goes_on_past_a_box_is_left_out() {
+    let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
+    let text = |lines| view::text(vec!["Beans"; lines].join("\n"));
+    assert!(cut(view::row().child(text(13))) && !cut(view::row().child(text(12))));
+    let scroll = |buttons| {
+        let row = (0..buttons).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
+        view::row().child(view::scroll().child(row).build().width_units(20.0))
+    };
+    assert!(cut(scroll(5)) && !cut(scroll(2)));
+    let opened = |count| {
+        let popover = view::popover(view::button("Beds", ())).content(more_lines(view::column(), count));
+        view::scroll().child(popover.on_dismiss(()).build()).child(more_lines(view::column(), 20))
+    };
+    assert!(cut(opened(13)) && !cut(opened(5)));
 }
 
 /// All the texts of a layout are cut to `MAX_TEXT` bytes, in the tree's order: a

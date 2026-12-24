@@ -31,7 +31,7 @@ use std::mem;
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, View, inset, intersect, moved, raised, visible};
+use super::{Before, Inside, Pen, ROUNDING, View, inset, intersect, moved, raised, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -54,7 +54,7 @@ const BAR_INDENT: f32 = 1.0;
 const BAR_WIDTHS: [f32; 4] = [0.7, 0.95, 0.5, 0.8];
 
 /// How many pixels are more than rounding makes: an item that shows less does not show.
-const LEAST: f64 = 1.0;
+const LEAST: f64 = ROUNDING as f64;
 /// The most pixels an item that is not here is taken to be high, and the most items, S4's
 /// own ceiling, so that all of them are counted to a pixel.
 const HIGHEST: f64 = 65536.0;
@@ -313,9 +313,12 @@ impl Layout {
     /// `offset`.
     pub(super) fn within(&self, scroll: &Item, offset: f32, around: Inside, kept: &Kept) -> Inside {
         let ([up, down], [from, to]) = (self.ends(scroll, &around, kept), around.free);
+        let [[left, _], [right, _]] = intersect(around.room, scroll.rect);
         Inside {
             up: around.up + offset,
             clip: intersect(around.clip, moved(scroll.rect, around.up)),
+            // It brings all that is up and down in it, and nothing aside.
+            room: [[left, f32::NEG_INFINITY], [right, f32::INFINITY]],
             scrolled: true,
             free: [up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start)],
             pill: self.pill(scroll.rect).min(around.pill),

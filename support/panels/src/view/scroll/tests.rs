@@ -105,6 +105,28 @@ fn a_scroll_goes_on_only_for_what_shows() {
     }
 }
 
+/// Once there is less in a scroll, it goes back up as far as shows the end of that, or all of it.
+#[test]
+fn a_scroll_with_less_in_it_goes_back_up() {
+    let (long, mut kept, _) = shown(lines(40));
+    let node = long.items[0].node.unwrap();
+    for (count, at) in [(20, 8.0), (8, 0.0)] {
+        typed(&long, &mut kept, &[Key::End]);
+        let shorter = laid_out(&document(lines(count)));
+        let view = shorter.draw(&mut kept);
+        assert!(near(scrolled(&shorter, &kept, node), at) && view.targets().len() == usize::from(at > 0.0), "{count}");
+    }
+}
+
+/// A box is more to go on for if it has a fill or a border, or is pressed, and else only room.
+#[test]
+fn a_box_with_a_border_is_no_mere_room() {
+    let is_room = |surface| Item::new(None, What::Box(surface)).is_room();
+    let [fill, border] = [Some(Role::Panel), Some(Role::Border)];
+    assert!(is_room(Surface::default()));
+    assert!(!is_room(Surface { border, ..Surface::default() }) && !is_room(Surface { fill, ..Surface::default() }));
+}
+
 /// Of a list with a slice of its rows here, bars show where the others will be, and the list
 /// stays at its rows as they come. The app is told what shows once the end of the slice is
 /// near, once, and again once other rows show.
