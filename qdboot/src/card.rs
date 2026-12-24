@@ -8,6 +8,7 @@ use std::{
     fs::File,
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     ops::Range,
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 use udisks::{Device, Disk, UDisks};
@@ -19,10 +20,17 @@ const PIECE: usize = 1 << 20;
 /// the person has seen what is on it and agreed. With `empty` nothing on it is kept.
 /// False if they did not agree.
 pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
-    let mut image = File::open(image).map_err(|e| eyre!("{}: {e}", image.display()))?;
+    let named = image.display();
+    let mut image = File::open(image).map_err(|e| eyre!("{named}: {e}"))?;
     let size = image.metadata()?.len();
     let (disk, mut card) = match to.map(Path::new).filter(|path| path.is_file()) {
-        Some(path) => file(path)?,
+        Some(path) => {
+            let [from, onto] = [image.metadata()?, path.metadata()?].map(|file| (file.dev(), file.ino()));
+            if from == onto {
+                return Err(eyre!("{named} is the image itself, not a card: nothing was written"));
+            }
+            file(path)?
+        }
         None => {
             let mut udisks = UDisks::connect().map_err(|e| eyre!("UDisks2 isn't reached: {e}"))?;
             let disks = udisks.disks().map_err(|e| eyre!("{e}"))?;
@@ -286,7 +294,7 @@ fn read(disk: &mut (impl Read + Seek), part: &Range<u64>) -> io::Result<Vec<u8>>
 mod tests {
     use super::*;
     use crate::image::gpt::{BASIC_DATA, LINUX, Partition as New, write as write_table};
-    use std::{cell::RefCell, io::Cursor};
+    use std::{cell::RefCell, fs, io::Cursor};
 
     const MIB: u64 = 1 << 20;
     /// Of an image without models, and with them.
@@ -519,6 +527,20 @@ mod tests {
             *reader.borrow_mut() = Cursor::new(first.clone());
             assert!(write(first).unwrap());
             assert!(reader.borrow().get_ref()[..MIB as usize] == new[..MIB as usize]);
+        }
+    }
+
+    #[test]
+    fn an_image_is_not_its_own_card() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-card");
+        fs::create_dir_all(&dir).unwrap();
+        let (path, link) = (dir.join("qdos.img"), dir.join("card.img"));
+        fs::write(&path, image(SIZES[0], 1)).unwrap();
+        let _ = fs::remove_file(&link);
+        fs::hard_link(&path, &link).unwrap();
+        for card in [&path, &link] {
+            let refused = run(&path, card.to_str(), false).unwrap_err().to_string();
+            assert!(refused.ends_with("is the image itself, not a card: nothing was written"), "{refused}");
         }
     }
 
