@@ -160,13 +160,14 @@ it out, as the VMs have no GPU it draws with.
   go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  such an app all is nearly black, which glasses show as clear, and the frame is on the
-  primary plane alone. A display shows no world, and the log says why, if it has no second
-  plane or refuses the two, by a test commit or as the world comes, as a world drawn at the
-  frame's full size is too much for the A733's GPU; or if its primary plane has no property
-  `SCALING_FILTER`: the A733's scales only with our module, and without it shows black where
-  a test commit says that all is well. Once made, the world's pictures, 31 MB, and the
-  display's two buffers for it stay until the shell ends.
+  such an app all is nearly black, which glasses show as clear. Once an app
+  asks for a world the planes are parted, and they stay so. A display shows no world, and
+  the log says why, if it has no second plane or refuses the two, by a test commit or as
+  the world comes, as a world drawn at the frame's full size is too much for the A733's
+  GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's scales only
+  with our module, and without it shows black where a test commit says that all is well.
+  Once made, the world's pictures, 31 MB, and the display's two buffers for it stay until
+  the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
@@ -183,8 +184,9 @@ it out, as the VMs have no GPU it draws with.
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
   world and an ambient light, by a wrapped Lambert: a face turned from the light
-  is still shaded by how far. Each display buffer has a 16-bit depth buffer,
-  cleared to 0 and tested with greater, as the depth is 0.1 m over the distance.
+  is still shaded by how far. Each display buffer has a depth buffer, of
+  floats, or of 24 bits if the GPU can't draw with those, cleared to 0 and tested with
+  greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
   The reticle is drawn last, at the nearest depth, over everything. A frame draws

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ListItem, MenuItem, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -84,6 +84,42 @@ fn pills_fit_their_scroll() {
     let (_, _, view) = shown(view::column().child(lines(12).height_units(2.0)));
     let (_, Some([[_, top], [_, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
     assert!(top > 4.0 / 3.0 * LINE && bottom < 2.0 * LINE, "{top} {bottom}");
+}
+
+/// A scroll goes on only for what shows or is pressed, and then to the end of the padding below
+/// that; its pill goes once only empty space is left.
+#[test]
+fn a_scroll_goes_on_only_for_what_shows() {
+    let padded = |rows| view::scroll().child(more_lines(view::column(), rows).padding(1.0));
+    assert_eq!(pills(&shown(padded(11)).2), []);
+    let (mut layout, _, view) = shown(lines(11).child(view::row().build().height_units(2.0)));
+    assert_eq!(pills(&view), []);
+    let ring = Surface { border: Some(Role::Border), ..Surface::default() };
+    layout.items.last_mut().unwrap().what = What::Box(ring);
+    assert_eq!(pills(&layout.draw(&mut Kept::default())), [(Way::Down, true)], "empty, but with a border");
+    // Its label is not past the edge, but what can be pressed is.
+    let ghost = view::button("Undo", ()).variant(ButtonVariant::Ghost);
+    assert_eq!(pills(&shown(lines(10).padding(0.25).child(ghost)).2), [(Way::Down, true)]);
+    for (rows, turned, at) in [(12, 1.0, 1.0), (12, 9.0, 2.0), (30, 90.0, 20.0)] {
+        let (layout, mut kept, view) = shown(padded(rows));
+        assert_eq!(pills(&view), [(Way::Down, true)]);
+        view.scroll(&mut kept, [WIDTH / 2.0, LINE], (turned * LINE).into());
+        assert_eq!(pills(&layout.draw(&mut kept)), [(Way::Up, true)]);
+        assert!(near(scrolled(&layout, &kept, layout.items[0].node.unwrap()), at), "{rows} {turned}");
+    }
+}
+
+/// Once there is less in a scroll, it goes back up as far as shows the end of that, or all of it.
+#[test]
+fn a_scroll_with_less_in_it_goes_back_up() {
+    let (long, mut kept, _) = shown(lines(40));
+    let node = long.items[0].node.unwrap();
+    for (count, at) in [(20, 8.0), (8, 0.0)] {
+        typed(&long, &mut kept, &[Key::End]);
+        let shorter = laid_out(&document(lines(count)));
+        let view = shorter.draw(&mut kept);
+        assert!(near(scrolled(&shorter, &kept, node), at) && view.targets().len() == usize::from(at > 0.0), "{count}");
+    }
 }
 
 /// Of a list with a slice of its rows here, bars show where the others will be, and the list

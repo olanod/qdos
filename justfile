@@ -61,7 +61,7 @@ window app="qdos-demo":
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-stress --exclude qdos-companion --exclude qdos --exclude conduits
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-stress --exclude qdos-companion --exclude qdos-voice --exclude qdos --exclude conduits
     cargo test -p qdos -p conduits --all-features
     cargo clippy -p qdos -- -D warnings
     cargo clippy -p qdos --all-features -- -D warnings
@@ -95,6 +95,7 @@ test:
     cargo clippy -p models -- -D warnings
     cargo clippy -p speech -- -D warnings
     cargo clippy -p voice -- -D warnings
+    cargo clippy -p qdos-voice -- -D warnings
     cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings

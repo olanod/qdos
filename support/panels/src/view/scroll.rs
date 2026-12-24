@@ -9,6 +9,9 @@
 //! no room for two, a pill takes half of it, even alone, so that none moves as the other
 //! comes.
 //!
+//! Empty space below the last thing to see or to press, as a padding, is not more to go on for;
+//! but a scroll that goes on for such a thing goes to the end of that space too.
+//!
 //! A mouse's wheel scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
 //!
 //! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
@@ -28,7 +31,7 @@ use std::mem;
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, View, inset, intersect, moved, raised, visible};
+use super::{Before, Inside, Pen, ROUNDING, View, inset, intersect, moved, raised, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -51,7 +54,7 @@ const BAR_INDENT: f32 = 1.0;
 const BAR_WIDTHS: [f32; 4] = [0.7, 0.95, 0.5, 0.8];
 
 /// How many pixels are more than rounding makes: an item that shows less does not show.
-const LEAST: f64 = 1.0;
+const LEAST: f64 = ROUNDING as f64;
 /// The most pixels an item that is not here is taken to be high, and the most items, S4's
 /// own ceiling, so that all of them are counted to a pixel.
 const HIGHEST: f64 = 65536.0;
@@ -216,13 +219,14 @@ impl Layout {
             offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
         }
         let [before, after] = rows.beyond();
-        let most = f64::from(self.extent(scroll)) + after - bottom;
+        let [shows, all] = self.extent(scroll).map(|end| f64::from(end) + after - bottom);
+        let most = if shows > LEAST { all } else { shows };
         offset = offset.min(most).max(-before);
         let (first, last) = (rows.at(top + offset + LEAST), rows.at(bottom + offset - LEAST));
         let past = offset - (rows.top_of(first) - rows.top());
         let seen = item.slice.filter(|_| height > LEAST && rows.end_near(first, last));
         let seen = seen.map(|Slice { node, epoch, .. }| Seen { node, epoch, first, last, offset: past / line });
-        let more = [offset + before > LEAST, most - offset > LEAST];
+        let more = [offset + before > LEAST, shows - offset > LEAST];
         (offset, Scrolled { item: first, past, more, seen, ..was })
     }
 
@@ -255,20 +259,26 @@ impl Layout {
         })
     }
 
-    /// The bottom of what is in the scroll `items[scroll]`, but for what is clipped
-    /// inside the scrolls in it.
-    fn extent(&self, scroll: usize) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [[_, mut bottom], _] = item.rect;
+    /// The bottom of what there is to see or to press in the scroll `items[scroll]`, and of all that
+    /// is in it, but for what is clipped inside the scrolls in it. What shows only while it is turned
+    /// on, as the ring around the page chosen, counts as it is when it is not.
+    fn extent(&self, scroll: usize) -> [f32; 2] {
+        let Some(item) = self.items.get(scroll) else { return [0.0; 2] };
+        let [[_, top], _] = item.rect;
+        let (mut shows, mut all) = (top, top);
         let mut at = scroll + 1;
         while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
             if inside.over.is_none() {
-                bottom = bottom.max(inside.rect[1][1]);
+                let [_, [_, bottom]] = inside.rect;
+                all = all.max(bottom);
+                if inside.press.is_some() || !inside.what.is_room() {
+                    shows = shows.max(bottom);
+                }
             }
             let whole = inside.what == What::Scroll || inside.over.is_some();
             at = if whole { inside.end.max(at + 1) } else { at + 1 };
         }
-        bottom
+        [shows, all]
     }
 
     /// How much of the scroll at `rect` a pill takes, at the top or at the bottom.
@@ -304,10 +314,12 @@ impl Layout {
     /// `offset`.
     pub(super) fn within(&self, scroll: &Item, offset: f32, around: Inside, kept: &Kept) -> Inside {
         let ([up, down], [from, to]) = (self.ends(scroll, &around, kept), around.free);
+        let [[left, _], [right, _]] = intersect(around.room, scroll.rect);
         Inside {
             up: around.up + offset,
             clip: intersect(around.clip, moved(scroll.rect, around.up)),
-            scrolled: true,
+            // It brings all that is up and down in it, and nothing aside.
+            room: [[left, f32::NEG_INFINITY], [right, f32::INFINITY]],
             free: [up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start)],
             pill: self.pill(scroll.rect).min(around.pill),
             ..around

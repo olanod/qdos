@@ -2,7 +2,7 @@ use s4_protocol::{
     Capabilities, CrossAlign, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route,
     Value, Viewport, WidgetInstance, spatial,
 };
-use s4_rui::{Id, ListItem, MenuItem, Node, view};
+use s4_rui::{ButtonVariant, Id, ListItem, MenuItem, Node, view};
 
 use super::{testing::*, *};
 use crate::{
@@ -375,7 +375,7 @@ fn a_clipped_quad_keeps_its_shape() {
 #[test]
 fn cards_in_cards_are_drawn_whole() {
     let alert = |n| view::alert(view::text("The soil is dry")).title(view::text(format!("Bed {n}"))).build();
-    let alerts = (0..6).fold(view::column(), |column, n| column.child(alert(n)));
+    let alerts = (0..5).fold(view::column(), |column, n| column.child(alert(n)));
     let section = view::card().header(view::text("Alerts")).body(alerts).build();
     let page = view::column().child(section).row(|row| row.button("Water all", ()).button("Later", ()));
     let view = Layout::new(&document(view::card().header(view::text("Garden")).body(page).build()), SHELL);
@@ -489,7 +489,7 @@ fn the_quads_are_capped() {
     assert_in_panel(&view);
 
     let label = "abcdefghijklmnopqrstuvwxyzabcdefghij";
-    let buttons = (0..12).fold(view::column(), |column, _| column.button(label, ()));
+    let buttons = (0..6).fold(view::column(), |column, _| column.button(label, ()));
     let mut layout = laid_out(&document(buttons));
     assert!(!drawn(&layout, None).cut());
     layout.max_quads = 200 + PILL_QUADS;
@@ -497,7 +497,7 @@ fn the_quads_are_capped() {
     assert!(view.cut());
     let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
-    assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
+    assert!(0 < shown && shown < 6 && shown == fills, "{shown} {fills}");
     let shaded = level(&view).ink.iter().filter(|quad| is_soft(quad)).count();
     assert_eq!(all(&view).len(), SURFACE + shaded + shown * (RIM + PILL + label.len()));
     let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
@@ -628,6 +628,64 @@ fn a_text_is_cut_to_what_a_panel_shows() {
     assert!(text.ends_with("é…"));
     assert!(drawn(&layout, None).cut());
     assert!(!drawn(&laid_out(&document(view::column().text("é"))), None).cut());
+}
+
+/// What is past an edge of where it has room is left out if no scroll brings it, as none does
+/// sideways, and the view says so; but not of empty space, as around the label of a button with no
+/// surface.
+#[test]
+fn what_has_no_room_is_left_out() {
+    let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
+    let column = |count| more_lines(view::column(), count);
+    assert!(cut(column(13)) && !cut(column(12)));
+    let row = || (0..12).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
+    assert!(cut(row()) && cut(view::scroll().child(row())) && !cut(row().wrap()));
+    assert!(!cut(view::scroll().child(column(13))) && !cut(column(11).padding(1.0)));
+    // Past the first edge, up and aside.
+    assert!(cut(column(13).justify(MainAlign::End)) && cut(row().justify(MainAlign::End)));
+    let ghost = || view::button("Undo", ()).variant(ButtonVariant::Ghost);
+    assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
+}
+
+/// What a box cuts, or brings past the edge, is left out too:
+/// - a text past its own box, as high as its row, or past a card of a set height, but not one under
+///   an empty box that is too wide;
+/// - a text at the end or in the middle of a box that is too wide, but not one at its start, nor
+///   one wider than its box, which starts where that does;
+/// - what is too wide for a scroll;
+/// - what opens from inside a scroll and is too high for the panel, but not what is only wider than
+///   the scroll.
+#[test]
+fn what_goes_on_past_a_box_is_left_out() {
+    let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
+    let text = |lines| view::text(vec!["Beans"; lines].join("\n"));
+    assert!(cut(view::row().child(text(13))) && !cut(view::row().child(text(12))));
+    let card = |high: f64| view::card().body(text(5)).build().height_units(high);
+    assert!(cut(view::column().child(card(4.0))) && !cut(view::column().child(card(9.0))));
+    let aligned = |align, wide: f64| view::text("Beans").align(align).width_units(wide);
+    for (align, wide, lost) in [
+        (CrossAlign::Start, 60.0, false),
+        (CrossAlign::End, 60.0, true),
+        (CrossAlign::Center, 100.0, true),
+        (CrossAlign::Center, 0.5, false),
+    ] {
+        assert_eq!(cut(view::column().child(aligned(align, wide))), lost, "{align:?} in {wide}");
+        let scroll = view::scroll().child(view::column().child(aligned(align, wide)));
+        assert_eq!(cut(view::column().child(scroll)), lost, "{align:?} in {wide}, in a scroll");
+    }
+    let empty = view::column().build().width_units(90.0);
+    assert!(!cut(view::column().child(empty).text("Beans")));
+    let scroll = |buttons| {
+        let row = (0..buttons).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
+        view::row().child(view::scroll().child(row).build().width_units(20.0))
+    };
+    assert!(cut(scroll(5)) && !cut(scroll(2)));
+    let opened = |count| {
+        let content = more_lines(view::column().width_units(24.0), count);
+        let popover = view::popover(view::button("Beds", ())).content(content).on_dismiss(());
+        view::row().child(more_lines(view::scroll().child(popover.build()), 20).build().width_units(20.0))
+    };
+    assert!(cut(opened(13)) && !cut(opened(5)));
 }
 
 /// All the texts of a layout are cut to `MAX_TEXT` bytes, in the tree's order: a
@@ -813,7 +871,8 @@ fn hostile_documents_are_bounded() {
 #[test]
 fn a_full_panel_is_drawn_whole() {
     let line = "Wm".repeat(SHELL.columns as usize / 2);
-    let texts = (0..SHELL.rows - 4).fold(view::column(), |column, _| column.text(line.as_str()));
+    // Each takes two lines, as the buttons do.
+    let texts = (0..SHELL.rows / 2 - 1).fold(view::column(), |column, _| column.text(line.as_str()));
     let buttons = (0..8).fold(view::row(), |row, n| row.button(format!("button {n}"), ()));
     let layout = Layout::new(&document(texts.child(buttons)), SHELL);
     let button = layout.items.iter().find_map(Item::target);
@@ -949,6 +1008,98 @@ fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
     assert!(!view.cut() && view.targets().is_empty());
 }
 
+/// A volume shows whole in a panel that is narrower than it, as high as it was, and takes two thirds of
+/// the panel at most with anything beside it in a row: 40 columns by 14 lines, in 600 pixels.
+#[test]
+fn a_volume_is_narrower_where_there_is_less_room() {
+    fn wide(n: u64) -> s4_rui::spatial::Volume<()> {
+        volume(n).width_units(40.0).height_units(14.0)
+    }
+    fn small() -> Node<()> {
+        volume(0).width_units(10.0).height_units(14.0).build()
+    }
+    const LONG: &str = "Beans climb, peas climb, and marrows creep along the ground beside them. ";
+    let pages: [(fn() -> Node<()>, _); 12] = [
+        (|| view::column().child(wide(0)).into(), 600.0),
+        (|| view::row().child(wide(0)).into(), 600.0),
+        (|| view::row().text(LONG).child(wide(0)).into(), 400.0),
+        (|| view::row().text(LONG).child(small()).into(), 162.0),
+        (|| view::row().text(LONG).child(volume(0).width_fraction(1.0).height_units(14.0)).into(), 400.0),
+        // As wide as it is to be in a row that is only as wide as what is in it, and with a padding.
+        (|| view::row().row(|row| row.text("Peas").child(small())).text("Beans").into(), 162.0),
+        (|| view::row().text("Peas").child(small().padding(1.0)).into(), 162.0),
+        // One that grows takes all there is, or its two thirds.
+        (|| view::row().child(small().grow(1.0)).into(), 600.0),
+        (|| view::row().text("Peas").child(small().grow(1.0)).into(), 400.0),
+        (|| view::row().child(wide(0)).child(wide(1)).into(), 300.0),
+        (|| view::row().wrap().text("Peas").child(wide(0)).into(), 600.0),
+        // In a column of its own, beside others.
+        (|| view::row().button("Peas", ()).column(|column| column.child(wide(0)).text("Below")).into(), 482.0),
+    ];
+    for (i, (page, width)) in pages.into_iter().enumerate() {
+        let viewport = Viewport { columns: 37, rows: 20, pixel_width: 600, pixel_height: 620 };
+        let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
+        assert!(!view.cut() && !view.volumes().is_empty(), "{i}: {:?}", view.volumes());
+        for (_, [from, to]) in view.volumes() {
+            assert!((to[0] - from[0] - width).abs() < 1.0, "{i}: {from:?} to {to:?}");
+            assert!(to[0] <= 601.0 && (to[1] - from[1] - 14.0 * LINE).abs() < 1.0, "{i}: {from:?} to {to:?}");
+        }
+    }
+}
+
+/// Beside more buttons than there is room for, a volume still shows, as wide as two lines are high,
+/// whether its width is its own or a part of the row's.
+#[test]
+fn a_volume_shows_in_a_row_that_is_too_full() {
+    for part in [false, true] {
+        let page = move || {
+            let volume = if part { volume(0).width_fraction(0.5) } else { volume(0).width_units(10.0) };
+            let row = view::row().child(volume.height_units(4.0));
+            (0..9).fold(row, |row, _| row.button("Water the beans", ())).into()
+        };
+        let view = drawn(&laid_out(&spatial_document(page)), None);
+        assert_eq!(view.volumes(), [(volume_node(0), [[0.0; 2], [2.0 * LINE, 4.0 * LINE]])]);
+    }
+}
+
+/// A volume that is a part of what is only as wide as what is in it has no width there, and the view
+/// says so, unless the volume is in a row, where it is as wide as two lines are high.
+#[test]
+fn a_volume_that_is_a_part_of_nothing_is_told() {
+    fn half() -> s4_rui::spatial::Volume<()> {
+        volume(0).width_fraction(0.5).height_units(4.0)
+    }
+    let pages: [(fn() -> Node<()>, _); 2] = [
+        (|| view::row().column(|column| column.child(half())).text("Peas").into(), None),
+        (|| view::row().row(|row| row.child(half()).text("in")).text("out").into(), Some(2.0 * LINE)),
+    ];
+    for (page, width) in pages {
+        let view = drawn(&laid_out(&spatial_document(page)), None);
+        assert_eq!(view.volumes().first().map(|(_, [from, to])| to[0] - from[0]), width);
+        assert_eq!(view.cut(), width.is_none());
+    }
+}
+
+/// A volume beside a text shows whole however long the text is, and whatever the row's sums leave in
+/// rounding: one narrower than each panel, and two wider.
+#[test]
+fn a_volume_beside_a_text_of_any_length_shows_whole() {
+    for pixel_width in [600, 640, 1292] {
+        let viewport = Viewport { columns: pixel_width / 16, rows: 27, pixel_width, pixel_height: 861 };
+        for (times, wide) in (1..=30).flat_map(|times| [10, 84, 120].map(|wide| (times, wide))) {
+            let page = move || {
+                let volume = volume(0).width_units(f64::from(wide)).height_units(4.0);
+                view::row().text("Beans climb, peas creep. ".repeat(times)).child(volume).into()
+            };
+            let view = drawn(&Layout::new(&spatial_document(page), viewport), None);
+            let [(_, [_, [right, _]])] = view.volumes()[..] else {
+                panic!("{wide} columns beside {times} in {pixel_width}");
+            };
+            assert!(right <= pixel_width as f32, "{wide} beside {times}: to {right}");
+        }
+    }
+}
+
 /// A volume's boxes may stand further out than a level, so one that any part of a level is
 /// over isn't shown; nor is any under what is over all else.
 #[test]
@@ -1021,7 +1172,6 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
     let top = 8.0 * LINE;
     assert_eq!(shown(&mut kept), [(volume_node(0), [[0.0, top], [160.0, top + 4.0 * LINE]])]);
     // Cut by the panel, or empty, it is left out.
-    let wide = spatial_document(|| view::column().child(volume(0).width_units(41.0).height_units(4.0)).into());
     // Under 10 lines of a column of 12, it keeps its 4, past the panel.
     let low = || {
         spatial_document(|| {
@@ -1031,11 +1181,18 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
     };
     // A fraction of a row's height, which is not definite.
     let empty = spatial_document(|| view::column().row(|row| row.child(volume(0).height_fraction(0.5))).into());
-    for document in [wide, low(), empty] {
+    for document in [low(), empty] {
         let view = drawn(&laid_out(&document), None);
         assert!(view.volumes().is_empty() && view.cut(), "{:?}", view.volumes());
     }
-    let low = laid_out(&low());
-    let volume = low.items.iter().find(|item| item.what == What::Volume).unwrap();
+    let mut low = laid_out(&low());
+    let volume = low.items.iter().find(|item| matches!(item.what, What::Volume(_))).unwrap();
     assert_eq!(volume.rect, [[0.0, 10.0 * LINE], [160.0, 14.0 * LINE]]);
+    // Also by less than a pixel, as it shows nothing then; but not by what rounding leaves.
+    for (past, shows) in [(0.5, false), (0.005, true)] {
+        let volume = low.items.iter_mut().find(|item| matches!(item.what, What::Volume(_))).unwrap();
+        volume.rect = [[0.0, 8.0 * LINE + past], [160.0, 12.0 * LINE + past]];
+        let view = drawn(&low, None);
+        assert_eq!((!view.volumes().is_empty(), view.cut()), (shows, !shows), "{past}");
+    }
 }

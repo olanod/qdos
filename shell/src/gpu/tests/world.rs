@@ -81,17 +81,17 @@ fn the_world_apart_shows_as_in_one_frame() {
     shown.levels = shown.levels.iter().cloned().chain([veils]).collect();
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
     let scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, Some([width, height]), &panels);
-    let (dmabuf, frame, over) = dumb(&card, width, height);
+    let (dmabuf, frame, shows) = dumb(&card, width, height);
     let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-    let pixels = |over: &dyn Fn(u32, u32) -> [u8; 4]| -> Vec<[u8; 4]> {
-        (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| over(x, y)).collect()
+    let pixels = || -> Vec<[u8; 4]> {
+        (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| shows(x, y)).collect()
     };
-    let whole = pixels(&over);
+    let whole = pixels();
     let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
     gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-    let over = pixels(&over);
+    let over = pixels();
     let halves = || (1..height / 2 - 1).flat_map(|y| (1..width / 2 - 1).map(move |x| (x, y)));
     let four = |x, y| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[i, j]| ((2 * y + j) * width + 2 * x + i) as usize);
     let clear: Vec<_> = halves().filter(|&(x, y)| four(x, y).iter().all(|&at| over[at] == [0; 4])).collect();
@@ -116,6 +116,17 @@ fn the_world_apart_shows_as_in_one_frame() {
         (f64::from(over[at][1]) + world - f64::from(whole[at][1])).abs() < 5.0
     };
     assert!(through().count() > 100_000 && through().all(as_whole));
+    // Without a world the background is there alone, from the first frame on; and then it is back.
+    for _ in 0..2 {
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        assert!(halves().all(|(x, y)| near(rgb(behind(x, y)), DARK)));
+    }
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert_eq!(off([0, 0]), there);
+    // And all in one frame again, it is as it was.
+    target.whole();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert!(whole == pixels());
 }
 
 /// Pictures of it, for someone to look at: behind the shell's own lines, and all around.

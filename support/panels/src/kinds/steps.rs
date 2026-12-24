@@ -3,7 +3,7 @@
 //! chosen. The variant of a step's button is dropped, and so is whether it expands.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, FlexDirection, FlexWrap, Size, Style};
+use taffy::{AlignItems, Size, Style};
 
 use super::{HAIRLINE, Props, looks::*};
 use crate::{
@@ -19,13 +19,7 @@ const CONNECTOR: f32 = 2.0;
 impl Tree {
     pub(super) fn steps(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, em, .. } = self.metrics;
-        let style = Style {
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Wrap,
-            gap: gap(APART * ch, APART * ch),
-            align_items: Some(AlignItems::CENTER),
-            ..self.style(node.layout, at)
-        };
+        let style = Style { align_items: Some(AlignItems::CENTER), ..self.apart(node.layout, at) };
         let inside = self.add(Item::new(Some(node.id), ROOM), style, at)?;
         let current = node.count("at").unwrap_or_default();
         (0..).zip(&node.children).try_for_each(|(index, step)| {
@@ -62,6 +56,7 @@ impl Tree {
 mod tests {
     use s4_rui::view;
 
+    use super::APART;
     use crate::{Icon, Key, Role, view::testing::*};
 
     fn planets() -> Used<u8> {
@@ -110,7 +105,7 @@ mod tests {
         let steps = view::steps(0).step("Mercury", ()).step("Venus", ()).step("Earth", ()).build();
         let layout = laid_out(&document(view::column().child(steps.width_units(26.0))));
         let [first, last] = ["Mercury", "Earth"].map(|name| around(&layout, name).rect);
-        assert!(near(last[0][1] - first[1][1], 0.5 * CH), "{first:?} {last:?}");
+        assert!(near(last[0][1] - first[1][1], APART * CH), "{first:?} {last:?}");
     }
 
     /// The keys come to the steps at the one the user is at.
