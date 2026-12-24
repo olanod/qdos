@@ -23,6 +23,7 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
     Part, Target, Way,
+    hand::Held,
     kinds::RATIO,
     layout::{Item, Layout, Version, What, first},
     over::Over,
@@ -54,6 +55,8 @@ pub struct Kept {
     pub(crate) scrolled_by_key: Option<NodeId>,
     /// What was pressed, until it is let go.
     pub(crate) pressed: Option<Target>,
+    /// The line of a splitter that they have in hand: only while the focus is on its grip.
+    pub(crate) held: Option<Held>,
     /// Whether nothing stands out of its level.
     pub(crate) flat: bool,
     pub(crate) typing: Typing,
@@ -193,6 +196,20 @@ impl Kept {
         self.redraw |= self.pressed.take().is_some();
     }
 
+    /// Whether the user has the line of a splitter in hand; and that of `node`.
+    pub fn holds_line(&self) -> bool {
+        self.held.is_some()
+    }
+
+    pub(crate) fn holds_line_of(&self, node: NodeId) -> bool {
+        self.held.is_some_and(|held| held.node == node)
+    }
+
+    /// Puts the line in hand, if any, back to where it was.
+    pub fn put_back(&mut self) {
+        self.redraw |= self.held.take().is_some();
+    }
+
     /// Has the view drawn with nothing that stands out of its level, if `flat`, as under what the
     /// shell draws over it.
     pub fn flatten(&mut self, flat: bool) {
@@ -209,9 +226,11 @@ impl Kept {
         self.pressed
     }
 
-    /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
+    /// Moves the focus `to` a target, or to none; out of what is open, it closes that, and from a line in hand
+    /// it puts that back.
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
+            self.put_back();
             (self.focus, self.moved) = (to, true);
             self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
@@ -221,9 +240,9 @@ impl Kept {
     }
 
     /// Moves the focus to `target`, which the gaze rested on, unless the user is typing or heard where it
-    /// is, or has something open that it is not in.
+    /// is, has a line in hand, or has something open that it is not in.
     pub fn rest_on(&mut self, target: Target) {
-        if !self.is_at_work() && (!self.any_opened() || self.holds(target)) {
+        if !self.is_at_work() && !self.holds_line() && (!self.any_opened() || self.holds(target)) {
             self.by_keys = false;
             self.focus_on(Some(target));
         }
@@ -420,6 +439,9 @@ impl Kept {
             (self.told, self.lost) = (Told { node: layout.asked, ..Told::default() }, false);
         }
         let other = mem::replace(&mut self.document, layout.version.document) != layout.version.document;
+        if other || self.held.is_some_and(|held| layout.steps(held.node).is_none()) {
+            self.put_back();
+        }
         let still = self.focus.filter(|&target| layout.place(target).is_some());
         if self.typing.on {
             self.before = match over_all {

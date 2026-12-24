@@ -297,6 +297,8 @@ struct AppView {
     told_side: Option<(Viewport, bool)>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
+    /// Whether it is the one ahead, or was and its thread is still to be told that it isn't.
+    ahead: bool,
     /// Whether its thread was told last to say that the keys are for no view.
     says_lost: bool,
     /// How often its app was asked to close since the user last did anything in a view, if it was
@@ -327,8 +329,10 @@ enum Input {
     Gaze(Option<Aim>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
     Scroll([f32; 2], f64),
-    /// Whether the user sees the marker is another now.
-    Seen,
+    /// The user has no line of a splitter in hand here any more: one that isn't set goes back.
+    PutBack,
+    /// Whether the user sees the marker, and with it the view, which is another now.
+    Seen(bool),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -458,13 +462,21 @@ impl Views {
     }
 
     /// Whether the user sees the marker. The microphone is to be open only if they do: a field that they
-    /// picked and are still in listens again once they see it again.
+    /// picked and are still in listens again once they see it again. A line in hand goes back if they don't.
     pub fn marker_seen(&self, seen: bool) {
         if !self.voice.seen(seen) {
             return;
         }
         for view in self.views.iter().flatten() {
-            view.inputs.give(Input::Seen);
+            view.inputs.give(Input::Seen(seen));
+        }
+    }
+
+    /// The user lets go of a line of a splitter in hand, in any view, which isn't set then: they pressed
+    /// beside the panel, or the gaze that it follows is no more.
+    pub fn put_back(&self) {
+        for view in self.views.iter().flatten() {
+            view.inputs.give(Input::PutBack);
         }
     }
 
@@ -515,6 +527,7 @@ impl Views {
                     told: None,
                     told_side: None,
                     left: false,
+                    ahead: false,
                     says_lost: false,
                     asked: None,
                     told_asked: 0,
@@ -672,11 +685,11 @@ impl Views {
 
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
-    /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. And has the view on
-    /// `ahead` say it while the keys are for none; and each what panel there is at the side, and
-    /// whether its app is named there, as it is unless no other has a view. A view whose thread has
-    /// many inputs waiting is told later, as it is that the user left, or closes the window: at the
-    /// next call, which is due if this is false.
+    /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. A line in hand in one goes
+    /// back once they turned to another. And has the view on `ahead` say it while the keys are for none; and
+    /// each what panel there is at the side, and whether its app is named there, as it is unless no other has
+    /// a view. A view whose thread has many inputs waiting is told later, as it is that the user left, or
+    /// closes the window: at the next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
         let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
@@ -685,6 +698,7 @@ impl Views {
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
+            view.ahead = panel == ahead || view.ahead && !view.inputs.give(Input::PutBack);
             let aim = aim.filter(|_| panel == ahead);
             let moved = match (view.told, aim) {
                 (Some(was), Some(now)) => [(was.gaze, now.gaze), (was.steady, now.steady)]
@@ -706,7 +720,7 @@ impl Views {
             }
             let asked = view.tell_asked(panel);
             told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
-            told &= view.told_side == side;
+            told &= view.told_side == side && view.ahead == (panel == ahead);
         }
         told
     }
@@ -885,6 +899,8 @@ impl Viewer {
     /// view ends, and says so, or the inputs do.
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
+            self.kept.put_back();
+            self.draw();
             self.hand_over(true);
             eprintln!("App {}: its view ended: {why}", self.app);
         }
@@ -1136,7 +1152,11 @@ impl Viewer {
         let mut drawn = false;
         match input {
             Input::Gaze(gaze) => drawn |= self.look(gaze, now),
-            Input::Seen => {}
+            Input::PutBack | Input::Seen(false) => {
+                self.kept.put_back();
+                drawn |= self.draw();
+            }
+            Input::Seen(true) => {}
             Input::Key { key, faced, .. } if accepted || self.is_for_here(faced) => {
                 // There is a keyboard after all.
                 drawn |= self.pad.take().is_some();
@@ -1188,6 +1208,8 @@ impl Viewer {
                 if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
                         .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
+                    // One that this took goes as far as the look does from here.
+                    self.line_follows();
                 } else {
                     self.taken();
                 }
@@ -1519,7 +1541,16 @@ impl Viewer {
             self.dwell = on.map(|on| (on, now + DWELL));
         }
         let ringed = self.pad.as_mut().is_some_and(|pad| pad.look(aim));
+        self.line_follows();
         self.draw() || ringed
+    }
+
+    /// Has the line of a splitter in hand go with where the user looks, if they look on the panel: without
+    /// the head's tremble, by which it could go to and fro.
+    fn line_follows(&mut self) {
+        if let (Some(aim), Some(Laid { layout, .. })) = (self.aim, &self.shown) {
+            layout.line_follows(&mut self.kept, aim.steady);
+        }
     }
 
     /// Presses by `now` the key on the screen that the user looked `at` some time at, if they looked
@@ -3039,27 +3070,84 @@ pub(crate) mod tests {
         }
     }
 
-    /// The line of a splitter moves as its button is pressed, before the app answers. It stays there if
-    /// the app takes that, and goes back if not, though the app sends no document. Each time one layout is
-    /// made, also if the user does something meanwhile.
+    /// The line of a splitter moves as the user sets it, before the app answers. It stays there if the app
+    /// takes that, and goes back if not, though the app sends no document. Each time one layout is made, also
+    /// if the user does something meanwhile; and none while the line is in hand.
     #[test]
     fn a_line_moves_at_once() {
         for takes in [true, false] {
             let mut steps = Steps::new(Halves(0.5, takes));
-            let left = |steps: &Steps| steps.target(1).1[0];
+            let left = |steps: &Steps| steps.target(0).1[0];
             let is_due = |steps: &Steps| steps.viewer.lays_out_at().is_some();
             let was = left(&steps);
-            steps.keys(&[Key::Tab, Key::Right, Key::Enter]);
-            assert!(is_due(&steps) && left(&steps) == was);
-            steps.type_meanwhile(&[Key::Left, Key::Right]);
-            steps.lay_out();
+            steps.keys(&[Key::Tab, Key::Enter, Key::Right]);
             let moved = left(&steps);
             assert!(moved > was && !is_due(&steps), "{moved} {was}");
+            steps.keys(&[Key::Enter]);
+            assert!(is_due(&steps) && left(&steps) == moved);
+            steps.type_meanwhile(&[Key::Enter, Key::Escape]);
+            steps.lay_out();
+            assert!(left(&steps).abs_diff(moved) <= 1 && !is_due(&steps));
             steps.settle();
             assert!(is_due(&steps));
             steps.lay_out();
-            assert_eq!((left(&steps), is_due(&steps)), (if takes { moved } else { was }, false));
+            let ends = if takes { moved } else { was };
+            assert!(left(&steps).abs_diff(ends) <= 1 && !is_due(&steps));
         }
+    }
+
+    /// A select on the grip takes the line, which then goes with the look, but not with the head's tremble,
+    /// and stays where the look leaves the panel. The next select sets it, wherever it is, and the app is told
+    /// once. A press beside the panel and a picture that is gone put it back, and the app is told nothing.
+    /// Meanwhile no layout is due.
+    #[test]
+    fn a_line_in_hand_goes_with_the_look() {
+        let ends = [None, Some(Input::PutBack), Some(Input::Seen(false)), Some(faced(Key::Escape))];
+        for end in ends {
+            let mut steps = Steps::new(Halves(0.5, true));
+            let (grip, [x, y]) = steps.target(0);
+            let told = steps.acknowledged();
+            steps.select([x, y]);
+            let now = Instant::now();
+            steps.gaze(Some([x + 170, y]), now);
+            steps.gaze(Some([x + 260, y]), now);
+            let held = steps.target(0).1;
+            assert!(held[0] > x + 200 && held[1] == y, "{held:?}");
+            let trembles = Aim { gaze: [f32::from(x) + 200.0, f32::from(y)], ..gaze_at([x + 260, y]) };
+            steps.viewer.input(&mut steps.client, [Input::Gaze(Some(trembles))], now).unwrap();
+            steps.gaze(None, now);
+            assert_eq!((steps.target(0).1, steps.viewer.kept.focus()), (held, Some(grip)));
+            steps.settle();
+            assert_eq!(steps.acknowledged(), told + 1, "the focus alone");
+            assert!(steps.viewer.lays_out_at().is_none());
+            match end {
+                None => steps.select([x + 260, y - 100]),
+                Some(end) => steps.viewer.input(&mut steps.client, [end], now).unwrap(),
+            }
+            assert!(!steps.viewer.kept.holds_line());
+            assert_eq!(steps.target(0).1, if end.is_none() { held } else { [x, y] }, "{end:?}");
+            assert_eq!(steps.viewer.lays_out_at().is_some(), end.is_none());
+            steps.viewer.report(&mut steps.client).unwrap();
+            steps.settle();
+            assert_eq!(steps.acknowledged(), told + 1 + u64::from(end.is_none()));
+        }
+    }
+
+    /// The line in hand of a view whose app stopped is back where it was in what the view shows then.
+    #[test]
+    fn a_line_in_hand_is_back_as_the_app_stops() {
+        let mut steps = Steps::new(Halves(0.5, true));
+        let shown = |shared: &Shared| lock(shared).shown.levels[0].solid.clone();
+        steps.keys(&[Key::Tab]);
+        let was = shown(&steps.viewer.shared);
+        steps.keys(&[Key::Enter, Key::Right, Key::Right]);
+        let Steps { viewer, typing: (_giver, inputs), .. } = steps;
+        let shared = viewer.shared.clone();
+        assert!(shown(&shared) != was);
+        let (shell, app) = pair(SocketType::SEQPACKET);
+        drop(app);
+        viewer.run(shell, &inputs);
+        assert!(lock(&shared).ended && shown(&shared) == was);
     }
 
     /// A list is one stop, entered at its selected row; the arrows walk its rows,
@@ -3245,6 +3333,7 @@ pub(crate) mod tests {
             told: None,
             told_side: None,
             left: false,
+            ahead: false,
             says_lost: false,
             asked: None,
             told_asked: 0,
@@ -3255,7 +3344,8 @@ pub(crate) mod tests {
     }
 
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
-    /// pixels from where it was told; a view the gaze left is told it did; and a
+    /// pixels from where it was told; a view the user turned from is told it did, and that so they let go of a
+    /// line in hand; and a
     /// view that had too many inputs waiting is told once it has room.
     #[test]
     fn the_gaze_is_told_as_it_moves() {
@@ -3280,7 +3370,8 @@ pub(crate) mod tests {
         assert_eq!(two.take().unwrap(), [Input::Gaze(Some(far))]);
         let ten = at([10.0; 2]);
         views.gaze(3, ten);
-        assert_eq!((two.take().unwrap(), three.take().unwrap()), (vec![Input::Gaze(None)], vec![Input::Gaze(ten)]));
+        assert_eq!(two.take().unwrap(), [Input::PutBack, Input::Gaze(None)]);
+        assert_eq!(three.take().unwrap(), [Input::Gaze(ten)]);
         views.gaze(3, None);
         views.gaze(3, None);
         assert_eq!(three.take().unwrap(), [Input::Gaze(None)]);
@@ -4795,7 +4886,7 @@ pub(crate) mod tests {
             steps.keys(&[Key::Tab]);
             leaves(&mut steps);
             steps.viewer.voice.seen(true);
-            steps.viewer.input(&mut steps.client, [Input::Seen], Instant::now()).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Seen(true)], Instant::now()).unwrap();
             assert_eq!(!ear.is_asked_nothing(), listens);
         }
     }
@@ -5000,7 +5091,7 @@ pub(crate) mod tests {
             assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Finish { .. })));
             spoken.steps.viewer.voice.seen(true);
             let Steps { viewer, client, .. } = &mut spoken.steps;
-            viewer.input(client, [Input::Seen], Instant::now()).unwrap();
+            viewer.input(client, [Input::Seen(true)], Instant::now()).unwrap();
             assert_eq!(spoken.ear.is_asked_nothing(), changes);
         }
     }
@@ -5013,7 +5104,7 @@ pub(crate) mod tests {
         for seen in [true, true, false, false, true, true] {
             views.marker_seen(seen);
         }
-        assert_eq!(inputs.take().unwrap(), [Input::Seen; 2]);
+        assert_eq!(inputs.take().unwrap(), [Input::Seen(false), Input::Seen(true)]);
     }
 
     /// The last words go where they were said, though the user picked a field elsewhere by then, which listens

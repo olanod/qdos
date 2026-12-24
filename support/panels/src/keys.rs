@@ -15,6 +15,9 @@
 //!   in scrolls across.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
 //! - **↑ and ↓** on a slider's − or + neither walk nor scroll, but take its value up and down.
+//! - **Enter or Space on the grip of a splitter's line** takes the line in hand. Then the arrows move it, → and
+//!   ↓ to give the first side more, the next Enter or Space sets it, and Escape puts it back; so does Tab,
+//!   which goes on. All other keys do nothing meanwhile ([`hand`](crate::hand)).
 //! - **A field** with the focus takes what types first: characters, Space, Backspace, Delete,
 //!   ← and →, Home and End ([`typing`](crate::typing)). Enter submits it, if it shows, and
 //!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
@@ -139,6 +142,9 @@ impl Layout {
 
     /// The same, in the layout that `view` shows.
     fn does(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        if self.moves_line(kept, key) {
+            return None;
+        }
         kept.by_keys = key != Key::Select;
         if key == Key::Escape && kept.listens() {
             kept.set_typing(false);
@@ -313,8 +319,11 @@ impl Layout {
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
     /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
-    /// only closes it. What to send the app, as by a key.
+    /// only closes it. With a splitter's line in hand it only sets that. What to send the app, as by a key.
     pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
+        if kept.holds_line() {
+            return self.key(view, kept, Key::Select);
+        }
         self.keep_heard(kept);
         if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
             kept.close();
@@ -342,6 +351,9 @@ impl Layout {
             && let Some(field) = self.field(Target { node, part: Part::Whole })
         {
             kept.edit(node, field, self.version, press.target.part);
+        }
+        if let Does::Hold(_) = press.does {
+            self.take_line(kept, node);
         }
         let opens = press.does == Does::Open && !kept.opened(node);
         if opens {

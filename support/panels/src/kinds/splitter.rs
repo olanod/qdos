@@ -1,23 +1,30 @@
-//! `s4.splitter`: its two sides, each with its share of the room, and a line between. On that are two
-//! buttons that move it a step, at once: the layout is made again with what the user gave
-//! ([`Layout::is_stale`](crate::Layout::is_stale)). A side is as narrow as its share, whatever is in
-//! it. But it is at least as high as what is in it, unless that scrolls, so that nothing is lost where
-//! the height goes by what is there.
+//! `s4.splitter`: its two sides, each with its share of the room, and a line between. On that is a
+//! grip, which takes the line in hand ([`hand`](crate::hand)); once it is set, the layout is made again with
+//! what the user gave ([`Layout::is_stale`](crate::Layout::is_stale)). A side is as narrow as its share,
+//! whatever is in it. But it is at least as high as what is in it, unless that scrolls, so that nothing is
+//! lost where the height goes by what is there.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{NodeId, WidgetInstance};
 use taffy::{AlignItems, Dimension, FlexDirection, Size, Style};
 
 use super::{HAIRLINE, Props, looks::*};
 use crate::{
-    Icon, Role,
+    Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
-    press::Step,
+    press::{Does, Press, Step},
 };
 
 /// The action that gives the first side's share.
 pub(crate) const RATIO: &str = "ratio";
-/// How much a press gives a side, of all there is: as a key does in S4's own client.
+/// How much a step of the line gives a side, of all there is: as a key does in S4's own client.
 const STEP: f64 = 0.05;
+/// What the shares of both sides sum to as they grow by them. Once one is as small as it may be, the other
+/// takes all the rest only if its own is 1 at least.
+const WHOLE: f32 = 100.0;
+/// The value that a line is drawn by while it is in hand: no share is one.
+pub(crate) const IN_HAND: f64 = f64::INFINITY;
+/// How large each of the two icons on a grip is, in lines.
+const GRIP_ICON: f32 = 0.7;
 
 impl Tree {
     pub(super) fn splitter(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -50,12 +57,12 @@ impl Tree {
                 };
                 let between = self.add(between, style, inside)?;
                 self.half(between)?;
-                self.stepped(node.id, step, icons, false, between, |_| Some(()))?;
+                self.grip(node.id, step, icons, along, between)?;
                 self.half(between)?;
             }
             let mut style = Style {
                 flex_direction: FlexDirection::Column,
-                flex_grow: share as f32,
+                flex_grow: WHOLE * share as f32,
                 flex_basis: Dimension::length(0.0),
                 ..Style::default()
             };
@@ -65,12 +72,33 @@ impl Tree {
         })
     }
 
-    /// Adds the line from the buttons on it to its end, where there is room for any.
+    /// Adds what takes the line of the splitter `node`, which goes by such a `step`: a round button with
+    /// `icons` for the ways that the line goes, one after the other `along` these.
+    fn grip(&mut self, node: NodeId, step: Step, icons: [Icon; 2], along: FlexDirection, at: At) -> Option<()> {
+        let line = self.metrics.line;
+        let press = Some(Press::new(node, Part::Whole, Does::Hold(step)));
+        let button = Surface { radius: CONTROL_RADIUS * line, ..BUTTON };
+        let grip = lit(What::Box(button), What::Box(Surface { fill: Some(Role::Accent), border: None, ..button }));
+        let style = Style { flex_direction: along, ..centred(CONTROL_LINES * line) };
+        let grip = self.add(Item { press, ..grip }, style, at)?;
+        icons.into_iter().try_for_each(|icon| {
+            let [text, on] = [Role::Text, Role::OnAccent].map(|role| What::Icon(icon, role));
+            self.add(lit(text, on), square(GRIP_ICON * line), grip).map(drop)
+        })
+    }
+
+    /// Adds the line from the grip on it to its end, where there is room for any.
     fn half(&mut self, at: At) -> Option<()> {
         let style = Style { flex_grow: 1.0, min_size: Size::from_lengths(HAIRLINE, HAIRLINE), ..Style::default() };
-        let line = What::Box(Surface { fill: Some(Role::Line), ..Surface::default() });
-        self.add(Item::new(None, line), style, at).map(drop)
+        let [line, on] =
+            [Role::Line, Role::Accent].map(|role| What::Box(Surface { fill: Some(role), ..Surface::default() }));
+        self.add(lit(line, on), style, at).map(drop)
     }
+}
+
+/// What is `off`, and `on` while the line that it is a part of is in hand.
+fn lit(off: What, on: What) -> Item {
+    Item::turned(off, on, IN_HAND..=IN_HAND)
 }
 
 #[cfg(test)]
@@ -78,9 +106,9 @@ mod tests {
     use std::time::Instant;
 
     use s4_protocol::{Document, Value};
-    use s4_rui::{Node, view};
+    use s4_rui::view;
 
-    use crate::{Kept, Key, Layout, Part, Role, layout::What, view::testing::*};
+    use crate::{Kept, Key, Layout, Role, layout::What, view::testing::*};
 
     /// How wide and how high the scroll at `nth` is.
     fn scroll(layout: &Layout, nth: usize) -> [f32; 2] {
@@ -111,27 +139,7 @@ mod tests {
         }
     }
 
-    /// A press gives a step more, from where the last one has the line though the app has not
-    /// answered, and no further than the least share of either side: nothing is sent there, but
-    /// what was pressed is still a target.
-    #[test]
-    fn a_press_gives_a_step() {
-        let [less, more] = [0, 1];
-        for down in [false, true] {
-            let mut app = Used::new(move || -> Node<f64> {
-                let splitter = view::splitter(view::text("Sun"), view::text("Moon"), 0.2, 0.1, |ratio| ratio);
-                if down { splitter.vertical().build() } else { splitter.build() }
-            });
-            for (target, ratio) in [(more, 0.25), (more, 0.3), (less, 0.25), (less, 0.2), (less, 0.15), (less, 0.1)] {
-                let sent = app.press(target).unwrap();
-                assert!((sent - ratio).abs() < 1e-9, "{sent} {ratio}");
-            }
-            assert_eq!((app.press(less), app.view().targets().len()), (None, 2));
-            assert_eq!((0..40).map_while(|_| app.press(more)).last(), Some(0.9));
-        }
-    }
-
-    /// The line is where the user moved it before the app answers, the same as once it has, and
+    /// The line is where the user set it before the app answers, the same as once it has, and
     /// back where the app has it if that does not take it. The layout is made again only then.
     #[test]
     fn the_line_follows() {
@@ -139,17 +147,13 @@ mod tests {
             let was = scrolls(0.5, down);
             let layout = laid_out(&was);
             let mut kept = Kept::default();
-            let more = layout
-                .draw(&mut kept)
-                .targets()
-                .iter()
-                .map(|&(target, _)| target)
-                .find(|target| target.part == Part::More);
-            kept.focus_on(more);
+            let grip = Some(whole(was.root.id));
+            kept.focus_on(grip);
+            typed(&layout, &mut kept, &[Key::Enter, Key::Right]);
             assert!(!layout.is_stale(&kept));
             assert!(sends(&layout, &mut kept, Key::Enter, 1).is_some() && layout.is_stale(&kept));
             let moved = Layout::kept(&was, VIEWPORT, &kept);
-            assert!(!moved.is_stale(&kept) && kept.focus() == more);
+            assert!(!moved.is_stale(&kept) && kept.focus() == grip);
             let answered = laid_out(&scrolls(0.55, down));
             assert_eq!([0, 1].map(|nth| scroll(&moved, nth)), [0, 1].map(|nth| scroll(&answered, nth)));
             assert!(scroll(&moved, 0)[axis] > scroll(&layout, 0)[axis] + 10.0);
@@ -202,6 +206,21 @@ mod tests {
         assert_in_panel(&view);
         let [first, second] = [0, 1].map(|nth| scroll(&layout, nth)[1]);
         assert!((first * 3.0 - second).abs() < 4.0 && !view.cut(), "{first} {second}");
+    }
+
+    /// Where a side is as high as what is in it, and so higher than its share, the other has all the rest.
+    #[test]
+    fn a_side_has_what_the_other_leaves() {
+        let room = |ratio| {
+            let [beans, leek] = ["Beans", "Leek"].map(|name| view::button(name, ()).build());
+            let splitter = view::splitter(beans, leek, ratio, 0.1, |_| ()).vertical().build().height_units(20.0);
+            let layout = laid_out(&document(view::column().child(splitter)));
+            let line = layout.items.iter().find(|item| item.value.is_some()).unwrap();
+            layout.sides(line).unwrap().1
+        };
+        for ratio in [0.1, 0.2, 0.8, 0.9] {
+            assert!((room(ratio) - room(0.5)).abs() < 0.1, "{ratio}: {} {}", room(ratio), room(0.5));
+        }
     }
 
     /// A ratio or a least share that makes no sense is still drawn.

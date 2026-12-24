@@ -56,7 +56,9 @@ use taffy::{
 use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way, Weight,
     commands::{self, Commands},
-    height, measure,
+    height,
+    kinds::RATIO,
+    measure,
     over::{EDGE, Over},
     press::{Does, Press},
 };
@@ -817,6 +819,11 @@ impl Item {
     /// What it is instead by `value`, if it is anything else.
     pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
+    }
+
+    /// Whether it is the line of the splitter `node`, with the grip on it.
+    pub fn is_line_of(&self, node: NodeId) -> bool {
+        self.node == Some(node) && self.value.is_some_and(|(by, _)| by == RATIO)
     }
 
     /// Whether it is a scroll across, and whether one down.
