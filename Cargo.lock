@@ -2692,6 +2692,7 @@ dependencies = [
  "libloading",
  "naga",
  "panels",
+ "pictures",
  "png",
  "qdos",
  "rustix 1.1.4",
@@ -3316,6 +3317,9 @@ dependencies = [
 [[package]]
 name = "scenery"
 version = "0.1.0"
+dependencies = [
+ "pictures",
+]
 
 [[package]]
 name = "scoped-tls"

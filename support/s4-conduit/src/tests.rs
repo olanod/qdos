@@ -16,11 +16,14 @@ use rustix::{
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType, socketpair},
     time::{ClockId, clock_gettime},
 };
-use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode};
+use s4_protocol::{
+    Document, Message, NodeId, Patch, PatchOp, ServerHello, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode,
+};
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
 
+mod blobs;
 mod files;
 mod spatial;
 
@@ -355,12 +358,83 @@ fn count(client: &Client) -> i64 {
     (0..100).find(|n| node(client, "text", &format!("count {n}")).is_some()).expect("a count")
 }
 
+/// What `client` takes of all it was sent.
+fn take(client: &mut Client) -> Vec<Received> {
+    (0..16).filter_map(|_| client.try_recv().unwrap()).collect()
+}
+
 /// Reduces what `client` is sent, waiting for it, until `done`.
 fn until(client: &mut Client, done: impl Fn(&Client) -> bool) {
     let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
     while !done(client) {
         assert_eq!(poll(&mut [PollFd::new(client, PollFlags::IN)], Some(&timeout)).unwrap(), 1, "nothing came");
         client.try_recv().unwrap();
+    }
+}
+
+/// A session whose frames pass through the test, which keeps them.
+struct Relayed {
+    client: Client,
+    server: Server,
+    shell_end: Conduit<Frame, Frame>,
+    app_end: Conduit<Frame, Frame>,
+    from_app: Vec<Vec<u8>>,
+    from_shell: Vec<Vec<u8>>,
+}
+
+impl Relayed {
+    fn new<A: App + Send>(app: A) -> Relayed {
+        let ((socket, shell_end), (app_end, view)) = (pair(), pair());
+        let [shell_end, app_end] = [shell_end, app_end].map(|end| Conduit::try_from(end).unwrap());
+        let (client, server) = (shell(socket), Server::new(view, app).unwrap());
+        Relayed { client, server, shell_end, app_end, from_app: Vec::new(), from_shell: Vec::new() }
+    }
+
+    /// Passes on what the shell sent, turns the app, and passes on what it sent: what the shell
+    /// takes of that.
+    fn step(&mut self) -> Vec<Received> {
+        while let Some(frame) = self.shell_end.try_recv().unwrap() {
+            self.app_end.send(&frame).unwrap();
+            self.from_shell.push(frame.0);
+        }
+        turn(&mut self.server);
+        while let Some(frame) = self.app_end.try_recv().unwrap() {
+            self.shell_end.send(&frame).unwrap();
+            self.from_app.push(frame.0);
+        }
+        take(&mut self.client)
+    }
+}
+
+fn core(kind: &str, node: NodeId) -> WidgetInstance {
+    WidgetInstance::leaf(node, TypeRef::new(Identifier::new(kind).unwrap(), 1).unwrap())
+}
+
+/// The app's end of a conduit, driven by hand.
+struct Script(Conduit<Frame, Frame>);
+
+/// A shell and an app driven by hand, which has said hello with the extension, and sent `document`.
+fn script_of(document: Document) -> (Client, Script) {
+    let (socket, app) = pair();
+    let mut client = shell(socket);
+    let script = Script(Conduit::try_from(app).unwrap());
+    script.0.try_recv().unwrap().expect("the hello");
+    script.say(&Message::ServerHello(ServerHello {
+        application: Identifier::new("test").unwrap(),
+        session: 1,
+        resumed: false,
+        limits: LIMITS,
+        capabilities: extension(),
+        grants: grants(),
+    }));
+    script.say(&Message::Document(document));
+    assert_eq!(take(&mut client), [Received::Document]);
+    (client, script)
+}
+
+impl Script {
+    fn say(&self, message: &Message) {
+        self.0.send(&Frame(s4_protocol::encode(message, LIMITS).unwrap())).unwrap();
     }
 }
 
@@ -479,6 +553,7 @@ fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
             turn(&mut server);
             assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
             assert_eq!(client.is_at_side(), is, "{has_side} {wants}");
+            assert!(client.link.state.negotiated_grants().facilities.is_empty());
             let (shell, view) = pair();
             client = connect(shell);
             server.reconnect(view).unwrap();

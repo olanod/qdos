@@ -1,7 +1,7 @@
 //! What an app says of the world behind the panels: that there is to be one. S4 has no words for a
 //! world yet, so these are qdos's own. They are named here alone.
 
-use s4_protocol::{Identifier, TypeRef, WidgetInstance};
+use s4_protocol::{TypeRef, WidgetInstance};
 use s4_rui::{BuildError, NodeBuilder, extension};
 
 const WORLD: &str = "qdos.world";
@@ -28,9 +28,9 @@ pub fn world<M>() -> Result<NodeBuilder<M>, BuildError> {
     extension::node(WORLD, MAJOR).map(NodeBuilder::optional)
 }
 
-/// Its kind, for both sides to say that they speak it. None if S4 took no such name.
+/// Its kind, for both sides to say that they speak it.
 pub(crate) fn kind() -> Option<TypeRef> {
-    TypeRef::new(Identifier::new(WORLD).ok()?, MAJOR).ok()
+    crate::kind(WORLD, MAJOR)
 }
 
 /// Whether the view whose `root` this is has a world.
