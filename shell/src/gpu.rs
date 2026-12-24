@@ -503,6 +503,24 @@ impl Gpu {
         unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
     }
 
+    /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what was
+    /// read is copied, first of what was read first; the frame uses them from now on.
+    ///
+    /// # Safety
+    /// `commands` are being recorded outside a render pass, and submitted before any others that use
+    /// those pictures, and `used` is kept until they are done.
+    unsafe fn bring(&self, commands: vk::CommandBuffer, scene: &Scene, used: &mut Used) {
+        let mut most = PART;
+        let mut pictures: Vec<_> = scene.pictures().collect();
+        pictures.sort_by_cached_key(|(_, picture)| picture.since());
+        for (panel, picture) in pictures {
+            self.reader.read(panel, picture);
+            // SAFETY: as the caller ensures.
+            used.copied.extend(unsafe { picture.copy(commands, &mut most) });
+            used.pictures.push(picture.clone());
+        }
+    }
+
     /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with the
     /// `world`, if any, behind it; and then hands each image over in the `layout` that the
     /// queues of `family` read it in.
@@ -524,20 +542,14 @@ impl Gpu {
         // signalled; the push constants are floats only.
         unsafe {
             wait(device, target.drawn)?;
-            target.used.pictures.clear();
-            target.used.copied.clear();
+            target.used.done(&self.reader);
             device.reset_fences(&[target.drawn]).map_err(failed("resetting a fence"))?;
             device
                 .reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())
                 .map_err(failed("resetting a command buffer"))?;
             let once = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
-            let mut most = PART;
-            for picture in scene.pictures() {
-                self.reader.read(picture);
-                target.used.copied.extend(picture.copy(commands, &mut most));
-                target.used.pictures.push(picture.clone());
-            }
+            self.bring(commands, scene, &mut target.used);
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
@@ -1339,8 +1351,8 @@ mod tests {
         tests::{cuboid, placed},
     };
 
-    mod picture;
     mod pictures;
+    mod sent;
     mod world;
 
     /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by

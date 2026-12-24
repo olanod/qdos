@@ -1,7 +1,7 @@
 //! Apps' pictures: how they come, and what is seen of them.
 
 use panels::Pictured;
-use s4_conduit::File;
+use s4_conduit::Bytes;
 
 use super::{pictures::painted, *};
 
@@ -11,7 +11,7 @@ const INSTEAD: [u8; 3] = [200, 30, 30];
 const AFTER: [u8; 3] = [30, 30, 200];
 
 /// The picture that is `size` large on the first panel, on a `ground` of one colour, its corners round
-/// by `radius`, with something over its first 40 pixels; and where on the screen a point of it is.
+/// by `radius`, with something over its first 40 pixels.
 fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: [u8; 3]) -> Panels {
     let quad = |rect, uv, [r, g, b]: [u8; 3]| panels::Quad { rect, slant: [0.0; 2], uv, color: [r, g, b, 255] };
     let at = [[300.0, 200.0], [300.0 + size[0], 200.0 + size[1]]];
@@ -21,7 +21,7 @@ fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: 
         quad(at, [[0.0; 2], [1.0; 2]], [255; 3]),
         quad([at[0], at[0].map(|from| from + 40.0)], panels::SOLID, AFTER),
     ];
-    let picture = Arc::new(Picture::new(png.reference(), File(png.bytes().to_vec())));
+    let picture = Arc::new(Picture::new(png.reference(), Bytes(png.bytes().to_vec())).unwrap());
     let pictures = vec![(Pictured { of: png.reference(), instead: 0..1, size, radius }, Some(picture))];
     let solid = placed(0, &[quad(whole, panels::SOLID, ground)]);
     let level = Level { solid, ink: placed(0, &ink), pictures, ..Level::default() };
@@ -79,7 +79,7 @@ fn a_picture_comes_a_part_a_frame() {
     while scene.moves() {
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
     }
-    assert!(scene.pictures().all(|picture| !picture.is_there()));
+    assert!(scene.pictures().all(|(_, picture)| !picture.is_there()));
 }
 
 /// The edge of what a picture shows is as soft as it says, on dark ground and on light, also of one shown

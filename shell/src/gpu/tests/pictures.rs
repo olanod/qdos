@@ -7,7 +7,7 @@ use std::io::BufWriter;
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
-    File,
+    Bytes,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
         ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
@@ -660,7 +660,7 @@ pub fn painted(size: [u32; 2], colour: impl Fn([f32; 2]) -> [f32; 4]) -> Picture
 fn sent(shown: Shown, pictures: &[Picture]) -> Shown {
     let pictures: Vec<_> = pictures
         .iter()
-        .map(|picture| Arc::new(gpu::Picture::new(picture.reference(), File(picture.bytes().to_vec()))))
+        .map(|picture| Arc::new(gpu::Picture::new(picture.reference(), Bytes(picture.bytes().to_vec())).unwrap()))
         .collect();
     let mut levels = shown.levels.to_vec();
     for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
@@ -1120,7 +1120,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
     drawn(gpu.draw(&mut target, &scene, None).unwrap());
-    while scene.pictures().any(|picture| picture.comes()) {
+    while scene.pictures().any(|(_, picture)| picture.comes()) {
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
     }
     write(name, SIZE, pixel);

@@ -253,13 +253,15 @@ it out, as the VMs have no GPU it draws with.
   the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Pictures:** an app's image names a PNG by its hash and its size, and the file comes after
   the page, at most 1 MiB, of 4 million pixels in all a view
-  ([s4-conduit](../support/s4-conduit/src/lib.rs)). Until it is there its alt shows in its place.
-  The first frame that is to show it has a thread read it, one for all views
+  ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a page names more. Until it is
+  there its alt shows in its place.
+  The first frame that is to draw it has a thread read it, which takes the panels in turn
   ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
   after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
   levels it takes up to 21 MiB there, for as long as the page names it: also while its panel is behind
   the viewer, and as a view that stopped goes on showing it, until another takes the panel. All views
-  have 85 MiB; a picture past that waits. One that was never in sight is only its file.
+  have 85 MiB; a picture past that waits until another went. One that no frame had to draw is only its
+  file: one scrolled out of its panel, or in a window one on a panel that does not show.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's

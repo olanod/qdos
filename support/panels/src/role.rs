@@ -58,13 +58,17 @@ impl Role {
         [r, g, b, u8::MAX]
     }
 
-    /// Its colour under what is over all else, each byte a third of what it is: it is still
-    /// there, and asks for no notice.
+    /// Its colour under what is over all else.
     pub fn dimmed(self) -> Color {
-        let [r, g, b, a] = self.color();
-        let [r, g, b] = [r, g, b].map(|c| c / 3);
-        [r, g, b, a]
+        dimmed(self.color())
     }
+}
+
+/// `color` under what is over all else, each byte a third of what it is: it is still there, and asks
+/// for no notice.
+pub(crate) fn dimmed([r, g, b, a]: Color) -> Color {
+    let [r, g, b] = [r, g, b].map(|c| c / 3);
+    [r, g, b, a]
 }
 
 #[cfg(test)]

@@ -38,6 +38,7 @@ use crate::{
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
+    role::dimmed,
     typing::{self, Caret},
 };
 
@@ -432,7 +433,7 @@ impl Pen {
         self.round(rect, radius, None, Role::Raised)?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
         self.text(alt, [[left, top + aside], [right, bottom - aside]])?;
-        let color = if self.dimmed { [255 / 3, 255 / 3, 255 / 3, 255] } else { [255; 4] };
+        let color = if self.dimmed { dimmed([255; 4]) } else { [255; 4] };
         let itself = Quad { rect, slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color };
         let Some(itself) = clipped(itself, self.clip) else { return Some(()) };
         // It covers no more than what is there instead of it.

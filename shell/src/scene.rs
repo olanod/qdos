@@ -732,10 +732,13 @@ impl<'a> Scene<'a> {
 }
 
 impl Scene<'_> {
-    /// The pictures in it that apps sent.
-    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
-        let levels = self.world.iter().copied().flatten();
-        levels.flat_map(|level| level.pictures.iter().filter_map(|(_, picture)| picture.as_ref()))
+    /// The pictures in it that apps sent, each with its panel's place among those that show anything.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = (usize, &Arc<Picture>)> {
+        let levels =
+            self.world.iter().enumerate().flat_map(|(panel, levels)| levels.iter().map(move |level| (panel, level)));
+        levels.flat_map(|(panel, level)| {
+            level.pictures.iter().filter_map(move |(_, picture)| Some((panel, picture.as_ref()?)))
+        })
     }
 
     /// Whether anything in it moves by the time, or is on its way, and so is otherwise in a frame after
@@ -768,7 +771,8 @@ impl Scene<'_> {
                 let (mut parts, mut taken) = (level.parts(true, self.time, self.steady), 0);
                 for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
                     let [before, instead, itself] = [instead.start, instead.end, instead.end + 1].map(|quad| {
-                        let end = cut(&mut parts, 6 * quad - mem::replace(&mut taken, 6 * quad));
+                        let end = cut(&mut parts, (6 * quad).saturating_sub(taken));
+                        taken = taken.max(6 * quad);
                         parts.drain(..end).collect::<Vec<_>>()
                     });
                     ink.extend(before);
@@ -1668,6 +1672,11 @@ pub(crate) mod tests {
         let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
         let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
         assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
+        // In another order than their ink's, and past its end, they end no shell.
+        let [first, second] =
+            [0..2, 4..90].map(|instead| (Pictured { instead, ..level[0].pictures[0].0.clone() }, None));
+        let level = [Level { pictures: vec![second, first], ..level[0].clone() }];
+        Scene { world: vec![&level], ..scene }.runs();
     }
 
     /// The keys on the screen, as they are over a page.

@@ -18,7 +18,7 @@ pub const TILES: [f32; 2] = [1.5 * HEXAGONS[0] as f32, 1.732_050_8 * HEXAGONS[1]
 /// How many levels a picture has: its own, then each of half the last's size.
 const LEVELS: usize = 8;
 
-/// A picture, `size` wide and high, its pixels, then in smaller and smaller levels.
+/// A picture, `size` wide and high, its pixels, then those of smaller and smaller levels.
 pub struct Texture {
     pub size: [u32; 2],
     pub levels: Vec<Vec<Pixel>>,

@@ -96,6 +96,7 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
+    collections::BTreeSet,
     io, mem,
     os::fd::OwnedFd,
     sync::{
@@ -115,7 +116,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    CLOSE, Client, Drawing, Error, File, Received, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PIXELS,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -657,6 +658,8 @@ struct Viewer {
     shown: Option<Laid>,
     /// The pictures that the app sent, of those that its document names.
     pictures: Vec<Arc<Picture>>,
+    /// Whether the log says that it names more of them than it has room for.
+    overfull: bool,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -729,6 +732,7 @@ impl Viewer {
             clipboard: None,
             shown: None,
             pictures: Vec::new(),
+            overfull: false,
             kept: Kept::default(),
             lost: false,
             says_lost: false,
@@ -852,6 +856,7 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let named = named(client);
+                    self.tell_if_overfull(&named);
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
@@ -864,7 +869,7 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
-                Some(Received::Picture { picture, file }) => pictured |= self.keep(client, picture, file),
+                Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
             }
         }
         if !self.changed {
@@ -876,19 +881,27 @@ impl Viewer {
         Ok(())
     }
 
-    /// Keeps the `file` of the picture `of`, if the document of `client` still names that, and there is
-    /// room: an app may take back a file it sent, and send others. The size is what the file says, as
-    /// the document may name one hash with several. Whether it did.
-    fn keep(&mut self, client: &Client, of: PictureRef, file: File) -> bool {
-        let Some([width, height]) = pictures::size(&file.0) else { return false };
-        let of = PictureRef { width, height, ..of };
-        let pixels = |of: PictureRef| u64::from(of.width) * u64::from(of.height);
-        let held: u64 = self.pictures.iter().map(|picture| pixels(picture.of)).sum();
-        let keeps = held + pixels(of) <= VIEW_PIXELS
-            && named(client).contains(&of)
-            && self.pictures.iter().all(|picture| picture.of != of);
+    /// Has the log say, once, that the pictures `named` have more pixels than a view has room for: an
+    /// app's author has nothing else to find by why one doesn't show.
+    fn tell_if_overfull(&mut self, named: &[PictureRef]) {
+        let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
+        let pixels: u64 = each.into_iter().map(|(_, width, height)| u64::from(width) * u64::from(height)).sum();
+        if pixels > VIEW_PIXELS && !mem::replace(&mut self.overfull, true) {
+            eprintln!("{}: its pictures have {pixels} pixels, and a view shows {VIEW_PIXELS} at most", self.app);
+        }
+    }
+
+    /// Keeps `file`, of the picture `of`, if the document of `client` still names that, and there is
+    /// room: an app may take back a file it sent, and send others. The conduit goes by the size that the
+    /// document names first with a hash, and this by the file's own. Whether it did.
+    fn keep(&mut self, client: &Client, of: PictureRef, file: Bytes) -> bool {
+        let Some(picture) = Picture::new(of, file) else { return false };
+        let held: u64 = self.pictures.iter().map(|picture| picture.pixels()).sum();
+        let keeps = held + picture.pixels() <= VIEW_PIXELS
+            && named(client).contains(&picture.of)
+            && self.pictures.iter().all(|kept| kept.of != picture.of);
         if keeps {
-            self.pictures.push(Arc::new(Picture::new(of, file)));
+            self.pictures.push(Arc::new(picture));
         }
         keeps
     }
@@ -2090,8 +2103,8 @@ pub(crate) mod tests {
         Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..], &[0; 9]].concat()).unwrap()
     }
 
-    fn file(of: &Picture) -> File {
-        File(of.bytes().to_vec())
+    fn file(of: &Picture) -> Bytes {
+        Bytes(of.bytes().to_vec())
     }
 
     /// Names its picture as one of a single pixel, then as what it is.
@@ -2113,7 +2126,7 @@ pub(crate) mod tests {
 
     /// The size a file says is the one that counts, whatever else its document names it with.
     #[test]
-    fn a_picture_named_with_two_sizes_is_of_its_file_s() {
+    fn a_picture_named_with_two_sizes_has_the_size_of_its_file() {
         for (size, kept) in [([2048, 1024], true), ([4096, 4096], false)] {
             let beans = png(size[0], size[1]);
             let mut steps = Steps::connected(Misnamed(beans.clone()));
@@ -2123,6 +2136,7 @@ pub(crate) mod tests {
             assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
             let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
             assert_eq!(pictures, if kept { vec![beans.reference()] } else { Vec::new() });
+            assert_eq!(steps.viewer.overfull, !kept);
         }
     }
 
@@ -2145,9 +2159,12 @@ pub(crate) mod tests {
         let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
         assert!(!keep(&beans), "twice");
         assert!(!keep(&png(301, 200)), "not named");
-        assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&png(301, 200))), "of another size than is named");
+        assert!(
+            !steps.viewer.keep(&steps.client, beans.reference(), file(&png(301, 200))),
+            "of another size than is named"
+        );
         let large = png(4096, 1024);
-        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.reference(), file(&large)));
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.reference(), file(&large)).unwrap());
         assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&beans)), "no room");
         steps.viewer.pictures.clear();
         assert!(steps.viewer.keep(&steps.client, beans.reference(), file(&beans)));
