@@ -1,7 +1,7 @@
 //! A file of the user's, which an app gets as they choose it ([`Request::File`](crate::Request::File)):
 //! a descriptor to read it from, and its name, but not where it is.
 
-use std::{ops::Deref, os::fd::OwnedFd, path::Path};
+use std::{fs::File, io, ops::Deref, os::fd::OwnedFd, path::Path};
 
 use conduits::is_hidden;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,13 @@ pub struct Chosen {
     pub name: Name,
     #[serde(with = "conduits::fd")]
     pub fd: OwnedFd,
+}
+
+impl Chosen {
+    /// The file, to read: by another descriptor, which reads on from where any other is.
+    pub fn file(&self) -> io::Result<File> {
+        self.fd.try_clone().map(File::from)
+    }
 }
 
 /// Why there is no file.

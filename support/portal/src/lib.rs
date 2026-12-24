@@ -529,6 +529,17 @@ pub(crate) mod tests {
         for types in ["a{sv}", "a{s(ua(ss))}"] {
             assert_eq!(told(types), Ok(None), "{types}");
         }
+        for (types, is_one) in [("(s)", true), ("(s}", false), ("(sv)", true), ("{sv}", false)] {
+            let told = |told: &mut Writer| {
+                told.align(8);
+                told.text("peas");
+                if types.contains('v') {
+                    told.types("y");
+                    told.0.push(7);
+                }
+            };
+            assert_eq!(read_as("ua{sv}", &body(1, &[("seeds", types, &told)])).is_ok(), is_one, "{types}");
+        }
         for types in ["a(s}", "a{s)", "a()", "a{s}", "a{svv}"] {
             assert!(told(types).is_err(), "{types}");
         }

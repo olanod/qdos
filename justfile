@@ -94,6 +94,7 @@ test:
     cargo clippy -p models -- -D warnings
     cargo clippy -p speech -- -D warnings
     cargo clippy -p voice -- -D warnings
+    cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
