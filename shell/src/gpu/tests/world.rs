@@ -151,8 +151,9 @@ fn the_world_apart_shows_as_in_one_frame() {
     assert!(whole == pixels());
 }
 
-/// A world is copied a part a frame, by whichever target draws, also if some frames go without it: until all of it is there the background shows alone, and then it is whole. It lasts
-/// as long as a frame uses it.
+/// A world is copied a part a frame, by whichever target draws, also if some frames go without it:
+/// until all of it is there the background shows alone, and then it is whole. It lasts as long as a
+/// frame uses it.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn a_world_comes_a_part_a_frame() {

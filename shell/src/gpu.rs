@@ -1428,9 +1428,9 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             .dynamic_state(&dynamic)
             .layout(layout)
             .render_pass(render_pass);
-        let pipelines = device
-            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-            .map_err(|(_, result)| failed("creating the pipeline")(result))?;
+        let made = device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
+        device.destroy_shader_module(module, None);
+        let pipelines = made.map_err(|(_, result)| failed("creating the pipeline")(result))?;
         Ok(Pipeline { layout, handle: pipelines[0] })
     }
 }
