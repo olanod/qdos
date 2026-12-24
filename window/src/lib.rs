@@ -71,7 +71,7 @@ impl Settings {
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. It is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
-/// and the window says so once none is left.
+/// and the window says so once none is left. None can be named `voice`: `Settings::voice` hears.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
