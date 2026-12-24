@@ -2,7 +2,7 @@
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
 //! before its window is closed over one. It asks the user for a text file, and says how long
-//! that is.
+//! that is. A switch has a world behind the panels, if the demo may have one.
 
 use std::{
     f64::consts::TAU,
@@ -23,6 +23,7 @@ use s4_conduit::{
         spatial::{self, Transform},
         view,
     },
+    world,
 };
 
 const ITEMS: [&str; 12] =
@@ -53,6 +54,8 @@ struct Demo {
     at: i8,
     flowing: bool,
     start: Instant,
+    /// Whether it has a world.
+    world: bool,
     /// What it asks for a file by, and what it says of the last.
     files: Files,
     file: String,
@@ -65,6 +68,7 @@ enum Msg {
     Move(i8),
     Flowing(bool),
     Turn,
+    World(bool),
     Open,
     Opened(Result<Arc<Chosen>, NoFile>),
     Close,
@@ -100,7 +104,9 @@ impl App for Demo {
                 row.child(list).column(|column| column.child(volume).child(moves))
             })
             .text(format!("Selected: {selected}"))
-            .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file));
+            .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file))
+            .child(view::switch("A world behind the panels", self.world, Msg::World));
+        let page = if self.world { page.child(world().expect("a valid kind")) } else { page };
         if self.count == 0 {
             return View::new(page);
         }
@@ -128,6 +134,7 @@ impl App for Demo {
                 cx.skip_redraw();
             }
             Msg::Flowing(flowing) => self.flowing = flowing,
+            Msg::World(world) => self.world = world,
             Msg::Open => {
                 let endings = Endings::new(["txt", "md"]).expect("valid endings");
                 cx.effect(self.files.choose(endings, Msg::Opened));
@@ -181,5 +188,6 @@ fn run() -> Result<(), Error> {
     let host = Host::new(system)?;
     let (files, file) = (host.files(), String::new());
     let start = Instant::now();
-    host.serve("shell", Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, files, file })
+    let demo = Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, world: false, files, file };
+    host.serve("shell", demo)
 }

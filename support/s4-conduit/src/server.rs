@@ -21,7 +21,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, Files, LIMITS, Link, WOKEN, capabilities};
+use crate::{Beside, CONTROL_LANE, Error, Files, LIMITS, Link, WOKEN, capabilities};
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
@@ -252,7 +252,9 @@ impl Server {
             Identifier::new(APPLICATION).map_err(|_| Error::Encode(EncodeError::Invalid("application")))?;
         // S4 checked the hello's capabilities and grants.
         let bad = |_| Error::Protocol(StateError::BadHello);
-        let capabilities = Capabilities::negotiate(&hello.capabilities, &capabilities(self.at_side)?).map_err(bad)?;
+        // An app that may have a world has one only once its view says so.
+        let wants = capabilities(Beside { side: self.at_side, world: true })?;
+        let capabilities = Capabilities::negotiate(&hello.capabilities, &wants).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {
             application,

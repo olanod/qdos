@@ -15,7 +15,7 @@ use s4_protocol::{
     },
 };
 
-use crate::{CONTROL_LANE, Error, Frame, LIMITS, Link, SIDE, capabilities, code, fatal};
+use crate::{Beside, CONTROL_LANE, Error, Frame, LIMITS, Link, SIDE, capabilities, code, fatal, world};
 
 /// The most messages [`Client::try_recv`] takes at a call, which the shell makes
 /// each time the conduit has something to read.
@@ -74,9 +74,9 @@ struct PoseFlow {
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
     /// spatial extension, with its pose flow granted for the session, and
-    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and whether it `has_side`,
-    /// a place at the side for an app that wants its view there.
-    pub fn connect(socket: OwnedFd, viewport: Viewport, has_side: bool) -> Result<Self, Error> {
+    /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and what this app may have
+    /// `beside` that, if it wants to.
+    pub fn connect(socket: OwnedFd, viewport: Viewport, beside: Beside) -> Result<Self, Error> {
         let mut client = Client { link: Link::new(socket, Peer::Client)?, flows: Vec::new(), answers: VecDeque::new() };
         let pose_flow = Permission { ty: spatial::pose_flow(), grant: Grant::Session };
         // A new socket has room.
@@ -84,7 +84,7 @@ impl Client {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: capabilities(has_side)?,
+            capabilities: capabilities(beside)?,
             grants: Grants { flows: vec![pose_flow], ..Grants::default() },
             viewport,
             resume: None,
@@ -266,6 +266,11 @@ impl Client {
     /// first document.
     pub fn is_at_side(&self) -> bool {
         self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
+    }
+
+    /// Whether the app has a world behind the panels now: never, unless it may.
+    pub fn has_world(&self) -> bool {
+        self.documents().document().is_some_and(|document| world::is_in(&document.root))
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its

@@ -120,7 +120,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
+    Beside, CLOSE, Client, Drawing, Error, Received,
     s4_protocol::{UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -195,14 +195,15 @@ struct Handover {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
-/// its app has yet to settle something with the user, as it last said; and the CPU time the thread
-/// took, in nanoseconds.
+/// its app has yet to settle something with the user, and whether it has a world behind the panels,
+/// both as it last said; and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
     typing: AtomicBool,
     lost: AtomicBool,
     unsettled: AtomicBool,
+    has_world: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -242,8 +243,6 @@ pub struct Views {
     /// Whether there was no view for a key, or no room for it or for a select: the next keys are
     /// for no view, until Escape or a select.
     lost: bool,
-    /// The app that may show a world.
-    world: Option<String>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -287,6 +286,8 @@ struct AppView {
     told_asked: usize,
     /// Whether the user closed the window with it ahead since each says that one more ends it.
     warned: bool,
+    /// Whether its app runs, as far as the system said.
+    runs: bool,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
 }
@@ -442,7 +443,8 @@ impl Views {
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
     /// else on the first panel free, or else on the first whose view ended; with
     /// none of these, closes the conduit. Only `VOICE` has no view: it hears what the user says.
-    pub fn connect(&mut self, app: &str, socket: OwnedFd) {
+    /// The app `may_have_world` behind the panels, if it wants one.
+    pub fn connect(&mut self, app: &str, socket: OwnedFd, may_have_world: bool) {
         if app == VOICE {
             let wake = self.wake.clone();
             return self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
@@ -457,7 +459,8 @@ impl Views {
         };
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
         let (pointer, side, voice) = (self.pointer, self.side, self.voice.clone());
-        let viewer = Viewer { pointer, wake, clipboard, side, voice, ..Viewer::new(panel, VIEWPORT, app) };
+        let viewer = Viewer::new(panel, VIEWPORT, app);
+        let viewer = Viewer { pointer, wake, clipboard, side, voice, may_have_world, ..viewer };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -478,6 +481,7 @@ impl Views {
                     asked: None,
                     told_asked: 0,
                     warned: false,
+                    runs: true,
                     spent,
                 });
             }
@@ -485,19 +489,16 @@ impl Views {
         }
     }
 
-    /// Has `app` alone show a world behind the panels.
-    pub fn allow_world(&mut self, app: &str) {
-        self.world = Some(app.into());
-    }
-
-    /// Has the `app` that ended show no world: another process may hold its conduit open still.
+    /// Has the `app` that ended have no world: another process may hold its conduit open still.
     pub fn app_ended(&mut self, app: &str) {
-        self.world.take_if(|world| world == app);
+        self.views.iter_mut().flatten().filter(|view| view.app == app).for_each(|view| view.runs = false);
     }
 
-    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
-    pub fn wants_world(&self) -> bool {
-        self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
+    /// Whether a world is to show now: while an app says so that may have one, and runs, and its view
+    /// goes on.
+    pub fn has_world(&self) -> bool {
+        let mut views = self.views.iter().flatten();
+        views.any(|view| view.runs && !view.ended() && view.shared.has_world.load(Ordering::Relaxed))
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -715,6 +716,7 @@ struct Viewer {
     side: Option<Viewport>,
     named: bool,
     at_side: bool,
+    may_have_world: bool,
     app: String,
     shared: Arc<Shared>,
     /// As of the `Views`.
@@ -784,6 +786,7 @@ impl Viewer {
             side: None,
             named: false,
             at_side: false,
+            may_have_world: false,
             app: app.into(),
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
@@ -791,6 +794,7 @@ impl Viewer {
                 typing: AtomicBool::new(false),
                 lost: AtomicBool::new(false),
                 unsettled: AtomicBool::new(false),
+                has_world: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -833,7 +837,8 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let mut client = Client::connect(socket, self.size, self.side.is_some()).map_err(|e| ended(&e))?;
+        let beside = Beside { side: self.side.is_some(), world: self.may_have_world };
+        let mut client = Client::connect(socket, self.size, beside).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
@@ -922,6 +927,7 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
+                    self.shared.has_world.store(client.has_world(), Ordering::Relaxed);
                     self.changed = true;
                     break;
                 }
@@ -1558,6 +1564,7 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
             view,
         },
+        world,
     };
     use speech::{Heard, Line, ShellEnd, ToVoice};
 
@@ -1752,7 +1759,7 @@ pub(crate) mod tests {
     /// returned serves.
     fn connect(views: &mut Views, name: &str, app: impl App + Send) -> Server {
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect(name, shell);
+        views.connect(name, shell, false);
         Server::new(view, app).unwrap()
     }
 
@@ -1829,25 +1836,54 @@ pub(crate) mod tests {
         assert!(notes(&views.shown(), 1, "demo is starting…"));
     }
 
-    /// A world is to show from the conduit of the app that may show one until that or the app
-    /// ends, whatever the others do.
+    /// What an app says that has a world or not, as it was told last.
+    struct Outside(mpsc::Receiver<bool>, bool);
+
+    impl App for Outside {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().text(if self.1 { "outside" } else { "inside" });
+            s4_rui::View::new(if self.1 { page.child(world().unwrap()) } else { page })
+        }
+
+        fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
+            self.1 = self.0.try_iter().last().unwrap_or(self.1);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<()> {
+            Subscriptions::new().timer("look", 1, |_| ())
+        }
+    }
+
+    /// A world shows while an app that may have one says so, however often it changes that, and no
+    /// longer than its view and the app last, whatever the others do or say.
     #[test]
-    fn a_world_is_there_while_its_app_is() {
+    fn a_world_is_there_while_its_app_says_so() {
         let mut views = Views::default();
-        let _other = connect(&mut views, "other", Counter::default());
-        assert!(!views.wants_world());
+        let outside = |views: &mut Views, name: &str, may| {
+            let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+            views.connect(name, shell, may);
+            (tell, Server::new(view, Outside(told, false)).unwrap())
+        };
+        let (tell_other, mut other) = outside(&mut views, "other", false);
+        tell_other.send(true).unwrap();
+        until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None));
         for held in [true, false] {
-            let demo = connect(&mut views, "demo", Counter::default());
-            views.allow_world("demo");
+            let (tell, mut demo) = outside(&mut views, "demo", true);
             views.app_ended("other");
-            assert!(views.wants_world());
+            assert!(!views.has_world());
+            for is in [true, false].repeat(5).into_iter().chain([true]) {
+                tell.send(is).unwrap();
+                until(&views, &mut [&mut demo, &mut other], |_| views.has_world() == is);
+            }
             if held {
                 views.app_ended("demo");
-                assert!(!views.wants_world());
+                assert!(!views.has_world());
             }
             drop(demo);
-            until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
-            assert!(!views.wants_world());
+            until(&views, &mut [], |_| views.views[1].as_ref().is_some_and(AppView::ended));
+            assert!(!views.has_world());
         }
     }
 
@@ -1896,7 +1932,7 @@ pub(crate) mod tests {
         assert_eq!(apps(&views), expected);
         until(&views, &mut [], |_| last.upgrade().is_none());
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect("late", shell);
+        views.connect("late", shell, false);
         assert_eq!(apps(&views), expected);
         assert_eq!(rustix::io::read(&view, &mut [0; 16]).unwrap(), 0, "the conduit is closed");
         drop(servers.remove(3));
@@ -2136,7 +2172,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent, which says whether it `has_side`.
         fn connecting(panel: usize, app: impl App + Send, has_side: bool) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, has_side).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Beside { side: has_side, ..Beside::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -2605,6 +2641,7 @@ pub(crate) mod tests {
             asked: None,
             told_asked: 0,
             warned: false,
+            runs: true,
             spent: Duration::ZERO,
         }
     }
@@ -3881,7 +3918,7 @@ pub(crate) mod tests {
     fn what_hears_has_no_panel() {
         let mut views = Views::default();
         let (shell, ear) = ShellEnd::pair().unwrap();
-        views.connect("voice", rustix::io::dup(&shell).unwrap());
+        views.connect("voice", rustix::io::dup(&shell).unwrap(), false);
         assert!(views.views.iter().all(Option::is_none));
         let _dictation = views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
         assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Listen { .. }))));

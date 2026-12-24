@@ -45,14 +45,19 @@ pub struct Settings {
     /// desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
-    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
+    /// Whether the shell's own world, a floor and a sky, is always behind the panels, or a plain colour
+    /// while no app has a world.
     pub world: bool,
+    /// The name of the app that may have a world, if any.
+    pub world_app: Option<String>,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
+    /// Of a size where a panel's text is easy to read, and the least still is; always with the shell's own
+    /// world, and no app may have one.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
+        let (size, least) = ([1280, 800], [800, 600]);
+        Settings { title: title.into(), id: id.into(), size, least, world: true, world_app: None }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -77,7 +82,7 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
+        front: Front::new(settings.size, settings.world, wake.clone(), Clipboard::new(events.owned_display_handle())?),
         settings,
         apps: Apps::default(),
         open: None,
@@ -87,7 +92,8 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
     for (name, app) in apps {
         // It names threads too, which it cannot with a NUL in it.
         let name = name.as_ref().replace('\0', "");
-        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
+        let may_have_world = shell.settings.world_app.as_ref() == Some(&name);
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may_have_world);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
@@ -235,7 +241,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
@@ -245,7 +251,7 @@ impl Open {
     fn draw(&mut self, front: &mut Front) -> Result<()> {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
+        front.frame(|scene, world| self.gpu.draw(size, scene, world, || self.window.pre_present_notify()))
     }
 }
 
