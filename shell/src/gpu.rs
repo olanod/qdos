@@ -58,9 +58,6 @@ const LINEAR: u64 = 0;
 
 /// The atlas's format: one channel, a byte.
 const ATLAS_FORMAT: vk::Format = vk::Format::R8_UNORM;
-/// The depth buffers' format: 16 bits, which tell apart about a millimetre at the
-/// ring's distance, as the depth is the nearest over the distance.
-const DEPTH_FORMAT: vk::Format = vk::Format::D16_UNORM;
 /// Where a target's vertex buffer has its quads' vertices: after its boxes.
 const VERTICES_AT: usize = size_of::<[Instance; MAX_BOXES]>();
 const _: () = assert!(VERTICES_AT.is_multiple_of(align_of::<Vertex>()));
@@ -92,6 +89,8 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
+    /// The format of the depth buffers.
+    depth: vk::Format,
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
@@ -262,7 +261,8 @@ impl Gpu {
             let sampler = linear(vk::SamplerAddressMode::CLAMP_TO_EDGE);
             let texture_layout = set_layout(&device, 1, &sampler)?;
             let (_, atlas) = descriptor_set(&device, texture_layout, &[view])?;
-            let render_pass = render_pass(&device)?;
+            let depth = depth_format(instance, physical);
+            let render_pass = render_pass(&device, depth)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
             // A box's model is read by its columns. Its 7 attributes, from 2 bindings,
@@ -326,6 +326,7 @@ impl Gpu {
                 memory,
                 memory_fd,
                 semaphore_fd,
+                depth,
                 render_pass,
                 boxes,
                 cube,
@@ -433,8 +434,8 @@ impl Gpu {
             // attachment.
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
             let depth =
-                local(device, &self.memory, DEPTH_FORMAT, extent.into(), 1, usage).map_err(failed("a depth buffer"))?;
-            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, DEPTH_FORMAT, DEPTH)?];
+                local(device, &self.memory, self.depth, extent.into(), 1, usage).map_err(failed("a depth buffer"))?;
+            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, self.depth, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
@@ -1133,8 +1134,7 @@ unsafe fn descriptor_set(
 }
 
 /// Fails unless `physical` has `EXTENSIONS`, imports a linear XRGB8888 dma-buf it
-/// can draw into and blend in, has a 16-bit depth buffer, and exports a semaphore
-/// as a sync file.
+/// can draw into and blend in, and exports a semaphore as a sync file.
 ///
 /// # Safety
 /// `physical` is a GPU of `instance`.
@@ -1187,10 +1187,6 @@ unsafe fn check(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Resul
         if !linear.is_some_and(|linear| linear.drm_format_modifier_tiling_features.contains(blended)) {
             return Err("the GPU lacks blending into a linear XRGB8888 image".into());
         }
-        let depth = instance.get_physical_device_format_properties(physical, DEPTH_FORMAT);
-        if !depth.optimal_tiling_features.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT) {
-            return Err("the GPU lacks a 16-bit depth buffer".into());
-        }
         let sync_file = vk::PhysicalDeviceExternalSemaphoreInfo::default()
             .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
         let mut semaphore = vk::ExternalSemaphoreProperties::default();
@@ -1202,12 +1198,26 @@ unsafe fn check(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Resul
     }
 }
 
+/// The format of the depth buffers that `physical` draws with: floats, or else 24 bits, as Vulkan has
+/// every GPU draw with one of the two. As the depth is the nearest over the distance, they tell apart
+/// less than a tenth of a millimetre at 10 m, where 16 bits would tell 15 mm.
+///
+/// # Safety
+/// `physical` is a GPU of `instance`.
+unsafe fn depth_format(instance: &ash::Instance, physical: vk::PhysicalDevice) -> vk::Format {
+    let floats = vk::Format::D32_SFLOAT;
+    // SAFETY: as the caller ensures.
+    let has = unsafe { instance.get_physical_device_format_properties(physical, floats) }.optimal_tiling_features;
+    let draws = has.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT);
+    if draws { floats } else { vk::Format::X8_D24_UNORM_PACK32 }
+}
+
 /// One subpass that clears the image and its depth buffer and draws into them,
-/// which leaves the image a colour attachment. The depth is not kept.
+/// which leaves the image a colour attachment. The depth, in the format given, is not kept.
 ///
 /// # Safety
 /// `device` is valid.
-unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
+unsafe fn render_pass(device: &ash::Device, depth_format: vk::Format) -> Result<vk::RenderPass> {
     use vk::{
         AccessFlags as Access, AttachmentLoadOp as Load, AttachmentStoreOp as Store, PipelineStageFlags as Stage,
     };
@@ -1221,7 +1231,7 @@ unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL),
         vk::AttachmentDescription::default()
-            .format(DEPTH_FORMAT)
+            .format(depth_format)
             .samples(vk::SampleCountFlags::TYPE_1)
             .load_op(Load::CLEAR)
             .store_op(Store::DONT_CARE)
@@ -1490,6 +1500,26 @@ mod tests {
 
     fn near([r, g, b]: [u8; 3], [er, eg, eb]: [u8; 3]) -> bool {
         [r.abs_diff(er), g.abs_diff(eg), b.abs_diff(eb)].iter().all(|&d| d <= 2)
+    }
+
+    /// A thin skin shows whole on what it lies on: 6 m away a box hides all of one that is 2 mm
+    /// within it, askew to the eye.
+    #[test]
+    #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+    fn a_box_hides_one_just_within_it() {
+        let (card, gpu) = open();
+        let (width, height) = (640, 480);
+        let (mut target, pixel) = buffer(&card, &gpu, width, height);
+        let turn = Quat::from_rotation_vector([0.3, 0.4, 0.0]);
+        let [within, skin] = [(1.0, [0, 200, 0]), (1.004, [200, 0, 0])]
+            .map(|(size, rgb)| cuboid([0.0, 0.0, -6.0], turn, [size; 3], rgb));
+        let frame = gpu.draw(&mut target, &scene(Quat::IDENTITY, None, &Panels::default(), &[&[within, skin]]), None);
+        drawn(frame.unwrap());
+        let shown = |color: usize| {
+            let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+            pixels.filter(|&(x, y)| pixel(x, y)[color] > pixel(x, y)[1 - color].saturating_add(40)).count()
+        };
+        assert!(shown(0) > 5_000 && shown(1) == 0, "{} of the skin, {} within", shown(0), shown(1));
     }
 
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
