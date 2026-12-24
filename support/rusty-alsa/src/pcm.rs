@@ -308,10 +308,10 @@ impl Player {
         self.stream.wait(PollFlags::OUT, timeout)
     }
 
-    /// Plays all that was written, however little, and returns once it was heard, after
-    /// all that the stream's buffer holds and a tenth of a second at the latest: the next
-    /// write begins afresh. If it does not end in that time, the player could not start: it
-    /// is stopped, which may take a second more, and this is [`Error::Xrun`], as for
+    /// Plays all that was written, however little, and returns once it was heard; the next
+    /// write begins afresh. That takes no longer than what the stream's buffer holds and a
+    /// tenth of a second. If it has not ended by then, the player could not start: it is
+    /// stopped, which may take a second more, and this is [`Error::Xrun`], as for
     /// [`Player::write_all`].
     ///
     /// Over USB, the last millisecond of the sound may be missing.
@@ -401,8 +401,10 @@ mod tests {
         Player { stream, drains_in: Duration::ZERO }
     }
 
+    /// What the kernel refuses of a drain is told as it is, with no wait before it.
     #[test]
-    fn a_drain_that_cannot_begin_is_told_at_once() {
+    fn a_drain_that_the_kernel_refuses_is_told_as_it_is() {
+        // A wait this long would be `InvalidParam`.
         let mut player = Player { drains_in: Duration::MAX, ..player(stream(1, Format::S16Le)) };
         assert_eq!(player.drain(), Err(Error::Os(Errno::NOTTY)));
     }
