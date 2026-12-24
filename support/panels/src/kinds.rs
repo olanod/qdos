@@ -98,7 +98,9 @@ impl Tree {
                     Some("end") => Some(Way::Down),
                     _ => None,
                 };
-                let scroll = Item { slice: self.slice(node), follows, ..Item::new(Some(node.id), What::Scroll) };
+                let across = goes_across(node);
+                let slice = self.slice(node).filter(|_| !across);
+                let scroll = Item { slice, across, follows, ..Item::new(Some(node.id), What::Scroll) };
                 let inside = self.add(scroll, self.scroll(node, at), at)?;
                 self.children(node, inside)
             }
@@ -188,10 +190,14 @@ impl Tree {
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
     /// than its parent gives it, and if it grows with no size of its own, it grows from
     /// nothing, so as not to push its parent open. What is in it starts at its top, so that
-    /// all of it can be scrolled to. Its `axis` is dropped, as all scroll vertically.
+    /// all of it can be scrolled to. One that goes across is as high as what is in it.
     fn scroll(&self, node: &WidgetInstance, at: At) -> Style {
         let mut style = Style { justify_content: Some(JustifyContent::FLEX_START), ..self.style(node.layout, at) };
-        style.overflow.y = Overflow::Hidden;
+        if goes_across(node) {
+            style.overflow.x = Overflow::Hidden;
+        } else {
+            style.overflow.y = Overflow::Hidden;
+        }
         if node.layout.grow.get() > 0.0 && node.layout.width == Length::Auto && node.layout.height == Length::Auto {
             style.flex_basis = Dimension::length(0.0);
         }
@@ -300,6 +306,11 @@ impl Tree {
     fn part(&mut self, what: What, at: At) -> Option<()> {
         self.add(Item::new(None, what), self.style(LayoutSpec::default(), at), at).map(drop)
     }
+}
+
+/// Whether `node`, a scroll, scrolls across.
+fn goes_across(node: &WidgetInstance) -> bool {
+    node.text("axis") == Some("horizontal")
 }
 
 #[cfg(test)]

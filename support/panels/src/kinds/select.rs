@@ -14,7 +14,7 @@ use super::Props;
 use crate::{
     Kept, Layout, Role,
     layout::{At, Item, Tree, What},
-    view::moved,
+    view::shifted,
 };
 
 impl Tree {
@@ -61,7 +61,7 @@ impl Layout {
                 continue;
             }
             let up = if rows.contains(&at) { up } else { 0.0 };
-            let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
+            let [rect, content] = [item.rect, item.content].map(|rect| shifted(rect, [0.0, up]));
             items.push(Item { rect, content, ..item.clone() });
         }
         now.push(items.len());

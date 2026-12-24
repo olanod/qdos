@@ -38,7 +38,8 @@ pub enum Part {
     Scroll(Way),
 }
 
-/// A way along what is one after another, as a scroll goes: up is to what is before.
+/// A way along what is one after another, as a scroll goes: up is to what is before, in one
+/// across to the left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     Up,
