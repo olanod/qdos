@@ -178,6 +178,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   of them together have so many corners and triangles at the most, and one past that is not
   drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
   the worst that it lets through takes the A733's GPU more than a frame has.
+- **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
+  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
+  leaves out a step more of the world, by what is seen least: high detail but for the nearest
+  thing, the shades, that detail too, then thing by thing, the heaviest first. Floor and sky
+  stay. With room again it takes a step back every 5 s at the most, and waits longer each time
+  that it was too soon. The log has a line for each step, and says which thing is gone and why.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every

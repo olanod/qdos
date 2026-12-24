@@ -10,6 +10,7 @@ mod pills;
 pub mod scene;
 pub mod views;
 pub mod voice;
+mod watch;
 mod words;
 
 use std::{error::Error, fmt, time::Duration};

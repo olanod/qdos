@@ -3,10 +3,15 @@
 //! sways on the floor, and clouds drift.
 
 use std::{
+    cmp::Reverse,
     f32::consts::{FRAC_PI_2, TAU},
     ffi::CStr,
     iter, mem,
-    sync::{Arc, Mutex},
+    ops::Range,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -22,7 +27,11 @@ use super::{
     picture::{PART, lock},
     pipeline, set_layout, staged,
 };
-use crate::{Result, scene::Eye};
+use crate::{
+    Result,
+    scene::Eye,
+    watch::{self, Watch},
+};
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
 
@@ -175,6 +184,7 @@ struct Told {
 pub struct Backdrop {
     world: Option<Arc<World>>,
     made: Option<JoinHandle<Option<World>>>,
+    watch: Watch,
 }
 
 impl Backdrop {
@@ -188,7 +198,7 @@ impl Backdrop {
         };
         let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
         let made = thread::Builder::new().name("backdrop".into()).spawn(makes);
-        Backdrop { world: None, made: made.inspect_err(failed).ok() }
+        Backdrop { world: None, made: made.inspect_err(failed).ok(), watch: Watch::new(0) }
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it.
@@ -200,11 +210,22 @@ impl Backdrop {
         }
     }
 
+    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known: the world gives way to
+    /// the panels if it took too long, and comes back as there is room.
+    pub fn took(&mut self, now: Duration, took: Option<Duration>) {
+        if let Some(world) = &self.world
+            && let Some(took) = self.watch.frame(now, took)
+        {
+            world.gives_way(self.watch.step(), took);
+        }
+    }
+
     /// The world, once it is made: the frames then copy it to the GPU, and show it once it is there.
     pub fn world(&mut self) -> Option<&Arc<World>> {
         if let Some(made) = self.made.take_if(|made| made.is_finished()) {
             // Its panic is said by itself.
             self.world = made.join().ok().flatten().map(Arc::new);
+            self.watch.changed(self.world.as_ref().map_or(0, |world| world.steps.len()));
         }
         self.world.as_ref()
     }
@@ -241,6 +262,10 @@ pub struct World {
     layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
     left: Mutex<Vec<Staging>>,
+    /// The steps by which it gives way to the panels, each what it leaves out more than the last; and
+    /// how many of them it is drawn at.
+    steps: Vec<String>,
+    step: AtomicUsize,
 }
 
 impl World {
@@ -276,14 +301,16 @@ impl World {
                 device.destroy_sampler(sampler, None);
             })?;
             // Before the rest that may fail, so that all of it goes with it.
-            let mut world = World { device, layers: Vec::new(), pictures, layout, sampler, left: Mutex::new(left) };
+            let (layers, left, steps) = (Vec::new(), Mutex::new(left), Vec::new());
+            let mut world = World { device, layers, pictures, layout, sampler, left, steps, step: AtomicUsize::new(0) };
             let [sky, floor] =
                 [dome(), floor()].map(|(corners, triangles)| mesh(&world.device, memory, &corners, &triangles));
-            let (shades, things) = world.meshes(memory, things);
+            let always = |mesh| (0..usize::MAX, mesh);
+            let [shades, things] = world.meshes(memory, things);
             let shaded = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
             let lit = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
-            world.add(render_pass, draws(c"vs_sky", c"fs_sky"), vec![sky?])?;
-            world.add(render_pass, draws(c"vs_floor", c"fs_floor"), vec![floor?])?;
+            world.add(render_pass, draws(c"vs_sky", c"fs_sky"), vec![always(sky?)])?;
+            world.add(render_pass, draws(c"vs_floor", c"fs_floor"), vec![always(floor?)])?;
             world.add(render_pass, shaded, shades)?;
             world.add(render_pass, lit, things)?;
             Ok(world)
@@ -312,20 +339,32 @@ impl World {
         lock(&self.left).extract_if(.., Staging::submitted).collect()
     }
 
+    /// Gives way to the panels by so many of its `steps` from the next frame on, and says why: the last
+    /// frames `took` the GPU so long.
+    pub(super) fn gives_way(&self, step: usize, took: Duration) {
+        let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
+        if step > before {
+            let bound = watch::BOUND.as_millis();
+            eprintln!("The world gives way, as frames take the GPU {took:.1} ms of {bound}: {}", self.steps[step - 1]);
+        } else {
+            eprintln!("The world has room again, as frames take the GPU {took:.1} ms. Until now: {}", self.steps[step]);
+        }
+    }
+
     /// Records it at `time` for `eye`, whose part of the screen is set.
     ///
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass.
     pub(super) unsafe fn record(&self, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
         let (device, graphics) = (&self.device, vk::PipelineBindPoint::GRAPHICS);
-        let told = told(eye, time);
+        let (told, step) = (told(eye, time), self.step.load(Ordering::Relaxed));
         for Layer { pipeline, meshes } in &self.layers {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
                 device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
                 device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[self.pictures.set], &[]);
                 device.cmd_push_constants(commands, pipeline.layout, STAGES, 0, bytes(&told));
-                for mesh in meshes {
+                for (_, mesh) in meshes.iter().filter(|(steps, _)| steps.contains(&step)) {
                     mesh.bind(commands);
                     device.cmd_draw_indexed(commands, mesh.indices, 1, 0, 0, 0);
                 }
@@ -333,49 +372,77 @@ impl World {
         }
     }
 
-    /// The meshes of the shades under these things, and those of the things. One that can't be made
-    /// costs its thing alone.
+    /// The meshes of the shades under these things, and those of the things: from here on it can give
+    /// way by them. One that can't be made costs its thing alone.
     ///
     /// # Safety
     /// As `new` says.
-    unsafe fn meshes(&self, memory: &vk::PhysicalDeviceMemoryProperties, things: &[Thing]) -> (Vec<Mesh>, Vec<Mesh>) {
+    unsafe fn meshes(&mut self, memory: &vk::PhysicalDeviceMemoryProperties, things: &[Thing]) -> [Meshes; 2] {
         if things.len() > GIVEN {
             eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
         }
-        let (mut shades, mut meshes, mut left, mut unshaded) = (Vec::new(), Vec::new(), MOST, SHADED);
+        let (mut weights, mut made, mut left) = (Vec::new(), Vec::new(), (MOST, SHADED));
         for (nth, thing) in things.iter().take(GIVEN).enumerate() {
-            // What there is left without it, if all of it is made.
-            let (mut less, mut unshaded_less) = (left, unshaded);
-            let made = thing.placed(&mut less).and_then(|(corners, triangles)| {
-                let under = Shade::under(&corners);
-                let shade = (under[0].dark > 0.0).then(|| Shade::fitted(under, &mut unshaded_less));
-                if let Some(None) = shade {
-                    eprintln!("thing {nth} of the world has no shade: there is too much of it already");
-                }
-                // SAFETY: as in `new`.
-                unsafe {
-                    let made = mesh(&self.device, memory, &corners, &triangles)?;
-                    let shade = shade.flatten().map(|shade| mesh(&self.device, memory, &shade, &grid(1, 1)));
-                    Ok((made, shade.transpose()?))
-                }
-            });
-            match made {
-                Ok((mesh, shade)) => {
-                    (left, unshaded) = (less, unshaded_less);
-                    meshes.push(mesh);
-                    shades.extend(shade);
+            let mut less = left;
+            // SAFETY: as the caller ensures.
+            match unsafe { self.made(memory, nth, thing, &mut less) } {
+                Ok((weighs, meshes)) => {
+                    left = less;
+                    weights.push(weighs);
+                    made.push(meshes);
                 }
                 Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
             }
         }
-        (shades, meshes)
+        let (says, drawn) = steps(&weights);
+        self.steps = says;
+        let (mut shades, mut shapes) = (Meshes::new(), Meshes::new());
+        for ([shade, high, low], [shaded, highs, lows]) in made.into_iter().zip(drawn) {
+            shades.extend(shade.map(|mesh| (shaded, mesh)));
+            shapes.extend(high.map(|mesh| (highs, mesh)));
+            shapes.extend(low.map(|mesh| (lows, mesh)));
+        }
+        [shades, shapes]
+    }
+
+    /// The meshes of the `nth` thing's shade, and of the thing in high detail and in low, as far as it has
+    /// them, with so much `left` for things and for shades, of which it takes what is drawn at first.
+    ///
+    /// # Safety
+    /// As `new` says.
+    unsafe fn made(
+        &self,
+        memory: &vk::PhysicalDeviceMemoryProperties,
+        nth: usize,
+        thing: &Thing,
+        (left, unshaded): &mut ([usize; 3], f32),
+    ) -> Result<(Weighs, [Option<Mesh>; 3])> {
+        let shapes = thing.placed(left)?;
+        let corners = &shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.corners;
+        let under = Shade::under(corners);
+        let mut shade = None;
+        if under[0].dark > 0.0 {
+            shade = Shade::fitted(under, unshaded);
+            if shade.is_none() {
+                eprintln!("thing {nth} of the world has no shade: there is too much of it already");
+            }
+        }
+        let triangles = shapes.each_ref().map(|shape| shape.as_ref().map(|shape| shape.triangles.len() / 3));
+        let weighs = Weighs { nth, triangles, shaded: shade.is_some(), away: away(corners) };
+        // SAFETY: as in `new`.
+        let shade = shade.map(|shade| unsafe { mesh(&self.device, memory, &shade, &grid(1, 1)) });
+        let [high, low] = shapes.map(|shape| {
+            // SAFETY: as in `new`.
+            shape.map(|Shape { corners, triangles }| unsafe { mesh(&self.device, memory, &corners, &triangles) })
+        });
+        Ok((weighs, [shade.transpose()?, high.transpose()?, low.transpose()?]))
     }
 
     /// Adds the layer of these meshes, drawn as `draws` says.
     ///
     /// # Safety
     /// As `new` says.
-    unsafe fn add(&mut self, render_pass: vk::RenderPass, draws: Draws, meshes: Vec<Mesh>) -> Result<()> {
+    unsafe fn add(&mut self, render_pass: vk::RenderPass, draws: Draws, meshes: Meshes) -> Result<()> {
         // SAFETY: as the caller ensures.
         let pipeline = unsafe { pipeline(&self.device, render_pass, &Draws { sets: &[self.layout], ..draws })? };
         self.layers.push(Layer { pipeline, meshes });
@@ -407,15 +474,75 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
 /// What of the world is drawn alike.
 struct Layer {
     pipeline: Pipeline,
-    meshes: Vec<Mesh>,
+    meshes: Meshes,
+}
+
+/// Each with the steps of its world that it is drawn at.
+type Meshes = Vec<(Range<usize>, Mesh)>;
+
+/// Corners in the world, and the triangles between them, each by three of their numbers.
+struct Shape {
+    corners: Vec<Corner>,
+    triangles: Vec<u16>,
+}
+
+/// What of a thing the GPU's time goes to.
+struct Weighs {
+    nth: usize,
+    /// How many it has in high detail and in low, as far as these are ever drawn.
+    triangles: [Option<usize>; 2],
+    shaded: bool,
+    away: f32,
+}
+
+/// The steps by which a world of these things gives way, by what is seen least, and what each leaves out:
+/// high detail, but for the nearest thing's; the shades; that too; and then thing by thing, the one of
+/// the most triangles first. And at how many steps taken each thing's shade is drawn, and the thing in
+/// high detail and in low.
+fn steps(things: &[Weighs]) -> (Vec<String>, Vec<[Range<usize>; 3]>) {
+    let nearest = (0..things.len()).min_by(|&a, &b| things[a].away.total_cmp(&things[b].away));
+    let mut says = Vec::new();
+    // The number of the step that leaves `what` out, if there is any of it.
+    let mut step = |any: bool, what: String| {
+        says.extend(any.then_some(what));
+        if any { says.len() } else { usize::MAX }
+    };
+    let thins = |n: usize| things[n].triangles.iter().all(Option::is_some);
+    let others = (0..things.len()).any(|n| Some(n) != nearest && thins(n));
+    let others = step(others, "only the nearest thing is in high detail".into());
+    let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
+    let last = step(nearest.is_some_and(thins), "the nearest thing is in low detail too".into());
+    let least = |n: usize| things[n].triangles.iter().flatten().last().copied().unwrap_or_default();
+    let mut by_weight: Vec<_> = (0..things.len()).collect();
+    by_weight.sort_by_key(|&n| Reverse(least(n)));
+    let mut gone = vec![0; things.len()];
+    for n in by_weight {
+        gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, least(n)));
+    }
+    let drawn = (0..things.len()).map(|n| {
+        let thin = match things[n].triangles {
+            [Some(_), Some(_)] => {
+                if Some(n) == nearest {
+                    last
+                } else {
+                    others
+                }
+            }
+            [Some(_), None] => gone[n],
+            [None, _] => 0,
+        };
+        [0..shades.min(gone[n]), 0..thin, thin..gone[n]]
+    });
+    let drawn = drawn.collect();
+    (says, drawn)
 }
 
 impl Thing<'_> {
-    /// Its corners in the world, and the triangles between them. With so many things, corners and
-    /// triangles `left`, what it takes of these is gone. It is at rest, and in low detail where it
-    /// looks small, or there is no room for more. What there is no room for is refused before any of
-    /// its corners is placed.
-    fn placed(&self, left: &mut [usize; 3]) -> Result<(Vec<Corner>, Vec<u16>)> {
+    /// Its shape in high detail and in low, as far as it has them: only in low where it looks small, or
+    /// there is no room for more. With so many things, corners and triangles `left`, what the first of
+    /// these takes is gone. It is at rest. What there is no room for is refused before any of its corners
+    /// is placed.
+    fn placed(&self, left: &mut [usize; 3]) -> Result<[Option<Shape>; 2]> {
         self.model.check(self.groups)?;
         let Pose { at, turn, scale } = self.pose;
         if !at.iter().all(|c| c.is_finite()) || !turn.iter().map(|c| c * c).sum::<f32>().is_normal() {
@@ -433,19 +560,15 @@ impl Thing<'_> {
             return Err("nothing of it is to be seen".into());
         }
         let fits = |takes: [usize; 3]| takes[2] > 0 && takes.iter().zip(&*left).all(|(takes, left)| takes <= left);
-        let (corners, triangles) = match takes.map(fits) {
-            [false, false] => return Err("there is no room for it".into()),
-            [true, false] => self.in_detail(Detail::High)?,
-            [false, true] => self.in_detail(Detail::Low)?,
-            [true, true] => {
-                let low = self.in_detail(Detail::Low)?;
-                if looks(&low.0) < SMALL { low } else { self.in_detail(Detail::High)? }
-            }
-        };
-        for (left, takes) in left.iter_mut().zip([1, corners.len(), triangles.len() / 3]) {
+        let [high, low] = takes.map(fits);
+        let low = low.then(|| self.in_detail(Detail::Low)).transpose()?;
+        let small = low.as_ref().is_some_and(|low| looks(&low.corners) < SMALL);
+        let high = (high && !small).then(|| self.in_detail(Detail::High)).transpose()?;
+        let first = high.as_ref().or(low.as_ref()).ok_or("there is no room for it")?;
+        for (left, takes) in left.iter_mut().zip([1, first.corners.len(), first.triangles.len() / 3]) {
             *left -= takes;
         }
-        Ok((corners, triangles))
+        Ok([high, low])
     }
 
     /// The groups that it has in this detail, and how its model places each.
@@ -455,7 +578,7 @@ impl Thing<'_> {
     }
 
     /// The corners and triangles that it has in this detail. It ends at the first corner past the sky.
-    fn in_detail(&self, detail: Detail) -> Result<(Vec<Corner>, Vec<u16>)> {
+    fn in_detail(&self, detail: Detail) -> Result<Shape> {
         let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < SKY * SKY;
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         for (placed, group) in self.groups_in(detail) {
@@ -485,7 +608,7 @@ impl Thing<'_> {
                 corners.push(Corner { at, normal: place.faces(corner.normal), color: [r, g, b, ball] });
             }
         }
-        Ok((corners, triangles))
+        Ok(Shape { corners, triangles })
     }
 }
 
@@ -540,9 +663,12 @@ fn ends(corners: &[Corner]) -> [[f32; 2]; 3] {
 
 /// How large what has these corners looks from the eye, about: its longest side to its distance.
 fn looks(corners: &[Corner]) -> f32 {
-    let ends = ends(corners);
-    let longest = ends.map(|[low, high]| high - low).into_iter().fold(0.0, f32::max);
-    longest / ends.map(|[low, high]| (low + high) / 2.0).iter().map(|c| c * c).sum::<f32>().sqrt()
+    ends(corners).map(|[low, high]| high - low).into_iter().fold(0.0, f32::max) / away(corners)
+}
+
+/// How far from the eye the middle of these corners is.
+fn away(corners: &[Corner]) -> f32 {
+    ends(corners).map(|[low, high]| (low + high) / 2.0).iter().map(|c| c * c).sum::<f32>().sqrt()
 }
 
 /// How the world is at `time`, seen by `eye`.
@@ -618,8 +744,8 @@ pub(super) mod tests {
     }
 
     /// A thing that has both details is drawn in high while it looks large, by its size as by its
-    /// distance, and in low from further on, or where there is no room for the high; one with a single
-    /// detail is drawn in that.
+    /// distance, and can then thin out; it is in low from further on, or where there is no room for the
+    /// high. One with a single detail is drawn in that.
     #[test]
     fn a_thing_that_looks_small_is_in_low_detail() {
         let (high, group) = cube(Material::Satin, Detail::High);
@@ -629,12 +755,13 @@ pub(super) mod tests {
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
         let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, room: usize| {
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
-            Thing { model, groups, pose }.placed(&mut [1, 100, room]).unwrap().1.len() / 3
+            let shapes = Thing { model, groups, pose }.placed(&mut [1, 100, room]).unwrap();
+            shapes.map(|shape| shape.map_or(0, |shape| shape.triangles.len() / 3))
         };
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [12, 1]);
-        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12)), [12, 1]);
-        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11), 1);
-        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12), 12);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], away, 1.0, 12)), [[12, 1], [0, 1]]);
+        assert_eq!([5.0, 7.0].map(|away| triangles(&both, &[&group, &low], 2.0 * away, 2.0, 12)), [[12, 1], [0, 1]]);
+        assert_eq!(triangles(&both, &[&group, &low], 5.0, 1.0, 11), [0, 1]);
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 12), [12, 0]);
     }
 
     /// A thing is where its pose has it, its parts where they rest, and faces as it is turned. It
@@ -648,7 +775,7 @@ pub(super) mod tests {
         let pose = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
         let thing = Thing { model: &model, groups: &[&group], pose };
         let mut left = [3, 60, 30];
-        let (corners, triangles) = thing.placed(&mut left).unwrap();
+        let [None, Some(Shape { corners, triangles })] = thing.placed(&mut left).unwrap() else { panic!() };
         assert_eq!((corners.len(), triangles.len(), left), (24, 36, [2, 36, 18]));
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
         for (corner, from) in corners.iter().zip(&group.corners) {
@@ -677,6 +804,28 @@ pub(super) mod tests {
         refused(&Thing { model: &nothing, groups: &[], pose }, left);
     }
 
+    /// A world gives way by what is seen least, each step a thing's detail, its shade or itself; and by
+    /// no step that would leave nothing out.
+    #[test]
+    fn a_world_gives_way_step_by_step() {
+        let weighs = |(nth, triangles, away)| Weighs { nth, triangles, shaded: nth != 4, away };
+        // The second given was refused; the nearest has the most triangles, but not in low detail.
+        let things = [
+            (0, [Some(900), Some(300)], 2.0),
+            (2, [Some(800), Some(400)], 5.0),
+            (3, [Some(700), None], 4.0),
+            (4, [None, Some(20)], 9.0),
+        ];
+        let (says, drawn) = steps(&things.map(weighs));
+        let begins = ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4"];
+        assert!(says.len() == 7 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
+        // Of each: how many steps until its shade is gone, it is thinner, and gone.
+        assert_eq!(drawn, [[0..2, 0..3, 3..6], [0..2, 0..1, 1..5], [0..2, 0..4, 4..4], [0..2, 0..0, 0..7]]);
+        assert!(steps(&[]).0.is_empty());
+        let (says, drawn) = steps(&[weighs((4, [Some(9), None], 1.0))]);
+        assert_eq!((says.len(), drawn), (1, vec![[0..1, 0..1, 1..1]]));
+    }
+
     /// However unevenly poses scale what is in them, a surface faces straight away from itself.
     #[test]
     fn a_surface_faces_away_from_itself() {
@@ -700,7 +849,7 @@ pub(super) mod tests {
         let shade = |up| {
             let thing =
                 Thing { model: &model, groups: &[&group], pose: Pose { at: [2.0, up, -6.0], ..Pose::IDENTITY } };
-            Shade::under(&thing.placed(&mut MOST.clone()).unwrap().0)
+            Shade::under(&thing.placed(&mut MOST.clone()).unwrap()[0].as_ref().unwrap().corners)
         };
         // Its underside is half a metre above the model's origin.
         let on_floor = shade(FLOOR - 0.5);
