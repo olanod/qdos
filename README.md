@@ -27,7 +27,9 @@ resolver 3).
   the `shell` distro packs it.
 - **`voice`** — hears what is said and writes it down for the shell, until a pause: speech to
   text on the processor, in safe Rust, with models it only reads if they are the pinned
-  ones (`just hears` fetches them). Not in an image yet.
+  ones. The `shell` distro packs it, but not the models: `just hears` fetches them into
+  `target/models/`, whose folders are to be copied by hand into `/qdos/models/`, which is
+  `models/` on the card's `data` partition.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),

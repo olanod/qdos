@@ -135,9 +135,9 @@ volumes, with nothing where there is no view; and a small reticle ahead of the e
 on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
-beside the demo app, optional too, whose view it shows, and the stand-in with
-`power`; `stress` runs it with eight stress apps in place of the demo; `dev` leaves
-it out, as the VMs have no GPU it draws with.
+beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
+hears for it ("Dictation"), and the stand-in with `power`; `stress` runs it with eight
+stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -314,7 +314,7 @@ it out, as the VMs have no GPU it draws with.
   shows a marker over all else, which also says why there is no text. Where the marker can't be
   seen, with the display gone, or the window hidden or not in front, a dictation ends with the
   words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is
-  told that the user speaks, and nothing said is logged. No image starts that process yet.
+  told that the user speaks, and nothing said is logged.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
