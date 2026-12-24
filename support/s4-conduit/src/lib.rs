@@ -432,7 +432,7 @@ impl Host {
             }
             let [given, woken, _] = fds.map(|fd| !fd.revents().is_empty());
             if given
-                && let Some(Update::Conduit { app, socket }) = system.try_next()?
+                && let Some(Update::Conduit { app, socket, .. }) = system.try_next()?
                 && *app == *shell
             {
                 server.reconnect(socket)?;
@@ -460,7 +460,7 @@ fn io(e: Errno) -> Error {
 /// The socket of the next conduit the app named `shell` gives.
 fn conduit(system: &System, shell: &str) -> Result<OwnedFd, Error> {
     loop {
-        if let Update::Conduit { app, socket } = system.next()?
+        if let Update::Conduit { app, socket, .. } = system.next()?
             && *app == *shell
         {
             return Ok(socket);

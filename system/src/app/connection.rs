@@ -354,7 +354,7 @@ impl Connection {
             }
             self.mailbox.as_ref().expect("connected at the Hello").take()
         };
-        opened.for_each(|(app, socket)| self.queue(Update::Conduit { app, socket }));
+        opened.for_each(|update| self.queue(update));
     }
 
     /// `msg` as one datagram, or none, logged, if it is over the limit: the app
@@ -502,7 +502,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 7] = [
+    const ALL: [Grant; 8] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
@@ -510,6 +510,7 @@ mod tests {
         Grant::Glasses,
         Grant::Microphone,
         Grant::Speaker,
+        Grant::World,
     ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
