@@ -37,15 +37,6 @@ impl Pinned {
             false => Err(at(path, wrong("of another length than the one meant"))),
         }
     }
-
-    /// The whole file, if it is the one meant.
-    pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let mut reader = self.open(path)?;
-        let mut bytes = vec![0; self.len];
-        reader.fill(&mut bytes)?;
-        reader.finish()?;
-        Ok(bytes)
-    }
 }
 
 impl Reader<'_> {
@@ -60,6 +51,14 @@ impl Reader<'_> {
         self.file.read_exact(to).map_err(|e| at(&self.path, e))?;
         self.hash.update(to);
         Ok(())
+    }
+
+    /// All of the file, if it is the one meant.
+    pub fn read(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; self.left];
+        self.fill(&mut bytes)?;
+        self.finish()?;
+        Ok(bytes)
     }
 
     /// An error of this file. What is in it stays out of `what`, which goes to the log, as long
