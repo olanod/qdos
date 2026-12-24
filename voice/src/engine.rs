@@ -78,9 +78,9 @@ impl Engine {
         Self { models: vec![model].leak(), ..Self::new(folder.into()) }
     }
 
-    /// The model for `language`, loaded unless it was the last one used, and with nothing
-    /// heard. While it hears, [`Engine::model`] is the same one.
-    pub fn hears(&mut self, language: Language) -> io::Result<&mut Moonshine> {
+    /// Has the model for `language` in memory, with nothing heard: loads it, unless it was the
+    /// last one used.
+    pub fn load(&mut self, language: Language) -> io::Result<()> {
         self.used = Instant::now();
         let (language, mut model) = match self.loaded.take() {
             Some(loaded) if loaded.0 == language => loaded,
@@ -93,7 +93,8 @@ impl Engine {
             }
         };
         model.reset();
-        Ok(&mut self.loaded.insert((language, model)).1)
+        self.loaded = Some((language, model));
+        Ok(())
     }
 
     /// The model in memory.
@@ -226,14 +227,21 @@ mod tests {
     use crate::fake;
     use std::fs;
 
+    impl Engine {
+        fn loads(&mut self, language: Language) -> io::Result<&mut Moonshine> {
+            self.load(language)?;
+            Ok(self.model().unwrap())
+        }
+    }
+
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
-        assert!(engine.hears(Language::SPANISH).is_err());
+        assert!(engine.loads(Language::SPANISH).is_err());
         let mut hears = || {
             engine.loaded = None;
-            engine.hears(Language::ENGLISH).map(|_| ())
+            engine.loads(Language::ENGLISH).map(|_| ())
         };
         assert!(hears().is_ok());
         for name in ["model.safetensors", "tokenizer.json"] {
@@ -291,7 +299,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let pieces = ["▁El", "▁a", "<0xC3>", "<0xB1>", "o", "<sign>", "."];
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &pieces, false));
-        let model = engine.hears(Language::ENGLISH).unwrap();
+        let model = engine.loads(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
         assert_eq!(model.words(|| true), None);
         assert_eq!(model.words(|| false).as_deref(), Some(" El año."));
@@ -304,9 +312,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
         assert!(engine.model().is_none());
-        engine.hears(Language::ENGLISH).unwrap().push(&fake::silence(2.0));
+        engine.loads(Language::ENGLISH).unwrap().push(&fake::silence(2.0));
         assert_eq!(engine.model().unwrap().words(|| false).as_deref(), Some(" hello"));
-        assert_eq!(engine.hears(Language::ENGLISH).unwrap().words(|| false).as_deref(), Some(""));
+        assert_eq!(engine.loads(Language::ENGLISH).unwrap().words(|| false).as_deref(), Some(""));
     }
 
     /// A model that never ends its text is cut off, by the length of what it heard.
@@ -314,7 +322,7 @@ mod tests {
     fn a_text_has_an_end() {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], true));
-        let model = engine.hears(Language::ENGLISH).unwrap();
+        let model = engine.loads(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
         assert_eq!(model.text(|| false), Some(" on".repeat(15)));
     }
@@ -328,7 +336,7 @@ mod tests {
             (Language::ENGLISH, "en", " He clasped his hands on the desk and said."),
             (Language::SPANISH, "es", " Imagínese la pista de esquí como una ruta de senderismo."),
         ] {
-            let model = engine.hears(language).unwrap();
+            let model = engine.loads(language).unwrap();
             // With the pause that ends it, without which the full stop may be a comma.
             let sound = [fake::clip(clip), fake::silence(1.2)].concat();
             sound.chunks(RATE / 20).for_each(|piece| model.push(piece));
@@ -341,7 +349,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], false));
         assert_eq!(engine.rest(), None);
-        engine.hears(Language::ENGLISH).unwrap();
+        engine.loads(Language::ENGLISH).unwrap();
         assert!(engine.rest().is_some_and(|left| left <= REST) && engine.loaded.is_some());
         engine.used -= REST;
         assert_eq!(engine.rest(), None);

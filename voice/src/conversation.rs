@@ -1,11 +1,16 @@
 //! What the shell asks, and what it is answered.
 
-use std::{mem, time::{Duration, Instant}};
+use std::{
+    mem,
+    os::fd::{AsFd, BorrowedFd},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use conduits::{Error, TrySend};
 use speech::{FromVoice, Heard, LEVEL_EVERY, LISTEN_MAX, Language, Line, NoText, ToVoice, VoiceEnd, WORDS_EVERY};
 
-use crate::{Engine, pause::Pause, samples};
+use crate::{engine::Engine, pause::Pause, samples};
 
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
@@ -25,27 +30,22 @@ struct Listen {
     language: Language,
     pause: Pause,
     /// Samples so far, and how many there have to be for the next words.
-    heard: usize,
+    samples: usize,
     words_at: usize,
-    /// How long the last words took to be written.
-    took: Duration,
     /// The power of the samples since the last level, and how many they are.
     level: (f32, usize),
 }
 
 impl Conversation {
-    pub fn new(shell: VoiceEnd, engine: Engine) -> Self {
-        Self { shell, engine, listen: None, next: None }
+    /// With the models in `folder`, each in one named after it.
+    pub fn new(shell: VoiceEnd, folder: PathBuf) -> Self {
+        Self { shell, engine: Engine::new(folder), listen: None, next: None }
     }
 
-    /// The conduit to the shell, to wait for its next ask.
-    pub fn shell(&self) -> &VoiceEnd {
-        &self.shell
-    }
-
-    /// The models, to let them rest while nothing is listened to.
-    pub fn engine(&mut self) -> &mut Engine {
-        &mut self.engine
+    /// Frees the model's memory if nothing was listened to for two minutes; else gives how
+    /// long that still takes, and `None` with no model in memory.
+    pub fn rest(&mut self) -> Option<Duration> {
+        self.engine.rest()
     }
 
     /// The id of the `Listen` that runs: while there is one the microphone is to be open.
@@ -91,8 +91,8 @@ impl Conversation {
             }
         }
         if let Some(listen) = &self.listen
-            && listen.heard == 0
-            && let Err(error) = self.engine.hears(listen.language)
+            && listen.samples == 0
+            && let Err(error) = self.engine.load(listen.language)
         {
             eprintln!("voice: {error}");
             self.end(Err(NoText::NoModel))?;
@@ -104,9 +104,9 @@ impl Conversation {
         let Some(listen) = &mut self.listen else { return Ok(()) };
         // It was loaded as this one began.
         let Some(model) = self.engine.model() else { return self.end(Err(NoText::NoModel)) };
-        let left = samples(LISTEN_MAX) - listen.heard;
+        let left = samples(LISTEN_MAX) - listen.samples;
         let sound = sound.get(..left).unwrap_or(sound);
-        listen.heard += sound.len();
+        listen.samples += sound.len();
         listen.pause.heard(sound);
         model.push(sound);
         if let Some(level) = listen.level(sound) {
@@ -124,7 +124,7 @@ impl Conversation {
             // `answer` meets it again.
             Err(_) => true,
         };
-        let full = listen.heard == samples(LISTEN_MAX);
+        let full = listen.samples == samples(LISTEN_MAX);
         if full || listen.pause.over() {
             if !listen.pause.spoke() {
                 return self.end(Err(NoText::NothingHeard));
@@ -137,13 +137,13 @@ impl Conversation {
             };
             return self.end(Line::new(text).ok_or(NoText::NothingHeard));
         }
-        // Words that would still be written as the pause is over would hold up the text.
-        if listen.pause.spoke() && listen.heard >= listen.words_at && !listen.pause.over_in(listen.took) {
+        // Only while someone speaks: words begun in the quiet could still be written as the pause
+        // is over, and would hold up the text.
+        if listen.pause.speaks() && listen.samples >= listen.words_at {
             let from = Instant::now();
             let words = model.words(&mut stops);
-            listen.took = from.elapsed();
             // At most half of the time goes into them, so that the sound never falls behind.
-            listen.words_at = listen.heard + samples(WORDS_EVERY.max(2 * listen.took));
+            listen.words_at = listen.samples + samples(WORDS_EVERY.max(2 * from.elapsed()));
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, id, Heard::Words(words))?;
             }
@@ -157,7 +157,8 @@ impl Conversation {
         self.stop().map_or(Ok(()), |listen| send(&self.shell, listen.id, Heard::Ended(text)))
     }
 
-    /// Forgets the `Listen` that runs, and what was heard for it.
+    /// Forgets the `Listen` that runs, and what was heard for it. That the text and the load of
+    /// a model forget too is a second line.
     fn stop(&mut self) -> Option<Listen> {
         self.engine.forget();
         self.listen.take()
@@ -172,9 +173,16 @@ impl Conversation {
     }
 }
 
+impl AsFd for Conversation {
+    /// The conduit to the shell, which is readable once it asks.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.shell.as_fd()
+    }
+}
+
 impl Listen {
     fn new(id: u32, language: Language) -> Self {
-        Self { id, language, pause: Pause::new(), heard: 0, words_at: 0, took: Duration::ZERO, level: (0.0, 0) }
+        Self { id, language, pause: Pause::new(), samples: 0, words_at: 0, level: (0.0, 0) }
     }
 
     /// How loud it was since the last level, if that is due: 0 is −60 dB or less, and 255
@@ -233,7 +241,8 @@ mod tests {
             let (shell, voice) = ShellEnd::pair().unwrap();
             let folder = tempfile::tempdir().unwrap();
             let engine = Engine::with(folder.path(), fake::model(folder.path(), pieces, endless));
-            Self { conversation: Conversation::new(voice, engine), shell, _folder: folder }
+            let conversation = Conversation { shell: voice, engine, listen: None, next: None };
+            Self { conversation, shell, _folder: folder }
         }
 
         fn listen(&mut self, id: u32) {
@@ -292,6 +301,17 @@ mod tests {
         let words = test.answers();
         assert!((1..=3).contains(&words.len()) && words.iter().all(|word| *word == (1, Heard::Words(line("hello")))));
         assert!(test.conversation.listens().is_some());
+    }
+
+    /// None come in the quiet before the pause is over.
+    #[test]
+    fn words_are_begun_only_while_someone_speaks() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.listen(1);
+        test.hear(&fake::clip("en"));
+        assert!(!test.answers().is_empty());
+        test.hear(&fake::silence(0.5));
+        assert!(test.answers().is_empty() && test.conversation.listens().is_some());
     }
 
     #[test]

@@ -26,7 +26,8 @@ pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
 /// The longest one `Listen` hears: then it ends, with the text of what it has.
 pub const LISTEN_MAX: Duration = Duration::from_secs(20);
-/// Between two levels, and between two times the words so far, at least.
+/// The least sound between two levels, and between two times the words so far. By the clock
+/// they can come later, and levels several at once, while words or the text are written.
 pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
 pub const WORDS_EVERY: Duration = Duration::from_secs(1);
 
@@ -61,7 +62,7 @@ impl Message for FromVoice {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`]. The first says that the
+    /// How loud it is, from 0 to 255: at most one each [`LEVEL_EVERY`] of sound. The first says that the
     /// microphone is open.
     Level(u8),
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:

@@ -19,6 +19,9 @@
 //! - The driver's buffer holds what comes while words are written: 3 s of sound.
 //! - The microphone closes as the last text begins to be made, not once it is made.
 //!
+//! What tells that nobody speaks any more is a far smaller model (`finder`), of which `pause`
+//! makes the end of what is said.
+//!
 //! The way through the model: the sound comes in pieces (`engine`); the encoder makes a
 //! frame, a row of numbers, of each 20 ms (`encoder`); the decoder writes the text a token at
 //! a time, each the likeliest after those before it and the frames (`decoder`); and the
@@ -49,7 +52,6 @@ mod weights;
 use std::time::Duration;
 
 pub use conversation::Conversation;
-pub use engine::Engine;
 
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;
