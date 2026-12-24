@@ -102,15 +102,17 @@ impl Engine {
         Self::of(folder, vec![model])
     }
 
-    /// Has the next load take so much longer, as one from a slow card.
+    /// Has the next load go on until what this gives is dropped, as one from a slow card.
     #[cfg(test)]
-    pub fn slow(&mut self, by: Duration) {
+    pub fn slow(&mut self) -> std::sync::mpsc::Sender<()> {
         let other = Language::try_from(*b"xx").unwrap();
+        let (slow, until) = std::sync::mpsc::channel();
         let load = thread::spawn(move || {
-            thread::sleep(by);
+            let _ = until.recv();
             Err(io::ErrorKind::Other.into())
         });
         (self.loading, self.loaded) = (Some((other, load)), None);
+        slow
     }
 
     /// As if two minutes had passed.
