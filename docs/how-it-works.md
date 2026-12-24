@@ -188,7 +188,8 @@ it out, as the VMs have no GPU it draws with.
   cleared to 0 and tested with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn last, at the nearest depth, over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last the marker that the
+  microphone is open, if it shows: over everything. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -304,15 +305,16 @@ it out, as the VMs have no GPU it draws with.
   of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
   wins ([views.rs](../shell/src/views.rs)).
 - **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
-  a password, and Ctrl+Shift+Space does in Spanish instead of English. A pause ends it, or
-  Ctrl+Space again. The words so far show in the field, and the app is told once, of the whole
-  text ([typing.rs](../support/panels/src/typing.rs)). Any other key, or a select, closes the
-  microphone and keeps the words that show, but Escape drops them. Ctrl+Z takes the text back.
-  A process of its own hears, and only that has the microphone. From the ask on, until that
-  process says it is closed, the shell shows a marker over all else, and it has the microphone
-  closed when the marker can't be seen: with the display gone, or the window hidden or not in
-  front ([voice.rs](../shell/src/voice.rs)). No app is told that the user speaks, and nothing
-  said is logged. No image starts that process yet.
+  a password, and Ctrl+Shift+Space does in Spanish instead of English. The words so far show in
+  the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,
+  of the whole text ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say
+  nothing for 5 s, and after 20 s of speech; and any other key, or a select, ends it with the words
+  that show, but Escape drops them. Ctrl+Z takes the text back. A process of its own hears, and
+  only that has the microphone. From the ask on, until that process says it is closed, the shell
+  shows a marker over all else, which also says why there is no text. Where the marker can't be
+  seen, with the display gone, or the window hidden or not in front, a dictation ends with the
+  words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is
+  told that the user speaks, and nothing said is logged. No image starts that process yet.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
@@ -367,7 +369,7 @@ it out, as the VMs have no GPU it draws with.
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -411,7 +413,7 @@ it out, as the VMs have no GPU it draws with.
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
   text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
   is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
-  neither does so with a password; Ctrl+V pastes
+  neither does so with a password; Ctrl+V pastes, and Ctrl+Z takes back what was pasted or said last
   ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.

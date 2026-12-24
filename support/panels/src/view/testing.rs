@@ -213,7 +213,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Box(Surface { fill: None, border: None, .. })
         | What::Clip
         | What::Scroll
-        | What::Volume
+        | What::Volume(_)
         | What::Plot(_) => None,
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),

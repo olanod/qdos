@@ -164,7 +164,7 @@ impl Drawing<'_> {
             return None;
         }
         // The boxes of a volume stand on the panel.
-        let has_volume = self.layout.items.get(at..item.end)?.iter().any(|item| item.what == What::Volume);
+        let has_volume = self.layout.items.get(at..item.end)?.iter().any(|item| matches!(item.what, What::Volume(_)));
         (!has_volume).then(|| Raised::new(rect, target, rest, lift, self.kept.pressed))
     }
 }

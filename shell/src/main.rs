@@ -53,7 +53,7 @@ use rustix::{
 
 use device::{Device, Told};
 use display::{Display, Found};
-use keys::{Keyboards, Typed};
+use keys::Keyboards;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
 const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
@@ -201,7 +201,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             let shown = views.shown();
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
-            frame.marker = views.voice.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
+            frame.marker = views.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let wanted = views.wants_world() && display.shows_worlds(&gpu);
@@ -220,7 +220,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         };
     loop {
         // The marker that the microphone is open shows with the picture, or not at all.
-        views.voice.seen(screen.display().is_some() && settled.is_none());
+        views.marker_seen(screen.display().is_some() && settled.is_none());
         // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
@@ -264,10 +264,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             }
         }
         for typed in keyboards.read(typed) {
-            match typed {
-                Typed::Key { key, repeat } => views.key(ahead, key, repeat),
-                Typed::Speak { other } => views.speak(ahead, other),
-            }
+            views.typed(ahead, typed);
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {

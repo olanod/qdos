@@ -217,21 +217,27 @@ impl Layout {
         }
     }
 
-    /// Takes it that the user speaks from now in the field with the focus, and so types there. False
-    /// if there is none that shows or is typed in, or it is for a password.
+    /// Whether the user can speak in the field with the focus: not if there is none that shows or is
+    /// typed in, nor in one for a password.
+    pub fn takes_speech(&self, view: &View, kept: &Kept) -> bool {
+        self.typed_in(view, kept).is_some_and(|(_, field)| field.holds != Holds::Secret)
+    }
+
+    /// Takes it that the user speaks from now in the field with the focus, and so types there, if they
+    /// can ([`Layout::takes_speech`]): whether they do.
     pub fn listen(&self, view: &View, kept: &mut Kept) -> bool {
-        let field = self.typed_in(view, kept).filter(|(_, field)| field.holds != Holds::Secret);
-        if field.is_some() {
+        let takes = self.takes_speech(view, kept);
+        if takes {
             kept.typing.heard = Some(Given::new(String::new(), self.version));
             (kept.typing.on, kept.moved) = (true, true);
         }
-        field.is_some()
+        takes
     }
 
     /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
     /// with nothing said, only takes those away. The user speaks no more then. A key but Escape, a
     /// paste or a select in this view says the words heard so far itself, before it does anything;
-    /// before the user goes to another, or copies, the caller is to.
+    /// before the user goes to another, or copies, the caller is to ([`Layout::keep_heard`]).
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
         // It may have become a password's since, or none.
@@ -243,11 +249,10 @@ impl Layout {
         kept.said(node, field, self.version, said)
     }
 
-    /// Says the words heard so far, if the user speaks.
-    fn keep_heard(&self, kept: &mut Kept) {
-        if let Some(words) = kept.typing.heard.as_ref().map(|heard| heard.value.clone()) {
-            self.said(kept, &words);
-        }
+    /// Says the words heard so far, if the user speaks, who then speaks no more.
+    pub fn keep_heard(&self, kept: &mut Kept) -> Said {
+        let words = kept.typing.heard.as_ref().map(|heard| heard.value.clone());
+        words.map_or(Said::Nowhere, |words| self.said(kept, &words))
     }
 
     /// Whether [`Key::Undo`] would take anything back in `view`. The words heard so far don't

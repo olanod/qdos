@@ -12,17 +12,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
-use qdos_shell::keymap::Keymap;
+use qdos_shell::{keymap::Keymap, views::Typed};
 use rusty_input::{InputEvent, KeyState, codes};
-
-/// What was typed.
-#[derive(Debug, PartialEq)]
-pub enum Typed {
-    /// This key, or a `repeat` of it.
-    Key { key: Key, repeat: bool },
-    /// What has the user speak, or ends that; in the `other` language or not.
-    Speak { other: bool },
-}
 
 /// The keyboards given, and what their keys type.
 #[derive(Default)]
@@ -122,16 +113,17 @@ impl Keyboard {
         }
         let (shift, repeat) = (self.held & SHIFT != 0, state == KeyState::Repeat);
         let only = |modifier: u8| self.held & modifier != 0 && self.held & !modifier == 0;
+        let pressed = state == KeyState::Pressed;
         let key = match event.code {
-            codes::KEY_SPACE if state == KeyState::Pressed && only(META) => {
+            codes::KEY_SPACE if pressed && only(META) => {
                 *keymap = keymap.other();
                 return None;
             }
-            codes::KEY_SPACE if state == KeyState::Pressed && self.held & CTRL != 0 && only(CTRL | SHIFT) => {
-                return Some(Typed::Speak { other: shift });
+            codes::KEY_SPACE if pressed && self.held & CTRL != 0 && only(CTRL | SHIFT) => {
+                return Some(Typed::speak(shift));
             }
             // Where both layouts have the z.
-            codes::KEY_Z if state == KeyState::Pressed && only(CTRL) => Key::Undo,
+            codes::KEY_Z if pressed && only(CTRL) => Key::Undo,
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
             codes::KEY_TAB if shift => Key::BackTab,
             codes::KEY_TAB => Key::Tab,
@@ -245,8 +237,8 @@ mod tests {
     fn ctrl_space_has_the_user_speak() {
         let space = [1, 2, 0].map(|value| (codes::KEY_SPACE, value));
         for (held, typed) in [
-            (&[codes::KEY_LEFTCTRL][..], vec![Typed::Speak { other: false }]),
-            (&[codes::KEY_RIGHTCTRL, codes::KEY_LEFTSHIFT], vec![Typed::Speak { other: true }]),
+            (&[codes::KEY_LEFTCTRL][..], vec![Typed::speak(false)]),
+            (&[codes::KEY_RIGHTCTRL, codes::KEY_LEFTSHIFT], vec![Typed::speak(true)]),
             (&[codes::KEY_LEFTCTRL, codes::KEY_LEFTALT], vec![]),
         ] {
             let (mut keyboard, mut keymap) = (keyboard(), Keymap::default());

@@ -102,7 +102,8 @@ impl Engine {
     /// Begins to load the model for `language`, unless it was the last one asked for. The
     /// model then has heard nothing. Fails if there is none, or its files are not there.
     pub fn load(&mut self, language: Language) -> io::Result<()> {
-        self.used = Instant::now();
+        // One that failed is begun again, if nobody waited for it any more.
+        let _ = self.model(false);
         if self.loading.as_ref().is_some_and(|(is, _)| *is == language) {
             return Ok(());
         }
@@ -270,7 +271,6 @@ mod tests {
             self.model(true).map(Option::unwrap)
         }
     }
-
 
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
