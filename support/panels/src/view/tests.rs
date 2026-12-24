@@ -1151,7 +1151,14 @@ fn a_volume_that_does_not_show_whole_has_no_rect() {
         let view = drawn(&laid_out(&document), None);
         assert!(view.volumes().is_empty() && view.cut(), "{:?}", view.volumes());
     }
-    let low = laid_out(&low());
+    let mut low = laid_out(&low());
     let volume = low.items.iter().find(|item| matches!(item.what, What::Volume(_))).unwrap();
     assert_eq!(volume.rect, [[0.0, 10.0 * LINE], [160.0, 14.0 * LINE]]);
+    // Also by less than a pixel, as it shows nothing then; but not by what rounding leaves.
+    for (past, shows) in [(0.5, false), (0.005, true)] {
+        let volume = low.items.iter_mut().find(|item| matches!(item.what, What::Volume(_))).unwrap();
+        volume.rect = [[0.0, 8.0 * LINE + past], [160.0, 12.0 * LINE + past]];
+        let view = drawn(&low, None);
+        assert_eq!((!view.volumes().is_empty(), view.cut()), (shows, !shows), "{past}");
+    }
 }
