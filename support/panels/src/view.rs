@@ -732,7 +732,7 @@ impl Drawing<'_> {
             let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
             // Of the box around a label, which may be pressed, nothing is missing as long as all of the
             // label is there: so only what is seen counts here, while a scroll goes on for that too.
-            let seen = visible(what.text().map_or(rect, |text| written(text, content))).filter(|_| !item.is_room());
+            let seen = visible(what.text().map_or(rect, |text| written(text, content))).filter(|_| !what.is_room());
             self.view.cut |= seen.is_some_and(|seen| intersect(seen, inset(room, -ROUNDING)) != seen);
             let inner = i < pressed_end;
             // What is in one that goes around others may show with some of them.

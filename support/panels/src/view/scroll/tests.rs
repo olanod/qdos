@@ -121,7 +121,7 @@ fn a_scroll_with_less_in_it_goes_back_up() {
 /// A box is more to go on for if it has a fill or a border, or is pressed, and else only room.
 #[test]
 fn a_box_with_a_border_is_no_mere_room() {
-    let is_room = |surface| Item::new(None, What::Box(surface)).is_room();
+    let is_room = |surface| What::Box(surface).is_room();
     let [fill, border] = [Some(Role::Panel), Some(Role::Border)];
     assert!(is_room(Surface::default()));
     assert!(!is_room(Surface { border, ..Surface::default() }) && !is_room(Surface { fill, ..Surface::default() }));

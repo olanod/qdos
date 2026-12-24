@@ -542,6 +542,11 @@ pub(crate) enum What {
 }
 
 impl What {
+    /// Whether it is only room for others, with nothing to see of its own.
+    pub fn is_room(&self) -> bool {
+        matches!(self, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
+    }
+
     /// The text it shows, and is measured as, if any.
     pub fn text(&self) -> Option<&Text> {
         match self {
@@ -661,12 +666,6 @@ impl Item {
     /// What it is instead by `value`, if it is anything else.
     pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
         self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
-    }
-
-    /// Whether it is only room for others, with nothing to see of its own; as it is while it isn't
-    /// turned on: the ring around a page's number is seen only where that page is chosen.
-    pub fn is_room(&self) -> bool {
-        matches!(self.what, What::Clip | What::Box(Surface { fill: None, border: None, .. }))
     }
 
     /// The target it is, if any.

@@ -260,7 +260,8 @@ impl Layout {
     }
 
     /// The bottom of what there is to see or to press in the scroll `items[scroll]`, and of all that
-    /// is in it, but for what is clipped inside the scrolls in it.
+    /// is in it, but for what is clipped inside the scrolls in it. What shows only while it is turned
+    /// on, as the ring around the page chosen, counts as it is when it is not.
     fn extent(&self, scroll: usize) -> [f32; 2] {
         let Some(item) = self.items.get(scroll) else { return [0.0; 2] };
         let [[_, top], _] = item.rect;
@@ -270,7 +271,7 @@ impl Layout {
             if inside.over.is_none() {
                 let [_, [_, bottom]] = inside.rect;
                 all = all.max(bottom);
-                if inside.press.is_some() || !inside.is_room() {
+                if inside.press.is_some() || !inside.what.is_room() {
                     shows = shows.max(bottom);
                 }
             }

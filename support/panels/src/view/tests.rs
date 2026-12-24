@@ -647,14 +647,18 @@ fn what_has_no_room_is_left_out() {
     assert!(!cut(column(10).padding(0.25).child(ghost())) && cut(column(11).padding(0.25).child(ghost())));
 }
 
-/// So is what goes on past a box: a text, past its own, which is as high as the row it is in; what
-/// is too wide for a scroll, though the panel has room; and what opens from inside a scroll and is
+/// So is what goes on past a box: a text, past its own, which is as high as the row it is in, or
+/// past a card's of a set height, but not past an empty one's beside it; what is too wide for a scroll, though the panel has room; and what opens from inside a scroll and is
 /// too high for the panel, but not if it is only wider than the scroll.
 #[test]
 fn what_goes_on_past_a_box_is_left_out() {
     let cut = |page: s4_rui::NodeBuilder<()>| shown(page).2.cut();
     let text = |lines| view::text(vec!["Beans"; lines].join("\n"));
     assert!(cut(view::row().child(text(13))) && !cut(view::row().child(text(12))));
+    let card = |high: f64| view::card().body(text(5)).build().height_units(high);
+    assert!(cut(view::column().child(card(4.0))) && !cut(view::column().child(card(9.0))));
+    let empty = view::column().build().width_units(90.0);
+    assert!(!cut(view::column().child(empty).text("Beans")));
     let scroll = |buttons| {
         let row = (0..buttons).fold(view::row(), |row, n| row.button(format!("Bed {n}"), ()));
         view::row().child(view::scroll().child(row).build().width_units(20.0))
