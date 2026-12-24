@@ -1,21 +1,21 @@
 //! A list of models, such as `voice/models.toml`: files that a program reads and that are too
 //! large for the source tree and the initrd.
 
-use crate::{
-    board::{File, RelativePath},
-    lock::Mirror,
-};
+use crate::{board::File, licences, lock::Mirror};
 use color_eyre::{Result, eyre::eyre};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct List {
-    /// The licences that go with the files in an image: texts of the source tree, each by its
-    /// file name.
+    /// The licences that go with the files in an image, each by its file name. `licences::read`
+    /// finds them.
     #[serde(default)]
-    pub licences: Vec<RelativePath>,
+    licences: Vec<PathBuf>,
     #[serde(default, rename = "file")]
     pub files: Vec<File>,
 }
@@ -26,15 +26,12 @@ impl List {
         toml::from_str(&text).map_err(|e| eyre!("{}: {e}", path.display()))
     }
 
-    /// Downloads what the cache lacks, and gives the licences and the files, each with its path.
-    pub fn read(&self, mirror: &Mirror) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut all = vec![];
-        for RelativePath(path) in &self.licences {
-            let name = path.file_name().ok_or_else(|| eyre!("{}: no file name", path.display()))?;
-            let text = fs::read(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
-            all.push((name.to_string_lossy().into(), text));
-        }
-        for file in &self.files {
+    /// The licences and the files of the list at `path`, each with its own path. Downloads what
+    /// the cache lacks.
+    pub fn read(path: &Path, mirror: &Mirror) -> Result<Vec<(String, Vec<u8>)>> {
+        let list = Self::load(path)?;
+        let mut all = Vec::from_iter(licences::read(&list.licences, path, Path::new(""))?);
+        for file in &list.files {
             let bytes = mirror.download(&file.url, file.size, &file.sha256)?;
             all.push((file.path.0.to_string_lossy().into(), bytes));
         }
@@ -49,8 +46,9 @@ mod tests {
     #[test]
     fn the_list_of_what_hears_loads() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let list = List::load(&root.join("voice/models.toml")).unwrap();
+        let path = root.join("voice/models.toml");
+        let list = List::load(&path).unwrap();
         assert_eq!(list.files.len(), 4);
-        assert!(list.licences.iter().all(|licence| root.join(&licence.0).is_file()));
+        assert_eq!(licences::read(&list.licences, &path, &root).unwrap().len(), 1);
     }
 }

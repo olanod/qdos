@@ -162,16 +162,20 @@ libraries. Its distro can be kept elsewhere too, by its path from the repository
 root: `just install a7z release ../app/distro.toml`.
 
 The licences an app's program must ship with, such as that of a font it draws with,
-are files of this source tree it names in `licences`: the image carries each at
-`/usr/share/licenses/<name>/`, by its file name.
+are files it names in `licences`: the image carries each at `/usr/share/licenses/<name>/`,
+by its file name. A path is relative to the profile's directory, as `program` is, or to the
+root of this source tree, so that a distro kept elsewhere can name its own licences and those
+of qdos. The build stops if a file is in neither place or in both, or if an app names two
+with the same file name.
 
 The models an app reads, too large for the initrd, are in a list that it names in
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
-texts of their `licences`. The image has them on a partition of their own of 512 MiB,
-which every app can read at `/models`. A build downloads what the cache lacks. An update
-doesn't bring models: `write` does, and keeps `data`. The board's kernel needs FAT: `vfat`,
-`nls_cp437` and `nls_utf8` in `modules`, unless it has them built in. A distro that packs
-`voice` without this line builds, but dictation says that speech isn't set up.
+texts of their `licences`, found by the same rule: beside the list or in this tree. The
+image has them on a partition of their own of 512 MiB, which every app can read at `/models`.
+A build downloads what the cache lacks. An update doesn't bring models: `write` does, and
+keeps `data`. The board's kernel needs FAT: `vfat`, `nls_cp437` and `nls_utf8` in `modules`,
+unless it has them built in. A distro that packs `voice` without this line builds, but
+dictation says that speech isn't set up.
 
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
 `bare` runs the base system alone. `shell` runs the shell, linked against musl to load

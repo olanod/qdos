@@ -41,10 +41,10 @@ pub struct App {
     /// is built for the musl target of the board's architecture. Not unless said so.
     #[serde(default)]
     pub musl: bool,
-    /// The licences its program ships with, such as a font's it draws with: files of
-    /// the source tree, packed at `/usr/share/licenses/<name>/`, each by its file name.
+    /// The licences its program ships with, such as a font's it draws with, packed at
+    /// `/usr/share/licenses/<name>/`, each by its file name. `licences::read` finds them.
     #[serde(default)]
-    pub licences: Vec<RelativePath>,
+    pub licences: Vec<PathBuf>,
     /// The list of the models its program reads (`models::List`), a file of the source tree: an
     /// image with a boot section has them on a partition of their own, which every app can read
     /// at `/models`.
@@ -94,7 +94,9 @@ mod tests {
         assert!(names.contains(&"dev".to_string()), "{names:?}");
         let fixture = root.join("system-tests/distros/two-apps.toml");
         for path in names.iter().map(|name| distros.join(format!("{name}.toml"))).chain([fixture]) {
-            Distro::load(&path).unwrap();
+            for app in Distro::load(&path).unwrap().app.values() {
+                crate::licences::read(&app.licences, &path, &root).unwrap();
+            }
         }
     }
 
@@ -145,8 +147,6 @@ mod tests {
             (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "musl = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "essential = true\n", "unknown field `essential`"),
-            (app("a", "") + "licences = [\"/etc/passwd\"]\n", "/etc/passwd is not a plain relative path"),
-            (app("a", "") + "licences = [\"../OFL.txt\"]\n", "../OFL.txt is not a plain relative path"),
             (app("a", "") + "conduits = [\"a\"]\n", "app a names a conduit to itself"),
             (app("a", "") + "conduits = [\"b\"]\n", "app a names a conduit to b, which is no app"),
             (app("a", "") + "conduits = [\"B\"]\n", "\"B\" is not an app name"),
