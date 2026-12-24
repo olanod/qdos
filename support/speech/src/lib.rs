@@ -3,8 +3,10 @@
 //! itself never crosses.
 //!
 //! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it: levels
-//! and the words so far, then one [`Heard::Ended`], and nothing with that id after it.
-//! One `Listen` runs at a time: a newer one ends the older as [`NoText::Cancelled`].
+//! and the words so far, [`Heard::Closed`] once the microphone is closed for the text to be
+//! written, then one [`Heard::Ended`], and nothing with that id after it. One `Listen` runs at
+//! a time: a newer one ends the older as [`NoText::Cancelled`]. [`ToVoice::Finish`] ends it with
+//! its text.
 //! There is no hello, as both ends come in one image.
 //!
 //! The process that hears runs a model over what a microphone picks up, so the shell
@@ -26,6 +28,9 @@ pub type VoiceEnd = Conduit<FromVoice, ToVoice>;
 
 /// The longest one `Listen` hears: then it ends, with the text of what it has.
 pub const LISTEN_MAX: Duration = Duration::from_secs(20);
+/// How long a `Listen` waits for someone to speak: then it ends as [`NoText::NothingHeard`],
+/// as a stray press may have begun it.
+pub const SILENCE_MAX: Duration = Duration::from_secs(5);
 /// The least sound between two levels, and between two times the words so far. By the clock
 /// they can come later, and levels several at once, while words or the text are written.
 pub const LEVEL_EVERY: Duration = Duration::from_millis(100);
@@ -37,8 +42,11 @@ pub const LINE_MAX: usize = 2048;
 /// What the shell asks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToVoice {
-    /// Listen now, until the speaker pauses.
+    /// Listen now, until the speaker pauses, or for [`SILENCE_MAX`] if nobody speaks.
     Listen { id: u32, language: Language },
+    /// Stop now, and write what was said, as if the pause had come. Changes nothing if `id`
+    /// ended already or its text is being written.
+    Finish { id: u32 },
     /// Stop, and forget what was heard. Changes nothing if `id` ended already.
     Cancel { id: u32 },
 }
@@ -66,9 +74,12 @@ pub enum Heard {
     /// microphone is open.
     Level(u8),
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
-    /// later ones may change any of them, and a slow or busy processor leaves them out.
+    /// later ones may change any of them, and a slow or busy processor leaves them out, as it
+    /// does all later ones once they take too long to write.
     Words(Line),
-    /// Nothing more comes: all that was said, or why there is no text.
+    /// The microphone is closed, and the text is being written, which can take seconds.
+    Closed,
+    /// Nothing more comes, and the microphone is closed: all that was said, or why there is no text.
     Ended(Result<Line, NoText>),
 }
 
@@ -195,6 +206,7 @@ mod tests {
         let heard = [
             Heard::Level(255),
             Heard::Words(text.clone()),
+            Heard::Closed,
             Heard::Ended(Ok(text)),
             Heard::Ended(Err(NoText::Cancelled)),
             Heard::Ended(Err(NoText::NothingHeard)),
@@ -204,7 +216,8 @@ mod tests {
         for message in heard.map(answer) {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
-        for message in [ToVoice::Listen { id: 7, language: Language::ENGLISH }, ToVoice::Cancel { id: 7 }] {
+        let listen = ToVoice::Listen { id: 7, language: Language::ENGLISH };
+        for message in [listen, ToVoice::Finish { id: 7 }, ToVoice::Cancel { id: 7 }] {
             assert_eq!(decode(&encode(&message).unwrap()), Ok(message));
         }
     }

@@ -213,7 +213,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Box(Surface { fill: None, border: None, .. })
         | What::Clip
         | What::Scroll
-        | What::Volume
+        | What::Volume(_)
         | What::Plot(_) => None,
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
@@ -407,7 +407,7 @@ pub(crate) fn assert_view_readable(view: &View) {
 }
 
 /// `count` lines of text at the end of `scroll`.
-pub(crate) fn more_lines(scroll: s4_rui::NodeBuilder<()>, count: u32) -> s4_rui::NodeBuilder<()> {
+pub(crate) fn more_lines<M>(scroll: s4_rui::NodeBuilder<M>, count: u32) -> s4_rui::NodeBuilder<M> {
     (0..count).fold(scroll, |scroll, n| scroll.text(format!("line {n}")))
 }
 

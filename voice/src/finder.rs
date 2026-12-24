@@ -211,6 +211,20 @@ mod tests {
         }
     }
 
+    /// What the crate makes of a frame amid speech, give or take what another processor's floats do.
+    #[test]
+    fn it_hears_the_bands_that_the_crate_does() {
+        let (mut finder, sound) = (Finder::new(), clip("en"));
+        sound.as_chunks().0.iter().take(42).for_each(|frame| finder.hear(frame));
+        let bands = [
+            1444, -2079, -5450, -1070, -1544, -7064, -4635, -2590, -18, 505, -1578, -5, -862, -2841, -5181, -1153, 1557,
+            -7508, -620, -6173, -4715, -8149, 1531, 2522, 1379, -3641, -2524, -1300, -412, -1834, 1749, 365, -2753, 726,
+            -109, 1237, 1164, 1366, -5976, 152,
+        ];
+        let ours = &finder.frames[2 * BANDS..];
+        assert!(ours.iter().zip(bands).all(|(ours, band): (&i32, i32)| (ours - band).abs() <= 2), "{ours:?}");
+    }
+
     /// Nor does it stay deaf or talkative after what no microphone gives.
     #[test]
     fn no_sound_breaks_it() {

@@ -15,14 +15,14 @@
 //! it has one, and what is in it.
 
 use s4_protocol::{CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
-use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
+use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
     Icon, Role,
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-use looks::{ABOVE, BESIDE, HEADING, ROW_RADIUS, SMALL, padding, shown_as, square};
+use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, gap, padding, shown_as, square};
 pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
@@ -159,6 +159,14 @@ impl Tree {
         style
     }
 
+    /// `layout`'s style for a row of controls that wraps: they are as far apart, both ways, as the
+    /// focus's ring around one needs, and a gap that the app gives is dropped.
+    fn apart(&self, layout: LayoutSpec, at: At) -> Style {
+        let apart = APART * self.metrics.ch;
+        let row = Style { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, ..self.style(layout, at) };
+        Style { gap: gap(apart, apart), ..row }
+    }
+
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
     /// than its parent gives it, and if it grows with no size of its own, it grows from
     /// nothing, so as not to push its parent open. What is in it starts at its top, so that
@@ -222,10 +230,23 @@ impl Tree {
         self.add(Item { motion: Some(Motion::Turns), ..ring }, square(self.metrics.line), seat).map(drop)
     }
 
-    /// A volume, which keeps its size where there is no room.
+    /// A volume, no wider than there is room, and as high as it is to be. Its padding is dropped:
+    /// its size has it, and nothing is laid out in a volume for it to be around.
     fn volume(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let style = Style { flex_shrink: 0.0, ..self.style(node.layout, at) };
-        self.add(Item::new(Some(node.id), What::Volume), style, at).map(drop)
+        let mut style = Style { padding: taffy::Rect::zero(), ..self.style(node.layout, at) };
+        let mut own = 0.0;
+        if matches!(node.layout.width, Length::Units(_)) {
+            own = style.size.width.value();
+            style.size.width = Dimension::auto();
+            if at.vertical {
+                // A column would stretch it. In a row it has no most here, so that one that grows may.
+                style.max_size.width = Dimension::length(own);
+            }
+        }
+        if at.vertical {
+            style.flex_shrink = 0.0;
+        }
+        self.add(Item::new(Some(node.id), What::Volume(own)), style, at).map(drop)
     }
 
     /// A widget not drawn as itself: its kind, faint, then its text and what is in it. Any

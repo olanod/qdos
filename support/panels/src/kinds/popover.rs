@@ -146,7 +146,7 @@ mod tests {
         let next = around(&app.layout, "Next").target();
         app.key(Key::Tab);
         assert_eq!((app.view().levels().len(), app.kept.focus()), (1, next));
-        let below = || view::column().build().height_units(20.0);
+        let below = || more_lines(view::column(), 20).build();
         let mut app = Used::new(|| {
             let outer = view::popover(view::button("Open", Did::Open)).content(popover(true));
             view::scroll().child(outer.build()).child(below())
@@ -176,7 +176,7 @@ mod tests {
     /// Tab into a popover whose trigger is scrolled away scrolls to it.
     #[test]
     fn a_popover_goes_with_its_trigger() {
-        let below = || view::column().build().height_units(20.0);
+        let below = || more_lines(view::column(), 20).build();
         let mut app = Used::new(|| view::scroll().child(popover(true)).child(below()));
         app.key(Key::End);
         assert_eq!(app.view().levels().len(), 1);
