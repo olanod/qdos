@@ -6,7 +6,7 @@
 struct Told {
     // What takes the quads' space to clip space.
     clip: mat4x4<f32>,
-    // A picture's, in a panel's pixels, and the radius of its corners.
+    // Of a picture's place, in a panel's pixels, and the radius of its corners.
     size: vec2<f32>,
     radius: f32,
 }

@@ -651,8 +651,8 @@ pub(crate) struct Run<'a> {
     pub parts: Vec<Cow<'a, [Vertex]>>,
 }
 
-/// What quads are: opaque, blended in the shapes of the atlas, or a picture of a size and with corners
-/// of a radius, in a panel's pixels.
+/// What quads are: opaque, blended in the shapes of the atlas, or a picture in a place of a size, with
+/// corners of a radius, in a panel's pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Kind<'a> {
     Solid,

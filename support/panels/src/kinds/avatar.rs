@@ -34,10 +34,23 @@ mod tests {
     use s4_rui::{Command, Node, NodeBuilder, Picture, Tone, view};
 
     use super::*;
-    use crate::{Pictured, Rect, Role, measure, view::testing::*};
+    use crate::{Layout, Pictured, Rect, Role, Target, measure, view::testing::*};
 
     fn avatar() -> Node<()> {
         view::avatar("Ada Lovelace", Tone::Neutral, None)
+    }
+
+    fn photo() -> Picture {
+        Picture::png(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x07\0\0\0\x09").unwrap()
+    }
+
+    /// An avatar with a photo, to press, `sized` as that says, and what is pressed.
+    fn pressed(name: &str, tone: Tone, sized: impl Fn(Node<()>) -> Node<()>) -> (Layout, Target) {
+        let avatar = sized(view::avatar(name, tone, Some(&photo()))).invoke("go").unwrap();
+        let go = Command::new("go", "Go", ()).unwrap();
+        let layout = laid_out(&document(view::column().command(go).unwrap().child(avatar)));
+        let target = layout.items.iter().find_map(|item| item.target()).unwrap();
+        (layout, target)
     }
 
     /// The box of the first avatar in `page`, its disc as drawn, and its initials.
@@ -106,12 +119,15 @@ mod tests {
         }
     }
 
-    /// An avatar in no room, or a huge one, is drawn as it can be.
+    /// An avatar in no room, or a huge one, is drawn as it can be, also with a photo, a ring and the focus.
     #[test]
     fn an_avatar_of_any_size_is_drawn() {
         for [wide, high] in [[0.0, 0.0], [0.0, 3.0], [1e9, 1e9], [1e-9, 5.0]] {
             let view = drawn(&laid_out(&document(avatar().width_units(wide).height_units(high))), None);
             assert_in_panel(&view);
+            let (layout, pressed) =
+                pressed("Ada Lovelace", Tone::Success, |avatar| avatar.width_units(wide).height_units(high));
+            assert_in_panel(&drawn(&layout, Some(pressed)));
         }
     }
 
@@ -119,23 +135,19 @@ mod tests {
     /// is no larger for it.
     #[test]
     fn a_photo_fills_the_disc_in_place_of_the_initials() {
-        let photo = Picture::png(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x07\0\0\0\x09").unwrap();
         for (name, tone, focused, rim) in [
             ("Ada Lovelace", Tone::Neutral, false, 0.0),
             ("Ada Lovelace", Tone::Success, false, 2.0),
             ("Ada Lovelace", Tone::Success, true, 7.0),
             (" ", Tone::Neutral, false, 0.0),
         ] {
-            let avatar = view::avatar(name, tone, Some(&photo)).invoke("go").unwrap();
-            let go = Command::new("go", "Go", ()).unwrap();
-            let layout = laid_out(&document(view::column().command(go).unwrap().child(avatar)));
-            let pressed = layout.items.iter().find_map(|item| item.target());
-            let view = drawn(&layout, pressed.filter(|_| focused));
+            let (layout, pressed) = pressed(name, tone, |avatar| avatar);
+            let view = drawn(&layout, focused.then_some(pressed));
             assert_in_panel(&view);
             let level = &view.levels()[0];
             let [Pictured { of, instead, size, radius }] = &level.pictures[..] else { panic!("{:?}", level.pictures) };
             let side = 2.0 * LINE - 2.0 * rim;
-            assert_eq!((*of, *size, *radius), (photo.reference(), [side; 2], side / 2.0));
+            assert_eq!((*of, *size, *radius), (photo().reference(), [side; 2], side / 2.0));
             assert_eq!(level.ink[instead.end].rect, [[rim; 2], [2.0 * LINE - rim; 2]]);
             let instead = &level.ink[instead.clone()];
             assert_eq!(instead.len(), name.split_whitespace().count());
