@@ -57,7 +57,7 @@ impl Tree {
             let [value, placeholder] = [String::new(), String::new()];
             let field = Field { value, placeholder, size: em, role: Role::Text, holds: Holds::Line, width: 0.0 };
             let style = Style { flex_shrink: 0.0, ..self.control(LayoutSpec::default(), over) };
-            self.typed_in(Press::new(node.id, Part::Search, Does::Find), Some(Icon::Search), field, style, over)?;
+            self.typed_in(Press::new(node.id, Part::Search, Does::Find), Some(Icon::Search), field, &[], style, over)?;
         }
         let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         style.overflow.y = Overflow::Hidden;

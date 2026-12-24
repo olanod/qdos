@@ -1,9 +1,14 @@
 //! `s4.field`: a line to type in, as dark as the panel within its border, where a button is
 //! raised and rounder; its text at its start, or a quieter placeholder while it has none. The
 //! app is sent the whole text as an input when it changes, and Enter as an activation. A
-//! password shows a dot for each character; a number and a search are as any text. A
-//! textarea has several lines, and Enter begins another. It is at least [`ROWS`] lines high,
-//! and higher if the app says so, however much is in it, so that no key asks for a layout.
+//! password shows a dot for each character. A textarea has several lines, and Enter begins another.
+//! It is at least [`ROWS`] lines high, and higher if the app says so, however much is in it, so that
+//! no key asks for a layout.
+//!
+//! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are. S4 has no
+//! word for how far it may go, and any text may still be typed, for the app to check. A search has a
+//! magnifier, and a × that clears it. After a press on one of these the user doesn't type, as they
+//! picked no field.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, LengthPercentage, Style};
@@ -13,7 +18,7 @@ use crate::{
     Icon, Part, Role,
     layout::{At, Field, Holds, Item, Metrics, Surface, Tree, What},
     press::{Does, Press},
-    typing::MAX_TYPED,
+    typing::{MAX_TYPED, TYPED},
 };
 
 /// How far in its box its text is, in `ch`.
@@ -23,10 +28,12 @@ const ROWS: f32 = 3.0;
 
 impl Tree {
     pub(super) fn field(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let holds = match node.text("type") {
-            Some("password") => Holds::Secret,
-            Some("textarea") => Holds::Lines,
-            _ => Holds::Line,
+        let (holds, icon, edits): (_, _, &[_]) = match node.text("type") {
+            Some("password") => (Holds::Secret, None, &[]),
+            Some("textarea") => (Holds::Lines, None, &[]),
+            Some("number") => (Holds::Number, None, &[(Part::Less, Icon::Minus), (Part::More, Icon::Plus)]),
+            Some("search") => (Holds::Line, Some(Icon::Search), &[(Part::Clear, Icon::Cross)]),
+            _ => (Holds::Line, None, &[]),
         };
         let line = self.metrics.line;
         let text = node.text("value").unwrap_or_default();
@@ -42,20 +49,22 @@ impl Tree {
         }
         let role = if self.is_disabled(node) { Role::Faint } else { Role::Text };
         let field = Field { value, placeholder, size: self.metrics.em, role, holds, width: 0.0 };
-        self.typed_in(Press::new(node.id, Part::Whole, Does::Activate), None, field, style, at)
+        self.typed_in(Press::new(node.id, Part::Whole, Does::Activate), icon, field, edits, style, at)
     }
 
-    /// Adds a box, set by `style`, with an `icon`, if any, and `field`, which `press` is for.
+    /// Adds a box, set by `style`, with an `icon`, if any, `field`, which `press` is for, and the
+    /// parts that `edits` it, each by its icon.
     pub(super) fn typed_in(
         &mut self,
         press: Press,
         icon: Option<Icon>,
         field: Field,
+        edits: &[(Part, Icon)],
         mut style: Style,
         at: At,
     ) -> Option<()> {
         let Metrics { ch, line, em, .. } = self.metrics;
-        let (node, disabled) = (Some(press.target.node), field.role == Role::Faint);
+        let (node, disabled) = (press.target.node, field.role == Role::Faint);
         let surface = Surface {
             fill: Some(if disabled { Role::Surface } else { Role::Panel }),
             border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
@@ -64,13 +73,35 @@ impl Tree {
         };
         let inset = LengthPercentage::length(INSET * ch);
         (style.padding.left, style.padding.right) = (inset, inset);
-        let inside = self.add(Item { press: Some(press), ..Item::new(node, What::Box(surface)) }, style, at)?;
+        if !edits.is_empty() {
+            // They are as high as it is, and at its end.
+            style.padding = taffy::Rect { left: inset, ..padding(0.0, 0.0) };
+        }
+        let value = Some((TYPED, Some(field.value.len() as f64)));
+        let row = Item { press: Some(press), value, ..Item::new(Some(node), What::Box(surface)) };
+        let inside = self.add(row, style, at)?;
         if let Some(icon) = icon {
             self.icon(What::Icon(icon, Role::Muted), em, inside)?;
         }
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        self.add(Item::new(node, What::Field(field)), style, inside).map(drop)
+        self.add(Item::new(Some(node), What::Field(field)), style, inside)?;
+        let radius = CONTROL_RADIUS * line;
+        edits.iter().try_for_each(|&(part, icon)| {
+            let press = Press { group: at.group.unwrap_or(node), ..Press::new(node, part, Does::Edit) };
+            let button = Item {
+                press: (!disabled).then_some(press),
+                ..Item::new(None, What::Box(Surface { radius, ..Surface::default() }))
+            };
+            let [icon, faint] = [Role::Text, Role::Faint].map(|role| What::Icon(icon, role));
+            let icon = match part {
+                _ if disabled => Item::new(None, faint),
+                // There is nothing to clear.
+                Part::Clear => Item::turned(icon, faint, 0.0..=0.0),
+                _ => Item::new(None, icon),
+            };
+            self.icon_control(button, icon, inside)
+        })
     }
 }
 
@@ -695,6 +726,78 @@ mod tests {
         assert_eq!(kept.report(), Some(UiEvent::Input { node: target.node, value: "x".into() }));
         [Key::PageDown; 3].into_iter().for_each(|key| drop(sends(&layout, &mut kept, key, 1)));
         assert_eq!((sends(&layout, &mut kept, Key::Enter, 1), kept.typing()), (None, false), "out of sight");
+    }
+
+    /// The parts of a number take it one down or up from what was typed, with its decimals, and so do ↓
+    /// and ↑; what is no number stays. The app is sent the text, and the user types only after the keys.
+    #[test]
+    fn a_number_goes_up_and_down() {
+        for (text, up, down) in [
+            ("4", "5", "3"),
+            ("", "1", "-1"),
+            ("-1", "0", "-2"),
+            ("0.50", "1.50", "-0.50"),
+            ("99999999999999", "100000000000000", "99999999999998"),
+            ("a few", "a few", "a few"),
+            ("inf", "inf", "inf"),
+            ("1e9", "1e9", "1e9"),
+            ("1,000", "1,000", "1,000"),
+        ] {
+            for (part, key, after) in [(Part::More, Key::Up, up), (Part::Less, Key::Down, down)] {
+                let new = || Used::new(move || view::column().child(view::field(text, |text| text).number()));
+                let mut app = new();
+                let field = app.view().targets()[0].0;
+                let sent = Some(after.to_string()).filter(|after| after != text);
+                assert_eq!(app.select(Some(Target { part, ..field })), sent, "{text:?}");
+                assert!(app.kept.focus() == Some(Target { part, ..field }) && !app.kept.typing());
+                let mut app = new();
+                app.kept.focus_on(Some(field));
+                assert_eq!(app.key(key), sent, "{text:?}");
+                assert!(app.kept.focus() == Some(field) && app.kept.typing());
+            }
+        }
+    }
+
+    /// The × of a search clears it, and is faint while there is nothing to clear; but it stays a target,
+    /// and the user doesn't type then.
+    #[test]
+    fn a_search_is_cleared() {
+        let mut app = Used::new(|| view::column().child(view::search("Peas", |text| text)));
+        let cross = |app: &mut Used<String>| {
+            let ink = level(&app.view()).ink.clone();
+            ink.iter().find(|quad| quad.uv == Icon::Cross.uv()).unwrap().color
+        };
+        let field = app.view().targets()[0].0;
+        let clear = Target { part: Part::Clear, ..field };
+        assert_eq!(cross(&mut app), Role::Text.color());
+        app.kept.focus_on(Some(field));
+        assert_eq!(app.key(Key::Char('s')), Some("Peass".into()));
+        assert_eq!(app.select(Some(clear)), Some(String::new()));
+        assert!(app.kept.focus() == Some(clear) && !app.kept.typing());
+        assert_eq!(cross(&mut app), Role::Faint.color());
+        assert_eq!(app.select(Some(clear)), None);
+    }
+
+    /// Tab goes to the field, and the app's word that it has the focus too; one that is disabled has no
+    /// other target either.
+    #[test]
+    fn the_parts_of_a_field_come_after_it() {
+        for kind in ["number", "search"] {
+            let page = |disabled: bool| {
+                let field = field("4").disabled(disabled);
+                let mut root = s4_rui::View::new(view::column().child(field)).into_protocol();
+                root.children[0].props.insert("type".into(), Value::Text(kind.into()));
+                assert_document_readable(&committed(root.clone()));
+                laid_out(&committed(root))
+            };
+            let (layout, mut kept) = (page(false), Kept::default());
+            typed(&layout, &mut kept, &[Key::Tab]);
+            assert_eq!(kept.focus().unwrap().part, Part::Whole);
+            // Nor is it any higher for them.
+            let [[_, top], [_, bottom]] = layout.draw(&mut kept).targets()[0].1.unwrap();
+            assert!(near(bottom - top, ROW), "{kind}");
+            assert!(drawn(&page(true), None).targets().is_empty());
+        }
     }
 
     /// Its surface is the panel's own, with a border: danger's while its form says that it is

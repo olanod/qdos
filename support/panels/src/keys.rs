@@ -19,7 +19,8 @@
 //!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again. In one of several lines Enter begins a line, and while the user types there
-//!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
+//!   ↑ and ↓ go from line to line, and Home and End to the ends of one. In one for a number they
+//!   take it up and down.
 //! - **Words heard so far** in a field, while the user speaks there, are kept as if typed by any
 //!   key, before it does what it does; only Escape takes them away, and does no more then.
 //! - **In a select that can be searched**, while it is open, a character goes to its field, wherever
@@ -302,6 +303,11 @@ impl Layout {
         let node = press.target.node;
         kept.press(press.target);
         let event = press.event(self.value(node, kept));
+        if press.does == Does::Edit
+            && let Some(field) = self.field(Target { node, part: Part::Whole })
+        {
+            kept.edit(node, field, self.version, press.target.part);
+        }
         let opens = press.does == Does::Open && !kept.opened(node);
         if opens {
             kept.open(node);

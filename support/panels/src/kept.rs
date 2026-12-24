@@ -25,7 +25,7 @@ use crate::{
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
-    typing::Typing,
+    typing::{TYPED, Typing},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -293,6 +293,9 @@ impl Kept {
     /// answers, or else what it is in the document, if any.
     pub(crate) fn value(&self, item: &Item) -> Option<Option<f64>> {
         let ((by, value), node) = (item.value?, item.node?);
+        if by == TYPED {
+            return Some(self.texts.get(&node).map(|given| given.value.len() as f64).or(value));
+        }
         let given = self.values.iter().find(|((at, name), _)| *at == node && name.as_str() == by);
         Some(given.map_or(value, |(_, given)| number(&given.value)))
     }

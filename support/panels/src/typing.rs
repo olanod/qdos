@@ -14,7 +14,7 @@ use std::{borrow::Cow, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Kept, Key, Layout,
+    CUT, Kept, Key, Layout, Part,
     kept::Given,
     layout::{Field, Holds, Version},
     lines,
@@ -23,6 +23,10 @@ use crate::{
 /// The most bytes a user types in a field. S4 bounds only a message, 64 KiB over a conduit,
 /// which the app's whole document is to fit, the text in it.
 pub(crate) const MAX_TYPED: usize = 4096;
+
+/// What the value of a field's node is called, as others are by the action that gives them: how
+/// long its text is, for what is another with none.
+pub(crate) const TYPED: &str = "typed";
 
 /// What [`Kept`] keeps of it, beside the texts.
 #[derive(Default)]
@@ -110,20 +114,35 @@ impl Kept {
 
     /// Types `key` in `field`, the node `node`, which has the focus, in the document
     /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing,
-    /// and else go past it.
+    /// and else go past it; but a number they always take up or down.
     pub(crate) fn type_key(&mut self, node: NodeId, field: &Field, typed_in: Version, key: Key) -> bool {
-        if matches!(key, Key::Up | Key::Down) && !self.typing.on {
-            return false;
-        }
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
         let after = match key {
             Key::Undo => self.at_once(node, field).map(|last| (last.was.clone(), last.caret)),
+            Key::Up | Key::Down if field.holds == Holds::Number => {
+                Some((counted(was, key == Key::Up).unwrap_or_else(|| was.into()), Caret::default()))
+            }
+            Key::Up | Key::Down if !self.typing.on => None,
             _ => edited(was, self.typing.caret, width, key),
         };
         let Some((text, caret)) = after else { return false };
         self.typed(node, field, typed_in, text, caret);
         true
+    }
+
+    /// Changes the text of `field`, the node `node`, as a press on this `part` of it does: the user
+    /// doesn't type there.
+    pub(crate) fn edit(&mut self, node: NodeId, field: &Field, typed_in: Version, part: Part) {
+        let was = self.text(node, &field.value);
+        let text = match part {
+            Part::Clear => Some(String::new()),
+            _ => counted(was, part == Part::More),
+        };
+        if let Some(text) = text.filter(|text| text != was) {
+            self.texts.insert(node, Given::new(text, typed_in));
+            self.redraw = true;
+        }
     }
 
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
@@ -213,6 +232,18 @@ impl Kept {
         self.caret(node).filter(|caret| caret.selected && field.holds != Holds::Secret)?;
         Some(self.text(node, &field.value)).filter(|text| !text.is_empty())
     }
+}
+
+/// What `text` is as a number one higher, if `up`, or else lower, with as many decimals; none is as 0.
+/// None if it is no number, or one of more digits than are sure.
+fn counted(text: &str, up: bool) -> Option<String> {
+    let text = text.trim();
+    if text.len() > f64::DIGITS as usize || text.contains(|c: char| c.is_alphabetic()) {
+        return None;
+    }
+    let decimals = text.split_once('.').map_or(0, |(_, decimals)| decimals.len());
+    let number: f64 = if text.is_empty() { 0.0 } else { text.parse().ok()? };
+    Some(format!("{:.decimals$}", number + if up { 1.0 } else { -1.0 }))
 }
 
 /// Where the caret is in `text`, before its last `after` bytes, or as near as a character

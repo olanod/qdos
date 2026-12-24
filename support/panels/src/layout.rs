@@ -493,6 +493,8 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Holds {
     Line,
+    /// A line for a number, though any text may be in it.
+    Number,
     /// A line that shows a dot for each character.
     Secret,
     /// Lines, wrapped, and Enter begins one.
