@@ -2,16 +2,13 @@
 //! the shell takes them.
 
 use s4_protocol::{
-    Close, Direction, Document, FlowAccept, FlowCredit, FlowData, FlowOffer, FlowSpec, Framing, LaneOffer, Ordering,
-    Reliability, ResourceAccept, ResourceOffer, Route,
+    Close, Direction, Document, FlowCredit, FlowData, FlowId, FlowOffer, FlowSpec, Framing, LaneOffer, Ordering,
+    Reliability, ResourceOffer, Route,
 };
 use s4_rui::Picture;
 
-use super::{
-    spatial::{Relayed, Script, core, script_of},
-    *,
-};
-use crate::MAX_PIXELS;
+use super::*;
+use crate::VIEW_PIXELS;
 
 /// A PNG's start, which says how large it is, and bytes up to `length`, as `seed` has them.
 fn file([width, height]: [u32; 2], length: usize, seed: u8) -> Vec<u8> {
@@ -62,7 +59,7 @@ fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
                 break;
             }
             idle = 0;
-            if let Some(Received::Picture { picture, file }) = client.try_recv().unwrap() {
+            if let Some(Received::Picture { picture, file: File(file) }) = client.try_recv().unwrap() {
                 assert_eq!(Picture::png(&file).unwrap().name(), picture);
                 files.push(file);
             }
@@ -121,31 +118,47 @@ fn a_picture_that_goes_gives_its_place_to_another() {
     }
 }
 
-/// The shell takes no picture of too many bytes, nor one that has no room among the others' pixels
-/// until one of them goes; the others come all the same.
+/// The shell takes no picture of too many bytes, nor one that has no room among the others' pixels;
+/// the others come all the same.
 #[test]
 fn a_picture_over_the_limits_is_refused() {
-    let half = [2048, (MAX_PIXELS / 2 / 2048) as u32];
-    let [heavy, one, other, third] =
-        [((1 << 20) + 1, 0), (90, 1), (90, 2), (90, 3)].map(|(n, seed)| file(half, n, seed));
-    let small = file([1, 1], 90, 4);
+    let half = [2048, (VIEW_PIXELS / 2 / 2048) as u32];
+    let [heavy, one, other] = [((1 << 20) + 1, 0), (90, 1), (90, 2)].map(|(n, seed)| file(half, n, seed));
+    let small = file([1, 1], 90, 3);
     let pictures = [("heavy", &heavy[..]), ("one", &one), ("other", &other), ("small", &small)];
     let (mut client, mut server) = connect(Album::new(pictures));
     assert!(files(&mut client, &mut server) == [&one[..], &other]);
-
-    let mut album = Album::new([("one", &one), ("other", &other)]);
-    let (mut client, mut server) = connect(album.clone());
-    assert_eq!(files(&mut client, &mut server).len(), 2);
-    album.0.push(("third", Picture::png(&third).unwrap()));
-    press(&mut client, "one");
-    assert!(files(&mut client, &mut server).is_empty());
 }
 
-/// The shell and an app driven by hand, whose document names the picture of `file`.
-fn naming(file: &[u8]) -> (Client, Script) {
-    let mut root = core("s4.image", 1);
-    root.props.insert("alt".into(), "a bean".into());
-    root.props.insert("picture".into(), Picture::png(file).unwrap().name().into());
+/// A page passes a picture on its way: the answer to a press comes before the end of a large file.
+#[test]
+fn a_page_does_not_wait_for_a_file() {
+    let (leek, bean) = (file([64, 48], 1 << 20, 0), file([64, 48], 90, 1));
+    let (mut client, mut server) = connect(Album::new([("a leek", &leek), ("a bean", &bean)]));
+    let mut came = Vec::new();
+    for _ in 0..8 {
+        turn(&mut server);
+        came.extend(take(&mut client));
+    }
+    assert_eq!(came, [Received::Document], "the leek is on its way");
+    press(&mut client, "a bean");
+    while came.len() < 3 {
+        turn(&mut server);
+        came.extend(take(&mut client));
+    }
+    assert_eq!(came[1], Received::Document);
+    assert!(matches!(&came[2], Received::Picture { file: File(file), .. } if *file == leek));
+}
+
+/// The shell and an app driven by hand, whose document names the pictures of `files`.
+fn naming<const N: usize>(files: [&[u8]; N]) -> (Client, Script) {
+    let mut root = core("s4.column", 1);
+    root.children.extend((2..).zip(files).map(|(node, file)| {
+        let mut image = core("s4.image", node);
+        image.props.insert("alt".into(), "a bean".into());
+        image.props.insert("picture".into(), Picture::png(file).unwrap().name().into());
+        image
+    }));
     script_of(Document {
         document: 1,
         route: Route::root(),
@@ -178,12 +191,12 @@ fn takes(client: &mut Client, script: &Script, offer: ResourceOffer) -> bool {
     script.say(&Message::ResourceOffer(offer));
     assert_eq!(client.try_recv().unwrap(), None);
     let Some(Message::ResourceAccept(answer)) = said(script) else { panic!("no answer") };
-    assert_eq!(answer, ResourceAccept { resource, accepted: answer.accepted });
+    assert_eq!(answer.resource, resource);
     answer.accepted
 }
 
-/// Opens the flow 1 of the bytes of `resource`: the credit the shell gives at first.
-fn opens(client: &mut Client, script: &Script, resource: u64) -> u32 {
+/// Opens `flow` of the bytes of `resource`: the credit the shell gives at first, if it takes it.
+fn opens(client: &mut Client, script: &Script, flow: FlowId, resource: u64) -> Option<u32> {
     let spec = FlowSpec {
         kind: extension().flows[1].clone(),
         direction: Direction::ServerToClient,
@@ -196,12 +209,11 @@ fn opens(client: &mut Client, script: &Script, resource: u64) -> u32 {
     };
     let lanes = vec![LaneOffer { binding: Identifier::new(CONTROL_LANE).unwrap(), parameters: Value::Null }];
     let parameters = Value::object([("resource".into(), Value::from(resource))]);
-    script.say(&Message::FlowOffer(FlowOffer { flow: 1, spec, parameters, lanes }));
+    script.say(&Message::FlowOffer(FlowOffer { flow, spec, parameters, lanes }));
     assert_eq!(client.try_recv().unwrap(), None);
-    let Some(Message::FlowAccept(FlowAccept { flow: 1, selection: Some(selection) })) = said(script) else {
-        panic!("no answer")
-    };
-    selection.initial_credit
+    let Some(Message::FlowAccept(answer)) = said(script) else { panic!("no answer") };
+    assert_eq!(answer.flow, flow);
+    Some(answer.selection?.initial_credit)
 }
 
 /// Sends `bytes` over the flow 1 at `sequence`: what the shell makes of them.
@@ -216,11 +228,11 @@ fn closes(client: &mut Client, script: &Script, code: u16) -> Result<Option<Rece
 }
 
 /// Of what an app offers, the shell takes only a picture that its document names, a PNG of a length
-/// it may have, and once.
+/// and of sides it may have, and once.
 #[test]
 fn the_shell_takes_what_the_document_names() {
     let [bean, pea] = [1, 2].map(|seed| file([8, 8], 90, seed));
-    let (mut client, script) = naming(&bean);
+    let (mut client, script) = naming([&bean]);
     let named = |resource| offer(resource, &bean);
     for offer in [
         offer(1, &pea),
@@ -235,6 +247,11 @@ fn the_shell_takes_what_the_document_names() {
     assert!(!takes(&mut client, &script, named(7)));
     script.say(&Message::ResourceClose(Close { id: 6, code: 0, reason: String::new() }));
     assert!(takes(&mut client, &script, named(8)));
+    for (sides, taken) in [([MAX_SIDE, 1], true), ([MAX_SIDE + 1, 1], false), ([1, MAX_SIDE + 1], false)] {
+        let long = file(sides, 90, 0);
+        let (mut client, script) = naming([&long]);
+        assert_eq!(takes(&mut client, &script, offer(1, &long)), taken, "{sides:?}");
+    }
 }
 
 /// The shell gives credit for the file's length, and for 64 KiB on their way at most; it asks for
@@ -242,9 +259,9 @@ fn the_shell_takes_what_the_document_names() {
 #[test]
 fn credit_goes_with_what_came() {
     let file = file([8, 8], 100_000, 0);
-    let (mut client, script) = naming(&file);
+    let (mut client, script) = naming([&file]);
     assert!(takes(&mut client, &script, offer(1, &file)));
-    assert_eq!(opens(&mut client, &script, 1), 64 << 10);
+    assert_eq!(opens(&mut client, &script, 1, 1), Some(64 << 10));
     let credit = |bytes| Some(Message::FlowCredit(FlowCredit { flow: 1, bytes }));
     let (chunks, credits) = ([20_000, 20_000, 32_000, 28_000], [None, credit(100_000 - (64 << 10)), None, None]);
     let mut at = 0;
@@ -254,7 +271,20 @@ fn credit_goes_with_what_came() {
         at += length;
     }
     let picture = Picture::png(&file).unwrap().name();
-    assert_eq!(closes(&mut client, &script, 0).unwrap(), Some(Received::Picture { picture, file }));
+    assert_eq!(closes(&mut client, &script, 0).unwrap(), Some(Received::Picture { picture, file: File(file) }));
+}
+
+/// Files come one after another: else an app could have the shell keep all but the last byte of each.
+#[test]
+fn the_shell_takes_one_file_at_a_time() {
+    let [bean, pea] = [1, 2].map(|seed| file([8, 8], 90, seed));
+    let (mut client, script) = naming([&bean, &pea]);
+    assert!([(1, &bean), (2, &pea)].iter().all(|(id, file)| takes(&mut client, &script, offer(*id, file))));
+    assert_eq!(opens(&mut client, &script, 1, 1), Some(90));
+    assert_eq!(opens(&mut client, &script, 2, 2), None);
+    sends(&mut client, &script, 0, &bean).unwrap();
+    assert!(matches!(closes(&mut client, &script, 0), Ok(Some(Received::Picture { .. }))));
+    assert_eq!(opens(&mut client, &script, 3, 2), Some(90));
 }
 
 /// A file that is not what its offer says, or not whole, ends the session, and so do bytes past its
@@ -263,9 +293,9 @@ fn credit_goes_with_what_came() {
 fn a_file_is_what_its_offer_says() {
     let (bean, pea) = (file([8, 8], 90, 1), file([8, 8], 90, 2));
     let sent = |bytes: &[u8]| {
-        let (mut client, script) = naming(&bean);
+        let (mut client, script) = naming([&bean]);
         assert!(takes(&mut client, &script, offer(1, &bean)));
-        assert_eq!(opens(&mut client, &script, 1), 90);
+        assert_eq!(opens(&mut client, &script, 1, 1), Some(90));
         let sent = sends(&mut client, &script, 0, bytes);
         (client, script, sent)
     };

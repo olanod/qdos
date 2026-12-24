@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    fmt,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
@@ -25,7 +26,8 @@ mod blobs;
 /// each time the conduit has something to read.
 const MESSAGES: usize = 8;
 
-/// The most answers that wait for an app to read them: more than one that reads any leaves.
+/// The most answers that wait for an app to read them. One that reads them never leaves so many: the
+/// shell answers each offer once, and gives credit once for half a window.
 pub(crate) const ANSWERS: usize = 64;
 
 /// The shell's end of an app's conduit: the app's document, as far as it came,
@@ -65,7 +67,17 @@ pub enum Received {
     Rest(NodeId),
     /// The `file` of a picture that the document named, or names, is here: of the hash in its name,
     /// and not looked at otherwise.
-    Picture { picture: PictureRef, file: Vec<u8> },
+    Picture { picture: PictureRef, file: File },
+}
+
+/// The bytes of a file, of which its `Debug` says only how many.
+#[derive(PartialEq)]
+pub struct File(pub Vec<u8>);
+
+impl fmt::Debug for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
 }
 
 /// A pose flow the shell accepted.
@@ -112,8 +124,8 @@ impl Client {
     /// A patch the document cannot take is answered with a Resync, or dropped if
     /// it comes before the first document.
     ///
-    /// It takes each picture that the document names, a PNG of up to 1 MiB, as long as the view's
-    /// come to at most 4 Mi pixels, and gives its file once that is whole.
+    /// It takes each picture that the document names, within the limits the crate's doc tells, and
+    /// gives its file once that is whole.
     ///
     /// The shell accepts a pose flow for each volume, the first offered for it,
     /// with chunks of the most bytes the app offers, and refuses any other. Poses
@@ -161,13 +173,17 @@ impl Client {
                 Ok(None)
             }
             (Observe::Apply, Message::FlowOffer(offer)) => self.offered(&offer).map(|()| None),
-            (Observe::Apply, Message::FlowData(data)) => match self.blobs.sent(&data) {
-                Some(credit) => self.reply(&Message::FlowCredit(credit)).map(|()| None),
+            (Observe::Apply, Message::FlowData(data)) => match self.blobs.of(data.flow) {
+                Some(file) => match self.blobs.sent(file, &data) {
+                    Some(credit) => self.reply(&Message::FlowCredit(credit)).map(|()| None),
+                    None => Ok(None),
+                },
                 None => Ok(self.poses(&data)),
             },
-            (Observe::Apply, Message::FlowClose(close)) => {
-                Ok(self.blobs.closed(&close).or_else(|| self.closed(close.id)))
-            }
+            (Observe::Apply, Message::FlowClose(close)) => Ok(match self.blobs.of(close.id) {
+                Some(file) => self.blobs.closed(file, &close),
+                None => self.closed(close.id),
+            }),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
             (Observe::Apply, _) => Ok(None),
@@ -207,7 +223,7 @@ impl Client {
     /// What the shell selects of `offer`, if it takes it: S4 lets the app offer flows of poses, and
     /// of the bytes of a file taken, alone.
     fn select(&mut self, offer: &FlowOffer) -> Option<FlowSelection> {
-        let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?;
+        let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?.try_into().ok()?;
         let initial_credit = if offer.spec.kind.as_str() == FILE_BYTES {
             self.blobs.opened(offer)?
         } else {
@@ -215,7 +231,7 @@ impl Client {
             self.flows.push(flow);
             0
         };
-        Some(FlowSelection { lane: lane.try_into().ok()?, max_chunk: offer.spec.max_chunk, initial_credit })
+        Some(FlowSelection { lane, max_chunk: offer.spec.max_chunk, initial_credit })
     }
 
     /// The flow that `offer` opens, if it is of a volume shown that has none.
@@ -231,8 +247,8 @@ impl Client {
         Some(PoseFlow { flow: offer.flow, volume: node, document, generation, boxes: Some(boxes(volume)) })
     }
 
-    /// Sends `answer` once there is room. An app that goes on while it reads none of many breaks
-    /// S4's limit.
+    /// Sends `answer` once there is room. An app that goes on while [`ANSWERS`] wait for it to read
+    /// them ends the session.
     fn reply(&mut self, answer: &Message) -> Result<(), Error> {
         if self.answers.len() >= ANSWERS {
             return Err(Error::Protocol(StateError::Limit));

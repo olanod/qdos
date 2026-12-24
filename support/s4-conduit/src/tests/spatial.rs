@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use s4_protocol::{
     Capabilities, ClientHello, Close, Document, FiniteF64, FlowData, FlowId, FlowOffer, FlowSelection, Grants,
-    LaneOffer, Length, Limits, Object, Route, ServerHello,
+    LaneOffer, Length, Limits, Object, Route,
     spatial::{
         self, Transform,
         poses::{self, MAX_CHUNK, Pose},
@@ -102,11 +102,6 @@ impl App for Turner {
             false => Subscriptions::new(),
         }
     }
-}
-
-/// What `client` takes of all it was sent.
-pub(super) fn take(client: &mut Client) -> Vec<Received> {
-    (0..16).filter_map(|_| client.try_recv().unwrap()).collect()
 }
 
 /// The poses of the Turner's box after `steps` steps, as the shell gets them.
@@ -336,40 +331,6 @@ fn a_full_conduit_drops_chunks_and_the_view_goes_on() {
     assert!(matches!(take(&mut client)[..], [Received::Poses { volume: moved, .. }] if moved == volume));
 }
 
-/// A session whose frames pass through the test, which keeps them.
-pub(super) struct Relayed {
-    pub client: Client,
-    server: Server,
-    shell_end: Conduit<Frame, Frame>,
-    app_end: Conduit<Frame, Frame>,
-    pub from_app: Vec<Vec<u8>>,
-    pub from_shell: Vec<Vec<u8>>,
-}
-
-impl Relayed {
-    pub fn new<A: App + Send>(app: A) -> Relayed {
-        let ((socket, shell_end), (app_end, view)) = (pair(), pair());
-        let [shell_end, app_end] = [shell_end, app_end].map(|end| Conduit::try_from(end).unwrap());
-        let (client, server) = (shell(socket), Server::new(view, app).unwrap());
-        Relayed { client, server, shell_end, app_end, from_app: Vec::new(), from_shell: Vec::new() }
-    }
-
-    /// Passes on what the shell sent, turns the app, and passes on what it sent: what the shell
-    /// takes of that.
-    pub fn step(&mut self) -> Vec<Received> {
-        while let Some(frame) = self.shell_end.try_recv().unwrap() {
-            self.app_end.send(&frame).unwrap();
-            self.from_shell.push(frame.0);
-        }
-        turn(&mut self.server);
-        while let Some(frame) = self.app_end.try_recv().unwrap() {
-            self.shell_end.send(&frame).unwrap();
-            self.from_app.push(frame.0);
-        }
-        take(&mut self.client)
-    }
-}
-
 /// A Turner's session: the hellos, the document and the offer; the flow accepted; a turn's
 /// poses; the volume grown, its flow closed and offered again, and accepted.
 fn session() -> Relayed {
@@ -409,10 +370,6 @@ fn floats(values: &[f64]) -> Value {
     Value::Array(values.iter().map(|&value| Value::Float(FiniteF64::new(value).unwrap())).collect())
 }
 
-pub(super) fn core(kind: &str, node: NodeId) -> WidgetInstance {
-    WidgetInstance::leaf(node, TypeRef::new(Identifier::new(kind).unwrap(), 1).unwrap())
-}
-
 /// The document `document`, at its first revision.
 fn scene(document: u64) -> Document {
     let [volume_kind, box_kind] = spatial::widget_types();
@@ -432,39 +389,12 @@ fn scene(document: u64) -> Document {
     Document { document, route: Route::root(), revision: 1, input_ack: 0, root: Box::new(root), focus: None }
 }
 
-/// The app's end of a conduit, driven by hand.
-pub(super) struct Script(pub Conduit<Frame, Frame>);
-
-/// A shell and an app driven by hand, which has said hello with the extension,
-/// and sent its document.
+/// The shell and an app driven by hand, whose document is that.
 fn script() -> (Client, Script) {
     script_of(scene(1))
 }
 
-/// Likewise, with the document `document`.
-pub(super) fn script_of(document: Document) -> (Client, Script) {
-    let (socket, app) = pair();
-    let mut client = shell(socket);
-    let script = Script(Conduit::try_from(app).unwrap());
-    script.0.try_recv().unwrap().expect("the hello");
-    script.say(&Message::ServerHello(ServerHello {
-        application: Identifier::new("test").unwrap(),
-        session: 1,
-        resumed: false,
-        limits: LIMITS,
-        capabilities: extension(),
-        grants: grants(),
-    }));
-    script.say(&Message::Document(document));
-    assert_eq!(take(&mut client), [Received::Document]);
-    (client, script)
-}
-
 impl Script {
-    pub fn say(&self, message: &Message) {
-        self.0.send(&Frame(s4_protocol::encode(message, LIMITS).unwrap())).unwrap();
-    }
-
     /// Offers a pose flow `flow` bound to `node`.
     fn offers(&self, flow: FlowId, node: NodeId) {
         let lanes = vec![LaneOffer { binding: Identifier::new(CONTROL_LANE).unwrap(), parameters: Value::Null }];
@@ -532,8 +462,8 @@ fn the_shell_takes_one_flow_a_volume() {
     assert_eq!(script.chunk(&mut client, 4, 0, chunk(&[BOX])).unwrap(), Some(moved(&[1])));
 }
 
-/// An answer the socket has no room for goes once it has room. An app that offers more
-/// while many wait ends the session.
+/// An answer the socket has no room for goes once it has room. An app that offers more while
+/// [`ANSWERS`] wait ends the session.
 #[test]
 fn answers_wait_for_room() {
     let (mut client, script) = script();
