@@ -1764,6 +1764,12 @@ pub(crate) mod tests {
         let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
         let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
         assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
+        // Also if there is nothing in its place, as of a photo of someone without initials.
+        let bare = (Pictured { instead: 2..2, ..level[0].pictures[0].0.clone() }, None);
+        let bare = [Level { pictures: vec![bare], ..level[0].clone() }];
+        let bare = Scene { world: vec![&bare], reticle: None, ..looking(Quat::IDENTITY) };
+        let shown: Vec<_> = bare.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
+        assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5, 6].map(|n| quads[n])));
         // Also where some of them are in what moves, and those did move.
         let moving = Moving { solid: 0..0, ink: 1..6, motion: Motion::Turns, left: 5.0, right: 5.0 };
         let moves = [Level { moving: vec![(moving, Went::default())], ..level[0].clone() }];
