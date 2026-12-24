@@ -85,8 +85,7 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
   shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
   came from elsewhere, as from a program of its own. An app with something unsaved declares
-  `CLOSE`, to be asked before the user closes its window. One that wants its view at the side of
-  what else shows, in a panel of another size, asks for that by `Host::at_side`.
+  `CLOSE`, to be asked before the user closes its window.
 - **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
   volume, a rect of the view with boxes in it, shows its fallback where it is not.
   The app's pose flows move the boxes, one for each volume, on the conduit beside

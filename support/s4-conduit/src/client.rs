@@ -262,18 +262,20 @@ impl Client {
         Ok((sent == TrySend::Sent).then_some(sequence))
     }
 
-    /// Whether the app wants its view at the side: known before its first document comes.
+    /// Whether the app's view is to stand at the side: known once its hello came, which is before its
+    /// first document.
     pub fn is_at_side(&self) -> bool {
         self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
     }
 
-    /// Tells the app that its view now has as many columns and lines as `viewport`, its hello's
-    /// until then: the app's next view goes by them. Whether it was told: not while there is no
-    /// document yet, or no room, and is then to be told again.
-    pub fn resize(&mut self, viewport: Viewport) -> Result<bool, Error> {
-        let Some(drawn) = self.drawing() else { return Ok(false) };
-        let resized = UiEvent::Viewport { width: viewport.columns, height: viewport.rows };
-        Ok(self.try_send(resized, drawn)?.is_some())
+    /// Tells the app that its view now has `viewport`'s columns and lines, by which its next view
+    /// goes; not its pixels, as S4's event has none. Returns the event's sequence, as
+    /// [`Client::try_send`] does, or none if there is no document yet, or no room: the shell then
+    /// tells it again. Once it is acknowledged, the view is of that size: it is at no node, so no
+    /// patch makes it stale.
+    pub fn resize(&mut self, viewport: Viewport) -> Result<Option<u64>, Error> {
+        let Some(drawn) = self.drawing() else { return Ok(None) };
+        self.try_send(UiEvent::Viewport { width: viewport.columns, height: viewport.rows }, drawn)
     }
 
     /// Whether `node` may no longer be what was `drawn`, so that a press on it may mean another:
