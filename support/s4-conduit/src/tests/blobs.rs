@@ -44,6 +44,21 @@ impl App for Album {
     }
 }
 
+/// One picture, and at each press the other.
+struct Turns([Picture; 2]);
+
+impl App for Turns {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        View::new(view::column().child(view::image("a bean", &self.0[0])).button("Next", ()))
+    }
+
+    fn update(&mut self, _: (), _cx: &mut Cx<()>) {
+        self.0.swap(0, 1);
+    }
+}
+
 /// Turns `server` and takes what `client` is sent until neither has anything more: the files that
 /// came.
 fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
@@ -59,7 +74,7 @@ fn files(client: &mut Client, server: &mut Server) -> Vec<Vec<u8>> {
                 break;
             }
             idle = 0;
-            if let Some(Received::Picture { picture, file: File(file) }) = client.try_recv().unwrap() {
+            if let Some(Received::Picture { picture, bytes: Bytes(file) }) = client.try_recv().unwrap() {
                 assert_eq!(Picture::png(&file).unwrap().reference(), picture);
                 files.push(file);
             }
@@ -118,6 +133,17 @@ fn a_picture_that_goes_gives_its_place_to_another() {
     }
 }
 
+/// A picture may be all that a view has room for, and another as large then takes its place.
+#[test]
+fn the_largest_picture_gives_its_place_to_another() {
+    let [bean, pea] = [1, 2].map(|seed| file([2048, (VIEW_PIXELS / 2048) as u32], 1 << 20, seed));
+    let (mut client, mut server) = connect(Turns([&bean, &pea].map(|file| Picture::png(file).unwrap())));
+    for file in [&bean, &pea, &bean] {
+        assert!(files(&mut client, &mut server) == [&file[..]]);
+        press(&mut client, "Next");
+    }
+}
+
 /// The shell takes no picture of too many bytes, nor one that has no room among the others' pixels;
 /// the others come all the same. It does not come once another goes.
 #[test]
@@ -153,7 +179,7 @@ fn a_page_does_not_wait_for_a_file() {
     }
     assert_eq!(came.len(), 3);
     assert_eq!(came[1], Received::Document);
-    assert!(matches!(&came[2], Received::Picture { file: File(file), .. } if *file == leek));
+    assert!(matches!(&came[2], Received::Picture { bytes: Bytes(file), .. } if *file == leek));
 }
 
 /// The shell and an app driven by hand, whose document names the pictures of `files`.
@@ -277,7 +303,7 @@ fn credit_goes_with_what_came() {
         at += length;
     }
     let picture = Picture::png(&file).unwrap().reference();
-    assert_eq!(closes(&mut client, &script, 0).unwrap(), Some(Received::Picture { picture, file: File(file) }));
+    assert_eq!(closes(&mut client, &script, 0).unwrap(), Some(Received::Picture { picture, bytes: Bytes(file) }));
 }
 
 /// Files come one after another: else an app could have the shell keep all but the last byte of each.
