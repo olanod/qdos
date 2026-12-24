@@ -2161,7 +2161,8 @@ pub(crate) mod tests {
             steps.viewer.keep(&steps.client, picture.reference(), file)
         };
         assert!(keep(&mut steps, &app[0], UNREAD / 2) && keep(&mut steps, &app[1], UNREAD / 2));
-        assert!(!steps.viewer.overfull && !keep(&mut steps, &app[2], 100) && steps.viewer.overfull);
+        assert!(!steps.viewer.overfull);
+        assert!(!keep(&mut steps, &app[2], 100) && steps.viewer.overfull);
         steps.viewer.pictures.remove(0);
         assert!(!keep(&mut steps, &app[2], UNREAD / 2 + 1) && keep(&mut steps, &app[2], UNREAD / 2));
     }

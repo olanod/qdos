@@ -259,10 +259,10 @@ it out, as the VMs have no GPU it draws with.
   ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
   after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
   levels it takes up to 21 MiB there, for as long as the page names it: also while its panel is behind
-  the viewer, and as a view that stopped goes on showing it, until another takes the panel. All views
-  have 85 MiB; a picture past that waits until another went. One that no frame had to draw is only its
-  file: one scrolled out of its panel, or in a window one on a panel that does not show. Of such files a
-  view keeps 16 MiB.
+  the viewer, and as a view that stopped goes on showing it, until another takes the panel. So all 8
+  panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
+  freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
+  panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
