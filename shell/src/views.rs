@@ -742,6 +742,8 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
+                // Not drawn yet.
+                Some(Received::Picture { .. }) => {}
             }
         }
         if !self.changed {

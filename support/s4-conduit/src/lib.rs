@@ -20,6 +20,9 @@
 //! shell takes all or none of. A view the shell does not take them for shows each
 //! volume's fallback. Pose flows go beside the documents, one chunk a datagram:
 //! the app drops a chunk the socket has no room for. Poses change no document.
+//!
+//! A document names a picture by the hash of its file. The app sends each file once a session, over
+//! a flow of its own beside the documents, as fast as the shell gives credit for it.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -40,9 +43,8 @@ use rustix::{
     io::Errno,
 };
 use s4_protocol::{
-    Capabilities, DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError,
-    SessionState, StateError,
-    spatial::{self, poses},
+    CORE_MAJOR, Capabilities, DecodeError, DocumentError, EncodeError, Grant, Grants, Identifier, Limits, Message,
+    Observe, Peer, Permission, ProtocolError, SessionState, StateError, TypeRef, spatial,
 };
 use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
 use serde::{Deserialize, Serialize};
@@ -58,8 +60,8 @@ mod server;
 mod tests;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app has no facility or resource. Its flows are pose flows, one for each of
-/// at most 16 volumes, of the largest chunks they take.
+/// an app has no facility. Its resources are the pictures the document names, and its flows
+/// those of the poses of at most 16 volumes, and of the bytes of one picture at a time.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
     max_frame_bytes: LEN_CEILING as u32 - 3,
@@ -72,11 +74,12 @@ pub const LIMITS: Limits = Limits {
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
     max_pending_calls: 0,
-    max_open_resources: 0,
-    max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16,
-    max_flow_chunk: poses::MAX_CHUNK,
-    // A realtime flow takes no credit.
-    max_flow_credit: 0,
+    max_open_resources: 32,
+    max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
+    // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
+    max_flow_chunk: 32 << 10,
+    // S4 offers no picture of more bytes.
+    max_flow_credit: 1 << 20,
 };
 
 /// The command by which the shell asks an app to settle what it has yet to with the user, as a text
@@ -109,13 +112,29 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
-/// What both sides speak of S4's extensions: the spatial extension, whole.
+/// The most pixels of all the pictures that the shell takes for a view: more than there are on both
+/// displays of the glasses.
+const MAX_PIXELS: u64 = 1 << 22;
+
+/// The kind of the flow of a file's bytes.
+const FILE_BYTES: &str = "s4.resource-bytes";
+
+/// What both sides speak beside S4's own widgets: the spatial extension, whole, and pictures.
 fn extension() -> Capabilities {
+    let of = |id| TypeRef::new(Identifier::new(id).ok()?, CORE_MAJOR).ok();
     Capabilities {
         extensions: spatial::widget_types().to_vec(),
-        flows: vec![spatial::pose_flow()],
+        resources: of("s4.blob").into_iter().collect(),
+        flows: [Some(spatial::pose_flow()), of(FILE_BYTES)].into_iter().flatten().collect(),
         ..Capabilities::default()
     }
+}
+
+/// Leave for all that, for the session: none of it shows more than the panel does.
+fn grants() -> Grants {
+    let Capabilities { resources, flows, .. } = extension();
+    let granted = |kinds: Vec<_>| kinds.into_iter().map(|ty| Permission { ty, grant: Grant::Session }).collect();
+    Grants { resources: granted(resources), flows: granted(flows), ..Grants::default() }
 }
 
 /// One encoded message, a datagram.
@@ -237,7 +256,7 @@ pub enum Error {
     TooLarge { what: &'static str, size: Option<u64>, max: u64 },
     /// The app's runtime failed to make its next document.
     Session(DocumentSessionError),
-    /// The app asked for an effect other than a pose flow, which [`serve`] does
+    /// The app asked for an effect other than a pose flow or a file, which [`serve`] does
     /// not run.
     Effect,
     /// A message or a timer led to more than 256 turns of the app's, as it

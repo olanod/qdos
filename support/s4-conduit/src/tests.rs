@@ -21,6 +21,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 
 use super::*;
 
+mod blobs;
 mod spatial;
 
 /// A count with a + button, a button that adds 40 KB of text, and one that hides
