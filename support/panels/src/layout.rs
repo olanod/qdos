@@ -23,12 +23,13 @@
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
 //! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
-//! shows nothing: in a row, unless that wraps, it takes two thirds of the panel at most with
-//! anything beside it, and gives way once all of that has, till it is as wide as two lines are high.
-//! In a column that is in a row, it shares the room as the column does. It keeps its height; what is in
-//! it is fitted to its rect, never squeezed.
+//! shows nothing. It keeps its height; what is in it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
+//!
+//! In a row that doesn't wrap, a volume or a picture (`s4.image`) with anything beside it takes two
+//! thirds of the panel's width at most, and gives way once all of that has, till it is as wide as two
+//! lines are high. In a column that is in a row, it shares the room as the column does.
 //!
 //! What opens over the rest, as a dialog, is laid out on its own once the rest is, in the
 //! panel ([`over`](crate::over)).
@@ -225,7 +226,7 @@ impl Layout {
         }
         let starved = items.iter().filter(|item| item.starved).count();
         // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
-        let past = |item: &&Item| {
+        let past = |item: &Item| {
             let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
             let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
                 return false;
@@ -233,7 +234,7 @@ impl Layout {
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
         // Whether what is in an item has no room there.
-        let squeezed = |(i, item): (usize, &Item)| match &item.what {
+        let squeezed = |i: usize, item: &Item| match &item.what {
             What::Plot(plot) => plot.squeezed(item.content),
             What::Scroll => {
                 let [[left, top], [right, bottom]] = item.rect;
@@ -241,7 +242,7 @@ impl Layout {
             }
             _ => false,
         };
-        let cut = cut + items.iter().enumerate().filter(|&(i, item)| past(&item) || squeezed((i, item))).count();
+        let cut = cut + items.iter().enumerate().filter(|&(i, item)| past(item) || squeezed(i, item)).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -1082,6 +1083,7 @@ impl Tree {
         self.nodes.get_mut(usize::from(node))
     }
 
+    /// What the item of `node` is.
     fn what(&self, node: taffy::NodeId) -> Option<&What> {
         self.items.get(usize::from(node)).map(|item| &item.what)
     }

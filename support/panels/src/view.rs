@@ -403,7 +403,7 @@ impl Pen {
     /// Draws the place of `picture`, `rect`, and its alt in the middle.
     fn picture(&mut self, picture: &Picture, rect: Rect, ground: Role, focused: bool) -> Option<()> {
         self.surface(rect, &Surface { fill: Some(Role::Raised), ..Surface::default() }, ground, focused)?;
-        let Picture { alt, .. } = picture;
+        let alt = &picture.alt;
         let ([[left, top], [right, bottom]], high) = (rect, alt.lines.len() as f32 * alt.line_height());
         let top = (top + bottom - high) / 2.0;
         self.text(alt, [[left, top], [right, top + high]])

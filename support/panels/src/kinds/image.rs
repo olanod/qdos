@@ -1,10 +1,9 @@
 //! `s4.image`: a picture, whole, in the middle of its box. One side that the app gives, or a parent
 //! that stretches it, gives the other by the picture's shape; with neither it is as wide as the
-//! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, or
-//! than two thirds of a row with something beside it, and then less high too; below that it gives way
-//! only once what is beside it has. A box that it is in shrinks in a row as any does. Its padding is
-//! dropped. Its alt is in its place until the picture is there, on a plain surface, if all of it has
-//! room; an image that names no picture is its alt, a text.
+//! picture has pixels. A side that the app gives is not stretched. It is no wider than its parent, and
+//! in a row it leaves room for what is beside it ([`layout`](crate::layout)); and then it is less high
+//! too. Its padding is dropped. Its alt is in its place until the picture is there, on a plain
+//! surface, if all of it has room; an image that names no picture is its alt, a text.
 
 use s4_protocol::{CrossAlign, Insets, LayoutSpec, Length, PictureRef, WidgetInstance};
 use taffy::Dimension;
@@ -26,6 +25,7 @@ impl Tree {
         let [width, height] = [width, height].map(|side| side as f32);
         let mut wide = width;
         let mut style = at.unstretched(self.style(LayoutSpec { padding: Insets::default(), ..node.layout }, at));
+        // As one with both sides given would else be as wide as that.
         style.max_size.width = Dimension::percent(1.0);
         // Of one side alone, it is a picture that has as many pixels, so that it is smaller where its
         // parent is.
@@ -34,15 +34,13 @@ impl Tree {
                 wide = style.size.height.value() * width / height;
                 (style.max_size.height, style.size.height) = (style.size.height, Dimension::auto());
             }
-            (Length::Units(_), Length::Auto) if at.vertical => {
+            (Length::Units(_), Length::Auto) => {
                 wide = style.size.width.value();
                 (style.max_size.width, style.size.width) = (style.size.width, Dimension::auto());
             }
             _ => {}
         }
-        if at.vertical {
-            style.flex_shrink = 0.0;
-        }
+        // Not wider than the panel, or a box with a large one would leave less to what is beside it.
         let wide = wide.clamp(1.0, self.metrics.width.max(1.0));
         let picture = What::Picture(Picture { size: [wide, wide * height / width], alt });
         self.add(Item::new(Some(node.id), picture), style, at).map(drop)
@@ -87,13 +85,22 @@ mod tests {
             (page(image([wide, wide / 4])), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
             (page(row(image(own)).into()), [320.0, 160.0], [320.0, 160.0]),
             (page(row(image(own)).text(long.clone()).into()), [320.0, 160.0], [320.0, 160.0]),
-            (page(row(image([160, 80])).child(image(own)).text(long).into()), [160.0, 80.0], [160.0, 80.0]),
+            (page(row(image([160, 80])).child(image(own)).text(long.clone()).into()), [160.0, 80.0], [160.0, 80.0]),
             (page(view::row().child(image([wide, wide / 4])).into()), [WIDTH, WIDTH / 4.0], [WIDTH, WIDTH / 4.0]),
             (page(image(own).width_units(40.0)), [640.0, 320.0], [640.0, 320.0]),
             (page(image(own).height_units(2.0)), [4.0 * LINE, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
             (page(row(image(own).height_units(2.0)).into()), [4.0 * LINE, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
             (page(image(own).width_units(40.0).height_units(2.0)), [640.0, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
             (page(image(own).width_units(100.0)), [WIDTH, WIDTH / 2.0], [WIDTH, WIDTH / 2.0]),
+            (page(image(own).width_units(100.0).height_units(2.0)), [WIDTH, 2.0 * LINE], [4.0 * LINE, 2.0 * LINE]),
+            (page(row(image(own).width_units(10.0)).into()), [160.0, 80.0], [160.0, 80.0]),
+            (page(image(own)).text(long.repeat(9)), [320.0, 160.0], [320.0, 160.0]),
+            (
+                page(image(own).height_units(2.0)).text(long.repeat(9)),
+                [4.0 * LINE, 2.0 * LINE],
+                [4.0 * LINE, 2.0 * LINE],
+            ),
+            (page(image(own).width_units(10.0)).text(long.repeat(9)), [160.0, 80.0], [160.0, 80.0]),
             (
                 page(image(own).height_units(2.0)).align(CrossAlign::Stretch),
                 [WIDTH, 2.0 * LINE],
@@ -145,6 +152,12 @@ mod tests {
             let scroll = view::column().child(view::scroll().text(long.clone()));
             assert_eq!(drawn(&row(pictures, scroll.into()), None).cut(), cut, "{} of a scroll", pictures.len());
         }
+        // However many pixels it has, what is beside its box keeps as much as with one as wide as the panel.
+        let boxed = |size| {
+            let layout = row(&[], view::row().child(view::column().child(image(size))).text(long.clone()).into());
+            placed(&layout).0
+        };
+        assert_eq!(boxed([WIDTH as u32 * 8, WIDTH as u32]), boxed([WIDTH as u32, WIDTH as u32 / 8]));
         // Of a height alone it is no wider than the panel, where nothing tells it a width.
         let thin = view::row().child(view::row().child(image([4096, 1]).height_units(2.0)));
         let ([from, to], ..) = placed(&laid_out(&document(thin)));
