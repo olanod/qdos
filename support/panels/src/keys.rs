@@ -106,8 +106,8 @@ pub enum Key {
     Copy,
     Cut,
     Paste,
-    /// Its Ctrl+Z: takes back the last text that was pasted or said, as long as the field has what
-    /// that made of it: [`Layout::undoes`].
+    /// Its Ctrl+Z: takes back the last text that was pasted or said, while the field has just what
+    /// that made of it, or has it again: [`Layout::undoes`].
     Undo,
 }
 
@@ -229,9 +229,9 @@ impl Layout {
     }
 
     /// Puts all that was `said` at the caret, in one step, in place of the words heard so far; or
-    /// with nothing said, only takes those away. The user speaks no more then. A key, a paste or a
-    /// select in this view says the words heard so far itself, before it does anything; before the
-    /// user goes to another, or copies, the caller is to.
+    /// with nothing said, only takes those away. The user speaks no more then. A key but Escape, a
+    /// paste or a select in this view says the words heard so far itself, before it does anything;
+    /// before the user goes to another, or copies, the caller is to.
     pub fn said(&self, kept: &mut Kept, said: &str) -> Said {
         let node = kept.focus().filter(|_| kept.typing.heard.is_some()).map(|focus| focus.node);
         // It may have become a password's since, or none.
@@ -250,10 +250,10 @@ impl Layout {
         }
     }
 
-    /// Whether [`Key::Undo`] would take anything back in the field with the focus.
-    pub fn undoes(&self, kept: &Kept) -> bool {
-        let field = kept.focus().and_then(|focus| Some((focus.node, self.field(focus.node)?)));
-        field.is_some_and(|(node, field)| kept.at_once(node, field).is_some())
+    /// Whether [`Key::Undo`] would take anything back in `view`. The words heard so far don't
+    /// count, though the key would take those back.
+    pub fn undoes(&self, view: &View, kept: &Kept) -> bool {
+        self.typed_in(view, kept).is_some_and(|(node, field)| kept.at_once(node, field).is_some())
     }
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
