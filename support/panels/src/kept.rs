@@ -48,6 +48,8 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
+    /// The scroll a key last scrolled, until it was asked for.
+    pub(crate) scrolled_by_key: Option<NodeId>,
     /// What was pressed, until it is let go.
     pub(crate) pressed: Option<Target>,
     /// Whether nothing stands out of its level.
@@ -131,7 +133,7 @@ pub(crate) struct Scrolled {
     pub past: f64,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
-    /// Whether there is more above, and below.
+    /// Whether there is more above, and below: once it moves, there is where it came from.
     pub more: [bool; 2],
     /// What the app is to know shows, and what it was told.
     pub seen: Option<Seen>,
@@ -148,12 +150,15 @@ pub(crate) struct Seen {
     pub first: u64,
     pub last: u64,
     pub offset: f64,
+    /// Whether it is at the edge that it follows.
+    pub follow: bool,
 }
 
 impl Seen {
-    /// Whether the items are the same.
+    /// Whether the items are the same, and it follows an edge or not as the other.
     fn is(&self, other: &Seen) -> bool {
-        (self.node, self.epoch, self.first, self.last) == (other.node, other.epoch, other.first, other.last)
+        let what = |seen: &Seen| (seen.node, seen.epoch, seen.first, seen.last, seen.follow);
+        what(self) == what(other)
     }
 }
 
@@ -161,8 +166,17 @@ impl Scrolled {
     /// What the app is to be told of it.
     fn report(&self) -> Option<UiEvent> {
         let seen = self.seen.filter(|seen| !self.told.as_ref().is_some_and(|(told, _)| told.is(seen)))?;
-        let Seen { node, epoch, first, last, offset } = seen;
-        Some(UiEvent::Scrolled { node, item: first, offset, follow: false, first, last, epoch })
+        let Seen { node, epoch, first, last, offset, follow } = seen;
+        Some(UiEvent::Scrolled { node, item: first, offset, follow, first, last, epoch })
+    }
+
+    /// Whether there is more that `way`.
+    pub fn goes(&self, way: Way) -> bool {
+        let [above, below] = self.more;
+        match way {
+            Way::Up => above,
+            Way::Down => below,
+        }
     }
 }
 
@@ -239,6 +253,11 @@ impl Kept {
         self.more(node, way) || self.gazed == Some(Target { node, part: Part::Scroll(way) })
     }
 
+    /// The scroll that a key scrolled since this was last asked, if any, the last of them.
+    pub fn scrolled_by_key(&mut self) -> Option<NodeId> {
+        self.scrolled_by_key.take()
+    }
+
     /// Whether anything changed since the view was last drawn.
     pub fn changed(&self) -> bool {
         self.moved || self.redraw
@@ -307,22 +326,21 @@ impl Kept {
 
     /// Whether the scroll `node` has more `way`.
     pub(crate) fn more(&self, node: NodeId, way: Way) -> bool {
-        let [above, below] = self.scrolls.get(&node).map(|scroll| scroll.more).unwrap_or_default();
-        match way {
-            Way::Up => above,
-            Way::Down => below,
-        }
+        self.scrolls.get(&node).is_some_and(|scroll| scroll.goes(way))
     }
 
-    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there.
+    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there. It then has
+    /// more the other way too, at once, so that it follows that edge no more, whatever is laid out
+    /// before it is drawn.
     pub(crate) fn scroll_by(&mut self, node: NodeId, way: Way, by: f64) {
         if self.more(node, way)
             && let Some(scroll) = self.scrolls.get_mut(&node)
         {
-            scroll.past += match way {
-                Way::Up => -by,
-                Way::Down => by,
-            };
+            let [above, below] = &mut scroll.more;
+            match way {
+                Way::Up => (scroll.past, *below) = (scroll.past - by, true),
+                Way::Down => (scroll.past, *above) = (scroll.past + by, true),
+            }
             self.redraw = true;
         }
     }
@@ -475,8 +493,8 @@ impl Kept {
                     given.sequence = Some(sequence);
                 }
             }
-            &UiEvent::Scrolled { node, first, last, epoch, offset, .. } => {
-                let told = Seen { node, epoch, first, last, offset };
+            &UiEvent::Scrolled { node, first, last, epoch, offset, follow, .. } => {
+                let told = Seen { node, epoch, first, last, offset, follow };
                 let scroll = self.scrolls.values_mut().find(|scroll| scroll.seen.is_some_and(|seen| seen.node == node));
                 if let Some(scroll) = scroll {
                     scroll.told = Some((told, by));

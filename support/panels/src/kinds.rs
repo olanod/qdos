@@ -21,7 +21,7 @@ use s4_protocol::{
 use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
-    Icon, Role,
+    Icon, Role, Way,
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
@@ -93,7 +93,12 @@ impl Tree {
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
             CoreWidget::Scroll => {
-                let scroll = Item { slice: self.slice(node), ..Item::new(Some(node.id), What::Scroll) };
+                let follows = match node.text("follow") {
+                    Some("start") => Some(Way::Up),
+                    Some("end") => Some(Way::Down),
+                    _ => None,
+                };
+                let scroll = Item { slice: self.slice(node), follows, ..Item::new(Some(node.id), What::Scroll) };
                 let inside = self.add(scroll, self.scroll(node, at), at)?;
                 self.children(node, inside)
             }
@@ -183,8 +188,7 @@ impl Tree {
     /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
     /// than its parent gives it, and if it grows with no size of its own, it grows from
     /// nothing, so as not to push its parent open. What is in it starts at its top, so that
-    /// all of it can be scrolled to. Its `axis`, as all scroll vertically, and its `follow`
-    /// are dropped.
+    /// all of it can be scrolled to. Its `axis` is dropped, as all scroll vertically.
     fn scroll(&self, node: &WidgetInstance, at: At) -> Style {
         let mut style = Style { justify_content: Some(JustifyContent::FLEX_START), ..self.style(node.layout, at) };
         style.overflow.y = Overflow::Hidden;
