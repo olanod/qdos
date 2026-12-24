@@ -262,7 +262,7 @@ impl Front {
             None => self.views.shown(),
         };
         self.open = shown.each_ref().map(|shown| shown.as_ref()?.size());
-        // Before the first frame there is nothing to go from.
+        // While nothing was shown there is nothing to go from.
         let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.at_side);
         self.look.stands(at_side.and_then(Shown::size), self.drawn.is_none());
         (0..).zip(&mut shown).for_each(|(panel, shown)| {

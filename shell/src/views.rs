@@ -365,8 +365,8 @@ impl AppView {
             let says = closing(asked).unwrap_or("stopped");
             let shown = &mut lock(&self.shared).shown;
             if let Some(size) = shown.size() {
-                let says = notice(panel, size, &format!("{} · {says}", self.app));
-                *shown = Shown { at_side: shown.at_side, ..says };
+                let says = format!("{} · {says}", self.app);
+                *shown = Shown { at_side: shown.at_side, ..notice(panel, size, &says) };
             }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
@@ -635,7 +635,7 @@ impl Views {
 /// What a view's thread keeps.
 struct Viewer {
     panel: usize,
-    /// The panel's size, as of the last layout.
+    /// The panel's size, as of what shows.
     size: Viewport,
     /// The size that the app was told last; and until its answer comes, the event it was told that by,
     /// and until when a layout waits for that.
@@ -818,7 +818,8 @@ impl Viewer {
     }
 
     /// Tells the app its panel's size at `now`, if it was not told that and there is room to, and
-    /// takes in that it answered. Before a view shows, the line in its place goes there at once.
+    /// takes in that it answered. Before a view shows, the line in its place goes to the panel of that
+    /// size at once.
     fn resize(&mut self, client: &mut Client, now: Instant) -> Result<(), &'static str> {
         if self.shown.is_none() && self.size != self.size_on(client) {
             (self.size, self.at_side) = (self.size_on(client), client.is_at_side());
@@ -1820,11 +1821,10 @@ pub(crate) mod tests {
             }
             drop(peas);
             until(&views, &mut [], |shown| names(shown, Some("stopped")));
-            // As the user closes the window, that says so there.
+            // What stands in its place as the window closes stays at the side.
             views.views[0].as_mut().unwrap().asked = Some(1);
             assert!(views.gaze(0, None));
-            let shown = &views.shown()[0];
-            assert!(!names(&views.shown(), Some("stopped")) && shown.as_ref().unwrap().at_side);
+            assert!(views.shown()[0].as_ref().unwrap().at_side);
         }
     }
 

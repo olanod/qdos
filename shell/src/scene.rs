@@ -1529,7 +1529,7 @@ pub(crate) mod tests {
     #[test]
     fn the_reticle_goes_by_the_size_that_shows() {
         let (size, card) = (sized([600, 700]), [[0.0; 2], [100.0, 700.0]]);
-        let mut small = over(0, vec![(card, 5.0)]);
+        let mut small = over(0, Vec::new());
         small[0].as_mut().unwrap().levels = [Level { size, surfaces: vec![(card, 5.0)], ..Level::default() }].into();
         for (x, is_on) in [(50.0, true), (-50.0, false)] {
             let point = Quad { rect: [[x, 350.0]; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };

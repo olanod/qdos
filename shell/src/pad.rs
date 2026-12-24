@@ -275,9 +275,8 @@ impl Pad {
 }
 
 /// Where the middle of the keys rests by `field`: under it, or above it if there is no room, as
-/// near its middle as the panel, of this `size`, has it. On one of the usual size that is so far that
-/// they never come over it, and that the look reaches all of them on the panel; on a smaller one
-/// neither is sure.
+/// near its middle as the panel, of this `size`, has it. That is so far that they never come over it,
+/// and that the look reaches all of them on the panel, which is of the usual size wherever they are.
 fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
     let [width, height] = pixels(size);
     let reach = Counter::reach(HALF)[1];
