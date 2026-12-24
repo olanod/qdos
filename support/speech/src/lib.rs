@@ -42,8 +42,7 @@ pub enum ToVoice {
     /// Listen from now on. A pause ends a sentence, and not the `Listen`.
     Listen { id: u32, language: Language },
     /// End the sentence here, as if the pause had come, and listen on, in this language. Each has
-    /// a [`Heard::Sentence`] for its answer, also if nothing was said since the last one. Changes
-    /// nothing if `id` ended already, or is to finish.
+    /// its [`Heard::Next`]. Changes nothing if `id` ended already, or is to finish.
     Next { id: u32, language: Language },
     /// Stop now, and write what was said until now. Changes nothing if `id` ended already.
     Finish { id: u32 },
@@ -81,6 +80,9 @@ pub enum Heard {
     /// The sentence is over, and this is its text, which nothing changes any more, or none if no word
     /// was made out. There is one for each that had `Words`, and what comes after it is of the next.
     Sentence(Option<Line>),
+    /// The answer to a [`ToVoice::Next`]: the sentences said before it have all come, and what comes
+    /// after this is of its language. Each has one, unless the `Listen` ends before.
+    Next,
     /// The microphone is closed, and the last sentence is being written, which can take seconds.
     Closed,
     /// Nothing more comes, and the microphone is closed: as the shell had it finish, or why else.
@@ -213,6 +215,7 @@ mod tests {
             Heard::Words(text.clone()),
             Heard::Sentence(Some(text)),
             Heard::Sentence(None),
+            Heard::Next,
             Heard::Closed,
             Heard::Ended(Ok(())),
             Heard::Ended(Err(NoText::Cancelled)),
