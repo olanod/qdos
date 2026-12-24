@@ -1640,7 +1640,7 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
             ViewContext, view,
         },
     };
@@ -2290,7 +2290,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shows a picture until its button is pressed.
+    /// Shows a picture, as someone's photo, until its button is pressed.
     struct Snapshot(Option<Picture>);
 
     impl App for Snapshot {
@@ -2299,7 +2299,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().button("Put away", ());
             s4_rui::View::new(match &self.0 {
-                Some(picture) => page.child(view::image("Beans", picture)),
+                Some(photo) => page.child(view::avatar("Ada Moss", Tone::Neutral, Some(photo))),
                 None => page.text("Nothing here"),
             })
         }
