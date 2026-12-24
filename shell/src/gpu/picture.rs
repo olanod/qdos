@@ -41,8 +41,10 @@ pub struct Picture {
 enum State {
     /// No frame was to show it yet, or there was no room.
     Sent(Bytes),
+    /// The reader is to read it, once it is its turn.
+    Given(Bytes, Room),
     /// The reader has it.
-    Given,
+    Reading,
     /// It could not be read.
     Refused,
     /// In an image of the GPU's, since it was read; and what is left to copy there, until it is there.
@@ -68,7 +70,7 @@ impl Picture {
     /// Whether it is on its way: a frame that shows it has it read, or copies a part, or waits for it. So
     /// frames go on also while it waits for room, which only they give back.
     pub fn comes(&self) -> bool {
-        matches!(*lock(&self.state), State::Sent(_) | State::Given | State::Read(.., Some(_)))
+        matches!(*lock(&self.state), State::Sent(_) | State::Given(..) | State::Reading | State::Read(.., Some(_)))
     }
 
     /// The descriptor set that samples it, once it is there.
@@ -86,18 +88,29 @@ impl Picture {
         if let State::Read(_, since, Some(_)) = &*lock(&self.state) { Some(*since) } else { None }
     }
 
+    /// How many bytes its file has, until it is read.
+    pub(crate) fn unread(&self) -> u64 {
+        if let State::Sent(file) | State::Given(file, _) = &*lock(&self.state) { file.0.len() as u64 } else { 0 }
+    }
+
     /// Records in `commands` that as much of it is copied as there is of `most` bytes, which it takes
-    /// from those. What it was copied from, once that was the last of it: no longer to be used once
-    /// the commands are done.
+    /// from those. It has only once these are `submitted`.
     ///
     /// # Safety
     /// `commands` are of its device, being recorded outside a render pass, and submitted before any
     /// others that use it.
-    pub(super) unsafe fn copy(&self, commands: vk::CommandBuffer, most: &mut u64) -> Option<Staging> {
+    pub(super) unsafe fn copy(&self, commands: vk::CommandBuffer, most: &mut u64) {
+        if let State::Read(.., Some(left)) = &mut *lock(&self.state) {
+            // SAFETY: as the caller ensures.
+            unsafe { left.copy(commands, most) };
+        }
+    }
+
+    /// Told that the commands which copy are submitted. What it was copied from, if that was the last of
+    /// it: no longer to be used once they are done.
+    pub(super) fn submitted(&self) -> Option<Staging> {
         let State::Read(.., left) = &mut *lock(&self.state) else { return None };
-        // SAFETY: as the caller ensures.
-        let all = unsafe { left.as_mut()?.copy(commands, most) };
-        left.take_if(|_| all)
+        left.take_if(Staging::submitted)
     }
 
     pub(crate) fn pixels(&self) -> u64 {
@@ -139,8 +152,8 @@ impl Drop for Room {
 
 /// What the reader's thread is given.
 enum Given {
-    /// A picture to read, its file and its room, for the panel of that place.
-    Read(usize, (Weak<Picture>, Bytes, Room)),
+    /// A picture to read, on the panel of that place.
+    Read(usize, Weak<Picture>),
     /// What no frame uses any more, to free: so much memory at once would hold a frame up.
     Done(Vec<Picture>, Vec<Staging>),
 }
@@ -186,13 +199,14 @@ impl Reader {
                     }
                 }
                 // None only once this ended.
-                let Some((picture, file, room)): Option<(Weak<Picture>, _, _)> = turns.next() else { return };
+                let Some(picture): Option<Weak<Picture>> = turns.next() else { return };
                 // Unless its view went on without it.
-                if let Some(picture) = picture.upgrade() {
-                    let read =
-                        read(&file, picture.of, room).inspect_err(|e| eprintln!("An app's picture is not shown: {e}"));
-                    *lock(&picture.state) = read.unwrap_or(State::Refused);
-                }
+                let Some(picture) = picture.upgrade() else { continue };
+                let given = mem::replace(&mut *lock(&picture.state), State::Reading);
+                let State::Given(file, room) = given else { continue };
+                let read = read(&file, picture.of, room);
+                let read = read.inspect_err(|e| eprintln!("An app's picture is not shown: {e}"));
+                *lock(&picture.state) = read.unwrap_or(State::Refused);
             }
         };
         thread::Builder::new().name("pictures".into()).spawn(reads).map_err(failed("no thread to read pictures"))?;
@@ -207,9 +221,9 @@ impl Reader {
         {
             self.held.fetch_add(picture.pixels(), Ordering::Relaxed);
             let room = Room { held: self.held.clone(), pixels: picture.pixels() };
+            *state = State::Given(Bytes(mem::take(&mut file.0)), room);
             // The thread ends only after this.
-            let _ = self.give.send(Given::Read(panel, (Arc::downgrade(picture), Bytes(mem::take(&mut file.0)), room)));
-            *state = State::Given;
+            let _ = self.give.send(Given::Read(panel, Arc::downgrade(picture)));
         }
     }
 }
@@ -250,6 +264,8 @@ pub(super) struct Used {
     /// Signalled then.
     pub drawn: vk::Fence,
     pub pictures: Vec<Arc<Picture>>,
+    /// Whether it copies a part of one.
+    pub copies: bool,
     pub copied: Vec<Staging>,
 }
 
@@ -321,7 +337,7 @@ mod tests {
         let (keep, kept) = mpsc::channel();
         let reader = Reader::with(move |_, _, room| {
             keep.send(room)?;
-            Ok(State::Given)
+            Ok(State::Refused)
         });
         let reader = reader.unwrap();
         let pictures = [(); 5].map(|()| largest());
@@ -345,7 +361,9 @@ mod tests {
         while refused.iter().any(|picture| picture.comes()) {
             thread::yield_now();
         }
+        assert!(refused.iter().all(|picture| picture.unread() == 0));
         let next = largest();
+        assert!(next.unread() > 0);
         reader.read(1, &next);
         assert!(!waits(&next));
     }

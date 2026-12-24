@@ -1119,10 +1119,12 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene, None).unwrap());
-    while scene.pictures().any(|(_, picture)| picture.comes()) {
+    // Also once the last picture came.
+    while {
+        let comes = scene.pictures().any(|(_, picture)| picture.comes());
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
-    }
+        comes
+    } {}
     write(name, SIZE, pixel);
 }
 

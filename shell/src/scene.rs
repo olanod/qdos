@@ -608,7 +608,7 @@ pub(crate) struct Run<'a> {
 
 /// What quads are: opaque, blended in the shapes of the atlas, or a picture of a size and with corners
 /// of a radius, in a panel's pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Kind<'a> {
     Solid,
     Ink,
@@ -778,9 +778,15 @@ impl Scene<'_> {
                     ink.extend(before);
                     match picture.as_ref().filter(|picture| picture.is_there()) {
                         Some(picture) => {
-                            runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
                             let kind = Kind::Picture { picture, size: *size, radius: *radius };
-                            runs.push(Run { kind, on_head: false, parts: itself });
+                            // Places of one picture with nothing between them are one run.
+                            match runs.last_mut().filter(|last| last.kind == kind) {
+                                Some(last) if ink.iter().all(|part| part.is_empty()) => last.parts.extend(itself),
+                                _ => {
+                                    runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
+                                    runs.push(Run { kind, on_head: false, parts: itself });
+                                }
+                            }
                         }
                         None => ink.extend(instead),
                     }

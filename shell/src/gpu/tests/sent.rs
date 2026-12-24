@@ -43,9 +43,10 @@ fn comes<'a>(card: &'a OwnedFd, gpu: &'a Gpu, panels: &Panels) -> (usize, impl F
         pixel(x, y)
     };
     for frames in 1.. {
+        let moves = scene.moves();
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
-        assert_eq!(scene.moves(), near(at([0.5; 2]), INSTEAD));
-        if !scene.moves() {
+        assert_eq!(moves, near(at([0.5; 2]), INSTEAD));
+        if !moves {
             return (frames, at);
         }
     }
@@ -53,7 +54,8 @@ fn comes<'a>(card: &'a OwnedFd, gpu: &'a Gpu, panels: &Panels) -> (usize, impl F
 }
 
 /// A picture is copied in parts, a frame each, and what is in its place shows until all of it is there;
-/// then its corners show the ground, and what is drawn after it is over it.
+/// then its corners show the ground, and what is drawn after it is over it. A frame that was not
+/// submitted copied nothing.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn a_picture_comes_a_part_a_frame() {
@@ -61,6 +63,13 @@ fn a_picture_comes_a_part_a_frame() {
     let ground = [90, 120, 60];
     let png = painted([2048, 1024], |[x, _]| if x < 0.5 { [0.0, 1.0, 0.0, 1.0] } else { [1.0, 1.0, 0.0, 1.0] });
     let panels = page(&png, [400.0, 200.0], 30.0, ground);
+    let shown = Scene { reticle: None, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+    let (mut target, _) = buffer(&card, &gpu, SCREEN[0], SCREEN[1]);
+    while shown.pictures().any(|(_, picture)| picture.since().is_none()) {
+        drawn(gpu.draw(&mut target, &shown, None).unwrap());
+    }
+    // SAFETY: as in `Gpu::draw`; it is never submitted.
+    unsafe { gpu.record(&mut target, &shown, None, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT) }.unwrap();
     let (frames, at) = comes(&card, &gpu, &panels);
     // 8 MiB and a third.
     assert!(frames > 10, "{frames}");
@@ -70,6 +79,16 @@ fn a_picture_comes_a_part_a_frame() {
     assert!(corner.iter().all(|&corner| near(corner, ground)), "{corner:?}");
     // It is there at once for another target, and not read again.
     assert_eq!(comes(&card, &gpu, &panels).0, 1);
+    // One in two places comes as well, and what follows another place of it is drawn with that.
+    let mut panels = page(&png, [400.0, 200.0], 30.0, ground);
+    let one = panels[0].as_ref().unwrap().levels[0].clone();
+    let (place, picture) = one.pictures[0].clone();
+    let next = (Pictured { instead: 2..2, ..place }, picture);
+    let two = Level { pictures: vec![one.pictures[0].clone(), next], ..one.clone() };
+    panels[0].as_mut().unwrap().levels = [two.clone()].into();
+    assert!(comes(&card, &gpu, &panels).0 > 10);
+    let runs = |level| Scene { world: vec![level], ..scene(Quat::IDENTITY, None, &panels, &[]) }.runs().len();
+    assert_eq!(runs(&[two]), runs(&[one]));
     // A file that is no picture of its size never comes, and nothing waits for it.
     let mut broken = png.bytes().to_vec();
     broken.truncate(200);

@@ -290,6 +290,9 @@ enum Input {
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
 const INPUTS: usize = 256;
+/// The most bytes that a view's pictures have in files not read yet: those of no more than a pixel, which
+/// no frame has to draw, could be any number.
+const UNREAD: u64 = 16 << 20;
 
 /// The end of a view's inputs that the shell gives them at: a queue, and a pipe, a byte in
 /// it for each, for the thread to wait on with its conduit. Dropped, it stops the thread.
@@ -658,7 +661,7 @@ struct Viewer {
     shown: Option<Laid>,
     /// The pictures that the app sent, of those that its document names.
     pictures: Vec<Arc<Picture>>,
-    /// Whether the log says that it names more of them than it has room for.
+    /// Whether the log says that it has more of them than there is room for.
     overfull: bool,
     /// What the user did in it, and where the focus is.
     kept: Kept,
@@ -856,7 +859,7 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let named = named(client);
-                    self.tell_if_overfull(&named);
+                    self.has_room(Self::pixels(&named), VIEW_PIXELS, "pixels");
                     self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
@@ -881,14 +884,19 @@ impl Viewer {
         Ok(())
     }
 
-    /// Has the log say, once, that the pictures `named` have more pixels than a view has room for: an
-    /// app's author has nothing else to find by why one doesn't show.
-    fn tell_if_overfull(&mut self, named: &[PictureRef]) {
+    /// How many pixels the pictures `named` have, each counted once.
+    fn pixels(named: &[PictureRef]) -> u64 {
         let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
-        let pixels: u64 = each.into_iter().map(|(_, width, height)| u64::from(width) * u64::from(height)).sum();
-        if pixels > VIEW_PIXELS && !mem::replace(&mut self.overfull, true) {
-            eprintln!("{}: its pictures have {pixels} pixels, and a view shows {VIEW_PIXELS} at most", self.app);
+        each.into_iter().map(|(_, width, height)| u64::from(width) * u64::from(height)).sum()
+    }
+
+    /// Whether its pictures have `room` for `all`, so many of `what`. If not, the log says so once: an
+    /// app's author has nothing else to find by why one doesn't show.
+    fn has_room(&mut self, all: u64, room: u64, what: &str) -> bool {
+        if all > room && !mem::replace(&mut self.overfull, true) {
+            eprintln!("{}: its pictures have {all} {what}, and a view has room for {room}", self.app);
         }
+        all <= room
     }
 
     /// Keeps `file`, of the picture `of`, if the document of `client` still names that, and there is
@@ -896,10 +904,12 @@ impl Viewer {
     /// document names first with a hash, and this by the file's own. Whether it did.
     fn keep(&mut self, client: &Client, of: PictureRef, file: Bytes) -> bool {
         let Some(picture) = Picture::new(of, file) else { return false };
-        let held: u64 = self.pictures.iter().map(|picture| picture.pixels()).sum();
-        let keeps = held + picture.pixels() <= VIEW_PIXELS
-            && named(client).contains(&picture.of)
-            && self.pictures.iter().all(|kept| kept.of != picture.of);
+        if !named(client).contains(&picture.of) || self.pictures.iter().any(|kept| kept.of == picture.of) {
+            return false;
+        }
+        let all = || self.pictures.iter().map(|kept| &**kept).chain([&picture]);
+        let (pixels, unread) = (all().map(Picture::pixels).sum(), all().map(Picture::unread).sum());
+        let keeps = self.has_room(pixels, VIEW_PIXELS, "pixels") && self.has_room(unread, UNREAD, "bytes not read yet");
         if keeps {
             self.pictures.push(Arc::new(picture));
         }
@@ -2122,6 +2132,38 @@ pub(crate) mod tests {
         }
 
         fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// Names its pictures.
+    struct Several(Vec<Picture>);
+
+    impl App for Several {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let images = self.0.iter().map(|picture| view::image("Beans", picture));
+            s4_rui::View::new(images.fold(view::column(), |page, image| page.child(image)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// However small its pictures are, a view keeps only so many bytes of their files until they are read,
+    /// and one let go of leaves its room to another.
+    #[test]
+    fn a_view_has_room_for_so_many_bytes_not_read() {
+        let app = [1, 2, 3].map(|width| png(width, 1));
+        let mut steps = Steps::connected(Several(app.to_vec()));
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, picture: &Picture, bytes: u64| {
+            let mut file = file(picture);
+            file.0.resize(bytes as usize, 0);
+            steps.viewer.keep(&steps.client, picture.reference(), file)
+        };
+        assert!(keep(&mut steps, &app[0], UNREAD / 2) && keep(&mut steps, &app[1], UNREAD / 2));
+        assert!(!steps.viewer.overfull && !keep(&mut steps, &app[2], 100) && steps.viewer.overfull);
+        steps.viewer.pictures.remove(0);
+        assert!(!keep(&mut steps, &app[2], UNREAD / 2 + 1) && keep(&mut steps, &app[2], UNREAD / 2));
     }
 
     /// The size a file says is the one that counts, whatever else its document names it with.

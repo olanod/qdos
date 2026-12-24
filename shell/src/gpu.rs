@@ -12,6 +12,7 @@
 //! shell's Vulkan calls, all `unsafe`, are here and in the modules below: Vulkan's API is C's.
 
 use std::{
+    collections::HashSet,
     ffi::CStr,
     io::Cursor,
     mem,
@@ -459,7 +460,7 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            let used = Used { device: device.clone(), drawn, pictures: Vec::new(), copied: Vec::new() };
+            let used = Used { device: device.clone(), drawn, pictures: Vec::new(), copies: false, copied: Vec::new() };
             Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown, used })
         }
     }
@@ -483,7 +484,8 @@ impl Gpu {
                 .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
             // It leaves the semaphore unsignalled, for the next frame; -1 if signalled.
             let fd = self.semaphore_fd.get_semaphore_fd(&sync_file).map_err(failed("exporting a frame's sync file"))?;
-            Ok((fd >= 0).then(|| Frame { submitted, sync_file: OwnedFd::from_raw_fd(fd) }))
+            let copies = target.used.copies;
+            Ok((fd >= 0).then(|| Frame { submitted, copies, sync_file: OwnedFd::from_raw_fd(fd) }))
         }
     }
 
@@ -491,7 +493,7 @@ impl Gpu {
     ///
     /// # Safety
     /// `free` are of `device`, and each is to be signalled.
-    unsafe fn submit(&self, target: &Target, free: &[vk::Semaphore]) -> Result<()> {
+    unsafe fn submit(&self, target: &mut Target, free: &[vk::Semaphore]) -> Result<()> {
         let (buffers, shown) = ([target.commands], [target.shown]);
         let stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; free.len()];
         let submit = vk::SubmitInfo::default()
@@ -500,7 +502,11 @@ impl Gpu {
             .command_buffers(&buffers)
             .signal_semaphores(&shown);
         // SAFETY: as in `open`.
-        unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
+        unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }
+            .map_err(failed("submitting a frame"))?;
+        let Used { pictures, copied, .. } = &mut target.used;
+        copied.extend(pictures.iter().filter_map(|picture| picture.submitted()));
+        Ok(())
     }
 
     /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what was
@@ -510,15 +516,17 @@ impl Gpu {
     /// `commands` are being recorded outside a render pass, and submitted before any others that use
     /// those pictures, and `used` is kept until they are done.
     unsafe fn bring(&self, commands: vk::CommandBuffer, scene: &Scene, used: &mut Used) {
-        let mut most = PART;
-        let mut pictures: Vec<_> = scene.pictures().collect();
+        // Once each, in however many places.
+        let (mut most, mut seen) = (PART, HashSet::new());
+        let mut pictures: Vec<_> = scene.pictures().filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
         pictures.sort_by_cached_key(|(_, picture)| picture.since());
         for (panel, picture) in pictures {
             self.reader.read(panel, picture);
             // SAFETY: as the caller ensures.
-            used.copied.extend(unsafe { picture.copy(commands, &mut most) });
+            unsafe { picture.copy(commands, &mut most) };
             used.pictures.push(picture.clone());
         }
+        used.copies = most < PART;
     }
 
     /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with the
@@ -674,18 +682,23 @@ impl Gpu {
     }
 }
 
-/// A frame submitted to the GPU: when, on the monotonic clock, and the sync file
-/// that signals once it is drawn.
+/// A frame submitted to the GPU: when, on the monotonic clock, whether it copies a part of a picture
+/// too, and the sync file that signals once it is drawn.
 pub struct Frame {
     submitted: Duration,
+    copies: bool,
     sync_file: OwnedFd,
 }
 
 impl Frame {
     /// How long the GPU took for it, from its submission until its sync file
     /// signalled, as the kernel noted; none before, or if reading it fails, which
-    /// is logged once.
+    /// is logged once. None either if it copies, as what the kernel noted may be when
+    /// the copy was done (`signalled_at`), long before the drawing.
     pub fn took(&self) -> Option<Duration> {
+        if self.copies {
+            return None;
+        }
         let at = rusty_drm::signalled_at(&self.sync_file).inspect_err(|e| {
             static LOGGED: Once = Once::new();
             LOGGED.call_once(|| eprintln!("The GPU's time a frame is not known: reading a sync file failed: {e}"));
@@ -876,18 +889,19 @@ struct Staging {
     levels: u32,
     /// Each with its bytes.
     parts: Vec<(vk::BufferImageCopy, u64)>,
+    /// Whether a copy was submitted, and how many parts are recorded and not submitted.
     begun: bool,
+    recorded: usize,
 }
 
 impl Staging {
     /// Records in `commands` that the next parts are copied, as many as there are in `most` bytes,
-    /// which they take from those; after the last the image is ready to be sampled. Whether that is
-    /// so.
+    /// which they take from those; after the last the image is ready to be sampled.
     ///
     /// # Safety
     /// `commands` are of its device, being recorded outside a render pass, and submitted before any
     /// others that use the image.
-    unsafe fn copy(&mut self, commands: vk::CommandBuffer, most: &mut u64) -> bool {
+    unsafe fn copy(&mut self, commands: vk::CommandBuffer, most: &mut u64) {
         use vk::{AccessFlags as Access, ImageLayout as Layout, PipelineStageFlags as Stage};
         // The image's layout, and the access and stage that last used it or use it next.
         let unused = (Layout::UNDEFINED, Access::empty(), Stage::TOP_OF_PIPE);
@@ -916,17 +930,25 @@ impl Staging {
             *most -= bytes;
             next.push(part);
         }
-        if !mem::replace(&mut self.begun, true) {
+        self.recorded = next.len();
+        if next.is_empty() {
+            return;
+        }
+        if !self.begun {
             barrier(unused, copied);
         }
-        if !next.is_empty() {
-            // SAFETY: as the caller ensures.
-            unsafe { self.device.cmd_copy_buffer_to_image(commands, self.buffer, self.image, copied.0, &next) };
-        }
-        self.parts.drain(..next.len());
-        if self.parts.is_empty() {
+        // SAFETY: as the caller ensures.
+        unsafe { self.device.cmd_copy_buffer_to_image(commands, self.buffer, self.image, copied.0, &next) };
+        if self.recorded == self.parts.len() {
             barrier(copied, sampled);
         }
+    }
+
+    /// Told that the commands recorded last are submitted. Whether that was all: else, and if they never
+    /// are, the parts that were not are recorded again.
+    fn submitted(&mut self) -> bool {
+        self.begun |= self.recorded > 0;
+        self.parts.drain(..mem::take(&mut self.recorded));
         self.parts.is_empty()
     }
 }
@@ -993,7 +1015,8 @@ unsafe fn staged(
         for level in levels {
             to.split_off_mut(..level.len()).ok_or("a texture larger than it is")?.copy_from_slice(level);
         }
-        let staging = Staging { device: device.clone(), buffer, memory, image, levels: count, parts, begun: false };
+        let staging =
+            Staging { device: device.clone(), buffer, memory, image, levels: count, parts, begun: false, recorded: 0 };
         Ok((texture, staging))
     }
 }
@@ -1388,15 +1411,18 @@ mod tests {
     }
 
     /// Waits for the frame `Gpu::draw` gave, if any, to be drawn, and returns how
-    /// long the GPU took for it: some time, no longer than since it was submitted.
+    /// long the GPU took for it: some time, no longer than since it was submitted, or
+    /// unknown if it copies.
     fn drawn(frame: Option<Frame>) -> Option<Duration> {
         let frame = frame?;
         let timeout = Timespec::try_from(TIMEOUT).unwrap();
         let polled = poll(&mut [PollFd::new(&frame, PollFlags::IN)], Some(&timeout)).unwrap();
         assert_eq!(polled, 1, "not drawn in time");
-        let took = frame.took().expect("the GPU's time for the frame");
-        assert!(took > Duration::ZERO && took <= clock(ClockId::Monotonic) - frame.submitted, "{took:?}");
-        Some(took)
+        let took = frame.took();
+        assert_eq!(took.is_none(), frame.copies);
+        let since = clock(ClockId::Monotonic) - frame.submitted;
+        assert!(took.is_none_or(|took| took > Duration::ZERO && took <= since), "{took:?}");
+        took
     }
 
     /// The host's first card, and its GPU, through the driver in
