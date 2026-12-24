@@ -12,7 +12,7 @@
 //! QEMU. No external tools needed.
 
 mod fat32;
-mod gpt;
+pub mod gpt;
 pub mod kernel;
 pub mod uboot_env;
 
@@ -25,14 +25,14 @@ use bootstate::{Copies, Position, env};
 use fat32::Fat32Writer;
 use gpt::{BASIC_DATA, BOOT_STATE, LINUX, Partition};
 
-const SECTOR: u64 = 512;
+pub const SECTOR: u64 = 512;
 const MIB: u64 = 1 << 20;
 /// The protective MBR, the GPT header and its entries take the first 34 sectors.
-const TABLE_END: u64 = 34 * SECTOR;
+pub const TABLE_END: u64 = 34 * SECTOR;
 /// Of an image without models. With them it is larger by the partition they are in, and all else
 /// lies where it does without: a card can get them and keep its `data`.
-const DISK_SIZE: u64 = 1 << 30;
-const MODELS_SIZE: u64 = 512 * MIB;
+pub const DISK_SIZE: u64 = 1 << 30;
+pub const MODELS_SIZE: u64 = 512 * MIB;
 const SLOT_SIZE: u64 = 256 * MIB;
 /// The partitions before `data`, which takes the rest of [`DISK_SIZE`], in table order.
 /// Their sizes are whole MiB, so all stay aligned when the first is. A state copy is one
@@ -145,6 +145,11 @@ pub fn create(
         partitions.push(Partition { name: "models", kind: BASIC_DATA, first, last });
     }
 
+    // Before the file is there: what doesn't fit leaves nothing at `path`.
+    let boot = volume(PARTITIONS[BOOT].2, boot)?;
+    // The table's copy takes the end of the disk.
+    let models = (!models.is_empty()).then(|| volume(MODELS_SIZE - MIB, models)).transpose()?;
+
     let file = File::create(path)?;
     file.set_len(disk_size)?;
     let mut f = BufWriter::with_capacity(MIB as usize, file);
@@ -155,10 +160,9 @@ pub fn create(
         f.write_all(&data)?;
     }
 
-    volume(PARTITIONS[BOOT].2, boot)?.write(&mut f, at[BOOT])?;
-    if !models.is_empty() {
-        // The table's copy takes the end of the disk.
-        volume(MODELS_SIZE - MIB, models)?.write(&mut f, DISK_SIZE)?;
+    boot.write(&mut f, at[BOOT])?;
+    if let Some(models) = models {
+        models.write(&mut f, DISK_SIZE)?;
     }
 
     // As any writer finding no state would write it: committed A, nothing pending, in
@@ -307,6 +311,10 @@ mod tests {
         assert!(offsets(2048).iter().all(|at| at % MIB == 0));
         let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
         let path = std::env::current_exe().unwrap().with_file_name("models.img");
+        let too_large = BTreeMap::from([("a/weights".to_owned(), vec![0; MODELS_SIZE as usize])]);
+        let err = create(&path, 2048, &slot, None, vec![], too_large).unwrap_err();
+        assert!(err.to_string().contains("do not fit"), "{err}");
+        assert!(!path.exists(), "written before the refusal");
         let table = |models: &[(&str, &[u8])]| {
             let models = models.iter().map(|&(path, data)| (path.to_owned(), data.to_vec())).collect();
             create(&path, 2048, &slot, None, vec![], models).unwrap();

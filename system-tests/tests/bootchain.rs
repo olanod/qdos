@@ -318,6 +318,35 @@ fn a_bundle_on_a_drive_is_installed_once() {
     assert!(!runs(&chain.vm.log())[2].contains("written to slot"), "the third boot wrote a slot");
 }
 
+/// The slots and the state are written anew after B committed a bundle, as `qdboot write`
+/// does on a card whose `data` it keeps: the record there says that B holds the bundle, but
+/// the updater sees that it doesn't, and installs it from the drive again.
+#[test]
+#[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
+fn a_bundle_is_installed_again_on_a_card_written_anew() {
+    let test = "a_bundle_is_installed_again_on_a_card_written_anew";
+    let (mut chain, (image, tag)) = Chain::boot_with_drive(test, Plugged::Virtio, |d, p| signed(d, p, b"QDTEST09", 2));
+    let (armed, landed) = (format!("{tag} on vdb: written to slot B, armed"), format!("{tag}: committed in slot B"));
+    let (first, committed) = ([SLOT_A, &[&armed]].concat(), [TRIAL_B, &[&landed]].concat());
+    if chain.reached(1, &first) {
+        chain.vm.monitor("system_reset");
+        if chain.reached(2, &committed) {
+            let factory = File::open(&chain.image).unwrap();
+            for part in ["state1", "state2", "slot-b"].map(|name| chain.parts.get(name)) {
+                chain.disk.write_all_at(&read(&factory, part.clone()), part.start).unwrap();
+            }
+            assert!(!chain.slot_b_is(&image), "the factory's slot B is the bundle's image");
+            chain.vm.monitor("system_reset");
+            if chain.reached(3, &first) {
+                chain.stop();
+            }
+        }
+    }
+    chain.check(&[&first, &committed, &first], STATE_AND_B);
+    chain.assert_state(1, Slot::A, Slot::B, "armed again, from the factory's state");
+    assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
+}
+
 /// The updater's trial of B is reset before it commits: back in A, the updater checks
 /// B and arms it again, its second attempt.
 #[test]

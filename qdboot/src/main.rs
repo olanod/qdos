@@ -7,6 +7,7 @@ use std::{
 
 mod apk;
 mod board;
+mod card;
 mod deb;
 mod distro;
 pub mod image;
@@ -22,6 +23,10 @@ const USAGE: &str = "usage, from the repository's root:
   qdboot build --board <profile> --distro <profile> [--out <dir>] [--cargo-profile <name>]
                [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>]
                           pack what `just binaries <board> <cargo profile> <distro>` built
+  qdboot write [--empty] <image> [<disk>]
+                          write an image to a card, such as sdb, and read it back: a card
+                          laid out as the image is keeps its `data`, unless told --empty.
+                          It shows what is on the card, and asks first
   qdboot lock --board <profile>
   qdboot sysroot --board <profile>
                           unpack the board's Alpine packages into target/sysroot/<board>,
@@ -55,6 +60,15 @@ fn main() -> Result<ExitCode> {
             let build = installer::Build { cargo_profile, bundle_pub, signing, say: |line| println!("{line}") };
             build.install(&board, &distro, &out, &mut |_| Ok(()))?;
             println!("{} with {}: packed into {}", board.display(), distro.display(), out.display());
+        }
+        Some("write") => {
+            let empty = args.contains("--empty");
+            let image: PathBuf = args.free_from_str()?;
+            let disk: Option<String> = args.opt_free_from_str()?;
+            finish(args)?;
+            if !card::run(&image, disk.as_deref(), empty)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Some("lock") => {
             let profile: PathBuf = args.value_from_str("--board")?;
