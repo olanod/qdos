@@ -12,6 +12,7 @@ const MAJOR: u16 = 1;
 ///
 /// It is left out where the app may not have one. One app may: the one a distro gives the grant `world`,
 /// or in a window the one that the program which opens it names.
+/// It is never an error: S4 takes the kind.
 ///
 /// ```
 /// use s4_conduit::{

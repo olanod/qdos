@@ -47,9 +47,9 @@ pub struct Settings {
     pub least: [u32; 2],
     /// Whether the shell's own world, a floor and a sky, is always behind the panels, or a plain colour
     /// while no app has a world.
-    pub world: bool,
+    pub always_world: bool,
     /// The name of the app that may have a world, if any.
-    pub world_app: Option<String>,
+    pub may_have_world: Option<String>,
 }
 
 impl Settings {
@@ -57,7 +57,7 @@ impl Settings {
     /// world, and no app may have one.
     pub fn new(title: &str, id: &str) -> Settings {
         let (size, least) = ([1280, 800], [800, 600]);
-        Settings { title: title.into(), id: id.into(), size, least, world: true, world_app: None }
+        Settings { title: title.into(), id: id.into(), size, least, always_world: true, may_have_world: None }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -82,7 +82,12 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, settings.world, wake.clone(), Clipboard::new(events.owned_display_handle())?),
+        front: Front::new(
+            settings.size,
+            settings.always_world,
+            wake.clone(),
+            Clipboard::new(events.owned_display_handle())?,
+        ),
         settings,
         apps: Apps::default(),
         open: None,
@@ -92,7 +97,7 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
     for (name, app) in apps {
         // It names threads too, which it cannot with a NUL in it.
         let name = name.as_ref().replace('\0', "");
-        let may_have_world = shell.settings.world_app.as_ref() == Some(&name);
+        let may_have_world = shell.settings.may_have_world.as_ref() == Some(&name);
         shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may_have_world);
     }
     events.run_app(&mut shell)?;
@@ -167,7 +172,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
-        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
+        let due = self.front.due(gpu.world_goes_on()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();

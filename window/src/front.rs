@@ -637,9 +637,9 @@ pub(crate) mod tests {
         assert!(front.due(true).is_some_and(|at| at <= Instant::now()));
     }
 
-    /// An app's world comes and goes with a frame, though all else shows as before.
+    /// A world comes and goes with a frame, though all else shows as before.
     #[test]
-    fn an_apps_world_is_drawn_as_it_comes_and_goes() {
+    fn a_world_is_drawn_as_it_comes_and_goes() {
         let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
         rest(&mut front, &woken);
         for is in [true, false] {

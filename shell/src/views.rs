@@ -122,7 +122,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Beside, Bytes, CLOSE, Client, Drawing, Error, Received, VIEW_PICTURES, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_PICTURES, VIEW_PIXELS,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -850,8 +850,8 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let beside = Beside { side: self.side.is_some(), world: self.may_have_world };
-        let mut client = Client::connect(socket, self.size, beside).map_err(|e| ended(&e))?;
+        let offers = Offers { side: self.side.is_some(), world: self.may_have_world };
+        let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
@@ -2257,7 +2257,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent, which says whether it `has_side`.
         fn connecting(panel: usize, app: impl App + Send, has_side: bool) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, Beside { side: has_side, ..Beside::default() }).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }

@@ -17,8 +17,8 @@ fn main() -> ExitCode {
         eprintln!("Usage: qdos-window <an app's program>…");
         return ExitCode::FAILURE;
     }
-    let world_app = apps.iter().map(|(name, _)| name).find(|name| *name != "voice").cloned();
-    match qdos_window::run(Settings { world_app, ..Settings::new("qdos", "qdos") }, apps) {
+    let may_have_world = apps.iter().map(|(name, _)| name).find(|name| *name != "voice").cloned();
+    match qdos_window::run(Settings { may_have_world, ..Settings::new("qdos", "qdos") }, apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

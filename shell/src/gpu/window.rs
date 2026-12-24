@@ -109,7 +109,7 @@ impl Window {
     }
 
     /// Whether a world is behind the scene drawn last, or will be: it goes on by itself.
-    pub fn has_world(&self) -> bool {
+    pub fn world_goes_on(&self) -> bool {
         self.has_world && self.backdrop.as_ref().is_some_and(Backdrop::goes_on)
     }
 
@@ -298,10 +298,10 @@ mod tests {
                 assert_eq!(told, shows);
             }
         }
-        assert!(!window.has_world());
+        assert!(!window.world_goes_on());
         for world in [true, false].repeat(10) {
             assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
-            assert_eq!(window.has_world(), world);
+            assert_eq!(window.world_goes_on(), world);
         }
     }
 }
