@@ -217,7 +217,6 @@ impl Conversation {
         if much || !goes_on { Ok(()) } else { listen.words(model, &self.shell, &mut self.ended_by) }
     }
 
-
     /// Writes the sentence, which is over, and listens to the next. Gives false if its model still
     /// loads.
     fn write(&mut self) -> Result<bool, Error> {
