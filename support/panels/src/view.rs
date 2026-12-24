@@ -825,9 +825,8 @@ impl Drawing<'_> {
             self.view.targets.extend(target.map(|target| (target, shown)));
             let inside = match (what, item.node) {
                 (What::Volume(_), Some(node)) => {
-                    let whole = visible(rect).is_some_and(|rect| intersect(rect, clip) == rect);
-                    if !item.starved && whole && stand.root.is_none() {
-                        self.view.volumes.push((node, rect));
+                    if !item.starved && visible(rect).is_some() && is_whole(rect, clip) && stand.root.is_none() {
+                        self.view.volumes.push((node, intersect(rect, clip)));
                     } else if !scrolled || visible(rect).is_none() || stand.root.is_some() {
                         // Cut by the panel rather than scrolled, or empty; or on a level that
                         // is in front, as a volume's boxes stand on the panel.
@@ -907,8 +906,7 @@ impl Drawing<'_> {
         let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
         let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
-        // But for what rounding leaves.
-        let whole = [own, box_around].map(|rect| inset(rect, 0.01)).iter().all(|&rect| intersect(rect, clip) == rect);
+        let whole = [own, box_around].iter().all(|&rect| is_whole(rect, clip));
         if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
         }
@@ -982,6 +980,12 @@ fn contains([[left, top], [right, bottom]]: &Rect, [x, y]: [f32; 2]) -> bool {
 
 fn intersect([[left, top], [right, bottom]]: Rect, [[clip_left, clip_top], [clip_right, clip_bottom]]: Rect) -> Rect {
     [[left.max(clip_left), top.max(clip_top)], [right.min(clip_right), bottom.min(clip_bottom)]]
+}
+
+/// Whether all of `rect` is in `clip`, but for what rounding leaves.
+fn is_whole(rect: Rect, clip: Rect) -> bool {
+    let rect = inset(rect, 0.01);
+    intersect(rect, clip) == rect
 }
 
 /// `rect` with each side `by` nearer its middle.

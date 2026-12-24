@@ -231,13 +231,18 @@ impl Tree {
         self.add(Item { motion: Some(Motion::Turns), ..ring }, square(self.metrics.line), seat).map(drop)
     }
 
-    /// A volume, no wider than there is room, and as high as it is to be.
+    /// A volume, no wider than there is room, and as high as it is to be. Its padding is part of its
+    /// size, and nothing is in that for it to be around.
     fn volume(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let mut style = self.style(node.layout, at);
+        let mut style = Style { padding: taffy::Rect::zero(), ..self.style(node.layout, at) };
         let mut own = 0.0;
         if matches!(node.layout.width, Length::Units(_)) {
             own = style.size.width.value();
-            (style.max_size.width, style.size.width) = (style.size.width, Dimension::auto());
+            style.size.width = Dimension::auto();
+            if at.vertical {
+                // Not stretched.
+                style.max_size.width = Dimension::length(own);
+            }
         }
         if at.vertical {
             style.flex_shrink = 0.0;
