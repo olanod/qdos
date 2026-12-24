@@ -68,9 +68,15 @@
 //! held arrow while the head turns: who holds a key looks before typing on. While it is so, the
 //! view the head is on says it, if it shows, and to press Escape.
 //!
+//! While the user speaks (`Views::speak`), that is typing too, in the field where they began. Its
+//! view's thread holds the dictation (`voice`), shows the words so far there, and puts the text in as
+//! one. Whatever ends that in the field, as a key or a select, cancels it, which closes the microphone;
+//! the words that show stay then, as if typed, but for Escape.
+//!
 //! If the glasses' select began the typing and there is no keyboard, keys on the screen show
 //! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
-//! user looks at them, and one pressed goes the way of a key.
+//! user looks at them, and one pressed goes the way of a key. The user can speak by them too; Done then
+//! keeps the words that show.
 //!
 //! A window is not closed over what an app has yet to settle with the user, as a text that isn't
 //! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
@@ -96,6 +102,7 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
+    collections::BTreeSet,
     io, mem,
     os::fd::OwnedFd,
     sync::{
@@ -107,7 +114,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -115,16 +122,20 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
-    s4_protocol::{UiEvent, Viewport},
+    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_PICTURES, VIEW_PIXELS,
+    s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
+use speech::Language;
 
 use crate::{
     clock,
+    gpu::Picture,
     keymap::Keymap,
     pad::Pad,
+    pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, go, pixels, placed},
+    voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -167,9 +178,12 @@ const CHROME: f32 = 24.0;
 const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
+/// The app that hears what the user says. A name is enough: the distro names the apps, and a
+/// window lets none of its own have this one.
+pub const VOICE: &str = "voice";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
-const NOTICE: f32 = 28.0;
+pub(crate) const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
@@ -185,14 +199,15 @@ struct Handover {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
-/// its app has yet to settle something with the user, as it last said; and the CPU time the thread
-/// took, in nanoseconds.
+/// its app has yet to settle something with the user, and whether it has a world behind the panels,
+/// both as it last said; and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
     typing: AtomicBool,
     lost: AtomicBool,
     unsettled: AtomicBool,
+    has_world: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -206,6 +221,22 @@ impl Shared {
     }
 }
 
+/// What was typed on a keyboard, or on the keys on the screen.
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    /// This key, or a `repeat` of it.
+    Key { key: Key, repeat: bool },
+    /// What has the user speak in this language, or ends that.
+    Speak(Language),
+}
+
+impl Typed {
+    /// What Ctrl+Space is, by whether Shift is down too.
+    pub fn speak(shift: bool) -> Self {
+        Self::Speak(if shift { Language::SPANISH } else { Language::ENGLISH })
+    }
+}
+
 /// The apps' views, by panel.
 #[derive(Default)]
 pub struct Views {
@@ -216,8 +247,6 @@ pub struct Views {
     /// Whether there was no view for a key, or no room for it or for a select: the next keys are
     /// for no view, until Escape or a select.
     lost: bool,
-    /// The app that may show a world.
-    world: Option<String>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -227,6 +256,8 @@ pub struct Views {
     side: Option<Viewport>,
     /// When the user last closed the window, if that counted.
     closed: Option<Instant>,
+    /// What hears the user speak.
+    voice: Voice,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -259,6 +290,8 @@ struct AppView {
     told_asked: usize,
     /// Whether the user closed the window with it ahead since each says that one more ends it.
     warned: bool,
+    /// Whether its app runs, as far as the system said.
+    runs: bool,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
 }
@@ -269,6 +302,9 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
+    /// The user speaks from now on, in this language, or is done, if they do in it already; and whether
+    /// the view is the one ahead.
+    Speak { language: Language, faced: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
     /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
     Select { aim: Aim, keymap: Option<Keymap>, at: Instant },
@@ -288,6 +324,10 @@ enum Input {
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
 const INPUTS: usize = 256;
+
+/// The most bytes that a view's pictures have in files not read yet: those of no more than a pixel, which
+/// no frame has to draw, could be any number.
+const UNREAD: u64 = 16 << 20;
 
 /// The end of a view's inputs that the shell gives them at: a queue, and a pipe, a byte in
 /// it for each, for the thread to wait on with its conduit. Dropped, it stops the thread.
@@ -393,10 +433,30 @@ impl Views {
         self.side = Some(size);
     }
 
+    /// Whether the user sees the marker. The microphone is to be open only if they do.
+    pub fn marker_seen(&self, seen: bool) {
+        self.voice.seen(seen);
+    }
+
+    /// What the shell shows `now` of a dictation, over all else, if anything.
+    pub fn marker(&self, now: Instant) -> Option<Marker> {
+        self.voice.marker(now)
+    }
+
+    /// When the marker goes by itself, if it does after `now`.
+    pub fn marker_due(&self, now: Instant) -> Option<Instant> {
+        self.voice.due(now)
+    }
+
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
     /// else on the first panel free, or else on the first whose view ended; with
-    /// none of these, closes the conduit.
-    pub fn connect(&mut self, app: &str, socket: OwnedFd) {
+    /// none of these, closes the conduit. Only `VOICE` has no view: it hears what the user says.
+    /// The app `may_have_world` behind the panels, if it wants one.
+    pub fn connect(&mut self, app: &str, socket: OwnedFd, may_have_world: bool) {
+        if app == VOICE {
+            let wake = self.wake.clone();
+            return self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
+        }
         let mine = |view: &Option<AppView>| view.as_ref().is_some_and(|view| view.app == app);
         let ended = |view: &Option<AppView>| view.as_ref().is_some_and(AppView::ended);
         let views = &self.views;
@@ -406,8 +466,9 @@ impl Views {
             return;
         };
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
-        let (pointer, side) = (self.pointer, self.side);
-        let viewer = Viewer { pointer, wake, clipboard, side, ..Viewer::new(panel, VIEWPORT, app) };
+        let (pointer, side, voice) = (self.pointer, self.side, self.voice.clone());
+        let viewer = Viewer::new(panel, VIEWPORT, app);
+        let viewer = Viewer { pointer, wake, clipboard, side, voice, may_have_world, ..viewer };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -428,6 +489,7 @@ impl Views {
                     asked: None,
                     told_asked: 0,
                     warned: false,
+                    runs: true,
                     spent,
                 });
             }
@@ -435,29 +497,45 @@ impl Views {
         }
     }
 
-    /// Has `app` alone show a world behind the panels.
-    pub fn allow_world(&mut self, app: &str) {
-        self.world = Some(app.into());
-    }
-
-    /// Has the `app` that ended show no world: another process may hold its conduit open still.
+    /// Has the `app` that ended have no world: another process may hold its conduit open still.
     pub fn app_ended(&mut self, app: &str) {
-        self.world.take_if(|world| world == app);
+        self.views.iter_mut().flatten().filter(|view| view.app == app).for_each(|view| view.runs = false);
     }
 
-    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
-    pub fn wants_world(&self) -> bool {
-        self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
+    /// Whether a world is to show now: while an app says so that may have one, and runs, and its view
+    /// goes on.
+    pub fn has_world(&self) -> bool {
+        let mut views = self.views.iter().flatten();
+        views.any(|view| view.shared.has_world.load(Ordering::Relaxed) && view.runs && !view.ended())
+    }
+
+    /// Gives what was `typed` on a keyboard, with the panel `ahead`.
+    pub fn typed(&mut self, ahead: usize, typed: Typed) {
+        match typed {
+            Typed::Key { key, repeat } => self.key(ahead, key, repeat),
+            Typed::Speak(language) => self.speak(ahead, language),
+        }
     }
 
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
     /// the panel `ahead`, if any. Once that view ended, or a key may have been lost, it is for
     /// none, and so is each after it, until a select, or an Escape, which does only that. A press
     /// is lost too with no view there, not yet or no more: the next one's isn't what it was for.
-    pub fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
-        self.goes_on();
+    fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
         // It ends typing, whatever its thread has yet to take.
-        let ends = key == Key::Escape;
+        self.press(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
+    }
+
+    /// Has the user speak from now on where a key would go, in this `language`; or if they do so there
+    /// already, ends that as a pause does.
+    fn speak(&mut self, ahead: usize, language: Language) {
+        self.press(ahead, false, false, |faced| Input::Speak { language, faced });
+    }
+
+    /// Gives the `input` that a press, or a `repeat` of it, is, by whether the view is the one on the
+    /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not.
+    fn press(&mut self, ahead: usize, ends: bool, repeat: bool, input: impl Fn(bool) -> Input) {
+        self.goes_on();
         if self.lost {
             self.lost = !ends;
             return;
@@ -469,7 +547,7 @@ impl Views {
             let Some(view) = view.as_mut().filter(|view| !view.ended()) else { continue };
             let faced = panel == ahead;
             if self.last.as_ref().map_or(faced, |last| Arc::ptr_eq(last, &view.shared)) {
-                view.left = !view.give(Input::Key { key, faced, repeat }) && !repeat;
+                view.left = !view.give(input(faced)) && !repeat;
                 self.lost = view.left && !ends;
                 self.last = Some(view.shared.clone());
             }
@@ -646,6 +724,7 @@ struct Viewer {
     side: Option<Viewport>,
     named: bool,
     at_side: bool,
+    may_have_world: bool,
     app: String,
     shared: Arc<Shared>,
     /// As of the `Views`.
@@ -654,6 +733,10 @@ struct Viewer {
     clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
+    /// The pictures that the app sent, of those that its document names.
+    pictures: Vec<Arc<Picture>>,
+    /// Whether the log says that it has more of them than there is room for.
+    overfull: bool,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -664,9 +747,15 @@ struct Viewer {
     asked: usize,
     /// Where the user looks on the panel, if they do.
     aim: Option<Aim>,
+    /// Whether they ever did, as there may be no gaze; and from then on, which pills show.
+    looked: bool,
+    pills: Pills,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
+    /// What hears the user, and what they say in a field here, while they speak.
+    voice: Voice,
+    speaks: Option<Dictation>,
     /// The keys on the screen, while the user types with them.
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
@@ -712,6 +801,7 @@ impl Viewer {
             side: None,
             named: false,
             at_side: false,
+            may_have_world: false,
             app: app.into(),
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
@@ -719,18 +809,25 @@ impl Viewer {
                 typing: AtomicBool::new(false),
                 lost: AtomicBool::new(false),
                 unsettled: AtomicBool::new(false),
+                has_world: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
             wake: None,
             clipboard: None,
             shown: None,
+            pictures: Vec::new(),
+            overfull: false,
             kept: Kept::default(),
             lost: false,
             says_lost: false,
             asked: 0,
             aim: None,
+            looked: false,
+            pills: Pills::default(),
             dwell: None,
+            voice: Voice::default(),
+            speaks: None,
             pad: None,
             deaf: None,
             comes_up: None,
@@ -759,12 +856,17 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let mut client = Client::connect(socket, self.size, self.side.is_some()).map_err(|e| ended(&e))?;
+        let offers = Offers { side: self.side.is_some(), world: self.may_have_world };
+        let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
             let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, again].into_iter().flatten().min();
+            let heard = self.speaks.as_ref().map(|_| Instant::now() + READS);
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, self.pills.goes(), again, heard]
+                .into_iter()
+                .flatten()
+                .min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -790,10 +892,14 @@ impl Viewer {
                 self.lay_out(&mut client, inputs)?;
                 self.next_layout = Instant::now() + RELAYOUT;
             }
+            // After the layout: `heard` waits while there is a document yet to be laid out, and an app that
+            // changes by itself may have sent the next by the next turn. What was said would then never go in.
+            self.heard(Instant::now());
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
             self.dwelt(Instant::now());
+            self.watch(Instant::now());
             self.report(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
@@ -839,6 +945,7 @@ impl Viewer {
     /// volumes are taken at once, and which is laid out later. A value the user gave that
     /// the app answered with no change is drawn as it was at once.
     fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        let mut pictured = false;
         for _ in 0..RECEIVES {
             match client.try_recv().map_err(|e| ended(&e))? {
                 None => break,
@@ -846,6 +953,13 @@ impl Viewer {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
+                    self.shared.has_world.store(client.has_world(), Ordering::Relaxed);
+                    let named = named(client);
+                    // For the log. Each counts once.
+                    let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
+                    let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
+                    self.has_room(each.len(), pixels, 0);
+                    self.pictures.retain(|picture| named.contains(&picture.of));
                     self.changed = true;
                     break;
                 }
@@ -857,15 +971,61 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
+                Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
             }
         }
         if !self.changed {
-            self.kept.settle(client.documents());
-            if self.draw() {
+            self.settle(client);
+            if self.draw() || pictured && self.shown.is_some() {
                 self.hand_over(false);
             }
         }
         Ok(())
+    }
+
+    /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
+    /// for something else now, or has gone, that ends, and the marker says so.
+    fn settle(&mut self, client: &Client) {
+        let listened = self.kept.listens();
+        self.kept.settle(client.documents());
+        if listened && !self.kept.listens() {
+            self.speaks = None;
+            self.voice.says(Why::FieldChanged, Instant::now());
+        }
+    }
+
+    /// Whether it has room for so many `pictures`, of so many `pixels`, and so many bytes `unread`. If
+    /// not, the log says so once: an app's author has nothing else to find by why one doesn't show.
+    fn has_room(&mut self, pictures: usize, pixels: u64, unread: u64) -> bool {
+        let over = [
+            (pictures as u64, VIEW_PICTURES.into(), "pictures"),
+            (pixels, VIEW_PIXELS, "pixels of pictures"),
+            (unread, UNREAD, "bytes of pictures not read yet"),
+        ];
+        let over = over.into_iter().find(|(all, room, _)| all > room);
+        if let Some((all, room, what)) = over
+            && !mem::replace(&mut self.overfull, true)
+        {
+            eprintln!("{}: it has {all} {what}, and a view has room for {room}", self.app);
+        }
+        over.is_none()
+    }
+
+    /// Keeps `file`, of the picture `of`, if the document of `client` still names that, and there is
+    /// room: an app may take back a file it sent, and send others. The conduit goes by the size that the
+    /// document names first with a hash, and this by the file's own. Whether it did.
+    fn keep(&mut self, client: &Client, of: PictureRef, file: Bytes) -> bool {
+        let Some(picture) = Picture::new(of, file) else { return false };
+        if !named(client).contains(&picture.of) || self.pictures.iter().any(|kept| kept.of == picture.of) {
+            return false;
+        }
+        let all = || self.pictures.iter().map(|kept| &**kept).chain([&picture]);
+        let (pixels, unread) = (all().map(Picture::pixels).sum(), all().map(Picture::unread).sum());
+        let keeps = self.has_room(all().count(), pixels, unread);
+        if keeps {
+            self.pictures.push(Arc::new(picture));
+        }
+        keeps
     }
 
     /// Lays out the document `client` has, if any, draws it and hands it over; the `inputs`
@@ -880,7 +1040,7 @@ impl Viewer {
         self.input(client, inputs.take()?, Instant::now())?;
         (self.size, self.at_side) = (size, client.is_at_side());
         let (focus, gazed) = (self.kept.focus(), self.gazed());
-        self.kept.settle(client.documents());
+        self.settle(client);
         self.kept.look_at(gazed);
         let view = layout.draw(&mut self.kept);
         if self.shown.as_ref().is_some_and(|last| last.drawing.document != drawing.document) {
@@ -908,9 +1068,13 @@ impl Viewer {
         for input in inputs {
             match input {
                 Input::Gaze(gaze) => drawn |= self.look(gaze, now),
-                Input::Key { key, faced, .. } if !self.lost && self.takes_keys() && (faced || self.kept.typing()) => {
+                Input::Key { key, faced, .. } if self.is_for_here(faced) => {
                     // There is a keyboard after all.
                     drawn |= self.pad.take().is_some();
+                    // Before any other key the field does so itself.
+                    if matches!(key, Key::Copy | Key::Cut) {
+                        self.keep_heard(now);
+                    }
                     let elsewhere = !faced && key != Key::Escape;
                     let clipboard = self.clipboard.clone();
                     drawn |=
@@ -930,15 +1094,14 @@ impl Viewer {
                             _ => layout.key(view, kept, key),
                         })?;
                 }
-                Input::Key { key, repeat, .. } => {
-                    self.lost = key != Key::Escape && (self.lost || !repeat);
-                    if !repeat {
-                        // In a field that has gone.
-                        self.kept.set_typing(false);
-                    }
+                Input::Key { key, repeat, .. } => drawn |= self.loses(key == Key::Escape, repeat),
+                Input::Speak { language, faced } if self.is_for_here(faced) => {
+                    drawn |= self.pad.take().is_some();
+                    self.speak(language, now);
                     self.taken();
                     drawn |= self.draw();
                 }
+                Input::Speak { .. } => drawn |= self.loses(false, false),
                 Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
                 Input::Select { aim, keymap, at } => {
                     drawn |= self.look(Some(aim), now);
@@ -948,12 +1111,18 @@ impl Viewer {
                         continue;
                     }
                     let (on, typed_in) = (self.gazed(), self.typed_in());
-                    drawn |=
-                        self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                    let taken = on.filter(|&on| self.pills.takes(on, at));
+                    // What is open would close, were it not for a pill of its own that the press is on.
+                    if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
+                        drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                            layout.select(view, kept, taken)
+                        })?;
+                    }
                     // The keys stay as they are while it is the same field.
                     if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
-                        self.pad = keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line, self.size));
+                        let opened = keymap.zip(self.typed_on());
+                        self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in()));
                         drawn |= was.is_some() || self.pad.is_some();
                         self.draw();
                     }
@@ -968,6 +1137,7 @@ impl Viewer {
                     drawn |= self.draw();
                 }
                 Input::StopTyping => {
+                    self.keep_heard(now);
                     self.kept.set_typing(false);
                     self.lost = false;
                     self.tells();
@@ -1000,11 +1170,100 @@ impl Viewer {
         Ok(())
     }
 
+    /// Takes it that a press, or a `repeat` of one, was for nothing here, and so the next ones are for
+    /// no view, unless it `ends` that. Whether the view is drawn again.
+    fn loses(&mut self, ends: bool, repeat: bool) -> bool {
+        self.lost = !ends && (self.lost || !repeat);
+        if !repeat {
+            // In a field that has gone.
+            self.kept.set_typing(false);
+        }
+        self.taken();
+        self.draw()
+    }
+
+    /// Has the user speak from `now` on in the field with the focus, or ends that as a pause does. If they do
+    /// in another language, what was heard stays, and it goes on in this one. If the last text is still
+    /// being written, they speak on after that, or not after all.
+    fn speak(&mut self, language: Language, now: Instant) {
+        self.voice.speak_in(language);
+        // The last may be over by now.
+        self.heard(now);
+        if let Some(dictation) = self.speaks.as_ref().filter(|_| self.kept.listens()) {
+            if dictation.is_done() {
+                dictation.go_on(language);
+                return self.wakes();
+            } else if dictation.language == language {
+                return dictation.finish();
+            }
+            self.keep_heard(now);
+        }
+        let Some(Laid { layout, view, .. }) = &self.shown else { return };
+        if !layout.takes_speech(view, &self.kept) {
+            let secret = self.kept.focus().is_some_and(|on| layout.is_password(on));
+            self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
+        } else if let Some(dictation) = self.voice.listen(language, now) {
+            layout.listen(view, &mut self.kept);
+            self.speaks = Some(dictation);
+        }
+        // The marker shows.
+        self.wakes();
+    }
+
+    /// Shows by `now` what the user was heard to say where they speak, or puts it in there, once that is
+    /// all, and has them speak on if they are to. Lets go of the dictation once they speak there no more, as
+    /// after a key. With a document yet to be laid out it waits, as the field may be another in that.
+    fn heard(&mut self, now: Instant) {
+        let Some(dictation) = self.speaks.as_ref().filter(|_| !self.changed) else { return };
+        let mut next = None;
+        if self.kept.listens() {
+            let words = dictation.words();
+            next = dictation.next().filter(|_| matches!(words, Some(Words::All(_) | Words::Nothing)));
+            match words {
+                None => {}
+                Some(Words::SoFar(words)) => _ = self.kept.hears(words.as_str()),
+                Some(Words::All(text)) => self.said(Some(text.as_str()), now),
+                Some(Words::Shown) => self.said(None, now),
+                Some(Words::Nothing) => self.said(Some(""), now),
+            }
+        }
+        if !self.kept.listens() {
+            self.speaks = None;
+        }
+        if let Some(language) = next {
+            self.speak(language, now);
+        }
+        if self.draw() {
+            self.hand_over(false);
+        }
+    }
+
+    /// Has the field take the `text` the user said by `now`, or with none the words that show; if that was
+    /// cut, the marker tells.
+    fn said(&mut self, text: Option<&str>, now: Instant) {
+        let Some(Laid { layout, .. }) = &self.shown else { return };
+        let said = match text {
+            Some(text) => layout.said(&mut self.kept, text),
+            None => layout.keep_heard(&mut self.kept),
+        };
+        if said == Said::Cut {
+            self.voice.says(Why::Full, now);
+        }
+    }
+
+    /// Puts in the words heard so far, if the user speaks, before what would take them away by `now`.
+    fn keep_heard(&mut self, now: Instant) {
+        if self.speaks.take().is_some() {
+            self.said(None, now);
+        }
+    }
+
     /// Takes where the user looks, their `aim`, if they do, by `now`, and dwells on the target that
     /// comes on. Whether the view is drawn again, without what stays only while it is looked at.
     fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
         self.aim = aim;
+        self.looked |= aim.is_some();
         let on = self.gazed();
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
@@ -1017,11 +1276,21 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let keys = pad.press(aim);
+        let typed = pad.press(aim, &self.voice);
+        for typed in &typed {
+            match *typed {
+                Typed::Speak(language) => self.speak(language, now),
+                // Done ends the typing as Escape does, but keeps the words that show.
+                Typed::Key { key: Key::Escape, .. } => self.keep_heard(now),
+                Typed::Key { .. } => {}
+            }
+        }
         self.does(client, now, false, |Laid { layout, view, .. }, kept| {
             let mut asks = None;
-            for key in keys {
-                asks = layout.key(view, kept, key).or(asks);
+            for typed in typed {
+                if let Typed::Key { key, .. } = typed {
+                    asks = layout.key(view, kept, key).or(asks);
+                }
             }
             asks
         })?;
@@ -1029,6 +1298,16 @@ impl Viewer {
         self.comes_up = Some(now + HELD);
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
+    }
+
+    /// Whether the user can speak in the field with the focus, as last drawn.
+    fn takes_speech(&self) -> bool {
+        self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
+    }
+
+    /// The language that they can do so in now, if something hears.
+    fn speaks_in(&self) -> Option<Language> {
+        Some(self.voice.language()).filter(|_| self.voice.can_hear() && self.takes_speech())
     }
 
     /// The field that the user is typing in, if it is still there.
@@ -1046,18 +1325,26 @@ impl Viewer {
 
     /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
     /// takes them away once the user types no more, or the field has gone, by surprise: a press on
-    /// its way to a key is not for what was under it.
-    fn keep_pad(&mut self) {
+    /// its way to a key is not for what was under it. Whether what is on them changed.
+    fn keep_pad(&mut self) -> bool {
         if self.typed_in().is_none() {
             if self.pad.take().is_some() && self.kept.typing() {
                 self.deaf = Some(Instant::now() + DEAF);
             }
-            return;
+            return false;
         }
         let line = self.typed_on();
-        if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
-            pad.keep_up(&shown.view, line, self.kept.before_caret(&shown.layout));
-        }
+        let language = self.speaks_in();
+        let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
+        // The words heard so far are not typed yet, and stand after what is.
+        let typed = self.kept.before_caret(&shown.layout).filter(|_| !self.kept.listens());
+        let undoes = shown.layout.undoes(&shown.view, &self.kept);
+        pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
+    }
+
+    /// Whether a key is for this view, by whether it is the one ahead.
+    fn is_for_here(&self, faced: bool) -> bool {
+        !self.lost && self.takes_keys() && (faced || self.kept.typing())
     }
 
     /// Whether there is anything here for a key: the view shows, and what the user is typing in, if
@@ -1137,6 +1424,17 @@ impl Viewer {
         }
     }
 
+    /// Has the pills of the scrolls that the user is at by `now` come, and those of the others go after a
+    /// while, and hands the view over so.
+    fn watch(&mut self, now: Instant) {
+        let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| self.looked) else { return };
+        let scrolls = view.levels().iter().flat_map(|level| &level.pills).map(|pill| pill.scroll).collect();
+        let attended = layout.attended(view, &self.kept, self.looks_at());
+        if self.pills.watch(scrolls, &attended, now) {
+            self.hand_over(false);
+        }
+    }
+
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
@@ -1149,18 +1447,23 @@ impl Viewer {
         }
     }
 
-    /// The target under the gaze, in the view as last drawn: none under the keys on the screen.
-    fn gazed(&self) -> Option<Target> {
+    /// Where the user looks on the view, if they do, and not at the keys on the screen.
+    fn looks_at(&self) -> Option<[f32; 2]> {
         let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
-        self.shown.as_ref()?.view.target(aim.gaze)
+        Some(aim.gaze)
     }
 
-    /// Draws the view again if what is kept of it changed: whether it did. It is flat under the
-    /// keys on the screen, and so drawn once more if they go with what it shows now.
+    /// The target there, in the view as last drawn.
+    fn gazed(&self) -> Option<Target> {
+        self.shown.as_ref()?.view.target(self.looks_at()?)
+    }
+
+    /// Draws the view again if what is kept of it changed: whether it did, or the keys on the screen. It is
+    /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
         loop {
-            self.keep_pad();
+            drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
             self.kept.flatten(self.pad.is_some());
             let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
@@ -1183,14 +1486,9 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped, and so is a
-    /// command if what was pressed to run it may be another by now. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
-        let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
-        if matches!(event, UiEvent::Invoke { .. }) && self.kept.pressed().is_some_and(stale) {
-            return Ok(false);
-        }
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -1224,8 +1522,14 @@ impl Viewer {
                 let app = Some(&*self.app).filter(|_| !self.at_side || self.named || ended);
                 let chrome = chrome(app, status, self.at_side.then_some(self.size));
                 let mut levels = levels(self.panel, self.size, view, &chrome);
+                for (pill, shows, _) in levels.iter_mut().flat_map(|level| &mut level.pills) {
+                    *shows = self.pills.shows(pill.scroll);
+                }
                 let now = clock(ClockId::Monotonic);
                 self.places = go(&mut levels, view.levels(), &self.places, now);
+                for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
+                    *picture = self.pictures.iter().find(|picture| picture.of == place.of).cloned();
+                }
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
@@ -1280,11 +1584,16 @@ impl Viewer {
     }
 }
 
+/// The pictures that the document of `client` names.
+fn named(client: &Client) -> Vec<PictureRef> {
+    client.documents().document().map(|document| PictureRef::all_in(&document.root)).unwrap_or_default()
+}
+
 /// What asks the app of `client` to close, if its document says that it has something to settle.
 fn close(client: &Client) -> Option<UiEvent> {
     let root = &client.documents().document()?.root;
     let close = root.interaction.commands.iter().find(|command| command.enabled && command.id.as_str() == CLOSE)?;
-    Some(UiEvent::Invoke { node: root.id, command: close.id.clone() })
+    Some(UiEvent::Invoke { node: root.id, command: close.id.clone(), pressed: None })
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
@@ -1391,17 +1700,20 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
-            view,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
+            ViewContext, view,
         },
+        world,
     };
+    use speech::{Heard, Line, NoText, ShellEnd, ToVoice};
 
     use crate::{
-        pad::tests::at,
+        pad::{self, tests::at},
         scene::{
             Of, PAD, Scene, Went,
             tests::{on, placed},
         },
+        voice::tests::Ear,
     };
 
     /// `levels`, on a panel that asks for nothing.
@@ -1586,7 +1898,7 @@ pub(crate) mod tests {
     /// returned serves.
     fn connect(views: &mut Views, name: &str, app: impl App + Send) -> Server {
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect(name, shell);
+        views.connect(name, shell, false);
         Server::new(view, app).unwrap()
     }
 
@@ -1638,7 +1950,7 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2);
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2 + crate::voice::MARKER_QUADS);
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 
@@ -1663,25 +1975,57 @@ pub(crate) mod tests {
         assert!(notes(&views.shown(), 1, "demo is starting…"));
     }
 
-    /// A world is to show from the conduit of the app that may show one until that or the app
-    /// ends, whatever the others do.
+    /// What an app says that has a world or not, as it was told last.
+    struct Outside(mpsc::Receiver<bool>, bool);
+
+    impl App for Outside {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().text(if self.1 { "outside" } else { "inside" });
+            s4_rui::View::new(if self.1 { page.child(world().unwrap()) } else { page })
+        }
+
+        fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
+            self.1 = self.0.try_iter().last().unwrap_or(self.1);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<()> {
+            Subscriptions::new().timer("look", 1, |_| ())
+        }
+    }
+
+    /// A world shows while an app that may have one says so, however often it changes that, and no
+    /// longer than its view and the app last, whatever the others do or say.
     #[test]
-    fn a_world_is_there_while_its_app_is() {
+    fn a_world_is_there_while_its_app_says_so() {
         let mut views = Views::default();
-        let _other = connect(&mut views, "other", Counter::default());
-        assert!(!views.wants_world());
+        let outside = |views: &mut Views, name: &str, may| {
+            let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+            views.connect(name, shell, may);
+            (tell, Server::new(view, Outside(told, false)).unwrap())
+        };
+        let (tell_other, mut other) = outside(&mut views, "other", false);
+        let page = |shown: &Frame| levels_on(shown, 0).map(|levels| levels[0].ink.len());
+        let inside = page(&until(&views, &mut [&mut other], |shown| says(shown, 0, "other", None)));
+        tell_other.send(true).unwrap();
+        until(&views, &mut [&mut other], |shown| page(shown) != inside);
+        assert!(!views.has_world());
         for held in [true, false] {
-            let demo = connect(&mut views, "demo", Counter::default());
-            views.allow_world("demo");
+            let (tell, mut demo) = outside(&mut views, "demo", true);
             views.app_ended("other");
-            assert!(views.wants_world());
+            assert!(!views.has_world());
+            for is in [true, false].repeat(5).into_iter().chain([true]) {
+                tell.send(is).unwrap();
+                until(&views, &mut [&mut demo, &mut other], |_| views.has_world() == is);
+            }
             if held {
                 views.app_ended("demo");
-                assert!(!views.wants_world());
+                assert!(!views.has_world());
             }
             drop(demo);
-            until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
-            assert!(!views.wants_world());
+            until(&views, &mut [], |_| views.views[1].as_ref().is_some_and(AppView::ended));
+            assert!(!views.has_world());
         }
     }
 
@@ -1730,7 +2074,7 @@ pub(crate) mod tests {
         assert_eq!(apps(&views), expected);
         until(&views, &mut [], |_| last.upgrade().is_none());
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect("late", shell);
+        views.connect("late", shell, false);
         assert_eq!(apps(&views), expected);
         assert_eq!(rustix::io::read(&view, &mut [0; 16]).unwrap(), 0, "the conduit is closed");
         drop(servers.remove(3));
@@ -1833,8 +2177,10 @@ pub(crate) mod tests {
     /// to tell is told once there is.
     #[test]
     fn a_view_waits_for_the_one_of_its_new_size() {
-        let (told, then) = (Told::default(), Instant::now() + RELAYOUT);
+        let told = Told::default();
         let mut steps = Steps::connecting(0, told.clone(), true);
+        // After the viewer's own, however long that took.
+        let then = Instant::now() + RELAYOUT;
         (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
         steps.settle();
         assert_eq!(*told.0.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
@@ -1970,7 +2316,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent, which says whether it `has_side`.
         fn connecting(panel: usize, app: impl App + Send, has_side: bool) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, has_side).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -2001,6 +2347,23 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             self.viewer.report(&mut self.client).unwrap();
+        }
+
+        /// Whether the pills of the only scroll show by `now`, and whether the view was handed over for that,
+        /// which was not drawn again.
+        fn pill(&mut self, now: Instant) -> (bool, bool) {
+            let handed = |steps: &Steps| lock(&steps.viewer.shared).shown.levels.clone();
+            let last = handed(self);
+            assert!(!self.viewer.kept.changed());
+            self.viewer.watch(now);
+            let levels = handed(self);
+            let mut pills = levels.iter().flat_map(|level| &level.pills);
+            (pills.next().unwrap().1, !Arc::ptr_eq(&levels, &last))
+        }
+
+        /// Whether that is scrolled down, but not to its end: it has two pills then.
+        fn is_scrolled(&self) -> bool {
+            lock(&self.viewer.shared).shown.levels[0].pills.len() == 2
         }
 
         /// Lets the gaze dwell until `now`.
@@ -2035,6 +2398,152 @@ pub(crate) mod tests {
         fn acknowledged(&self) -> u64 {
             self.client.acknowledged()
         }
+    }
+
+    /// Shows a picture, as someone's photo, until its button is pressed.
+    struct Snapshot(Option<Picture>);
+
+    impl App for Snapshot {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().button("Put away", ());
+            s4_rui::View::new(match &self.0 {
+                Some(photo) => page.child(view::avatar("Ada Moss", Tone::Neutral, Some(photo))),
+                None => page.text("Nothing here"),
+            })
+        }
+
+        fn update(&mut self, _put_away: (), _cx: &mut Cx<()>) {
+            self.0 = None;
+        }
+    }
+
+    /// A PNG of so many pixels, as far as anyone reads who does not show it.
+    fn png(width: u32, height: u32) -> Picture {
+        let sides = [width, height].map(u32::to_be_bytes).concat();
+        Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..], &[0; 9]].concat()).unwrap()
+    }
+
+    fn file(of: &Picture) -> Bytes {
+        Bytes(of.bytes().to_vec())
+    }
+
+    /// Names its picture as one of a single pixel, then as what it is.
+    struct Misnamed(Picture);
+
+    impl App for Misnamed {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let small = view::image_at::<()>(Id::root("small"), "Beans", &self.0);
+            let mut small = s4_rui::View::new(small).into_protocol();
+            small.props.insert("picture".into(), PictureRef { width: 1, height: 1, ..self.0.reference() }.into());
+            let small = s4_rui::Node::from_protocol(small);
+            s4_rui::View::new(view::column().child(small).child(view::image("Beans", &self.0)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// Names its pictures.
+    struct Several(Vec<Picture>);
+
+    impl App for Several {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let images = self.0.iter().map(|picture| view::image("Beans", picture));
+            s4_rui::View::new(images.fold(view::column(), |page, image| page.child(image)))
+        }
+
+        fn update(&mut self, _: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A view keeps only so many pictures, however small, whatever the app sends; the log is for one that
+    /// names more.
+    #[test]
+    fn a_view_has_room_for_so_many_pictures() {
+        let most = u32::from(VIEW_PICTURES);
+        let app: Vec<_> = (1..=most + 1).map(|width| png(width, 1)).collect();
+        assert!(!Steps::connected(Several(app[1..].to_vec())).viewer.overfull);
+        let mut steps = Steps::connected(Several(app.clone()));
+        assert!(steps.viewer.overfull);
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
+        let (last, first) = app.split_last().unwrap();
+        assert!(first.iter().all(|picture| keep(&mut steps, picture)) && !keep(&mut steps, last));
+        steps.viewer.pictures.remove(0);
+        assert!(keep(&mut steps, last));
+    }
+
+    /// However small its pictures are, a view keeps only so many bytes of their files until they are read,
+    /// and one let go of leaves its room to another.
+    #[test]
+    fn a_view_has_room_for_so_many_bytes_not_read() {
+        let app = [1, 2, 3].map(|width| png(width, 1));
+        let mut steps = Steps::connected(Several(app.to_vec()));
+        steps.viewer.pictures.clear();
+        let keep = |steps: &mut Steps, picture: &Picture, bytes: u64| {
+            let mut file = file(picture);
+            file.0.resize(bytes as usize, 0);
+            steps.viewer.keep(&steps.client, picture.reference(), file)
+        };
+        assert!(keep(&mut steps, &app[0], UNREAD / 2) && keep(&mut steps, &app[1], UNREAD / 2));
+        assert!(!steps.viewer.overfull);
+        assert!(!keep(&mut steps, &app[2], 100) && steps.viewer.overfull);
+        steps.viewer.pictures.remove(0);
+        assert!(!keep(&mut steps, &app[2], UNREAD / 2 + 1) && keep(&mut steps, &app[2], UNREAD / 2));
+    }
+
+    /// The size a file says is the one that counts, whatever else its document names it with.
+    #[test]
+    fn a_picture_named_with_two_sizes_has_the_size_of_its_file() {
+        for (size, kept) in [([2048, 1024], true), ([4096, 4096], false)] {
+            let beans = png(size[0], size[1]);
+            let mut steps = Steps::connected(Misnamed(beans.clone()));
+            let named = named(&steps.client);
+            assert_eq!(named.iter().map(|of| of.width).collect::<Vec<_>>(), [1, size[0]]);
+            // Such a file comes only from an app that sends it by other means than S4's.
+            assert_eq!(steps.viewer.keep(&steps.client, named[0], file(&beans)), kept);
+            let pictures: Vec<_> = steps.viewer.pictures.iter().map(|picture| picture.of).collect();
+            assert_eq!(pictures, if kept { vec![beans.reference()] } else { Vec::new() });
+            assert_eq!(steps.viewer.overfull, !kept);
+        }
+    }
+
+    /// A picture is handed over once its file came, and let go of as the document names it no more.
+    /// What came for one that is not named is not kept, nor what a view has no room for.
+    #[test]
+    fn a_view_keeps_the_pictures_its_document_names() {
+        let beans = png(300, 200);
+        let mut steps = Steps::connected(Snapshot(Some(beans.clone())));
+        steps.lay_out();
+        let handed = |steps: &Steps| {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            let [(place, picture)] = &shown.levels[0].pictures[..] else { panic!("{:?}", shown.levels[0].pictures) };
+            assert_eq!(place.of, beans.reference());
+            picture.clone()
+        };
+        steps.settle();
+        let picture = Arc::downgrade(&handed(&steps).unwrap());
+        assert_eq!(picture.upgrade().unwrap().of, beans.reference());
+        let mut keep = |of: &Picture| steps.viewer.keep(&steps.client, of.reference(), file(of));
+        assert!(!keep(&beans), "twice");
+        assert!(!keep(&png(301, 200)), "not named");
+        assert!(
+            !steps.viewer.keep(&steps.client, beans.reference(), file(&png(301, 200))),
+            "of another size than is named"
+        );
+        let large = png(4096, 1024);
+        steps.viewer.pictures[0] = Arc::new(super::Picture::new(large.reference(), file(&large)).unwrap());
+        assert!(!steps.viewer.keep(&steps.client, beans.reference(), file(&beans)), "no room");
+        steps.viewer.pictures.clear();
+        assert!(steps.viewer.keep(&steps.client, beans.reference(), file(&beans)));
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+        steps.lay_out();
+        assert!(steps.viewer.pictures.is_empty() && picture.upgrade().is_none());
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view
@@ -2158,7 +2667,7 @@ pub(crate) mod tests {
         for run in [false, true] {
             let names = Arc::new(Mutex::new(vec!["Beans", "Peas", "Kale"]));
             let mut steps = Steps::new(Taken { run, names: names.clone() });
-            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Enter]] {
+            for keys in [&[Key::Tab, Key::Enter, Key::Enter][..], &[Key::Enter]] {
                 steps.keys(keys);
                 steps.settle();
                 assert_eq!(*names.lock().unwrap(), ["Peas", "Kale"], "{run}");
@@ -2439,6 +2948,7 @@ pub(crate) mod tests {
             asked: None,
             told_asked: 0,
             warned: false,
+            runs: true,
             spent: Duration::ZERO,
         }
     }
@@ -2613,7 +3123,8 @@ pub(crate) mod tests {
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
     /// it: each text typed, and each submitted. Its fields are as `kind` makes them. It takes a
-    /// text as `takes` makes it, and may change what its field is for at the first.
+    /// text as `takes` makes it, and may change what its field is for at the first. If it `ticks`, a count
+    /// over them goes up by itself every few ms.
     #[derive(Clone)]
     struct Names {
         kind: fn(Field<Got>) -> Field<Got>,
@@ -2621,6 +3132,7 @@ pub(crate) mod tests {
         name: String,
         takes: fn(String) -> String,
         changes: bool,
+        ticks: Option<u32>,
         /// Whether it asks for the focus on the name at its start.
         asks: bool,
     }
@@ -2629,11 +3141,13 @@ pub(crate) mod tests {
     enum Got {
         Typed(String),
         Submitted,
+        Ticks,
     }
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { kind: |field| field, got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
+            let (got, name) = (Arc::default(), String::new());
+            Names { kind: |field| field, got, name, takes, changes: false, ticks: None, asks: false }
         }
 
         /// The texts typed, and those submitted.
@@ -2652,7 +3166,8 @@ pub(crate) mod tests {
             };
             let changed = self.changes && !self.got().0.is_empty();
             let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
-            s4_rui::View::new(view::column().child(name).button("Next", Got::Submitted).child(field("last", "")))
+            let column = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
+            s4_rui::View::new(column.child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
         fn update(&mut self, got: Got, _cx: &mut Cx<Got>) {
@@ -2663,7 +3178,13 @@ pub(crate) mod tests {
                     self.name = (self.takes)(text);
                 }
                 Got::Submitted => submitted.push(self.name.clone()),
+                Got::Ticks => self.ticks = self.ticks.map(|ticks| ticks + 1),
             }
+        }
+
+        fn subscriptions(&self) -> Subscriptions<Got> {
+            let subscriptions = Subscriptions::new();
+            if self.ticks.is_some() { subscriptions.timer("tick", 4, |_| Got::Ticks) } else { subscriptions }
         }
 
         fn start(&mut self, cx: &mut Cx<Got>) {
@@ -2941,6 +3462,8 @@ pub(crate) mod tests {
         answered: bool,
         /// Whether it takes no more names: there is a button in the name's place, of the same id.
         full: bool,
+        /// Whether the name is typed as a password.
+        secret: bool,
     }
 
     #[derive(Clone)]
@@ -2954,7 +3477,7 @@ pub(crate) mod tests {
         type Message = Join;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Join> {
-            let Joining { name, password, answered, full } = self.0.lock().unwrap().clone();
+            let Joining { name, password, answered, full, secret: hidden } = self.0.lock().unwrap().clone();
             if full {
                 return s4_rui::View::new(
                     view::column().child(view::button("Too late", Join::Answer).with_id(Id::root("name"))),
@@ -2962,12 +3485,14 @@ pub(crate) mod tests {
             }
             let long = password.len() == 2;
             let secret = view::field(password, Join::Password).password();
+            let name = view::field(name, Join::Name).with_id(Id::root("name"));
+            let name = if hidden { name.password() } else { name };
             let labelled = |label, field: s4_rui::Node<Join>| view::form_field(field).label(view::text(label));
             let form = view::column()
                 .padding(1.0)
                 .gap(1.0)
                 .child(view::text("Join the seed library"))
-                .child(labelled("Your name", view::field(name, Join::Name).with_id(Id::root("name")).into()))
+                .child(labelled("Your name", name.into()))
                 .child(labelled("Password", secret.into()))
                 .child(view::button("Join", Join::Answer));
             let ask = || view::dialog().header(view::text("Is it yours?")).footer(view::button("Yes", Join::Answer));
@@ -3046,6 +3571,169 @@ pub(crate) mod tests {
         assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
         steps.tap(&["Enter"]);
         assert!(steps.viewer.pad.is_none());
+    }
+
+    /// With the glasses alone a name can be spoken, by a key that shows how loud the user is: it ends that
+    /// too, or Done does, and either way the words stay. Another takes them back. Nothing completes what is
+    /// typed as the user speaks after it. A password can't be spoken, nor anything if nothing hears.
+    #[test]
+    fn a_name_is_spoken_with_the_glasses() {
+        let joins = Joins::default();
+        let name = || joins.0.lock().unwrap().name.clone();
+        let has = |steps: &Steps, label| pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), label);
+        let mut steps = Steps::new(joins.clone());
+        steps.press(0);
+        assert!(!has(&steps, "Speak"));
+        steps.tap(&["Done"]);
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        steps.press(1);
+        assert!(!has(&steps, "Speak"));
+        steps.tap(&["Done"]);
+        let hears = |steps: &mut Steps, ear: &Ear, heard| {
+            ear.hears(heard);
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            steps.viewer.report(&mut steps.client).unwrap();
+            steps.settle();
+            steps.lay_out();
+        };
+
+        steps.press(0);
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Rosalind").unwrap()));
+        assert!(shows(&steps, "Rosalind") && name().is_empty() && !has(&steps, "Undo"));
+        steps.tap(&["Done"]);
+        assert_eq!((name().as_str(), steps.viewer.pad.is_some()), ("Rosalind", false));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
+
+        steps.press(0);
+        steps.tap(&["Undo", "g", "r", "e"]);
+        assert_eq!(name(), "gre");
+        assert!(has(&steps, "great") && !has(&steps, "Undo"));
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        assert!(!has(&steps, "great") && !has(&steps, "Speak"));
+        // Whether the keys are handed over again.
+        let mut moves = |level| {
+            let before = lock(&steps.viewer.shared).shown.levels.clone();
+            ear.hears(Heard::Level(level));
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            !Arc::ptr_eq(&before, &lock(&steps.viewer.shared).shown.levels)
+        };
+        assert!(moves(200) && moves(120));
+        // Once all of the last are as loud.
+        assert_eq!([120; 20].map(&mut moves)[10..], [false; 10]);
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Rosa").unwrap())));
+        assert_eq!(name(), "gre Rosa");
+        assert!(has(&steps, "Undo") && has(&steps, "Speak") && steps.pad().is_some());
+        steps.tap(&["Speak"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })) && !has(&steps, "Speak"));
+        hears(&mut steps, &ear, Heard::Ended(Err(NoText::NothingHeard)));
+        assert!(has(&steps, "Speak") && steps.pad().is_some());
+    }
+
+    /// While the keys are open none takes the place of another, whether the user can speak by then or not:
+    /// what was one to speak never types, and says why it can't, and what was Space never listens.
+    #[test]
+    fn the_keys_to_speak_keep_their_place() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let mut ear = Ear::new(&steps.viewer.voice, || ());
+        let pressed = |steps: &mut Steps, aim| {
+            steps.press_at(aim, steps.past_deaf());
+            steps.settle();
+            steps.lay_out();
+            let listens = steps.viewer.speaks.is_some();
+            (joins.0.lock().unwrap().name.clone(), listens, steps.viewer.voice.marker(Instant::now()))
+        };
+        let typed = |name: &str, says: Option<Why>| (name.to_owned(), false, says.map(Marker::Says));
+        steps.press(0);
+        let [speak, language, space] = ["Speak", "EN", "Space"].map(|key| at(steps.viewer.pad.as_ref().unwrap(), key));
+        drop(ear);
+        while steps.viewer.voice.can_hear() {
+            thread::yield_now();
+        }
+        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, space).0, " ");
+        ear = Ear::new(&steps.viewer.voice, || ());
+        joins.0.lock().unwrap().secret = true;
+        steps.tap(&["a"]);
+        assert_eq!(pressed(&mut steps, speak), typed(" a", Some(Why::Password)));
+        joins.0.lock().unwrap().secret = false;
+        steps.tap(&["b"]);
+        assert_eq!(pressed(&mut steps, speak), (" ab".into(), true, Some(Marker::Opens)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        steps.tap(&["Done"]);
+        drop(ear);
+        while steps.viewer.voice.can_hear() {
+            thread::yield_now();
+        }
+        // Opened without them.
+        steps.press(0);
+        ear = Ear::new(&steps.viewer.voice, || ());
+        assert_eq!(pressed(&mut steps, speak).0, " ab ");
+        assert!(steps.viewer.speaks.is_none());
+        steps.tap(&["Done"]);
+        steps.press(0);
+        assert_eq!(pressed(&mut steps, speak), (" ab ".into(), true, Some(Marker::Opens)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+    }
+
+    /// The user speaks in the language they chose last, by its key or a keyboard's, in whatever field. As
+    /// they speak, what was heard stays, and it goes on in the other. Once they have said all, that is
+    /// still to come, and the key for the language alone does not have them speak on after it.
+    #[test]
+    fn the_language_is_the_one_chosen_last() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        let has = |steps: &Steps, label| pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), label);
+        let hears = |steps: &mut Steps, ear: &Ear, heard| {
+            ear.hears(heard);
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            steps.viewer.report(&mut steps.client).unwrap();
+        };
+        steps.press(0);
+        assert!(has(&steps, "Speak") && has(&steps, "EN"));
+        steps.tap(&["EN"]);
+        assert!(has(&steps, "Hablar") && has(&steps, "ES"));
+        assert_eq!(steps.viewer.voice.marker(Instant::now()), None);
+        steps.tap(&["Done"]);
+        steps.press(0);
+        steps.tap(&["Hablar"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Rosa").unwrap()));
+        steps.tap(&["ES"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        assert!(has(&steps, "EN") && !has(&steps, "Speak"));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Lind").unwrap()));
+        assert!(shows(&steps, "Rosa Lind"));
+        steps.tap(&["Speak", "EN"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Linden").unwrap())));
+        steps.settle();
+        assert_eq!(joins.0.lock().unwrap().name, "Rosa Linden");
+        steps.lay_out();
+        assert!(has(&steps, "Hablar"));
+        steps.tap(&["Hablar", "Hablar", "Hablar", "ES"]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        hears(&mut steps, &ear, Heard::Ended(Err(NoText::NothingHeard)));
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        steps.tap(&["Done"]);
+        let speak = Input::Speak { language: Language::SPANISH, faced: true };
+        steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        steps.press(0);
+        assert!(has(&steps, "ES"));
     }
 
     /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
@@ -3300,7 +3988,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Spinner::default());
         let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
         for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
-            let pad = Pad::new(Keymap::default(), field, VIEWPORT);
+            let pad = Pad::new(Keymap::default(), field, VIEWPORT, None);
             assert_eq!(pad.covers(volume), boxes == 0);
             steps.viewer.pad = Some(pad);
             assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);
@@ -3610,6 +4298,225 @@ pub(crate) mod tests {
         two.keys(1, &typing("pw"));
         two.gets(1, "pw", 0);
         two.gets(0, "a\nb\nc", 0);
+    }
+
+    /// Two views on their fields, of these `kinds`, and what hears the user speak in the first.
+    fn spoken_in(kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> (Two, Ear) {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), kinds);
+        let ear = Ear::new(&two.views.voice, || ());
+        two.on_fields();
+        two.views.speak(0, Language::ENGLISH);
+        (two, ear)
+    }
+
+    /// The same, once the user was heard to say `words`, which show in the first.
+    fn heard_so_far(words: &str) -> (Two, Ear) {
+        let (mut two, mut ear) = spoken_in([|field| field; 2]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        ear.hears(Heard::Words(Line::new(words).unwrap()));
+        // Their first letter, which is nowhere else.
+        let [first, _] = panels::quads(words, 1.0, [0.0; 2], [0; 4]).next().unwrap().uv;
+        two.until(|_, shown| levels_on(shown, 0).unwrap()[0].ink.iter().any(|vertex| vertex.uv == first));
+        (two, ear)
+    }
+
+    /// What the user says goes where they began, though they look at another view by then. The app gets
+    /// all of it at once, and nothing before; and it can be taken back.
+    #[test]
+    fn what_is_said_is_typed_where_it_began() {
+        let (mut two, mut ear) = heard_so_far("Water the");
+        while !two.views.gaze(1, None) {}
+        two.views.speak(1, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })), "they are done");
+        ear.hears(Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        two.gets(0, "Water the peas.", 0);
+        assert_eq!(two.apps[0].got().0.len(), 1);
+        two.keys(1, &[Key::Undo]);
+        two.gets(0, "", 0);
+        two.gets(1, "", 0);
+    }
+
+    /// What the user says gets to an app whose view changes all the time.
+    #[test]
+    fn what_is_said_gets_to_an_app_that_changes_by_itself() {
+        let app = Names { ticks: Some(0), ..Names::new(|text| text) };
+        let mut views = Views::default();
+        let mut server = connect(&mut views, "a", app.clone());
+        let mut ear = Ear::new(&views.voice, || ());
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "a", None));
+        views.key(0, Key::Tab, false);
+        views.speak(0, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        ear.hears(Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        until(&views, &mut [&mut server], |_| app.got().0 == ["Water the peas."]);
+    }
+
+    /// Whatever else the user does as they speak, what they saw of their words stays, unless that was
+    /// Escape, and the microphone is closed.
+    #[test]
+    fn what_shows_of_the_words_stays_as_the_user_goes_on() {
+        let on = |does: fn(&mut Two), text| {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            does(&mut two);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })), "{text}");
+            two.gets(0, text, 0);
+        };
+        on(|two| two.keys(0, &typing("m")), "Water them");
+        on(|two| two.keys(0, &[Key::All, Key::Copy]), "Water the");
+        on(|two| two.keys(0, &[Key::Copy]), "Water the");
+        on(|two| two.views.select(1, two.field, None), "Water the");
+        on(|two| two.keys(0, &[Key::Escape]), "");
+    }
+
+    /// If the process that hears ends as the user speaks, what was heard stays, once. Until it is
+    /// started again a dictation begins nowhere, and then it does.
+    #[test]
+    fn the_words_outlast_what_heard_them() {
+        let (mut two, ear) = heard_so_far("Water the");
+        let says = |two: &Two, why| assert_eq!(two.views.marker(Instant::now()), Some(Marker::Says(why)));
+        drop(ear);
+        two.gets(0, "Water the", 0);
+        says(&two, Why::BrokeOff { heard: true });
+        two.views.speak(0, Language::ENGLISH);
+        two.taken();
+        says(&two, Why::NoVoice);
+        let mut ear = Ear::new(&two.views.voice, || ());
+        two.views.speak(0, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        two.keys(0, &typing("m"));
+        two.gets(0, "Water them", 0);
+    }
+
+    /// A press while the last sentence is being written has the user speak on once its text is in the field,
+    /// in the language of that press, and the marker says so at once. The next press takes that back.
+    #[test]
+    fn a_press_as_it_writes_is_for_what_is_said_next() {
+        let names = Names::new(|text| text);
+        let mut steps = Steps::new(names.clone());
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        let press = |steps: &mut Steps, language| {
+            let speak = Input::Speak { language, faced: true };
+            steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        };
+        let hears = |steps: &mut Steps, ear: &Ear, heard| {
+            ear.hears(heard);
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            steps.viewer.heard(Instant::now());
+            steps.viewer.report(&mut steps.client).unwrap();
+        };
+        let marker = |steps: &Steps| steps.viewer.voice.marker(Instant::now());
+        steps.keys(&[Key::Tab]);
+        press(&mut steps, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+        hears(&mut steps, &ear, Heard::Words(Line::new("Water").unwrap()));
+        hears(&mut steps, &ear, Heard::Closed);
+        press(&mut steps, Language::SPANISH);
+        assert_eq!(marker(&steps), Some(Marker::Writes { then: true }));
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        steps.settle();
+        steps.lay_out();
+        assert_eq!(names.got().0, ["Water the peas."]);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
+        assert_eq!(marker(&steps), Some(Marker::Opens));
+        hears(&mut steps, &ear, Heard::Closed);
+        press(&mut steps, Language::SPANISH);
+        press(&mut steps, Language::SPANISH);
+        assert_eq!(marker(&steps), Some(Marker::Writes { then: false }));
+        hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("And the beans.").unwrap())));
+        assert_eq!((marker(&steps), steps.viewer.speaks.is_none()), (None, true));
+    }
+
+    /// If the field asks for something else as the user speaks in it, what they say goes nowhere, and the
+    /// marker says so; even if all of it is there before that field shows.
+    #[test]
+    fn nothing_is_said_in_a_field_that_changed() {
+        let names = Names { changes: true, ..Names::new(|_| String::new()) };
+        let mut steps = Steps::new(names.clone());
+        let (wakes, woken) = mpsc::channel();
+        let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+        // The app has yet to answer the letter, which changes the field.
+        steps.keys(&[Key::Tab, Key::Char('A')]);
+        let speak = Input::Speak { language: Language::ENGLISH, faced: true };
+        steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        steps.settle();
+        ear.hears(Heard::Ended(Ok(Line::new("Ada").unwrap())));
+        while steps.viewer.voice.marker(Instant::now()).is_some() {
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        steps.viewer.heard(Instant::now());
+        steps.lay_out();
+        assert_eq!(steps.viewer.voice.marker(Instant::now()), Some(Marker::Says(Why::FieldChanged)));
+        steps.viewer.heard(Instant::now());
+        steps.settle();
+        assert_eq!(names.got().0, ["A"]);
+    }
+
+    /// The app named `voice` hears, and has no panel.
+    #[test]
+    fn what_hears_has_no_panel() {
+        let mut views = Views::default();
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        views.connect("voice", rustix::io::dup(&shell).unwrap(), false);
+        assert!(views.views.iter().all(Option::is_none));
+        let _dictation = views.voice.listen(Language::ENGLISH, Instant::now()).unwrap();
+        assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Listen { .. }))));
+    }
+
+    /// The microphone is closed as the view goes that the user speaks in.
+    #[test]
+    fn a_view_that_ends_is_not_spoken_in() {
+        let (mut two, mut ear) = heard_so_far("Water the");
+        two.servers[0] = None;
+        assert!(matches!(ear.asked(), Ok(ToVoice::Cancel { .. })));
+    }
+
+    /// Where the user can't speak the marker says so, the microphone stays closed, and the keys go on.
+    #[test]
+    fn a_user_who_can_not_speak_there_types_on() {
+        let marker = |two: &mut Two, says| {
+            two.taken();
+            assert_eq!(two.views.marker(Instant::now()), Some(Marker::Says(says)));
+        };
+        let (mut two, ear) = spoken_in([Field::password, |field| field]);
+        marker(&mut two, Why::Password);
+        drop(ear);
+        // With its end, the process is gone.
+        until(&two.views, &mut [], |_| two.views.voice.listen(Language::ENGLISH, Instant::now()).is_none());
+        two.keys(0, &[Key::Escape]);
+        two.views.speak(1, Language::ENGLISH);
+        marker(&mut two, Why::NoVoice);
+        two.keys(1, &typing("peas"));
+        two.gets(1, "peas", 0);
+    }
+
+    /// With nothing that hears, one Escape ends the typing, as if the user had not asked to speak.
+    #[test]
+    fn an_escape_is_not_for_a_dictation_that_did_not_begin() {
+        let mut steps = Steps::new(Names::new(|text| text));
+        steps.keys(&[Key::Tab, Key::Char('A')]);
+        let speak = Input::Speak { language: Language::ENGLISH, faced: true };
+        steps.viewer.input(&mut steps.client, [speak], Instant::now()).unwrap();
+        assert!(steps.viewer.kept.typing());
+        steps.keys(&[Key::Escape]);
+        assert!(!steps.viewer.kept.typing());
+    }
+
+    /// A field takes as many words as it has room for, and the marker says that there were more.
+    #[test]
+    fn a_full_field_says_so() {
+        let (mut two, mut ear) = heard_so_far("Peas");
+        // As long as a line may be, of which a field takes two.
+        let peas = Line::new(&"Peas. ".repeat(340)).unwrap();
+        for full in [None, None, Some(Marker::Says(Why::Full))] {
+            ear.hears(Heard::Ended(Ok(peas.clone())));
+            let times = two.apps[0].got().0.len();
+            two.until(|two, _| two.apps[0].got().0.len() > times);
+            assert_eq!(two.views.marker(Instant::now()), full);
+            two.views.speak(0, Language::ENGLISH);
+            while !matches!(ear.asked(), Ok(ToVoice::Listen { .. })) {}
+        }
     }
 
     /// Whatever the user does, with no wait and the head turning, no key comes to a view that it
@@ -4372,15 +5279,14 @@ pub(crate) mod tests {
         point.map(f32::from).into()
     }
 
-    /// A menu beside a button, and how often that was pressed.
-    #[derive(Default)]
-    struct Tools(Presses);
+    /// A menu of so many items beside a button, and how often that was pressed.
+    struct Tools(Presses, u32);
 
     impl App for Tools {
         type Message = u32;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
-            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
+            let menu = view::menu("Tools", (0..self.1).map(|n| MenuItem::item(format!("Plane {n}"))).collect(), |_| 0);
             s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
         }
 
@@ -4394,7 +5300,7 @@ pub(crate) mod tests {
     #[test]
     fn a_menu_closes_by_a_press_elsewhere() {
         let presses = Presses::default();
-        let mut steps = Steps::new(Tools(presses.clone()));
+        let mut steps = Steps::new(Tools(presses.clone(), 1));
         let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
         let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
         steps.select(at_menu);
@@ -4409,6 +5315,87 @@ pub(crate) mod tests {
             assert_eq!((levels(&steps), *presses.0.lock().unwrap()), (1, pressed));
             assert_eq!(steps.viewer.kept.focus() == Some(menu), pressed == 0);
         }
+    }
+
+    /// The pills of a scroll go once the user has looked elsewhere for a while, and come back as they look
+    /// at it, with the view as it was drawn; and nothing is handed over while neither is so. The select at
+    /// one that is gone, or on its way back, presses nothing. Until there was any gaze they show.
+    #[test]
+    fn pills_show_while_the_user_is_at_their_scroll() {
+        let (mut steps, start) = (Steps::new(Terms), Instant::now());
+        let ((_, beside), (_, at_pill)) = (steps.target(0), steps.target(1));
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!([0, 9].map(|seconds| steps.pill(after(seconds))), [(true, false); 2]);
+        steps.gaze(Some(beside), after(10));
+        assert_eq!(steps.pill(after(10)), (true, false));
+        assert!(steps.viewer.pills.goes().is_some_and(|at| at < after(11)));
+        assert_eq!([11, 12].map(|seconds| steps.pill(after(seconds))), [(false, true), (false, false)]);
+        for (at, scrolls, comes) in [(13, false, true), (13, false, false), (14, true, false)] {
+            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(at) };
+            steps.viewer.input(&mut steps.client, [select], after(at)).unwrap();
+            assert_eq!((steps.is_scrolled(), steps.pill(after(at))), (scrolls, (true, comes)), "{at}");
+        }
+    }
+
+    /// The select at the pill of a menu that is open, but which is on its way back, leaves that open.
+    #[test]
+    fn a_menu_stays_open_for_a_press_at_its_pill() {
+        let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
+        let [(_, at_menu), (_, beside)] = [0, 1].map(|n| steps.target(n));
+        let after = |tenths| start + Duration::from_millis(100) * tenths;
+        steps.select(at_menu);
+        let view = &steps.viewer.shown.as_ref().unwrap().view;
+        let mut targets = view.targets().iter();
+        let n = targets.position(|(at, shown)| matches!(at.part, Part::Scroll(_)) && shown.is_some()).unwrap();
+        let (_, at_pill) = steps.target(n);
+        steps.gaze(Some(beside), after(0));
+        assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
+        let mut pills = |tenths| {
+            let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(tenths) };
+            steps.viewer.input(&mut steps.client, [select], after(tenths)).unwrap();
+            steps.viewer.watch(after(tenths));
+            lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
+        };
+        assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
+    }
+
+    /// A pill that the gaze put the focus on goes too. But Enter and Space press it at once all the same,
+    /// and it stays, wherever the user looks, as long as they go by the keys.
+    #[test]
+    fn a_pill_stays_for_the_keys() {
+        for key in [Key::Enter, Key::Space] {
+            let (mut steps, start) = (Steps::new(Terms), Instant::now());
+            let ((_, beside), (pill, at_pill)) = (steps.target(0), steps.target(1));
+            let after = |seconds| start + Duration::from_secs(seconds);
+            steps.gaze(Some(at_pill), after(0));
+            steps.dwell(after(1));
+            assert_eq!(steps.viewer.kept.focus(), Some(pill));
+            steps.gaze(None, after(1));
+            assert_eq!([1, 2].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+            steps.keys(&[key]);
+            assert!(steps.is_scrolled());
+            assert_eq!([3, 9].map(|seconds| steps.pill(after(seconds))), [(true, true), (true, false)]);
+            // The gaze takes the focus away from there, and then the pill goes.
+            steps.gaze(Some(beside), after(10));
+            assert_eq!([10, 19].map(|seconds| steps.pill(after(seconds)).0), [true; 2]);
+            steps.dwell(after(20));
+            assert_eq!([20, 21].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+        }
+    }
+
+    /// A button, and beside it a text with more than shows.
+    struct Terms;
+
+    impl App for Terms {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let text = (0..60).fold(view::scroll(), |text, line| text.text(format!("Term {line}")));
+            let page = view::row().child(view::column().button("Agree", ())).child(text.build().grow(1.0));
+            s4_rui::View::new(page)
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}
     }
 
     /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
@@ -4860,6 +5847,28 @@ pub(crate) mod tests {
 
     /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
+        used(root, focus, |layout, view, kept| {
+            for &key in keys {
+                layout.key(view, kept, key);
+                *view = layout.draw(kept);
+            }
+        })
+    }
+
+    /// The same, as the user speaks in that target, a field, once `words` were heard.
+    pub(crate) fn heard(root: impl Into<s4_rui::Node<()>>, focus: usize, words: &str) -> Shown {
+        used(root, Some(focus), |layout, view, kept| {
+            layout.listen(view, kept);
+            kept.hears(words);
+        })
+    }
+
+    /// The same, once the user `does` something.
+    fn used(
+        root: impl Into<s4_rui::Node<()>>,
+        focus: Option<usize>,
+        does: impl FnOnce(&Layout, &mut View, &mut Kept),
+    ) -> Shown {
         let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
@@ -4867,22 +5876,36 @@ pub(crate) mod tests {
             view = layout.draw(&mut kept);
         }
         let places = go(&mut levels(0, "app", &view, None), view.levels(), &[], Duration::ZERO);
-        for &key in keys {
-            layout.key(&view, &mut kept, key);
-            view = layout.draw(&mut kept);
-        }
+        does(&layout, &mut view, &mut kept);
+        view = layout.draw(&mut kept);
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, view.levels(), &places, Duration::ZERO);
         Shown { levels: levels.into(), ..Shown::default() }
     }
 
     /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
-    /// pressed, the last still `down` or not, as `orientation` turns the head, all risen to where
-    /// it rests.
-    pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
+    /// pressed, the last still `down` or not, and the user was as loud as these `levels`, as
+    /// `orientation` turns the head, all risen to where it rests.
+    pub(crate) fn tapped(
+        field: usize,
+        labels: &[&str],
+        levels: &[u8],
+        down: bool,
+        orientation: glasses::Quat,
+    ) -> Shown {
         let mut steps = Steps::new(Joins::default());
+        let mut ear = Ear::new(&steps.viewer.voice, || ());
         steps.press(field);
         steps.tap(labels);
+        if let [.., last] = *levels {
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+            levels.iter().for_each(|&level| ear.hears(Heard::Level(level)));
+            let loud = |marker| matches!(marker, Some(Marker::Listens { level, .. }) if level == last);
+            while !loud(steps.viewer.voice.marker(Instant::now())) {
+                thread::yield_now();
+            }
+            steps.viewer.heard(Instant::now());
+        }
         if !down {
             steps.viewer.come_up(Instant::now() + HELD);
         }

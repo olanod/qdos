@@ -23,12 +23,13 @@
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
 //! or a fraction. It is no wider than there is room, as a volume that doesn't show whole
-//! shows nothing: in a row, unless that wraps, it takes two thirds of the panel at most with
-//! anything beside it, and gives way once all of that has, till it is as wide as two lines are high.
-//! In a column that is in a row, it shares the room as the column does. It keeps its height; what is in
-//! it is fitted to its rect, never squeezed.
+//! shows nothing. It keeps its height; what is in it is fitted to its rect, never squeezed.
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
+//!
+//! In a row that doesn't wrap, a volume or a picture (`s4.image`) with anything beside it takes two
+//! thirds of the panel's width at most, and gives way once all of that has, till it is as wide as two
+//! lines are high. In a column that is in a row, it shares the room as the column does.
 //!
 //! What opens over the rest, as a dialog, is laid out on its own once the rest is, in the
 //! panel ([`over`](crate::over)).
@@ -42,8 +43,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
-    WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, PictureRef,
+    Viewport, WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -82,13 +83,13 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
-/// How narrow what is beside a volume may make it: as wide as so many lines are high.
+/// How narrow what is beside a volume or a picture may make it: as wide as so many lines are high.
 const NARROWEST: f32 = 2.0;
-/// How much of the panel's width a volume takes at most with anything beside it: not of its row, which
+/// How much of the panel's width it takes at most with anything beside it: not of its row, which
 /// may be only as wide as what is in it.
 const MOST: f32 = 2.0 / 3.0;
-/// How many times as fast as a volume what is beside it gives way. The volume itself has no small
-/// `flex_shrink` for that, as where those of a row sum to less than 1 it gives way only in part.
+/// How many times as fast as a volume or a picture what is beside it gives way. That has no small
+/// `flex_shrink` itself, as where those of a row sum to less than 1 they give way only in part.
 const YIELDS: f32 = 1e6;
 /// The widest a word is, in ems, for which a text asks for room enough not to break it.
 const LONG_WORD: f32 = 12.0;
@@ -108,7 +109,7 @@ pub struct Layout {
     /// Which document it is of, and the node that one puts the focus on, if any.
     pub(crate) version: Version,
     pub(crate) asked: Option<NodeId>,
-    /// How many texts and nodes were cut, and how many items starved: a view drawn
+    /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
     pub(crate) starved: usize,
@@ -219,12 +220,21 @@ impl Layout {
             match &mut item.what {
                 What::Text(text) => text.wrap(width),
                 What::Field(field) => field.width = (width + SLACK) / field.size,
+                What::Picture(picture) => picture.wrap(item.rect),
                 _ => {}
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
-        let cut = cut + items.iter().filter(squeezed).count();
+        // Under a pixel wide or high, by more than rounding takes off one.
+        let thin = |[[left, top], [right, bottom]]: Rect| (right - left).min(bottom - top) < 0.99;
+        // Whether what is in an item has no room there.
+        let squeezed = |&(i, item): &(usize, &Item)| match &item.what {
+            What::Plot(plot) => plot.squeezed(item.content),
+            What::Picture(picture) => thin(picture.within(item.rect)),
+            What::Scroll => item.end > i + 1 && thin(item.rect),
+            _ => false,
+        };
+        let cut = cut + items.iter().enumerate().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -268,6 +278,11 @@ impl Layout {
     /// Whether what is typed with the focus on `target` goes in it.
     pub fn is_field(&self, target: Target) -> bool {
         self.field(target.node).is_some()
+    }
+
+    /// Whether `target` is a field for a password.
+    pub fn is_password(&self, target: Target) -> bool {
+        self.field(target.node).is_some_and(|field| field.holds == Holds::Secret)
     }
 
     /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
@@ -356,7 +371,7 @@ pub(crate) struct Text {
 }
 
 impl Text {
-    fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
+    pub fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
         let before = match align {
             None | Some(CrossAlign::Start | CrossAlign::Stretch) => 0.0,
             Some(CrossAlign::Center) => 0.5,
@@ -414,20 +429,21 @@ impl Text {
 }
 
 /// A rectangle with round corners behind what is in a box: what it is filled with,
-/// or else see-through; its border, if it has one, within it; its corners' radius, in
-/// pixels, as far as its size allows; and how it stands out of what it is on. What is
-/// in it keeps off its corners. None, by default.
+/// or else see-through; its border, if it has one, within it, and whether that is a
+/// frame, which is thicker; its corners' radius, in pixels, as far as its size allows; and how it
+/// stands out of what it is on. What is in it keeps off its corners. None, by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub fill: Option<Role>,
     pub border: Option<Role>,
+    pub framed: bool,
     pub radius: f32,
     pub stands: Stands,
 }
 
 impl Surface {
     /// The default, for constants.
-    pub const NONE: Surface = Surface { fill: None, border: None, radius: 0.0, stands: Stands::Flat };
+    pub const NONE: Surface = Surface { fill: None, border: None, framed: false, radius: 0.0, stands: Stands::Flat };
 }
 
 /// How a surface stands out of what it is on (`height.rs`): not, as a plate, or as what is to
@@ -470,11 +486,62 @@ impl fmt::Debug for Field {
     }
 }
 
-/// A disc with a letter or two in its middle, and how it is ringed, if it is.
+/// A disc with a letter or two in its middle, or a photo in their place once that is there, and how it is
+/// ringed, if it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Disc {
     pub initials: String,
+    pub photo: Option<PictureRef>,
     pub ring: Option<Role>,
+}
+
+/// A picture, its size where nothing else says one, and the radius of its corners, on the page and on
+/// a plate, all in pixels; and what it shows in words.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Picture {
+    pub of: PictureRef,
+    pub size: [f32; 2],
+    pub radii: [f32; 2],
+    pub alt: Text,
+}
+
+/// How wide what is `own` pixels wide by itself is in the width `available`, where a line is `line` high.
+fn fitted(own: f32, available: AvailableSpace, line: f32) -> f32 {
+    match available {
+        AvailableSpace::Definite(room) => own.min(room.max(0.0)),
+        AvailableSpace::MinContent => own.min(NARROWEST * line),
+        AvailableSpace::MaxContent => own,
+    }
+}
+
+impl Picture {
+    /// How large it is where so much is `known` of that, and else `wide`: no style's `aspect_ratio`
+    /// says it, as taffy goes by none where it asks for the content's size.
+    fn measure(&self, known: Size<Option<f32>>, wide: f32) -> Size<f32> {
+        let [own, high] = self.size;
+        let width = known.width.or(known.height.map(|height| height * own / high)).unwrap_or(wide);
+        Size { width, height: known.height.unwrap_or(width * high / own) }.map(|side| side.min(MAX_PIXELS))
+    }
+
+    /// Where it is in `rect`: in the middle, as large as fits.
+    pub fn within(&self, [[left, top], [right, bottom]]: Rect) -> Rect {
+        let [width, height] = self.size;
+        let scale = ((right - left) / width).min((bottom - top) / height).max(0.0) / 2.0;
+        let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+        [[x - width * scale, y - height * scale], [x + width * scale, y + height * scale]]
+    }
+
+    /// Wraps its alt to where it is in `rect`, but for a margin, and leaves it out unless all of it has
+    /// room there, no word broken.
+    fn wrap(&mut self, rect: Rect) {
+        let line = self.alt.line_height();
+        let [[left, top], [right, bottom]] = self.within(rect);
+        let [width, height] = [right - left - line, bottom - top - line];
+        self.alt.wrap(width.max(0.0));
+        if widest_word(&self.alt.text) * self.alt.size > width || self.alt.lines.len() as f32 * line > height {
+            self.alt.lines.clear();
+        }
+    }
 }
 
 /// The values of a chart.
@@ -553,6 +620,8 @@ pub(crate) enum What {
     Plot(Plot),
     /// A disc, as large as fits in its box, in its middle.
     Disc(Disc),
+    /// A picture, as large as fits in its box, in its middle.
+    Picture(Picture),
 }
 
 impl What {
@@ -572,7 +641,8 @@ impl What {
             | What::Field(_)
             | What::Icon(..)
             | What::Plot(_)
-            | What::Disc(_) => None,
+            | What::Disc(_)
+            | What::Picture(_) => None,
         }
     }
 }
@@ -873,11 +943,10 @@ impl Tree {
     /// at all: it runs a command where it would activate the node, or do nothing; or, if it is
     /// disabled, neither. What else its kind of widget does, as to open, it still does.
     fn commanded(&mut self, mut item: Item) -> Item {
-        let Some((node, runs)) = item.node.and_then(|node| self.commands.remove_entry(&node)) else { return item };
+        let Some(runs) = item.node.and_then(|node| self.commands.remove(&node)) else { return item };
         item.press = match (item.press.take(), runs) {
-            (Some(own), runs) if own.does == Does::Activate => runs.map(|does| Press { does, ..own }),
-            (None, Some(does)) => Some(Press::new(node, Part::Around, does)),
-            (own, _) => own,
+            (Some(own), runs) if own.does == Does::Activate => runs.map(|runs| Press { does: runs.does, ..own }),
+            (own, runs) => own.or(runs),
         };
         // A text that is disabled is as any other.
         item.disabled = item.press.is_none() && item.what.text().is_none();
@@ -938,32 +1007,32 @@ impl Tree {
         }
     }
 
-    /// Keeps a volume to two thirds of the panel's width where anything is beside it in a row, and has
-    /// that give way before the volume does. A row that wraps is left alone: what has no room there goes
-    /// under the rest.
+    /// Keeps a volume or a picture to two thirds of the panel's width where anything is beside it in a
+    /// row, and has that give way before it does. A row that wraps is left alone: what has no room there
+    /// goes under the rest.
     fn share_rows(&mut self) {
-        // How many are in each item, and whether a volume is.
+        // How many are in each item, and whether one of them is such.
         let mut insides = vec![(0, false); self.items.len()];
         for item in self.items.iter().filter(|item| item.over.is_none()) {
-            if let Some((count, has_volume)) = item.parent.and_then(|parent| insides.get_mut(parent)) {
+            if let Some((count, shares)) = item.parent.and_then(|parent| insides.get_mut(parent)) {
                 *count += 1;
-                *has_volume |= matches!(item.what, What::Volume(_));
+                *shares |= matches!(item.what, What::Volume(_) | What::Picture(_));
             }
         }
         let row = |Style { flex_direction, flex_wrap, .. }: &Style| {
             (*flex_direction, *flex_wrap) == (FlexDirection::Row, FlexWrap::NoWrap)
         };
         let (least, most) = (NARROWEST * self.metrics.line, MOST * self.metrics.width);
-        let shares = |((count, has_volume), node): (_, &Node)| count > 1 && has_volume && row(&node.style);
+        let shares = |((count, shares), node): (_, &Node)| count > 1 && shares && row(&node.style);
         let shared: Vec<_> = insides.into_iter().zip(&self.nodes).map(shares).collect();
         for (item, node) in self.items.iter().zip(&mut self.nodes).filter(|(item, _)| item.over.is_none()) {
             if item.parent.and_then(|parent| shared.get(parent)) != Some(&true) {
                 continue;
             }
             match item.what {
-                What::Volume(own) => {
+                What::Volume(own) | What::Picture(Picture { size: [own, _], .. }) => {
                     node.style.max_size.width = Dimension::length(most);
-                    // One that is a part of the row has no width of its own to keep the least of.
+                    // A volume that is a part of the row has no width of its own to keep the least of.
                     if own == 0.0 {
                         node.style.min_size.width = Dimension::length(least);
                     }
@@ -1023,9 +1092,14 @@ impl Tree {
         self.nodes.get_mut(usize::from(node))
     }
 
+    /// What the item of `node` is.
+    fn what(&self, node: taffy::NodeId) -> Option<&What> {
+        self.items.get(usize::from(node)).map(|item| &item.what)
+    }
+
     /// The text `node` is measured as, if it is a leaf of text.
     fn text_of(&self, node: taffy::NodeId) -> Option<&Text> {
-        self.items.get(usize::from(node))?.what.text()
+        self.what(node)?.text()
     }
 
     fn style_of(&self, node: taffy::NodeId) -> &Style {
@@ -1046,24 +1120,22 @@ impl Tree {
         node.asked += 1;
         self.layouts_left = left.unwrap_or_default();
         self.work = Work { layouts: self.work.layouts + 1, measured };
-        if let (Some(Node { style, .. }), Some(text)) = (self.get(id), self.text_of(id)) {
-            return compute_leaf_layout(inputs, style, |_, _| 0.0, |_, available| text.measure(available.width));
-        }
-        if let (Some(Node { style, .. }), Some(&Item { what: What::Volume(own), .. })) =
-            (self.get(id), self.items.get(usize::from(id)))
-        {
-            let width = |available| match available {
-                AvailableSpace::Definite(room) => own.min(room),
-                AvailableSpace::MinContent => own.min(NARROWEST * self.metrics.line),
-                AvailableSpace::MaxContent => own,
-            };
-            let measure = |known: Size<Option<f32>>, available: Size<_>| Size {
-                width: known.width.unwrap_or(width(available.width)),
+        let line = self.metrics.line;
+        let leaf = |measure: &dyn Fn(Size<Option<f32>>, AvailableSpace) -> Size<f32>| {
+            let measure = |known, available: Size<_>| measure(known, available.width);
+            compute_leaf_layout(inputs, self.style_of(id), |_, _| 0.0, measure)
+        };
+        match self.what(id) {
+            Some(What::Text(text)) => leaf(&|_, available| text.measure(available)),
+            Some(What::Picture(picture)) => {
+                leaf(&|known, available| picture.measure(known, fitted(picture.size[0], available, line)))
+            }
+            Some(&What::Volume(own)) => leaf(&|known, available| Size {
+                width: known.width.unwrap_or(fitted(own, available, line)),
                 height: known.height.unwrap_or_default(),
-            };
-            return compute_leaf_layout(inputs, style, |_, _| 0.0, measure);
+            }),
+            _ => compute_flexbox_layout(self, id, inputs),
         }
-        compute_flexbox_layout(self, id, inputs)
     }
 }
 

@@ -13,11 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::Key;
 use qdos_shell::{
     Result, clock,
     scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
-    views::{Clipboard, Views, notice},
+    views::{Clipboard, Typed, Views, notice},
+    voice::Marker,
 };
 use rustix::time::ClockId;
 use s4_conduit::s4_protocol::Viewport;
@@ -26,10 +26,6 @@ use crate::look::Look;
 
 /// The colour behind the panels without a world, or until it is made: about its sky's.
 const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
-/// How long until the world behind the panels is drawn again. Its clouds drift, and the shade on
-/// its floor sways, by a pixel or two at most in that time, and their edges are soft. It is also
-/// how the world comes to show once its pictures are computed, which nothing else tells of.
-const WORLD: Duration = Duration::from_millis(100);
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
 /// How long until a view that could not be told where the pointer is, is told again.
@@ -39,6 +35,8 @@ pub struct Front {
     views: Views,
     /// What shows in place of the views, and on which panel.
     said: Option<(usize, Shown)>,
+    /// Whether a world is behind the panels though no app has one.
+    world: bool,
     look: Look,
     /// The panels that show anything, by their sizes.
     open: [Option<Viewport>; PANELS],
@@ -57,24 +55,35 @@ pub struct Front {
     focused: bool,
 }
 
-/// What the window shows: since when, from where, what is seen on each panel, and whether that
-/// moves by the time.
+/// What the window shows: since when, from where, what is seen on each panel, whether that
+/// moves by the time, the microphone's marker, if any, and whether a world is behind it all.
 struct Drawn {
     at: Instant,
     look: Look,
     seen: [Option<Shown>; PANELS],
     moves: bool,
+    marker: Option<Marker>,
+    world: bool,
 }
 
 impl Front {
-    /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
-    /// a frame may be due for it. They copy to the `clipboard` and paste from it.
-    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
+    /// A window of `size`, with no views yet, and with a `world` always, or only while an app has one.
+    /// Each view calls `wake`, from a thread of its own, once a frame may be due for it. They copy to
+    /// the `clipboard` and paste from it.
+    pub fn new(
+        size: [u32; 2],
+        world: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+        clipboard: impl Clipboard + 'static,
+    ) -> Front {
         let (mut views, look) = (Views::for_window(wake, clipboard), Look::new(size));
         views.have_side(look.side());
+        // Until the desktop says that it is in front.
+        views.marker_seen(false);
         Front {
             views,
             said: None,
+            world,
             look,
             open: [None; PANELS],
             pointer: None,
@@ -88,9 +97,15 @@ impl Front {
         }
     }
 
-    /// Shows the view of the app `name`, over its conduit `view`.
-    pub fn connect(&mut self, name: &str, view: OwnedFd) {
-        self.views.connect(name, view);
+    /// Shows the view of the app `name`, over its conduit `view`. It `may_have_world` behind the panels,
+    /// if it wants one.
+    pub fn connect(&mut self, name: &str, view: OwnedFd, may_have_world: bool) {
+        self.views.connect(name, view, may_have_world);
+    }
+
+    /// Whether a world is behind the panels: the shell's own always, or an app's.
+    fn has_world(&self) -> bool {
+        self.world || self.views.has_world()
     }
 
     /// Whether the user faces the app `name`: its view has the keys, and is not only passed by as
@@ -139,11 +154,13 @@ impl Front {
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        self.views.marker_seen(self.focused && !hidden);
     }
 
     /// The window came in front of the desktop's others, or another did.
     pub fn focused(&mut self, focused: bool) {
         self.focused = focused;
+        self.views.marker_seen(focused && !self.hidden);
         // Of a button let go of elsewhere nothing is told.
         if !focused {
             self.release();
@@ -200,15 +217,15 @@ impl Front {
         }
     }
 
-    /// A press of `key`, or a `repeat` of it.
-    pub fn key(&mut self, key: Key, repeat: bool) {
-        self.views.key(self.look.panel, key, repeat);
+    /// This was `typed` on the keyboard.
+    pub fn typed(&mut self, typed: Typed) {
+        self.views.typed(self.look.panel, typed);
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
-    /// the window shows changed; or later, as its `world` goes on, if it has one; or none while it
-    /// is hidden.
-    pub fn due(&mut self, world: bool) -> Option<Instant> {
+    /// the window shows changed; or later, so long after the last frame as the `world` in that says; or
+    /// none while it is hidden.
+    pub fn due(&mut self, world: Option<Duration>) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
         let told = self.views.gaze(panel, gaze.map(Aim::from));
@@ -223,12 +240,18 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let as_drawn =
-            |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
+        let is = (self.look, self.views.marker(now), self.has_world());
+        let as_drawn = |drawn: &Drawn| {
+            !drawn.moves && (drawn.look, drawn.marker, drawn.world) == is && drawn.seen.iter().zip(&seen).all(same)
+        };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
-        let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
-        [changed, self.turns(now), again, world].into_iter().flatten().min().filter(|_| !self.hidden)
+        let world = self.drawn.as_ref().zip(world).map(|(drawn, again)| drawn.at + again);
+        [changed, self.turns(now), again, world, self.views.marker_due(now)]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|_| !self.hidden)
     }
 
     /// When the ring turns on to the panel it is to rest at, unless it is pulled, or let go of
@@ -237,8 +260,9 @@ impl Front {
         (!self.pulls && (now < self.held || !self.look.rests())).then_some(self.held)
     }
 
-    /// Gives `draw` what the window shows now; it says whether that was shown.
-    pub fn frame(&mut self, draw: impl FnOnce(&Scene) -> Result<bool>) -> Result<()> {
+    /// Gives `draw` what the window shows now, and whether a world is behind it; it says whether that was
+    /// shown.
+    pub fn frame(&mut self, draw: impl FnOnce(&Scene, bool) -> Result<bool>) -> Result<()> {
         let now = Instant::now();
         let turns = self.turns(now).is_some_and(|from| from <= now);
         if let Some(last) = self.turning.filter(|_| turns) {
@@ -248,10 +272,12 @@ impl Front {
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
         let [shift, shift_behind] = self.look.shifts();
-        let scene = Scene { background: SKY, reticle: None, shift, shift_behind, ..scene };
-        let moves = scene.moves();
-        let shown = draw(&scene)?;
-        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
+        let marker = self.views.marker(now);
+        let at = marker.map(|marker| (marker, self.look.marker()));
+        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
+        let (moves, world) = (scene.moves(), self.has_world());
+        let shown = draw(&scene, world)?;
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker, world });
         Ok(())
     }
 
@@ -297,9 +323,14 @@ pub(crate) mod tests {
     use qdos::{CONNECTION_FD, System};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
-        CLOSE, Host,
-        s4_rui::{self, App, Cx, ListItem, ViewContext, view},
+        CLOSE, Host, Server,
+        s4_rui::{self, App, Cx, ListItem, Subscriptions, ViewContext, view},
+        world,
     };
+
+    use panels::Key;
+    use qdos_shell::voice::Why;
+    use speech::{FromVoice, Heard, Language, NoText, ShellEnd, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -338,6 +369,7 @@ pub(crate) mod tests {
                 Some(5 | 6) => {
                     view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build()
                 }
+                Some(9) => view::column().child(view::field("", |_| 9)).build(),
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -386,12 +418,12 @@ pub(crate) mod tests {
         let wake = move || {
             let _ = wake.send(());
         };
-        let (mut front, mut apps) = (Front::new(size, wake.clone(), Empty), Apps::default());
+        let (mut front, mut apps) = (Front::new(size, false, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
             let mut app = app(if name == "aside" { name } else { "ends" });
             app.stdout(stdout);
-            front.connect(name, apps.start(name, app, wake.clone()).unwrap());
+            front.connect(name, apps.start(name, app, wake.clone()).unwrap(), false);
             let (tell, told) = channel();
             thread::spawn(move || {
                 for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
@@ -414,9 +446,9 @@ pub(crate) mod tests {
     /// Draws each frame that is due, until none is: how many.
     fn draw(front: &mut Front) -> usize {
         let mut frames = 0;
-        while let Some(at) = front.due(false) {
+        while let Some(at) = front.due(None) {
             thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
-            front.frame(|_| Ok(true)).unwrap();
+            front.frame(|_, _| Ok(true)).unwrap();
             frames += 1;
         }
         frames
@@ -453,11 +485,11 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
         front.wheel(12.0);
-        front.due(false);
+        front.due(None);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
-        front.key(Key::Down, false);
-        front.key(Key::Enter, false);
+        press(&mut front, Key::Down);
+        press(&mut front, Key::Enter);
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
         drop((front, apps));
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
@@ -511,8 +543,8 @@ pub(crate) mod tests {
             click(&mut front, WIDE, panel, row(1.0));
             assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
             for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
-                front.key(key, false);
-                front.key(Key::Enter, false);
+                press(&mut front, key);
+                press(&mut front, Key::Enter);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
             draw(&mut front);
@@ -571,17 +603,17 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, VIEWPORT, [x, y])));
         point(&mut front, 200.0, 100.0);
-        assert_eq!(front.due(false), None);
+        assert_eq!(front.due(None), None);
         woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
         assert_eq!(rest(&mut front, &woken), 0, "in the same row");
-        front.key(Key::Down, false);
+        press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
         front.resize([800, 600]);
         assert_eq!(draw(&mut front), 1);
-        front.frame(|_| Ok(false)).unwrap();
+        front.frame(|_, _| Ok(false)).unwrap();
         assert_eq!(draw(&mut front), 1, "as it did not show");
     }
 
@@ -592,22 +624,156 @@ pub(crate) mod tests {
         let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
         rest(&mut front, &woken);
         let start = Instant::now();
-        front.frame(|_| Ok(true)).unwrap();
-        assert!(front.due(true).is_some_and(|at| at >= start + WORLD && at <= Instant::now() + WORLD));
+        front.frame(|_, _| Ok(true)).unwrap();
+        let again = Duration::from_millis(100);
+        assert!(front.due(Some(again)).is_some_and(|at| at >= start + again && at <= Instant::now() + again));
         front.hidden(true);
-        front.key(Key::Down, false);
+        press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has the focus");
-        assert_eq!(front.due(true), None);
+        assert_eq!(front.due(Some(again)), None);
         front.hidden(false);
-        assert!(front.due(true).is_some_and(|at| at <= Instant::now()));
+        assert!(front.due(Some(again)).is_some_and(|at| at <= Instant::now()));
+    }
+
+    /// An app that says the same all along, with a world or without, as it was told last.
+    struct Outside(Receiver<bool>, bool);
+
+    impl App for Outside {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().text("a garden");
+            s4_rui::View::new(if self.1 { page.child(world().unwrap()) } else { page })
+        }
+
+        fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
+            self.1 = self.0.try_iter().last().unwrap_or(self.1);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<()> {
+            Subscriptions::new().timer("look", 1, |_| ())
+        }
+    }
+
+    /// A world comes and goes with a frame as its app says, though all else shows as before, and goes
+    /// with the app.
+    #[test]
+    fn a_world_is_drawn_as_it_comes_and_goes() {
+        let (wake, woken) = channel();
+        let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("garden", shell, true);
+        let (tell, told) = channel();
+        let mut server = Some(Server::new(view, Outside(told, false)).unwrap());
+        let mut drawn = false;
+        // As the window draws: only what is due, and after it was woken.
+        let mut comes = |server: &mut Option<Server>, is| {
+            let deadline = Instant::now() + SOON;
+            while drawn != is {
+                assert!(Instant::now() < deadline, "{is}");
+                if let Some(server) = server {
+                    assert!(server.turn().unwrap().is_continue());
+                }
+                if woken.recv_timeout(Duration::from_millis(1)).is_err() {
+                    continue;
+                }
+                while let Some(at) = front.due(None) {
+                    thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let shown = front.frame(|_, world| {
+                        drawn = world;
+                        Ok(true)
+                    });
+                    shown.unwrap();
+                }
+            }
+        };
+        for is in [true, false, true] {
+            tell.send(is).unwrap();
+            comes(&mut server, is);
+        }
+        server = None;
+        comes(&mut server, false);
     }
 
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
-        let mut front = Front::new(SIZE, || (), Empty);
-        front.frame(|_| Ok(true)).unwrap();
-        assert_eq!(front.due(false), None);
+        let mut front = Front::new(SIZE, false, || (), Empty);
+        front.frame(|_, _| Ok(true)).unwrap();
+        assert_eq!(front.due(None), None);
+    }
+
+    /// A press of `key`.
+    fn press(front: &mut Front, key: Key) {
+        front.typed(Typed::Key { key, repeat: false });
+    }
+
+    /// A window that is not in front yet, with an app whose field has the focus, and the process that
+    /// hears; and what ends with them.
+    fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
+        let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
+        let (shell, ear) = ShellEnd::pair().unwrap();
+        front.connect("voice", rustix::io::dup(&shell).unwrap(), false);
+        click(&mut front, SIZE, 0, row(9.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(9));
+        rest(&mut front, &woken);
+        press(&mut front, Key::Tab);
+        (front, woken, apps, ear)
+    }
+
+    /// The window shows the marker as the user is heard, and what is said of a dictation for as long as
+    /// that is to be read, though the app shows nothing new.
+    #[test]
+    fn the_marker_comes_and_goes_in_a_window_at_rest() {
+        let (mut front, woken, _apps, ear) = with_voice();
+        front.focused(true);
+        front.typed(Typed::speak(false));
+        let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
+        let marker = |front: &mut Front| {
+            rest(front, &woken);
+            front.drawn.as_ref().unwrap().marker
+        };
+        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
+        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 90, hint: true }));
+        ear.send(&FromVoice { id, heard: Heard::Ended(Err(NoText::NothingHeard)) }).unwrap();
+        woken.recv_timeout(SOON).unwrap();
+        let mut shown = Vec::new();
+        while let Some(at) = front.due(None) {
+            thread::sleep(at.saturating_duration_since(Instant::now()));
+            front.frame(|_, _| Ok(true)).unwrap();
+            shown.push(front.drawn.as_ref().unwrap().marker);
+        }
+        shown.dedup();
+        assert_eq!(shown, [Some(Marker::Says(Why::NothingHeard)), None]);
+    }
+
+    /// The user is heard only in a window that is in front and in sight.
+    #[test]
+    fn a_window_left_hears_nothing() {
+        let (mut front, woken, _apps, ear) = with_voice();
+        let is_not_heard = |front: &mut Front| {
+            front.typed(Typed::speak(false));
+            rest(front, &woken);
+            assert!(matches!(ear.try_recv(), Ok(None)));
+        };
+        is_not_heard(&mut front);
+        // Shown again it is not in front by that, nor is it shown as it comes in front.
+        front.hidden(true);
+        front.hidden(false);
+        is_not_heard(&mut front);
+        front.hidden(true);
+        front.focused(true);
+        is_not_heard(&mut front);
+        front.hidden(false);
+        let leaves: [fn(&mut Front, bool); 2] = [|front, left| front.focused(!left), Front::hidden];
+        for leave in leaves {
+            front.typed(Typed::speak(false));
+            assert!(matches!(ear.recv(), Ok(ToVoice::Listen { .. })));
+            leave(&mut front, true);
+            assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Cancel { .. }))));
+            leave(&mut front, false);
+        }
     }
 
     /// Which of the apps the user faces `now`.
@@ -684,9 +850,9 @@ pub(crate) mod tests {
         // In a row, far more than a change brings.
         let mut frames = 0;
         while frames < 20 {
-            front.frame(|_| Ok(true)).unwrap();
+            front.frame(|_, _| Ok(true)).unwrap();
             frames += 1;
-            if front.due(false).is_none() {
+            if front.due(None).is_none() {
                 woken.recv_timeout(SOON).expect("it turns");
                 frames = 0;
             }
@@ -700,10 +866,10 @@ pub(crate) mod tests {
         click(&mut front, SIZE, 0, row(3.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(3));
         rest(&mut front, &woken);
-        front.key(Key::Tab, false);
+        press(&mut front, Key::Tab);
         // Again if the machine was too busy to draw it on its way.
         let goes = (0..10).any(|_| {
-            front.key(Key::Space, false);
+            press(&mut front, Key::Space);
             assert_eq!(pressed.recv_timeout(SOON), Ok(3));
             rest(&mut front, &woken) > 10
         });
@@ -716,16 +882,16 @@ pub(crate) mod tests {
     fn a_busy_view_is_told_later() {
         let busy = Arc::new(Mutex::new(()));
         let (held, gate) = (busy.lock().unwrap(), busy.clone());
-        let mut front = Front::new(SIZE, move || drop(gate.lock()), Empty);
+        let mut front = Front::new(SIZE, false, move || drop(gate.lock()), Empty);
         // No app is at the other end, of which the view's thread is to tell the window: it is
         // kept there, and takes nothing it is given.
         let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("gone", view);
+        front.connect("gone", view, false);
         let start = Instant::now();
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {
             front.point(points.next().map(|x| [x, 400.0]));
-            front.due(false).inspect(|_| front.frame(|_| Ok(true)).unwrap())
+            front.due(None).inspect(|_| front.frame(|_, _| Ok(true)).unwrap())
         };
         while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
             assert!(start.elapsed() < SOON);
@@ -740,8 +906,8 @@ pub(crate) mod tests {
         let (mut front, _, _apps, _) = rows(["rows"], SIZE);
         let start = Instant::now();
         front.swipe([300.0, 0.0]);
-        front.frame(|_| Ok(true)).unwrap();
-        assert!(front.due(false) >= Some(start + HELD));
+        front.frame(|_, _| Ok(true)).unwrap();
+        assert!(front.due(None) >= Some(start + HELD));
         draw(&mut front);
         assert!(front.look.rests());
     }

@@ -16,11 +16,14 @@ use rustix::{
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType, socketpair},
     time::{ClockId, clock_gettime},
 };
-use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode};
+use s4_protocol::{
+    Document, Message, NodeId, Patch, PatchOp, ServerHello, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode,
+};
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
 
+mod blobs;
 mod files;
 mod spatial;
 
@@ -250,6 +253,22 @@ impl App for Size {
     fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
 }
 
+/// Whether it has a world, which it shows and tells, and a button that changes that.
+struct Garden(bool);
+
+impl App for Garden {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let page = view::column().text(format!("outside: {}", self.0)).button("go", ());
+        View::new(if self.0 { page.child(world().unwrap()) } else { page })
+    }
+
+    fn update(&mut self, _go: (), _cx: &mut Cx<()>) {
+        self.0 = !self.0;
+    }
+}
+
 /// Two connected ends of a conduit.
 fn pair() -> (OwnedFd, OwnedFd) {
     socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
@@ -259,7 +278,7 @@ const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_width: 640, p
 
 /// A shell over `socket`, its hello sent.
 fn shell(socket: OwnedFd) -> Client {
-    Client::connect(socket, VIEWPORT, false).unwrap()
+    Client::connect(socket, VIEWPORT, Offers::default()).unwrap()
 }
 
 /// A shell and an app's view, connected, the shell's hello sent.
@@ -339,12 +358,83 @@ fn count(client: &Client) -> i64 {
     (0..100).find(|n| node(client, "text", &format!("count {n}")).is_some()).expect("a count")
 }
 
+/// What `client` takes of all it was sent.
+fn take(client: &mut Client) -> Vec<Received> {
+    (0..16).filter_map(|_| client.try_recv().unwrap()).collect()
+}
+
 /// Reduces what `client` is sent, waiting for it, until `done`.
 fn until(client: &mut Client, done: impl Fn(&Client) -> bool) {
     let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
     while !done(client) {
         assert_eq!(poll(&mut [PollFd::new(client, PollFlags::IN)], Some(&timeout)).unwrap(), 1, "nothing came");
         client.try_recv().unwrap();
+    }
+}
+
+/// A session whose frames pass through the test, which keeps them.
+struct Relayed {
+    client: Client,
+    server: Server,
+    shell_end: Conduit<Frame, Frame>,
+    app_end: Conduit<Frame, Frame>,
+    from_app: Vec<Vec<u8>>,
+    from_shell: Vec<Vec<u8>>,
+}
+
+impl Relayed {
+    fn new<A: App + Send>(app: A) -> Relayed {
+        let ((socket, shell_end), (app_end, view)) = (pair(), pair());
+        let [shell_end, app_end] = [shell_end, app_end].map(|end| Conduit::try_from(end).unwrap());
+        let (client, server) = (shell(socket), Server::new(view, app).unwrap());
+        Relayed { client, server, shell_end, app_end, from_app: Vec::new(), from_shell: Vec::new() }
+    }
+
+    /// Passes on what the shell sent, turns the app, and passes on what it sent: what the shell
+    /// takes of that.
+    fn step(&mut self) -> Vec<Received> {
+        while let Some(frame) = self.shell_end.try_recv().unwrap() {
+            self.app_end.send(&frame).unwrap();
+            self.from_shell.push(frame.0);
+        }
+        turn(&mut self.server);
+        while let Some(frame) = self.app_end.try_recv().unwrap() {
+            self.shell_end.send(&frame).unwrap();
+            self.from_app.push(frame.0);
+        }
+        take(&mut self.client)
+    }
+}
+
+fn core(kind: &str, node: NodeId) -> WidgetInstance {
+    WidgetInstance::leaf(node, TypeRef::new(Identifier::new(kind).unwrap(), 1).unwrap())
+}
+
+/// The app's end of a conduit, driven by hand.
+struct Script(Conduit<Frame, Frame>);
+
+/// A shell and an app driven by hand, which has said hello with the extension, and sent `document`.
+fn script_of(document: Document) -> (Client, Script) {
+    let (socket, app) = pair();
+    let mut client = shell(socket);
+    let script = Script(Conduit::try_from(app).unwrap());
+    script.0.try_recv().unwrap().expect("the hello");
+    script.say(&Message::ServerHello(ServerHello {
+        application: Identifier::new("test").unwrap(),
+        session: 1,
+        resumed: false,
+        limits: LIMITS,
+        capabilities: extension(),
+        grants: grants(),
+    }));
+    script.say(&Message::Document(document));
+    assert_eq!(take(&mut client), [Received::Document]);
+    (client, script)
+}
+
+impl Script {
+    fn say(&self, message: &Message) {
+        self.0.send(&Frame(s4_protocol::encode(message, LIMITS).unwrap())).unwrap();
     }
 }
 
@@ -452,7 +542,8 @@ fn an_app_is_told_a_new_size_of_its_view() {
 #[test]
 fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
     for (has_side, wants, is) in [(true, true, true), (true, false, false), (false, true, false)] {
-        let connect = |socket| Client::connect(socket, VIEWPORT, has_side).unwrap();
+        let connect =
+            |socket| Client::connect(socket, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
         let (shell, view) = pair();
         let (mut client, mut server) = (connect(shell), Server::new(view, Size).unwrap());
         if wants {
@@ -462,11 +553,70 @@ fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
             turn(&mut server);
             assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
             assert_eq!(client.is_at_side(), is, "{has_side} {wants}");
+            assert!(client.link.state.negotiated_grants().facilities.is_empty());
             let (shell, view) = pair();
             client = connect(shell);
             server.reconnect(view).unwrap();
         }
     }
+}
+
+/// A world is there as an app's view says so and only if the app may have one: without it the view is as
+/// it would be, and the app knows no difference.
+#[test]
+fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
+    for may in [true, false] {
+        let (shell, view) = pair();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may, ..Offers::default() }).unwrap();
+        let mut server = Server::new(view, Garden(false)).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.drawing().is_some());
+        assert!(!client.has_world());
+        for outside in [true, false, true] {
+            press(&mut client, "go");
+            turn(&mut server);
+            until(&mut client, |client| node(client, "text", &format!("outside: {outside}")).is_some());
+            assert_eq!(client.has_world(), may && outside);
+        }
+    }
+}
+
+/// An app that may have no world and says so all the same, in a document or a patch, is refused.
+#[test]
+fn a_world_that_the_app_may_not_have_is_refused() {
+    let kind = world::kind().unwrap();
+    for patches in [true, false] {
+        let (mut client, mut server) = connect(Counter::default());
+        hello(&mut client, &mut server);
+        let mut document = client.documents().document().unwrap().clone();
+        let node = WidgetInstance::leaf(1 << 20, kind.clone());
+        let message = if patches {
+            Message::Patch(Patch {
+                document: document.document,
+                base_revision: document.revision,
+                revision: document.revision + 1,
+                input_ack: 0,
+                ops: vec![PatchOp::Insert { parent: document.root.id, index: 0, node }],
+                focus: None,
+            })
+        } else {
+            document.revision += 1;
+            document.root.children.push(node);
+            Message::Document(document)
+        };
+        assert!(client.link.receive(&s4_protocol::encode(&message, LIMITS).unwrap()).is_err());
+        assert!(!client.has_world());
+    }
+}
+
+/// Deeper in the view it says nothing.
+#[test]
+fn a_world_is_only_in_the_root() {
+    let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
+    let column = |inside| node(kind("s4.column", 1).unwrap(), vec![inside]);
+    let world = || node(world::kind().unwrap(), Vec::new());
+    assert!(world::is_in(&column(world())));
+    assert!(!world::is_in(&column(column(world()))) && !world::is_in(&world()));
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,
@@ -618,7 +768,6 @@ fn a_press_from_a_drawing_of_another_document_is_not_sent() {
     let frame = s4_protocol::encode(&Message::Document(document), LIMITS).unwrap();
     assert_eq!(client.link.receive(&frame).unwrap().1, Observe::Apply);
     assert_eq!(button(&client, "+"), plus);
-    assert!(client.is_stale(plus, drawn) && !client.is_stale(plus, client.drawing().unwrap()));
     assert!(matches!(client.try_send(UiEvent::Activate { node: plus }, drawn), Err(Error::Stale)));
     send(&mut client, UiEvent::Activate { node: plus });
 }
@@ -667,7 +816,7 @@ fn an_invoke_of_a_disabled_command_is_not_sent() {
     let root = hello(&mut client, &mut server);
     let save = &root.interaction.commands[0];
     assert_eq!((save.id.as_str(), save.enabled), ("save", false));
-    let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone() };
+    let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone(), pressed: None };
     let drawn = client.drawing().unwrap();
     assert!(matches!(client.try_send(invoke, drawn), Err(Error::Stale)));
     turn(&mut server);

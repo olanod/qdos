@@ -12,9 +12,12 @@
 //! adds the item; what it will not have pressed at all, it gives to [`Tree::disable`].
 //!
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
-//! it has one, and what is in it.
+//! it has one, and what is in it. One of a kind that is neither S4's nor a volume has no place
+//! here: it says something to the shell, which offered to take that kind.
 
-use s4_protocol::{CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
+use s4_protocol::{
+    CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, is_reserved_widget_id, spatial,
+};
 use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
@@ -22,7 +25,7 @@ use crate::{
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
-use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, gap, padding, shown_as, square};
+use looks::{ABOVE, APART, BESIDE, HEADING, ROW_RADIUS, SMALL, framed, gap, padding, shown_as, square};
 pub(crate) use looks::{CONTROL_LINES, OVER};
 use props::Props;
 
@@ -39,6 +42,7 @@ mod dialog;
 mod field;
 mod folds;
 mod form_field;
+mod image;
 mod link;
 mod listbox;
 mod looks;
@@ -75,7 +79,13 @@ impl Tree {
         let at = at.zoned(node);
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
-            return if volume { self.volume(node, at) } else { self.other(node, at) };
+            return if volume {
+                self.volume(node, at)
+            } else if is_reserved_widget_id(node.kind.as_str()) {
+                self.other(node, at)
+            } else {
+                Some(())
+            };
         };
         match kind {
             CoreWidget::AppShell => self.app_shell(node, at),
@@ -87,7 +97,7 @@ impl Tree {
                 self.children(node, inside)
             }
             CoreWidget::Text => self.plain(node, at),
-            CoreWidget::Image => self.other(node, at),
+            CoreWidget::Image => self.image(node, at),
             CoreWidget::Button => self.button(node, at),
             CoreWidget::Field => self.field(node, at),
             CoreWidget::Checkbox => self.checkbox(node, None, at),
@@ -132,18 +142,20 @@ impl Tree {
         }
     }
 
-    /// A column, or a row, of what is in `node`. One that names a command has a list's row's
-    /// corners, and the room around what is in it, for the focus's ring to be clear of that,
-    /// unless the app gives it a padding: one of zero is none given.
+    /// A column, or a row, of what is in `node`, framed if it is the chosen one of several. One that
+    /// may be that, or names a command, has a list's row's corners, and the room around what is in
+    /// it, for the focus's ring to be clear of that, unless the app gives it a padding: one of zero
+    /// is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
         let (mut surface, mut style) = (Surface::default(), self.directed(node.layout, direction, at));
-        if node.interaction.invoke.is_some() {
+        if node.interaction.invoke.is_some() || node.flag("selected").is_some() {
             let Metrics { ch, line, .. } = self.metrics;
             surface.radius = ROW_RADIUS * line;
             if node.layout.padding == Insets::default() {
                 style.padding = padding(BESIDE * ch, ABOVE * line);
             }
         }
+        framed(node, &mut surface, &mut style);
         let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
     }

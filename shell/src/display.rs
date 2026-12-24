@@ -15,6 +15,7 @@ use std::{
     io::ErrorKind,
     iter,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    sync::Arc,
     time::Duration,
 };
 
@@ -332,7 +333,7 @@ impl Display {
     /// a CRTC left on in it, a mode changes nothing, and a link that failed or was lost
     /// since, as by glasses unplugged, would stay off. A `world`, if any, is behind the scene,
     /// on a display that `shows_worlds`.
-    pub fn show(&mut self, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> Result<()> {
+    pub fn show(&mut self, gpu: &Gpu, scene: &Scene, world: Option<&Arc<World>>) -> Result<()> {
         let apart = self.apart.as_mut().and_then(Option::as_mut);
         // A display that can't show a world apart shows none.
         let world = world.filter(|_| apart.is_some());

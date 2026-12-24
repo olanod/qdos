@@ -5,6 +5,8 @@
 
 use std::thread;
 
+use pictures::Pixel;
+
 /// The sky at the horizon, which far things fade into.
 pub const HORIZON: [f32; 3] = [0.90, 0.915, 0.865];
 /// How far up and down the sky's picture reaches, in radians.
@@ -19,10 +21,10 @@ const LEVELS: usize = 8;
 /// Where the light comes from, as the eye sees it: from the left, above and behind.
 const LIGHT: [f32; 3] = [-0.451, 0.731, 0.511];
 
-/// A picture, `size` wide and high, its pixels red first, then in smaller and smaller levels.
+/// A picture, `size` wide and high, its pixels, then those of smaller and smaller levels.
 pub struct Texture {
     pub size: [u32; 2],
-    pub levels: Vec<Vec<u8>>,
+    pub levels: Vec<Vec<Pixel>>,
 }
 
 /// All of them.
@@ -38,9 +40,9 @@ pub struct Textures {
 }
 
 impl Textures {
-    /// Computes them, on every core: about a second on a laptop. That is with this crate at
-    /// `opt-level = 3`, and over ten times as long at 0 or "z": a program from another workspace
-    /// sets it in a profile of its own, as this one's `Cargo.toml` does.
+    /// Computes them, on every core: about a second on a laptop. That is with this crate and
+    /// `pictures` at `opt-level = 3`, and over ten times as long at 0 or "z": a program from another
+    /// workspace sets it in a profile of its own, as this one's `Cargo.toml` does.
     pub fn compute() -> Textures {
         Textures {
             tiles: texture([2048, 2048], LEVELS, tiles()),
@@ -60,35 +62,19 @@ type Rgba = [f32; 4];
 fn texture(size: [u32; 2], count: usize, colour: impl Fn([f32; 2]) -> Rgba + Sync) -> Texture {
     let colour = &colour;
     let [width, height] = size.map(|side| side as usize);
-    let mut first = vec![0; width * height * 4];
+    let mut first = vec![[0; 4]; width * height];
     let rows = height.div_ceil(thread::available_parallelism().map_or(1, usize::from));
     thread::scope(|scope| {
-        for (part, pixels) in first.chunks_mut(rows * width * 4).enumerate() {
+        for (part, pixels) in first.chunks_mut(rows * width).enumerate() {
             scope.spawn(move || {
-                for (n, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                for (n, pixel) in pixels.iter_mut().enumerate() {
                     let at = [n % width, part * rows + n / width].map(|c| c as f32 + 0.5);
                     *pixel = colour([at[0] / width as f32, at[1] / height as f32]).map(|c| (255.0 * c + 0.5) as u8);
                 }
             });
         }
     });
-    let mut levels = vec![first];
-    for nth in 1..count {
-        levels.push(half(&levels[nth - 1], width >> (nth - 1)));
-    }
-    Texture { size, levels }
-}
-
-/// The picture `of`, `width` pixels wide, at half its size.
-fn half(of: &[u8], width: usize) -> Vec<u8> {
-    let squares = of.chunks_exact(8 * width).flat_map(|rows| {
-        let (above, below) = rows.split_at(4 * width);
-        above.as_chunks::<8>().0.iter().zip(below.as_chunks::<8>().0)
-    });
-    let mean = |(a, b): (&[u8; 8], &[u8; 8])| {
-        [0, 1, 2, 3].map(|c| ([a[c], a[c + 4], b[c], b[c + 4]].map(u16::from).iter().sum::<u16>() / 4) as u8)
-    };
-    squares.flat_map(mean).collect()
+    Texture { size, levels: pictures::levels(first, width).take(count).collect() }
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], part: f32) -> [f32; 3] {
@@ -341,11 +327,8 @@ mod tests {
         let Texture { levels, .. } =
             texture([256, 128], LEVELS, |[u, _]| [if u < 0.5 { 0.2 } else { 0.6 }, 0.4, 0.0, 1.0]);
         for (nth, level) in levels.iter().enumerate() {
-            assert_eq!(level.len(), (256 >> nth) * (128 >> nth) * 4);
-            assert_eq!(
-                (level[..4].to_vec(), level[level.len() - 4..].to_vec()),
-                (vec![51, 102, 0, 255], vec![153, 102, 0, 255])
-            );
+            assert_eq!(level.len(), (256 >> nth) * (128 >> nth));
+            assert_eq!([level[0], level[level.len() - 1]], [[51, 102, 0, 255], [153, 102, 0, 255]]);
         }
     }
 }

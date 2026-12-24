@@ -5,13 +5,14 @@
 //! The kernel repeats a key that is held, which is then what `Key::repeated` says. The
 //! characters are those of a layout, US or Colemak-DH, which Meta+Space switches for all
 //! keyboards at once. With Ctrl, Alt or Meta down, no other key is one of these, so Alt+Tab is
-//! not Tab.
+//! not Tab; but Ctrl+Z takes back what the user said last, and Ctrl+Space has them speak, with Shift
+//! in the other language.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
-use qdos_shell::keymap::Keymap;
+use qdos_shell::{keymap::Keymap, views::Typed};
 use rusty_input::{InputEvent, KeyState, codes};
 
 /// The keyboards given, and what their keys type.
@@ -55,9 +56,9 @@ impl Keyboards {
     }
 
     /// The keys typed on the keyboards `ready` says, in the order of `files`: of
-    /// each, what one read gives, and whether it is a repeat. A keyboard whose file
-    /// fails, as one taken back does, is dropped.
-    pub fn read(&mut self, ready: impl IntoIterator<Item = bool>) -> Vec<(Key, bool)> {
+    /// each, what one read gives. A keyboard whose file fails, as one taken back does,
+    /// is dropped.
+    pub fn read(&mut self, ready: impl IntoIterator<Item = bool>) -> Vec<Typed> {
         let (mut keys, mut ready) = (Vec::new(), ready.into_iter());
         self.keyboards.retain_mut(|keyboard| {
             if !ready.next().unwrap_or_default() {
@@ -91,12 +92,12 @@ const MODIFIERS: [u16; 8] = [
     codes::KEY_RIGHTMETA,
 ];
 const SHIFT: u8 = 0b11;
+const CTRL: u8 = 0b1100;
 const META: u8 = 0b1100_0000;
 
 impl Keyboard {
-    /// The key that `event` is, if any, with the modifiers down and `keymap`, which it may
-    /// change; and whether it is a repeat.
-    fn key(&mut self, event: InputEvent, keymap: &mut Keymap) -> Option<(Key, bool)> {
+    /// What `event` types, if anything, with the modifiers down and `keymap`, which it may change.
+    fn key(&mut self, event: InputEvent, keymap: &mut Keymap) -> Option<Typed> {
         // Events were lost, a modifier's release among them maybe.
         if (event.kind, event.code) == (codes::EV_SYN, codes::SYN_DROPPED) {
             self.held = 0;
@@ -111,11 +112,18 @@ impl Keyboard {
             return None;
         }
         let (shift, repeat) = (self.held & SHIFT != 0, state == KeyState::Repeat);
+        let only = |modifier: u8| self.held & modifier != 0 && self.held & !modifier == 0;
+        let pressed = state == KeyState::Pressed;
         let key = match event.code {
-            codes::KEY_SPACE if state == KeyState::Pressed && self.held & META != 0 && self.held & !META == 0 => {
+            codes::KEY_SPACE if pressed && only(META) => {
                 *keymap = keymap.other();
                 return None;
             }
+            codes::KEY_SPACE if pressed && self.held & CTRL != 0 && only(CTRL | SHIFT) => {
+                return Some(Typed::speak(shift));
+            }
+            // Where both layouts have the z.
+            codes::KEY_Z if pressed && only(CTRL) => Key::Undo,
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
             codes::KEY_TAB if shift => Key::BackTab,
             codes::KEY_TAB => Key::Tab,
@@ -135,7 +143,7 @@ impl Keyboard {
             code => Key::Char(keymap.character(code, shift)?),
         };
         let key = if repeat { key.repeated()? } else { key };
-        Some((key, repeat))
+        Some(Typed::Key { key, repeat })
     }
 }
 
@@ -160,8 +168,8 @@ mod tests {
     /// What a keyboard makes of key `events`, presses (1), repeats (2) and releases (0),
     /// with `keymap`.
     fn typed_with(keymap: &mut Keymap, keyboard: &mut Keyboard, events: &[(u16, i32)]) -> Vec<Key> {
-        let keys = events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value), keymap));
-        keys.map(|(key, _)| key).collect()
+        let typed = events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value), keymap));
+        typed.map(|typed| if let Typed::Key { key, .. } = typed { key } else { panic!("{typed:?}") }).collect()
     }
 
     fn typed(keyboard: &mut Keyboard, events: &[(u16, i32)]) -> Vec<Key> {
@@ -207,10 +215,36 @@ mod tests {
         assert_eq!(keyboard.key(event(codes::EV_SYN, codes::SYN_DROPPED, 0), &mut Keymap::default()), None);
         assert_eq!(typed(&mut keyboard, &[(tab, 1), (codes::KEY_F1, 1), (tab, 3), (tab, i32::MIN)]), [Key::Tab]);
         assert_eq!(keyboard.key(event(u16::MAX, tab, 1), &mut Keymap::default()), None);
-        // With Ctrl, Alt or Meta down, no key, Shift or not.
+        // With Ctrl, Alt or Meta down, no key, Shift or not, but for one.
         for modifier in [codes::KEY_LEFTCTRL, codes::KEY_RIGHTALT, codes::KEY_LEFTMETA] {
             let events = [(modifier, 1), (tab, 1), (enter, 1), (codes::KEY_A, 1), (modifier, 0), (tab, 1)];
             assert_eq!(typed(&mut keyboard, &events), [Key::Tab]);
+        }
+    }
+
+    /// Ctrl+Z takes back, once a press, and with nothing else held.
+    #[test]
+    fn ctrl_z_takes_back() {
+        let z = [1, 2, 0].map(|value| (codes::KEY_Z, value));
+        assert_eq!(typed(&mut keyboard(), &[&[(codes::KEY_RIGHTCTRL, 1)], &z[..]].concat()), [Key::Undo]);
+        let both = [(codes::KEY_LEFTCTRL, 1), (codes::KEY_LEFTSHIFT, 1)];
+        assert_eq!(typed(&mut keyboard(), &[&both, &z[..]].concat()), []);
+    }
+
+    /// Ctrl+Space has the user speak, with either Shift in the other language, once a press, and with
+    /// nothing else held.
+    #[test]
+    fn ctrl_space_has_the_user_speak() {
+        let space = [1, 2, 0].map(|value| (codes::KEY_SPACE, value));
+        for (held, typed) in [
+            (&[codes::KEY_LEFTCTRL][..], vec![Typed::speak(false)]),
+            (&[codes::KEY_RIGHTCTRL, codes::KEY_LEFTSHIFT], vec![Typed::speak(true)]),
+            (&[codes::KEY_LEFTCTRL, codes::KEY_LEFTALT], vec![]),
+        ] {
+            let (mut keyboard, mut keymap) = (keyboard(), Keymap::default());
+            let events = held.iter().map(|&code| (code, 1)).chain(space);
+            let mut key = |(code, value)| keyboard.key(event(codes::EV_KEY, code, value), &mut keymap);
+            assert_eq!(events.filter_map(&mut key).collect::<Vec<_>>(), typed, "{held:?}");
         }
     }
 
@@ -287,7 +321,8 @@ mod tests {
         let typed = records(&[&tab[..], &[(codes::KEY_ENTER, 1)]].concat());
         rustix::io::write(&writer, &typed).unwrap();
         assert_eq!(keyboards.read([false]), []);
-        assert_eq!(keyboards.read([true]), [(Key::Tab, false), (Key::Tab, true), (Key::Enter, false)]);
+        let typed = [(Key::Tab, false), (Key::Tab, true), (Key::Enter, false)];
+        assert_eq!(keyboards.read([true]), typed.map(|(key, repeat)| Typed::Key { key, repeat }));
         assert_eq!(keyboards.read([true]), [], "none waiting");
         rustix::io::write(&writer, &records(&[(codes::KEY_UP, 1)])[..10]).unwrap();
         assert_eq!(keyboards.read([true]), []);

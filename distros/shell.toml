@@ -3,7 +3,8 @@
 # panel, and the keyboards' keys go to the shell. The stand-in keeps power.
 [app.demo]
 package = "qdos-demo"
-grants = []
+# It may have a world behind the panels: a switch of its own asks for one.
+grants = ["world"]
 conduits = ["shell"]
 # A demo: its failure does not roll an update back.
 optional = true
@@ -23,6 +24,16 @@ optional = true
 # with words of Android's, under Apache 2.0, and links S4, under the AGPL: their
 # licences go with it.
 licences = ["support/panels/fonts/OFL.txt", "shell/words/NOTICE.txt", "support/s4-conduit/AGPL-3.0.txt"]
+
+# What hears for the shell, which knows it by this name.
+[app.voice]
+package = "qdos-voice"
+grants = ["microphone"]
+conduits = ["shell"]
+# Without it the user types.
+optional = true
+# It finds the pauses with a model under the MIT licence.
+licences = ["voice/src/finder.LICENSE"]
 
 [app.test]
 package = "qdos-user-test"

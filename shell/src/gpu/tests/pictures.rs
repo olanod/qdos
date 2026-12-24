@@ -2,24 +2,26 @@
 //! a pixel, and of all that the wearer sees, for someone to look at:
 //! `pictures/<name>.png` in the target folder.
 
-use std::{fs::File, io::BufWriter};
+use std::io::BufWriter;
 
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
+    Bytes,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Side,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
         SortDirection, TableCell, TableRow, Tone, view,
     },
 };
 
 use super::*;
 use crate::{
-    scene::tests::panel,
+    gpu,
+    scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
+        tests::{at_rest, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -42,8 +44,8 @@ fn views_are_drawn_as_pictures() {
         ("alerts", drawn_as(alerts(), None)),
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
-        ("avatars", drawn_as(avatars(), None)),
-        ("avatars-large", drawn_as(large_avatars(), None)),
+        ("avatars", avatars()),
+        ("avatars-large", large_avatars()),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
@@ -55,6 +57,11 @@ fn views_are_drawn_as_pictures() {
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
         ("choices", drawn_as(choices(), None)),
+        ("chosen", chosen(None)),
+        ("chosen-focused", chosen(Some(1))),
+        ("chosen-beside-focused", chosen(Some(0))),
+        ("chosen-row-focused", chosen(Some(3))),
+        ("chosen-tight-focused", chosen(Some(5))),
         ("commands-focused", drawn_as(beds(), Some(0))),
         ("commands-row-focused", drawn_as(beds(), Some(2))),
         ("commands-text-focused", drawn_as(beds(), Some(4))),
@@ -75,6 +82,9 @@ fn views_are_drawn_as_pictures() {
         ("fields-focused", drawn_as(fields(), Some(0))),
         ("fields-selected", typed(fields(), Some(0), &[Key::Select])),
         ("fields-typed", typed(fields(), Some(0), &typing("Robin"))),
+        ("fields-heard", heard(fields(), 1, "and the last of the")),
+        ("fields-heard-full", heard(field_full(), 0, "Keep the rest for next year.")),
+        ("fields-heard-long", heard(fields(), 2, "which is dry in winter")),
         ("fields-invalid-typed", typed(fields(), Some(1), &[Key::Backspace])),
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
@@ -84,8 +94,17 @@ fn views_are_drawn_as_pictures() {
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
         ),
+        (
+            "notes-heard",
+            heard(
+                notes(),
+                1,
+                "And those from the neighbours, if they do well this summer and there is room for them by the wall",
+            ),
+        ),
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
+        ("images", images()),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
@@ -147,6 +166,9 @@ fn views_are_drawn_as_pictures() {
     for (name, page, one) in [("segmented-going", segmented(), 6), ("tabs-going", tabs(), 8)] {
         picture(&card, &gpu, name, typed(page, Some(one), &[Key::Enter]), 0.03);
     }
+    for (name, share) in [("pills", 1.0), ("pills-going", 0.5), ("pills-gone", 0.0)] {
+        picture(&card, &gpu, name, faded(typed(almanac(), None, &[Key::PageDown]), share), 0.0);
+    }
     let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
     let seen = |name, panels: &_| seen(&card, &gpu, name, Quat::IDENTITY, panels);
     seen("seen-nothing", &Views::default().shown());
@@ -156,27 +178,34 @@ fn views_are_drawn_as_pictures() {
 }
 
 /// The keys on the screen as an eye sees them, each with the head turned so many degrees to the
-/// left and up, once these were pressed by a name, or by a password, and the last still down or not.
+/// left and up, once these were pressed by a name, or by a password, and the last still down or not; and
+/// as the user speaks, as loud as that the last times.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_keys_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let typed = ["Shift", "G", "r", "e"];
-    for (name, field, labels, down, [left, up]) in [
-        ("keys-open", 0, &[][..], false, [0.0, 4.0]),
-        ("keys-from-the-field", 0, &typed, false, [10.0, 4.0]),
-        ("keys-words", 0, &typed, false, [0.0, 1.0]),
-        ("keys-down", 0, &typed, true, [2.0, -1.0]),
-        ("keys-left", 0, &typed, false, [4.6, 0.0]),
-        ("keys-middle", 0, &typed, false, [0.0, -1.0]),
-        ("keys-right", 0, &typed, false, [-4.6, -1.0]),
-        ("keys-signs", 0, &["o", "123"], false, [1.0, 0.0]),
-        ("keys-password", 1, &["b"], false, [0.0, -1.5]),
-        ("keys-over-dialog", 1, &["b", "e"], false, [0.0, -1.5]),
+    for (name, field, labels, levels, down, [left, up]) in [
+        ("keys-open", 0, &[][..], &[][..], false, [0.0, 4.0]),
+        ("keys-from-the-field", 0, &typed, &[], false, [10.0, 4.0]),
+        ("keys-words", 0, &typed, &[], false, [0.0, 1.0]),
+        ("keys-down", 0, &typed, &[], true, [2.0, -1.0]),
+        ("keys-left", 0, &typed, &[], false, [4.6, 0.0]),
+        ("keys-middle", 0, &typed, &[], false, [0.0, -1.0]),
+        ("keys-right", 0, &typed, &[], false, [-4.6, -1.0]),
+        ("keys-signs", 0, &["o", "123"], &[], false, [1.0, 0.0]),
+        ("keys-speak-spanish", 0, &["EN"], &[], false, [2.0, -1.5]),
+        ("keys-hears-quiet", 0, &["Speak"], &[45, 60, 50, 45, 55, 50, 48], false, [2.0, -1.5]),
+        ("keys-hears-no-more", 0, &["Speak", "Speak"], &[], false, [2.0, -1.5]),
+        ("keys-hears-next", 0, &["Speak", "Speak", "Speak"], &[], false, [2.0, -1.5]),
+        ("keys-hears-loud", 0, &["Speak"], &[120, 190, 235, 160, 90, 180, 215], false, [2.6, -3.0]),
+        ("keys-hears-spanish", 0, &["EN", "Hablar"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
+        ("keys-password", 1, &["b"], &[], false, [0.0, -1.5]),
+        ("keys-over-dialog", 1, &["b", "e"], &[], false, [0.0, -1.5]),
     ] {
         let turn = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
         let orientation = turn([0.0, left, 0.0]) * turn([up, 0.0, 0.0]);
-        let shown = tapped(field, labels, down, orientation);
+        let shown = tapped(field, labels, levels, down, orientation);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         seen(&card, &gpu, name, orientation, &panels);
     }
@@ -304,6 +333,28 @@ fn list(count: u64, selected: u64) -> Node<()> {
     view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
 }
 
+/// A text with more than shows, and beside it what else one may look at.
+fn almanac() -> Node<()> {
+    let work = "weed the beds by the wall, water them before noon, and open the frames while it is mild. Sow what the \
+                jars by the door say, a hand deep, and keep the rest for the neighbours.";
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October"];
+    let text = view::scroll().gap(1.0);
+    let text = months.into_iter().fold(text, |text, month| text.text(format!("{month}: {work}")));
+    let today = page("Today").text("Mild, no wind").button("Open the frames", ()).build().width_units(24.0);
+    let year = page("Through the year").child(text).build().grow(1.0).width_units(24.0);
+    view::row().child(year).child(today).into()
+}
+
+/// `shown` with its pills on their way out, so much of them still there.
+fn faded(mut shown: Shown, share: f32) -> Shown {
+    let mut levels = shown.levels.to_vec();
+    for (_, shows, went) in levels.iter_mut().flat_map(|level| &mut level.pills) {
+        (*shows, *went) = (false, Went { from: share, since: Duration::ZERO });
+    }
+    shown.levels = levels.into();
+    shown
+}
+
 /// A list in a page, both with more than shows.
 fn guide() -> Node<()> {
     let beds = (1..=20).map(|n| ListItem::new(format!("Bed {n}"))).collect();
@@ -426,6 +477,12 @@ fn fields() -> Node<()> {
         .child(labelled("Member number", field("2041").disabled(true).into()))
         .child(search.child(view::button("Search", ())))
         .into()
+}
+
+/// A field with room for one more word.
+fn field_full() -> Node<()> {
+    let notes = view::field("Sow. ".repeat(818), |_| ()).width_units(40.0);
+    page("Garden notes").child(view::form_field(notes).label(view::text("This week"))).into()
 }
 
 /// Fields of several lines: one with room, one with more in it than shows, and one empty.
@@ -588,41 +645,144 @@ fn moving() -> Node<()> {
         .into()
 }
 
-fn avatars() -> Node<()> {
-    let person = |name: &'static str, does: &'static str, tone| {
+/// Avatars, two of them with a photo, of which the last's did not come.
+fn avatars() -> Shown {
+    let [there, not_yet] = [face([400, 300], [0.55, 0.3, 0.2]), face([300, 400], [0.2, 0.2, 0.25])];
+    let person = |name: &'static str, does: &'static str, tone, photo| {
         let row = view::row().gap(1.5).align(CrossAlign::Center);
-        row.child(view::avatar(name, tone, None)).column(|column| column.text(name).text(does))
+        row.child(view::avatar(name, tone, photo)).column(|column| column.text(name).text(does))
     };
-    page("Contacts")
-        .child(person("Ada Moss", "On the phone", Tone::Success))
-        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
-        .child(person("Sam Carter", "Brings the wood", Tone::Info))
-        .child(person("Tom", "Left the group", Tone::Danger))
-        .into()
+    let page = page("Contacts")
+        .child(person("Ada Moss", "On the phone", Tone::Success, Some(&there)))
+        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral, None))
+        .child(person("Sam Carter", "Brings the wood", Tone::Info, None))
+        .child(person("Tom", "Left the group", Tone::Danger, Some(&not_yet)));
+    sent(drawn_as(page, None), &[there])
 }
 
-/// Avatars in boxes of other sizes, two of them wider or higher than the disc.
-fn large_avatars() -> Node<()> {
+/// A photo of someone in its middle, whose `hair` is of that colour, before a hedge.
+fn face(size: [u32; 2], hair: [f32; 3]) -> Picture {
+    let short = size[0].min(size[1]) as f32;
+    painted(size, |at| {
+        let [x, y] = [0, 1].map(|n| (at[n] - 0.5) * size[n] as f32 / short);
+        let [r, g, b] = if (x.abs() - 0.08).hypot(y + 0.03) < 0.02 {
+            [0.1; 3]
+        } else if (x / 0.18).hypot((y + 0.02) / 0.22) < 1.0 && y > -0.14 {
+            [0.9, 0.72, 0.6]
+        } else if (x / 0.23).hypot((y + 0.06) / 0.25) < 1.0 {
+            hair
+        } else if (x / 0.38).hypot((y - 0.5) / 0.26) < 1.0 {
+            [0.8, 0.8, 0.75]
+        } else {
+            let leaf = 0.1 * (40.0 * x).sin() * (37.0 * y).cos();
+            [0.3 + leaf, 0.5 + leaf, 0.3]
+        };
+        [r, g, b, 1.0]
+    })
+}
+
+/// Images, all of whose files came but the last's: as large as their pixels, in a row, of a height the
+/// app gives, one of them see-through, and in a box of another shape.
+fn images() -> Shown {
+    let beans = painted([480, 270], |[x, y]| {
+        let pole = (x - 0.5).abs() < 0.01 || (x - 0.5 - 0.05 * (30.0 * y).sin()).abs() < 0.008;
+        if pole { [0.25, 0.45, 0.2, 1.0] } else { [0.55 + 0.4 * y, 0.75 + 0.1 * x, 0.9 - 0.5 * y, 1.0] }
+    });
+    let peas = painted([640, 480], |[x, y]| {
+        let pea = (0..5).any(|n| ((x - 0.18 - 0.16 * n as f32) * 4.0).hypot((y - 0.5) * 3.0) < 0.3);
+        if pea { [0.6, 0.85, 0.3, 1.0] } else { [0.2, 0.4 + 0.2 * x, 0.2, 1.0] }
+    });
+    // Its clear pixels are red, which is not to show.
+    let leek = painted([120, 480], |[x, y]| {
+        let wide = if y < 0.5 { 0.12 + 0.6 * (0.5 - y) } else { 0.12 };
+        let inside = (10.0 * (wide - (x - 0.5).abs())).clamp(0.0, 1.0);
+        if inside > 0.0 { [y, 0.5 + 0.5 * y, 0.3 + 0.7 * y * y, inside] } else { [1.0, 0.0, 0.0, 0.0] }
+    });
+    let chard = painted([16, 16], |[x, y]| [x, 0.5, y, 1.0]);
+    let garden = painted([1200, 200], |[x, y]| {
+        let bed = (12.0 * x).fract() > 0.15 && (3.0 * y).fract() > 0.2;
+        if bed { [0.25, 0.35 + 0.4 * x, 0.2, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }
+    });
+    let bed = |name: &str, alt: &str, picture: &Picture| {
+        let what = view::column().gap(0.5).child(view::image(alt, picture).height_units(4.0)).text(name);
+        view::card().body(what).build()
+    };
+    let page = page("What grew this summer")
+        .row(|row| {
+            let row = row.gap(1.5).child(view::image("Beans climbing a pole, in flower", &beans));
+            row.column(|column| column.text("The beans came first, in the last week of May.").text("Sown on 28 April."))
+        })
+        .row(|row| {
+            let row = row.gap(1.0).child(bed("Peas", "Peas in their pods", &peas));
+            let row = row.child(bed("Leek", "A leek", &leek)).child(bed("Chard", "Chard", &chard));
+            row.child(view::image("The whole garden from above", &garden).width_units(24.0).height_units(6.0))
+        });
+    sent(drawn_as(page, None), &[beans, peas, leek, chard])
+}
+
+/// A PNG of so many pixels, each of the red, green, blue and alpha that `colour` has where that is, from
+/// 0 to 1 across and down.
+pub fn painted(size: [u32; 2], colour: impl Fn([f32; 2]) -> [f32; 4]) -> Picture {
+    let mut file = Vec::new();
+    let mut png = png::Encoder::new(&mut file, size[0], size[1]);
+    png.set_color(png::ColorType::Rgba);
+    let at = |n: u32, side: u32| (n as f32 + 0.5) / side as f32;
+    let pixels = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [at(x, size[0]), at(y, size[1])]));
+    let bytes: Vec<u8> = pixels.flat_map(|at| colour(at).map(|c| (255.0 * c + 0.5) as u8)).collect();
+    png.write_header().unwrap().write_image_data(&bytes).unwrap();
+    Picture::png(file).unwrap()
+}
+
+/// What is `shown` once the files of `pictures` came.
+fn sent(shown: Shown, pictures: &[Picture]) -> Shown {
+    let pictures: Vec<_> = pictures
+        .iter()
+        .map(|picture| Arc::new(gpu::Picture::new(picture.reference(), Bytes(picture.bytes().to_vec())).unwrap()))
+        .collect();
+    let mut levels = shown.levels.to_vec();
+    for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
+        *picture = pictures.iter().find(|picture| picture.of == place.of).cloned();
+    }
+    Shown { levels: levels.into(), ..shown }
+}
+
+/// Avatars in boxes of other sizes, two of them wider or higher than the disc, and some with photos, of
+/// other shapes, one of them see-through.
+fn large_avatars() -> Shown {
+    let [wide, high] = [face([640, 360], [0.55, 0.3, 0.2]), face([240, 480], [0.8, 0.7, 0.4])];
+    let leaf = painted([300, 300], |[x, y]| {
+        let inside = (30.0 * (0.16 - (x - 0.5).abs() - 0.5 * (y - 0.5).powi(2))).clamp(0.0, 1.0);
+        [0.4, 0.8, 0.4, inside]
+    });
     let avatar = |name, tone| view::avatar(name, tone, None);
     let keeper = |name: &'static str, does: &'static str, avatar: Node<()>| {
         let who = view::column().gap(0.5).align(CrossAlign::Center).child(avatar).text(name).text(does);
         view::card().body(who).build().grow(1.0).width_units(20.0)
     };
-    page("Keepers of the seed library")
+    let page = page("Keepers of the seed library")
         .child(
             view::row()
                 .gap(1.0)
-                .child(keeper("Ada Moss", "Beans and peas", avatar("Ada Moss", Tone::Success).width_units(16.0)))
-                .child(keeper("Nina Brook", "Herbs", avatar("Nina Brook", Tone::Neutral).height_units(8.0)))
+                .child(keeper(
+                    "Ada Moss",
+                    "Beans and peas",
+                    view::avatar("Ada Moss", Tone::Success, Some(&wide)).width_units(16.0),
+                ))
+                .child(keeper(
+                    "Nina Brook",
+                    "Herbs",
+                    view::avatar("Nina Brook", Tone::Neutral, Some(&high)).height_units(8.0),
+                ))
                 .child(keeper("Tom", "Left the group", avatar("Tom", Tone::Danger).width_fraction(0.5))),
         )
         .row(|row| {
             let row = row.gap(1.0).align(CrossAlign::Center).text("On the shelf today:");
             let row = row.child(avatar("Sam Carter", Tone::Info).width_units(2.0));
             let row = row.child(avatar("Sam Carter", Tone::Info).width_units(4.0));
-            row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam")
-        })
-        .into()
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam");
+            row.child(view::avatar("Peas", Tone::Success, Some(&leaf)))
+        });
+    sent(drawn_as(page, None), &[wide, high, leaf])
 }
 
 fn cards() -> Node<()> {
@@ -677,6 +837,34 @@ fn beds() -> Node<()> {
         .child(view::text("All that was sown").invoke("open").unwrap())
         .child(view::text("All that was eaten").invoke("closed").unwrap())
         .into()
+}
+
+/// Cards that a press chooses, each a picture over a name, and rows, also with next to no room in
+/// them: the second of each is the chosen one. The last card is disabled, which none shows.
+fn chosen(focus: Option<usize>) -> Shown {
+    let plan = |across: f32, down: f32| {
+        painted([480, 270], move |[x, y]| {
+            let bed = (across * x).fract() > 0.15 && (down * y).fract() > 0.2;
+            if bed { [0.25 + 0.2 * x, 0.35 + 0.35 * y, 0.2, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }
+        })
+    };
+    let plans = [plan(3.0, 2.0), plan(1.0, 4.0), plan(6.0, 3.0)];
+    let card = |nth: usize, name: &'static str, about: &'static str| {
+        let plan = view::image(name, &plans[nth]).width_units(20.0).height_units(6.0);
+        let card = view::card().media(plan).header(view::text(name)).body(view::text(about)).build();
+        card.selected(nth == 1).invoke(if nth == 2 { "closed" } else { "open" }).unwrap()
+    };
+    let row = |name: &'static str, on, padding| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center).padding(padding).selected(on).invoke("open").unwrap();
+        let about = if on { "Has the key" } else { "Asked for it on Monday" };
+        row.child(view::avatar(name, Tone::Neutral, None)).column(|column| column.text(name).text(about))
+    };
+    let rows = |padding| view::column().child(row("Ada Moss", false, padding)).child(row("Nina Brook", true, padding));
+    let command = |id: &str, on| Command::new(id, id, ()).unwrap().enabled(on);
+    let page = page("Which garden?").command(command("open", true)).unwrap().command(command("closed", false)).unwrap();
+    let cards = view::row().gap(1.5).child(card(0, "Six beds", "For herbs")).child(card(1, "Four rows", "For beans"));
+    let page = page.child(cards.child(card(2, "Many small ones", "For salad")));
+    sent(drawn_as(page.child(view::row().gap(4.0).child(rows(0.0)).child(rows(0.1))), focus), &plans)
 }
 
 /// Bars with their values, bars below zero, and more than there is room for the values of.
@@ -1051,7 +1239,14 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene, None).unwrap());
+    // Also once the last picture came.
+    loop {
+        let comes = scene.pictures().any(|(_, picture)| picture.comes());
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        if !comes {
+            break;
+        }
+    }
     write(name, SIZE, pixel);
 }
 
@@ -1060,7 +1255,7 @@ pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> 
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
-    let file = BufWriter::new(File::create(folder.join(name).with_extension("png")).unwrap());
+    let file = BufWriter::new(fs::File::create(folder.join(name).with_extension("png")).unwrap());
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgb);
     let pixels: Vec<u8> =

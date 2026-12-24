@@ -16,11 +16,12 @@ struct World {
 // Given to the vertex shaders alone.
 var<immediate> world: World;
 
-@group(0) @binding(0) var first: texture_2d<f32>;
-@group(0) @binding(1) var second: texture_2d<f32>;
-@group(0) @binding(2) var repeated: sampler;
-// The same, where there is but one picture before it: for things, the light's.
-@group(0) @binding(1) var repeated_after_one: sampler;
+@group(0) @binding(0) var tiles: texture_2d<f32>;
+@group(0) @binding(1) var leaves: texture_2d<f32>;
+@group(0) @binding(2) var sky: texture_2d<f32>;
+@group(0) @binding(3) var clouds: texture_2d<f32>;
+@group(0) @binding(4) var light: texture_2d<f32>;
+@group(0) @binding(5) var repeated: sampler;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -44,7 +45,7 @@ fn vs_floor(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
 
 @fragment
 fn fs_floor(corner: Corner) -> @location(0) vec4<f32> {
-    let lit = textureSample(first, repeated, corner.first).rgb * textureSample(second, repeated, corner.second).rgb;
+    let lit = textureSample(tiles, repeated, corner.first).rgb * textureSample(leaves, repeated, corner.second).rgb;
     return vec4(mix(lit, corner.haze.rgb, corner.haze.a), 1.0);
 }
 
@@ -57,9 +58,9 @@ fn vs_sky(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
 // The sky's alpha says how much room it has for clouds.
 @fragment
 fn fs_sky(corner: Corner) -> @location(0) vec4<f32> {
-    let sky = textureSample(first, repeated, corner.first);
-    let clouds = textureSample(second, repeated, corner.second).r;
-    return vec4(mix(sky.rgb, vec3(0.97, 0.97, 0.94), clouds * sky.a), 1.0);
+    let clear = textureSample(sky, repeated, corner.first);
+    let cloud = textureSample(clouds, repeated, corner.second).r;
+    return vec4(mix(clear.rgb, vec3(0.97, 0.97, 0.94), cloud * clear.a), 1.0);
 }
 
 struct Shaded {
@@ -115,6 +116,6 @@ fn vs_thing(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>, @locatio
 
 @fragment
 fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
-    let light = textureSample(first, repeated_after_one, lit.faces);
-    return vec4(lit.color * light.rgb + light.a + lit.haze, 1.0);
+    let falls = textureSample(light, repeated, lit.faces);
+    return vec4(lit.color * falls.rgb + falls.a + lit.haze, 1.0);
 }

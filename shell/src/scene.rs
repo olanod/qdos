@@ -12,8 +12,8 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! and a small reticle on the head, which turns with it, as far as what it is on, and shows
-//! over everything.
+//! a small reticle on the head, which turns with it, as far as what it is on; and last the
+//! marker that the microphone is open, there too. These two show over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -22,18 +22,24 @@
 use std::{
     borrow::Cow,
     f32::consts::{PI, TAU},
-    iter,
+    iter, mem,
     sync::{Arc, LazyLock},
     time::Duration,
+    vec,
 };
 
 use glasses::{NECK, Quat};
 use panels::{
-    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Target,
-    Uv,
+    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
+    SWING, TURN, Target, Uv,
 };
 use s4_conduit::s4_protocol::{NodeId, Viewport};
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
+
+use crate::{
+    gpu::Picture,
+    voice::{MARKER_QUADS, Marker},
+};
 
 /// The nearest that is drawn, in metres. Nothing is too far.
 const NEAR: f32 = 0.1;
@@ -85,10 +91,10 @@ pub(crate) const PAD: Viewport = {
 /// `panels`' most for `VIEWPORT`, as they go by the text there is room for: the view's chrome.
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
-/// screen, which are over the one view typed in, and the reticle. About 265,000, 6.4 MB of
-/// each display buffer's vertex buffer, which the eyes share.
+/// screen, which are over the one view typed in, the reticle, and the microphone's marker.
+/// About 265,000, 6.4 MB of each display buffer's vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize =
-    6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + panels::max_quads(PAD) + 2);
+    6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + panels::max_quads(PAD) + 2 + MARKER_QUADS);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
@@ -100,6 +106,9 @@ const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
 /// How much higher the reticle is than what it is on, as `panels`' `height.rs` has it: a hair, to
 /// be over it.
 const HAIR: f32 = 0.2;
+/// How far above where the head faces the microphone's marker is on glasses, in a panel's pixels: about
+/// 9°, clear of what the reticle is on, and within the picture, which ends at 11.8° on the Air 2 Pro.
+pub const MARKER_UP: f32 = 410.0;
 /// How much nearer to white the face is of what is pressed down.
 const LIGHT: f32 = 0.35;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
@@ -110,6 +119,9 @@ const DARK: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 /// The most boxes a frame draws for each eye, about 25,000 triangles: each view's
 /// share, as `spatial` places at most, for each panel.
 pub(crate) const MAX_BOXES: usize = PANELS * VIEW_BOXES;
+
+/// How long a pill takes to fade away, or to come back.
+pub(crate) const FADES: Duration = Duration::from_millis(200);
 
 /// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
 /// cube into the world, and its colour, opaque.
@@ -177,6 +189,11 @@ impl Went {
         self.from * self.to_go(time).powi(3)
     }
 
+    /// The same, evenly and in `FADES`, of how much there is to see of a pill.
+    fn fades(self, time: Duration) -> f32 {
+        self.from * (1.0 - time.saturating_sub(self.since).div_duration_f32(FADES).min(1.0))
+    }
+
     /// The same, but it goes a little past where it goes, and back.
     fn springs(self, time: Duration) -> f32 {
         const SPRING: f32 = 2.2;
@@ -185,16 +202,19 @@ impl Went {
     }
 }
 
-/// What has a place: the level of a node, what goes over in one, and what is to press.
+/// What has a place: the level of a node, what goes over in one, what is to press, and the pills of a
+/// scroll.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Of {
     Level(NodeId),
     Going(NodeId),
     Press(Target),
+    Pills(NodeId),
 }
 
 /// How far in front of the panel a level is, how far from the left what goes over in a node,
-/// or how far out of its level what is to press; and how it came there.
+/// how far out of its level what is to press, or how much there is to see of pills; and how it came
+/// there.
 pub(crate) struct Place {
     pub of: Of,
     pub at: f32,
@@ -210,7 +230,10 @@ pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place]
     let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
-            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
+            Some(was) => {
+                let away = if matches!(of, Of::Pills(_)) { was.went.fades(now) } else { was.went.away(now) };
+                Went { from: was.at + away - at, since: now }
+            }
             None => Went { from: first, since: now },
         };
         let went = Went { from: went.from.min(most), ..went };
@@ -232,6 +255,9 @@ pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place]
             (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
         });
         level.rising = rising.collect();
+        for (pill, shows, went) in &mut level.pills {
+            *went = came(Of::Pills(pill.scroll), f32::from(*shows), 0.0, f32::INFINITY);
+        }
     }
     there
 }
@@ -326,6 +352,10 @@ pub struct Level {
     pub rose: Went,
     /// Which of its quads are on their way to where they stand out, or back, or pressed.
     pub rising: Vec<(Raised, Went)>,
+    /// The pills in its ink, whether each is to be seen, and since when it comes or goes.
+    pub pills: Vec<(Pill, bool, Went)>,
+    /// The places of pictures in its ink, and each that the app sent.
+    pub pictures: Vec<(Pictured, Option<Arc<Picture>>)>,
     /// Where it is, and what stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
     /// How it goes counter to the head, if it does.
@@ -344,7 +374,9 @@ impl Level {
             moving: Vec::new(),
             rose: Went::default(),
             rising: Vec::new(),
+            pills: Vec::new(),
             surfaces: Vec::new(),
+            pictures: Vec::new(),
             counter: None,
         }
     }
@@ -371,14 +403,19 @@ impl Level {
         let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
         let raised = level.raised.iter().map(|raised| (raised.rect, level.height + raised.height));
         let surfaces = iter::once((level.rect, level.height)).chain(raised).collect();
-        Level { middle, solid, ink, moving, surfaces, ..Level::empty(panel, size) }
+        let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
+        let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
+        Level { middle, solid, ink, moving, surfaces, pictures, pills, ..Level::empty(panel, size) }
     }
 
-    /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
+    /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
+    /// later.
     fn moves(&self, time: Duration) -> bool {
         self.rose.away(time) != 0.0
             || self.rising.iter().any(|(_, went)| went.away(time) != 0.0)
+            || self.pills.iter().any(|(.., went)| went.fades(time) != 0.0)
             || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
+            || self.pictures.iter().any(|(_, picture)| picture.as_ref().is_some_and(|picture| picture.comes()))
     }
 
     /// The vertices of its ink, if `blended`, or else of its solid quads, where they are at
@@ -447,6 +484,23 @@ impl Level {
             let away = counter.away(gaze);
             parts.iter_mut().for_each(|part| shift(part.to_mut(), self.panel, away));
         }
+        for (Pill { ink, rim, .. }, shows, went) in self.pills.iter().filter(|_| blended) {
+            let share = f32::from(*shows) + went.fades(time);
+            if share == 1.0 {
+                continue;
+            }
+            let [start, filled, end] = [ink.start, ink.start + rim, ink.end].map(|quad| cut(&mut parts, 6 * quad));
+            // Its rim goes in the first third, under all of its fill, and that in the rest.
+            for (first, last, much) in [(start, filled, 3.0 * share - 2.0), (filled, end, 1.5 * share)] {
+                for vertex in parts.iter_mut().take(last).skip(first).flat_map(|part| part.to_mut()) {
+                    vertex.color[3] = (f32::from(vertex.color[3]) * much.clamp(0.0, 1.0)) as u8;
+                    if much <= 0.0 {
+                        // All in one point, for the GPU to have nothing to blend.
+                        vertex.at = [0.0; 3];
+                    }
+                }
+            }
+        }
         parts
     }
 }
@@ -477,6 +531,44 @@ fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
         at -= parts[n].len();
     }
     parts.len()
+}
+
+/// Parts of vertices, taken from the first on: each vertex is copied once at the most, however many cuts
+/// there are, and none of a part that is taken whole.
+struct Taken<'a> {
+    parts: vec::IntoIter<Cow<'a, [Vertex]>>,
+    /// The one being taken, and how many of it are taken.
+    part: Cow<'a, [Vertex]>,
+    at: usize,
+    /// How many are taken of all.
+    all: usize,
+}
+
+impl<'a> Taken<'a> {
+    fn new(parts: Vec<Cow<'a, [Vertex]>>) -> Taken<'a> {
+        Taken { parts: parts.into_iter(), part: Cow::default(), at: 0, all: 0 }
+    }
+
+    /// Takes what is left before the vertex `end`.
+    fn to(&mut self, end: usize) -> impl Iterator<Item = Cow<'a, [Vertex]>> {
+        iter::from_fn(move || {
+            let left = end.checked_sub(self.all).filter(|&left| left > 0)?;
+            if self.at == self.part.len() {
+                (self.part, self.at) = (self.parts.next()?, 0);
+            }
+            let from = self.at;
+            let to = self.part.len().min(from + left);
+            self.all += to - from;
+            if from == 0 && to == self.part.len() {
+                return Some(mem::take(&mut self.part));
+            }
+            self.at = to;
+            Some(match &self.part {
+                Cow::Borrowed(part) => Cow::Borrowed(&part[from..to]),
+                Cow::Owned(part) => Cow::Owned(part[from..to].to_vec()),
+            })
+        })
+    }
 }
 
 /// Moves `vertices` in front of `panel` to its right and down by so many of the pixels that they
@@ -589,13 +681,22 @@ impl Shown {
     }
 }
 
-/// Quads a frame draws at once: blended, or opaque; in the head's frame, or the
-/// world's; their vertices in parts.
+/// Quads a frame draws at once, all of a kind; in the head's frame, or the world's; their vertices in
+/// parts.
 #[derive(Debug)]
 pub(crate) struct Run<'a> {
-    pub blended: bool,
+    pub kind: Kind<'a>,
     pub on_head: bool,
     pub parts: Vec<Cow<'a, [Vertex]>>,
+}
+
+/// What quads are: opaque, blended in the shapes of the atlas, or a picture in a place of a size, with
+/// corners of a radius, in a panel's pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind<'a> {
+    Solid,
+    Ink,
+    Picture { picture: &'a Picture, size: [f32; 2], radius: f32 },
 }
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
@@ -636,6 +737,9 @@ pub struct Scene<'a> {
     /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
     pub reticle: Option<f32>,
+    /// What says that the microphone is open, if anything is to; and how far its middle is right of
+    /// where the head faces, and above it, in the pixels of the panel faced.
+    pub marker: Option<(Marker, [f32; 2])>,
 }
 
 /// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
@@ -710,12 +814,23 @@ impl<'a> Scene<'a> {
             boxes,
             background: DARK,
             reticle: Some(FAR),
+            marker: None,
         }
     }
 }
 
 impl Scene<'_> {
-    /// Whether anything in it moves by the time, and so is elsewhere in a frame after it.
+    /// The pictures in it that apps sent, each with its panel's place among those that show anything.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = (usize, &Arc<Picture>)> {
+        let levels =
+            self.world.iter().enumerate().flat_map(|(panel, levels)| levels.iter().map(move |level| (panel, level)));
+        levels.flat_map(|(panel, level)| {
+            level.pictures.iter().filter_map(move |(_, picture)| Some((panel, picture.as_ref()?)))
+        })
+    }
+
+    /// Whether anything in it moves by the time, or is on its way, and so is otherwise in a frame after
+    /// it.
     pub fn moves(&self) -> bool {
         self.world.iter().copied().flatten().any(|level| level.moves(self.time))
     }
@@ -728,24 +843,54 @@ impl Scene<'_> {
     }
 
     /// The quads a frame draws over the boxes, in order: of each level, every panel's
-    /// solid ones, then every panel's ink; then the reticle, if it shows. No panel is in front of
-    /// another, so only a panel's own levels need be in order, and a frame has two
-    /// runs for each level of the panel with the most, not of every panel.
+    /// solid ones, then every panel's ink; then the reticle and the marker, if they show. No panel
+    /// is in front of another, so only a panel's own levels need be in order, and a frame has two
+    /// runs for each level of the panel with the most, not of every panel; and two more for each
+    /// picture that is there, which is drawn in place of what was there instead of it.
     pub(crate) fn runs(&self) -> Vec<Run<'_>> {
         let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
         let mut runs = Vec::new();
         for nth in 0..most {
-            for blended in [false, true] {
-                let levels = self.world.iter().filter_map(|levels| levels.get(nth));
-                let parts = levels.flat_map(|level| level.parts(blended, self.time, self.steady)).collect();
-                runs.push(Run { blended, on_head: false, parts });
+            let levels = || self.world.iter().filter_map(|levels| levels.get(nth));
+            let parts = levels().flat_map(|level| level.parts(false, self.time, self.steady)).collect();
+            runs.push(Run { kind: Kind::Solid, on_head: false, parts });
+            let mut ink = Vec::new();
+            for level in levels() {
+                let mut parts = Taken::new(level.parts(true, self.time, self.steady));
+                for (Pictured { instead, size, radius, .. }, picture) in &level.pictures {
+                    let [start, end, after] = [instead.start, instead.end, instead.end + 1].map(|quad| 6 * quad);
+                    let Some(picture) = picture.as_ref().filter(|picture| picture.is_there()) else {
+                        // What is instead of it shows, and its own quad is left out.
+                        ink.extend(parts.to(end));
+                        parts.to(after).for_each(drop);
+                        continue;
+                    };
+                    // That is left out, and its own quad is the picture's.
+                    ink.extend(parts.to(start));
+                    parts.to(end).for_each(drop);
+                    let kind = Kind::Picture { picture, size: *size, radius: *radius };
+                    // Places of one picture with nothing between them are one run.
+                    match runs.last_mut().filter(|last| last.kind == kind) {
+                        Some(last) if ink.iter().all(|part| part.is_empty()) => last.parts.extend(parts.to(after)),
+                        _ => {
+                            runs.push(Run { kind: Kind::Ink, on_head: false, parts: mem::take(&mut ink) });
+                            runs.push(Run { kind, on_head: false, parts: parts.to(after).collect() });
+                        }
+                    }
+                }
+                ink.extend(parts.to(usize::MAX));
             }
+            runs.push(Run { kind: Kind::Ink, on_head: false, parts: ink });
         }
-        if let Some(ahead) = self.reticle {
+        let reticle = self.reticle.map(|ahead| {
             // As large to the eye, however far.
             let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
-            let parts = vec![RETICLE.iter().map(placed).collect()];
-            runs.push(Run { blended: true, on_head: true, parts });
+            RETICLE.iter().map(placed).collect()
+        });
+        let marker = self.marker.map(|(marker, middle)| before(&marker.ink(), middle).into());
+        let parts: Vec<_> = reticle.into_iter().chain(marker).collect();
+        if !parts.is_empty() {
+            runs.push(Run { kind: Kind::Ink, on_head: true, parts });
         }
         runs
     }
@@ -806,6 +951,16 @@ pub fn placed(panel: usize, size: Viewport, quads: &[Quad]) -> Vec<Vertex> {
         let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
         (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
         quad(top_left, right, down, color, uv)
+    });
+    placed.collect()
+}
+
+/// `quads`, in a panel's pixels around their `middle`, which is so many of them right of where the head
+/// faces, and above it: placed in the head's frame, as far as the middle of the panel faced.
+fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {
+    let placed = quads.iter().flat_map(|&Quad { rect: [from, to], uv, color, .. }| {
+        let top_left = [(right + from[0]) * PIXEL, (up - from[1]) * PIXEL, -FAR];
+        quad(top_left, [(to[0] - from[0]) * PIXEL, 0.0, 0.0], [0.0, (from[1] - to[1]) * PIXEL, 0.0], color, uv)
     });
     placed.collect()
 }
@@ -923,6 +1078,9 @@ pub(crate) mod tests {
     use std::f32::consts::FRAC_PI_4;
 
     use panels::SOLID;
+    use s4_conduit::s4_protocol::PictureRef;
+
+    use crate::voice::tests::markers;
 
     /// Nothing, on the first panel, which asks for nothing.
     impl Default for Level {
@@ -1554,6 +1712,28 @@ pub(crate) mod tests {
         assert!(sides.concat().iter().all(|side| (side - sides[1][0]).abs() < 1e-5), "{sides:?}");
     }
 
+    /// The marker is over all there is, and the reticle too, wherever the head looks; on glasses each eye
+    /// sees all of it, whatever it says, as far off as a panel that it faces.
+    #[test]
+    fn the_marker_is_over_all_else_wherever_the_head_looks() {
+        for (marker, turned) in markers().flat_map(|marker| [(marker, 0.0), (marker, 1.0)]) {
+            let head = Quat::from_rotation_vector([0.3, turned, 0.0]);
+            let scene = Scene { marker: Some((marker, [0.0, MARKER_UP])), ..looking(head) };
+            let last = scene.runs().pop().unwrap();
+            assert!(last.on_head && last.parts.len() == 2 && last.parts[1].len() == 6 * marker.ink().len());
+            let middles = scene.eyes(STEREO).into_iter().map(|eye| {
+                let seen: Vec<_> = last.parts[1].iter().map(|vertex| shown(&eye.on_head, vertex.at).0).collect();
+                assert!(seen.iter().all(|at| at[..2].iter().all(|part| part.abs() < 0.98)));
+                let across = seen.iter().map(|at| at[0]);
+                (across.clone().reduce(f32::min).unwrap() + across.reduce(f32::max).unwrap()) / 2.0
+            });
+            let panel = super::panel(0, VIEWPORT);
+            let ahead = [0.0, 0.0, panel.top_left[2]];
+            let faced = looking(Quat::IDENTITY).eyes(STEREO).into_iter().map(|eye| shown(&eye.world, ahead).0[0]);
+            assert!(middles.zip(faced).all(|(marker, panel)| (marker - panel).abs() < 1e-3));
+        }
+    }
+
     /// The reticle is the ring over its rim, 28 of the glasses' pixels a side at 47 a degree,
     /// ahead of the eyes, as far as the middle of the panel faced.
     #[test]
@@ -1599,7 +1779,7 @@ pub(crate) mod tests {
         let runs = scene.runs();
         let shown: Vec<_> = runs
             .iter()
-            .map(|run| (run.blended, run.on_head, run.parts.iter().map(|part| &part[..]).collect()))
+            .map(|run| (matches!(run.kind, Kind::Ink), run.on_head, run.parts.iter().map(|part| &part[..]).collect()))
             .collect();
         assert_eq!(shown, expected);
         // A knob that is where it went is copied no more.
@@ -1609,6 +1789,32 @@ pub(crate) mod tests {
                 .flat_map(|run| &run.parts)
                 .all(|part| matches!(part, Cow::Borrowed(_)))
         );
+    }
+
+    /// What is in a picture's place shows, and not the picture, which is not there, wherever in its
+    /// level's ink they are.
+    #[test]
+    fn a_picture_that_is_not_there_is_not_drawn() {
+        let quad = |x| Quad { rect: [[x, 0.0], [x + 9.0, 9.0]], slant: [0.0; 2], uv: RING, color: [255; 4] };
+        let quads: Vec<_> = (0..7).map(|n| quad(n as f32 * 10.0)).collect();
+        let of = PictureRef { digest: [7; 32], width: 9, height: 9 };
+        let pictures = [0..2, 4..6].map(|instead| (Pictured { of, instead, size: [9.0; 2], radius: 1.0 }, None));
+        let level = [Level { ink: placed(0, &quads), pictures: pictures.into(), ..Level::default() }];
+        let scene = Scene { world: vec![&level], reticle: None, ..looking(Quat::IDENTITY) };
+        let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
+        assert_eq!(shown, placed(0, &[0, 1, 3, 4, 5].map(|n| quads[n])));
+        // Also where some of them are in what moves, and those did move.
+        let moving = Moving { solid: 0..0, ink: 1..6, motion: Motion::Turns, left: 5.0, right: 5.0 };
+        let moves = [Level { moving: vec![(moving, Went::default())], ..level[0].clone() }];
+        let scene = Scene { world: vec![&moves], time: TURN / 3, ..scene };
+        let shown: Vec<_> = scene.runs().into_iter().flat_map(|run| run.parts.concat()).collect();
+        let all = moves[0].parts(true, scene.time, scene.steady).concat();
+        assert!(shown == [&all[..12], &all[18..36]].concat() && shown[6..] != placed(0, &quads[1..6])[..]);
+        // In another order than their ink's, and past its end, they end no shell.
+        let [first, second] =
+            [0..2, 4..90].map(|instead| (Pictured { instead, ..level[0].pictures[0].0.clone() }, None));
+        let level = [Level { pictures: vec![second, first], ..level[0].clone() }];
+        Scene { world: vec![&level], ..scene }.runs();
     }
 
     /// The keys on the screen, as they are over a page.
@@ -1816,6 +2022,44 @@ pub(crate) mod tests {
                 assert_eq!(scene.moves(), copied > 0);
             }
         }
+    }
+
+    /// A pill fades to nothing and comes back, its rim first to go and last to come, and else nothing
+    /// changes; once it is there or gone, nothing moves. Turned back halfway it goes on from there.
+    #[test]
+    fn a_pill_fades() {
+        let (_, quad) = quads()[0];
+        let mut drawn = panels::Level::default();
+        drawn.ink = vec![quad; 5];
+        drawn.pills = vec![panels::Pill { scroll: 7, ink: 1..4, rim: 1, rect: quad.rect }];
+        let (drawn, mut places) = ([drawn], Vec::new());
+        let mut watched = |shows, now| {
+            let mut levels = drawn.each_ref().map(|level| Level::new(0, VIEWPORT, level));
+            levels[0].pills[0].1 = shows;
+            places = go(&mut levels, &drawn, &places, now);
+            levels
+        };
+        let whole = placed(0, &drawn[0].ink);
+        // How much there is of the rim and of the rest, and whether it goes on.
+        let seen = |levels: &[Level; 1], time| {
+            let ink = levels[0].parts(true, time, Quat::IDENTITY).concat();
+            assert_eq!([&ink[..6], &ink[24..]], [&whole[..6], &whole[24..]]);
+            let all = |quads: &[Vertex]| {
+                assert!(quads.iter().all(|vertex| vertex.color[3] == quads[0].color[3]));
+                let place = if quads[0].color[3] == 0 { [0.0; 3] } else { whole[6].at };
+                assert_eq!(quads[0].at, place);
+                quads[0].color[3]
+            };
+            let scene = Scene { world: vec![levels], time, ..looking(Quat::IDENTITY) };
+            ([all(&ink[6..12]), all(&ink[12..24])], scene.moves())
+        };
+        let at = |tenths| FADES * tenths / 10;
+        assert_eq!(seen(&watched(true, at(0)), at(0)), ([255, 255], false), "it is there at first");
+        let goes = watched(false, at(10));
+        let going = [10, 12, 15, 20].map(|tenths| seen(&goes, at(tenths)));
+        assert_eq!(going, [([255, 255], true), ([102, 255], true), ([0, 191], true), ([0, 0], false)]);
+        let comes = watched(true, at(15));
+        assert_eq!([15, 20, 25].map(|tenths| seen(&comes, at(tenths)).0), [[0, 191], [63, 255], [255, 255]]);
     }
 
     /// What is pressed goes below its level, with no shade, and its face is lighter, and stays so;

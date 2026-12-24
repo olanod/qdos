@@ -37,13 +37,19 @@ build_musl board profile package:
 # and check that the world is behind them, that a box hides one just within it, and that a window
 # goes on as it changes its size.
 pictures driver="/usr/lib/libvulkan_intel.so":
-    $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all a_box_hides_one_just_within_it
+    $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all a_box_hides_one_just_within_it gpu::tests::sent
     cargo test -p qdos-shell a_window_changes_its_size -- --ignored
 
-# Show the view of `app`, an app of the workspace, in a window of this desktop.
+# `just hears` fetches the models. What hears is built as for a device, as a debug build reads them slowly.
+# Show the view of `app`, an app of the workspace, in a window of this desktop, with dictation if the models are there.
 window app="qdos-demo":
     cargo build -p {{ app }}
-    cargo run -p qdos-window -- $"($env.CARGO_TARGET_DIR? | default 'target')/debug/{{ app }}"
+    let built = $env.CARGO_TARGET_DIR? | default target; \
+    let voice = if ("target/models" | path exists) { \
+        cargo build --release -p qdos-voice; \
+        [--voice $"($built)/release/qdos-voice" target/models] \
+    } else { [] }; \
+    cargo run -p qdos-window -- ...$voice $"($built)/debug/{{ app }}"
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc. qdos and conduits are tested apart, with their
@@ -91,6 +97,7 @@ test:
     cargo clippy -p panels -- -D warnings
     cargo clippy -p panels -F taffy/default -- -D warnings
     cargo clippy -p portal -- -D warnings
+    cargo clippy -p pulse -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
     cargo clippy -p speech -- -D warnings

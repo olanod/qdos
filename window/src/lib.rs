@@ -13,7 +13,7 @@ mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
-use qdos_shell::{Result, failed, gpu};
+use qdos_shell::{Result, failed, gpu, views::VOICE};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -45,14 +45,22 @@ pub struct Settings {
     /// desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
-    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
-    pub world: bool,
+    /// Whether the shell's own world, a floor and a sky, is always behind the panels, or a plain colour
+    /// while no app has a world.
+    pub always_world: bool,
+    /// The name of the app that may have a world, if any.
+    pub may_have_world: Option<String>,
+    /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
+    /// without a microphone until they ask. Without it they only type.
+    pub voice: Option<Command>,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
+    /// Of a size where a panel's text is easy to read, and the least still is; always with the shell's own
+    /// world, and no app may have one; and nothing that hears.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
+        let (title, id, size, least) = (title.into(), id.into(), [1280, 800], [800, 600]);
+        Settings { title, id, size, least, always_world: true, may_have_world: None, voice: None }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -66,8 +74,9 @@ impl Settings {
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. It is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
-/// and the window says so once none is left.
+/// and the window says so once none is left. None can be named `voice`: `Settings::voice` hears.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+    let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
@@ -76,20 +85,41 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
+        front: Front::new(
+            settings.size,
+            settings.always_world,
+            wake.clone(),
+            Clipboard::new(events.owned_display_handle())?,
+        ),
         settings,
         apps: Apps::default(),
+        voice: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
         failed: None,
     };
+    if let Some(voice) = shell.settings.voice.take() {
+        match shell.voice.start(VOICE, voice, wake.clone()) {
+            Ok(conduit) => shell.front.connect(VOICE, conduit, false),
+            Err(e) => eprintln!("No dictation: {e}"),
+        }
+    }
     for (name, app) in apps {
-        // It names threads too, which it cannot with a NUL in it.
-        let name = name.as_ref().replace('\0', "");
-        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
+        let may_have_world = shell.settings.may_have_world.as_ref() == Some(&name);
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may_have_world);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
+}
+
+/// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
+/// it. None is `VOICE`, or the shell would take the app for what hears.
+fn named(name: &str) -> Result<String> {
+    let name = name.replace('\0', "");
+    if name == VOICE {
+        return Err(format!("no app can be named {VOICE}: the settings say what hears").into());
+    }
+    Ok(name)
 }
 
 /// The shell, and its window once the desktop lets it open.
@@ -97,6 +127,8 @@ struct Shell {
     settings: Settings,
     front: Front,
     apps: Apps,
+    /// What hears, if anything. It is none of the apps: the window neither waits for it nor fails with it.
+    voice: Apps,
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
@@ -146,6 +178,7 @@ impl ApplicationHandler for Shell {
     /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
     /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
+        self.voice.reap();
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
@@ -160,7 +193,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
-        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
+        let due = self.front.due(gpu.again()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();
@@ -173,6 +206,8 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // The microphone is asked to close before the marker goes with the window.
+        self.front.hidden(true);
         let Some(closing) = self.open.take() else { return };
         let window = &closing.window;
         if !window.is_maximized() && window.fullscreen().is_none() {
@@ -195,8 +230,8 @@ impl Shell {
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                keys.into_iter().for_each(|key| front.key(key, event.repeat));
+                let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
+                typed.into_iter().for_each(|typed| front.typed(typed));
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),
@@ -234,7 +269,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
@@ -244,7 +279,7 @@ impl Open {
     fn draw(&mut self, front: &mut Front) -> Result<()> {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
+        front.frame(|scene, world| self.gpu.draw(size, scene, world, || self.window.pre_present_notify()))
     }
 }
 
@@ -258,11 +293,19 @@ mod tests {
     fn a_window_in_front_has_an_app_that_is_faced() {
         let (front, _, apps, _) = rows(["notes"], SIZE);
         let settings = Settings::new("", "");
-        let mut shell = Shell { settings, front, apps, open: None, held: ModifiersState::empty(), failed: None };
+        let (voice, held) = (Apps::default(), ModifiersState::empty());
+        let mut shell = Shell { settings, front, apps, voice, open: None, held, failed: None };
         for in_front in [true, false] {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
         }
+    }
+
+    /// A program of that name would be heard as what the user says.
+    #[test]
+    fn no_app_takes_the_place_of_what_hears() {
+        assert!(named("voice").is_err() && named("voi\0ce").is_err());
+        assert_eq!(named("voices\0").unwrap(), "voices");
     }
 
     /// Whatever sizes are asked for, a window can have them, and is no smaller than its least.

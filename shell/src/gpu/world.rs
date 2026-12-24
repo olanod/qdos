@@ -6,6 +6,7 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
     ffi::CStr,
     iter, mem,
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -16,7 +17,11 @@ use models::{Detail, Group, Material, Model, Placed, Pose, limits};
 use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
-use super::{Binding, Draws, Gpu, Mesh, Pipeline, bytes, descriptors, linear, mesh, pipeline, upload};
+use super::{
+    Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Staging, bytes, images, linear, mesh,
+    picture::{PART, lock},
+    pipeline, set_layout, staged,
+};
 use crate::{Result, scene::Eye};
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
@@ -31,6 +36,10 @@ const SKY: f32 = 70.0;
 const SWAYS: [Duration; 2] = [Duration::from_millis(10_500), Duration::from_millis(13_400)];
 const SWAY: f32 = 0.012;
 const DRIFTS: Duration = Duration::from_secs(625);
+/// How long until it is drawn again where nothing else asks for a frame: the clouds and the shade go by
+/// a pixel or two at most in that time, and their edges are soft. It is also how it comes to show once
+/// it is made, which nothing else tells of.
+const AGAIN: Duration = Duration::from_millis(100);
 /// The colour of a thing's screen, as no view is on it yet.
 const DARK: [u8; 3] = [17, 44, 37];
 /// How dark the shade under a thing is that stands on the floor; and how high over it one is that
@@ -161,34 +170,41 @@ struct Told {
     sway: [f32; 2],
 }
 
-/// The world to come behind the panels: its pictures take a while, so a thread computes them.
+/// The world to come behind the panels: it takes a while, so a thread makes it.
 /// It is only a backdrop: if it can't be made, that is said, and all goes on without.
 pub struct Backdrop {
-    world: Option<World>,
-    textures: Option<JoinHandle<Textures>>,
+    world: Option<Arc<World>>,
+    made: Option<JoinHandle<Option<World>>>,
 }
 
 impl Backdrop {
-    /// Begins to make it.
-    pub fn begin() -> Backdrop {
-        let textures = thread::Builder::new().name("backdrop".into()).spawn(Textures::compute);
-        let failed = |e: &_| eprintln!("no world behind the panels: no thread for its pictures: {e}");
-        Backdrop { world: None, textures: textures.inspect_err(failed).ok() }
+    /// Begins to make it, for `gpu`.
+    pub fn begin(gpu: &Gpu) -> Backdrop {
+        let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
+        let makes = move || {
+            // SAFETY: the GPU's own, which is valid for good.
+            let world = unsafe { World::new(device, &memory, render_pass, Textures::compute(), &[]) };
+            world.inspect_err(|e| eprintln!("no world behind the panels: {e}")).ok()
+        };
+        let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
+        let made = thread::Builder::new().name("backdrop".into()).spawn(makes);
+        Backdrop { world: None, made: made.inspect_err(failed).ok() }
     }
 
-    /// Whether it is there, or will be.
-    pub fn goes_on(&self) -> bool {
-        self.world.is_some() || self.textures.is_some()
+    /// How long after a frame with it the next is due: at once as long as each copies a part of it.
+    /// None if it isn't there, nor will be.
+    pub fn again(&self) -> Option<Duration> {
+        match &self.world {
+            Some(world) if !world.is_there() => Some(Duration::ZERO),
+            world => (world.is_some() || self.made.is_some()).then_some(AGAIN),
+        }
     }
 
-    /// The world, of `gpu`, once its pictures are computed: then it uploads them.
-    pub fn world(&mut self, gpu: &Gpu) -> Option<&World> {
-        if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
-            let textures = textures.join().map_err(|_| "computing its pictures failed".into());
-            match textures.and_then(|textures| World::new(gpu, &textures, &[])) {
-                Ok(world) => self.world = Some(world),
-                Err(e) => eprintln!("no world behind the panels: {e}"),
-            }
+    /// The world, once it is made: the frames then copy it to the GPU, and show it once it is there.
+    pub fn world(&mut self) -> Option<&Arc<World>> {
+        if let Some(made) = self.made.take_if(|made| made.is_finished()) {
+            // Its panic is said by itself.
+            self.world = made.join().ok().flatten().map(Arc::new);
         }
         self.world.as_ref()
     }
@@ -203,68 +219,159 @@ pub struct Thing<'a> {
     pub pose: Pose,
 }
 
-/// The world, ready to draw: its sky, its floor, the shade under its things, then these.
-pub struct World([Layer; 4]);
+/// The world: its sky, its floor, the shade under its things, then these, and what of their pictures is
+/// left to copy to the GPU. Dropped, it is destroyed: once no frame uses it (`Used`).
+pub struct World {
+    device: Arc<ash::Device>,
+    layers: Vec<Layer>,
+    pictures: Images,
+    /// Of the pictures.
+    layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    left: Mutex<Vec<Staging>>,
+}
 
 impl World {
-    /// The world with these pictures and things, uploaded. A thing is not drawn, and the log says so,
-    /// that is not a whole model, is too small or too large, reaches past the sky, has nothing to be
-    /// seen, or is one too many.
-    pub fn new(gpu: &Gpu, textures: &Textures, things: &[Thing]) -> Result<World> {
-        let Textures { tiles, leaves, sky, clouds, light } = textures;
-        // SAFETY: the GPU's own; no padding in a `Vertex`, nor in a `Shade` or a `Corner` below: they
+    /// The world with these pictures, of which nothing is copied yet, and things. A thing is not drawn,
+    /// and the log says so, that is not a whole model, is too small or too large, reaches past the sky,
+    /// has nothing to be seen, or is one too many.
+    ///
+    /// # Safety
+    /// `device` is valid, `memory` its GPU's, and `render_pass` its.
+    pub(super) unsafe fn new(
+        device: Arc<ash::Device>,
+        memory: &vk::PhysicalDeviceMemoryProperties,
+        render_pass: vk::RenderPass,
+        Textures { tiles, leaves, sky, clouds, light }: Textures,
+        things: &[Thing],
+    ) -> Result<World> {
+        // As `world.wgsl` has them.
+        let pictures = [tiles, leaves, sky, clouds, light];
+        // SAFETY: as the caller ensures; no padding in a `Vertex`, nor in a `Shade` or a `Corner`: they
         // are of floats, and of four bytes.
-        let [sky_mesh, floor_mesh] = [dome(), floor()]
-            .map(|(vertices, triangles)| unsafe { mesh(&gpu.device, &gpu.memory, &vertices, &triangles) });
-        let (mut shades, mut meshes, mut left, mut unshaded) = (Vec::new(), Vec::new(), MOST, SHADED);
-        if things.len() > GIVEN {
-            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
-        }
-        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
-            match thing.placed(&mut left) {
-                // SAFETY: as above.
-                Ok((corners, triangles)) => unsafe {
-                    let shade = Shade::under(&corners);
-                    if shade[0].dark > 0.0 {
-                        match Shade::fitted(shade, &mut unshaded) {
-                            Some(shade) => shades.push(mesh(&gpu.device, &gpu.memory, &shade, &grid(1, 1))?),
-                            None => eprintln!("thing {nth} of the world has no shade: there is too much of it already"),
-                        }
-                    }
-                    meshes.push(mesh(&gpu.device, &gpu.memory, &corners, &triangles)?);
-                },
-                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
+        unsafe {
+            let (layout, sampler) =
+                set_layout(&device, pictures.len() as u32, &linear(vk::SamplerAddressMode::REPEAT))?;
+            let (mut textures, mut left) = (Vec::new(), Vec::new());
+            for Texture { size, levels } in pictures {
+                let levels: Vec<_> = levels.iter().map(|level| level.as_flattened()).collect();
+                let (texture, staging) = staged(&device, memory, vk::Format::R8G8B8A8_UNORM, size, &levels, PART)?;
+                textures.push(texture);
+                left.push(staging);
             }
+            let pictures = images(&device, layout, textures)?;
+            // Before the rest that may fail, so that all of it goes with it.
+            let mut world = World { device, layers: Vec::new(), pictures, layout, sampler, left: Mutex::new(left) };
+            let [sky, floor] =
+                [dome(), floor()].map(|(corners, triangles)| mesh(&world.device, memory, &corners, &triangles));
+            let (shades, things) = world.meshes(memory, things)?;
+            let shaded = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
+            let lit = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
+            world.add(render_pass, draws(c"vs_sky", c"fs_sky"), vec![sky?])?;
+            world.add(render_pass, draws(c"vs_floor", c"fs_floor"), vec![floor?])?;
+            world.add(render_pass, shaded, shades)?;
+            world.add(render_pass, lit, things)?;
+            Ok(world)
         }
-        let shade_draws = Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") };
-        let thing_draws = Draws { bindings: &[Corner::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") };
-        Ok(World([
-            Layer::new(gpu, draws(c"vs_sky", c"fs_sky"), &[sky, clouds], vec![sky_mesh?])?,
-            Layer::new(gpu, draws(c"vs_floor", c"fs_floor"), &[tiles, leaves], vec![floor_mesh?])?,
-            // Which has a picture only as each layer has.
-            Layer::new(gpu, shade_draws, &[light], shades)?,
-            Layer::new(gpu, thing_draws, &[light], meshes)?,
-        ]))
+    }
+
+    /// Whether all of it is copied: it can be drawn.
+    pub fn is_there(&self) -> bool {
+        lock(&self.left).is_empty()
+    }
+
+    /// Records in `commands` that as much of it is copied as there is of `most` bytes, which it takes
+    /// from those. It is copied only once these are `submitted`.
+    ///
+    /// # Safety
+    /// `commands` are of its device, being recorded outside a render pass, and submitted before any
+    /// others that use it.
+    pub(super) unsafe fn copy(&self, commands: vk::CommandBuffer, most: &mut u64) {
+        // SAFETY: as the caller ensures.
+        lock(&self.left).iter_mut().for_each(|left| unsafe { left.copy(commands, most) });
+    }
+
+    /// Told that the commands which copy are submitted. What it was copied from, of the pictures that
+    /// are now there: no longer to be used once they are done.
+    pub(super) fn submitted(&self) -> Vec<Staging> {
+        lock(&self.left).extract_if(.., Staging::submitted).collect()
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set.
     ///
     /// # Safety
-    /// `commands` are of `gpu`, whose world this is, being recorded in its render pass.
-    pub unsafe fn record(&self, gpu: &Gpu, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
-        let (device, graphics) = (&gpu.device, vk::PipelineBindPoint::GRAPHICS);
+    /// It is there, and `commands` are of its device, being recorded in its render pass.
+    pub(super) unsafe fn record(&self, commands: vk::CommandBuffer, eye: &Eye, time: Duration) {
+        let (device, graphics) = (&self.device, vk::PipelineBindPoint::GRAPHICS);
         let told = told(eye, time);
-        for Layer { pipeline, pictures, meshes } in &self.0 {
+        for Layer { pipeline, meshes } in &self.layers {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
                 device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
-                device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[*pictures], &[]);
-                device.cmd_push_constants(commands, pipeline.layout, vk::ShaderStageFlags::VERTEX, 0, bytes(&told));
+                device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[self.pictures.set], &[]);
+                device.cmd_push_constants(commands, pipeline.layout, STAGES, 0, bytes(&told));
                 for mesh in meshes {
-                    mesh.bind(device, commands);
+                    mesh.bind(commands);
                     device.cmd_draw_indexed(commands, mesh.indices, 1, 0, 0, 0);
                 }
             }
+        }
+    }
+
+    /// The meshes of the shades under these things, and those of the things.
+    ///
+    /// # Safety
+    /// As `new` says.
+    unsafe fn meshes(
+        &self,
+        memory: &vk::PhysicalDeviceMemoryProperties,
+        things: &[Thing],
+    ) -> Result<(Vec<Mesh>, Vec<Mesh>)> {
+        if things.len() > GIVEN {
+            eprintln!("{} things are given for the world: none past {GIVEN} is drawn", things.len());
+        }
+        let (mut shades, mut meshes, mut left, mut unshaded) = (Vec::new(), Vec::new(), MOST, SHADED);
+        for (nth, thing) in things.iter().take(GIVEN).enumerate() {
+            match thing.placed(&mut left) {
+                // SAFETY: as in `new`.
+                Ok((corners, triangles)) => unsafe {
+                    let shade = Shade::under(&corners);
+                    if shade[0].dark > 0.0 {
+                        match Shade::fitted(shade, &mut unshaded) {
+                            Some(shade) => shades.push(mesh(&self.device, memory, &shade, &grid(1, 1))?),
+                            None => eprintln!("thing {nth} of the world has no shade: there is too much of it already"),
+                        }
+                    }
+                    meshes.push(mesh(&self.device, memory, &corners, &triangles)?);
+                },
+                Err(e) => eprintln!("thing {nth} of the world is not drawn: {e}"),
+            }
+        }
+        Ok((shades, meshes))
+    }
+
+    /// Adds the layer of these meshes, drawn as `draws` says.
+    ///
+    /// # Safety
+    /// As `new` says.
+    unsafe fn add(&mut self, render_pass: vk::RenderPass, draws: Draws, meshes: Vec<Mesh>) -> Result<()> {
+        // SAFETY: as the caller ensures.
+        let pipeline = unsafe { pipeline(&self.device, render_pass, &Draws { sets: &[self.layout], ..draws })? };
+        self.layers.push(Layer { pipeline, meshes });
+        Ok(())
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // SAFETY: they are its own, and not in use.
+        unsafe {
+            for Layer { pipeline: Pipeline { layout, handle }, .. } in &self.layers {
+                self.device.destroy_pipeline(*handle, None);
+                self.device.destroy_pipeline_layout(*layout, None);
+            }
+            self.device.destroy_descriptor_set_layout(self.layout, None);
+            self.device.destroy_sampler(self.sampler, None);
         }
     }
 }
@@ -279,27 +386,7 @@ const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static>
 /// What of the world is drawn alike.
 struct Layer {
     pipeline: Pipeline,
-    pictures: vk::DescriptorSet,
     meshes: Vec<Mesh>,
-}
-
-impl Layer {
-    /// The layer of these pictures and meshes, drawn as `draws` says.
-    fn new(gpu: &Gpu, draws: Draws, pictures: &[&Texture], meshes: Vec<Mesh>) -> Result<Layer> {
-        // SAFETY: valid handles and structures, as in `Gpu::open`.
-        unsafe {
-            let uploaded = |Texture { size, levels }: &Texture| {
-                upload(&gpu.device, &gpu.memory, gpu.queue, gpu.commands, vk::Format::R8G8B8A8_UNORM, *size, levels)
-            };
-            let views = pictures.iter().map(|&picture| uploaded(picture)).collect::<Result<Vec<_>>>()?;
-            let sampler = linear(vk::SamplerAddressMode::REPEAT)
-                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                .max_lod(vk::LOD_CLAMP_NONE);
-            let (layout, pictures) = descriptors(&gpu.device, &views, &sampler)?;
-            let pipeline = pipeline(&gpu.device, gpu.render_pass, &Draws { sets: &[layout], ..draws })?;
-            Ok(Layer { pipeline, pictures, meshes })
-        }
-    }
 }
 
 impl Thing<'_> {

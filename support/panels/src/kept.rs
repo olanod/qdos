@@ -25,7 +25,7 @@ use crate::{
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
-    typing::{Caret, Typing},
+    typing::Typing,
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -34,6 +34,8 @@ use crate::{
 pub struct Kept {
     // Where the user is.
     focus: Option<Target>,
+    /// Whether they last went by a key, and not by the gaze or the glasses' select.
+    pub(crate) by_keys: bool,
     /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
     beside: Option<NodeId>,
@@ -194,7 +196,8 @@ impl Kept {
     /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
-            (self.focus, self.moved, self.typing.caret) = (to, true, Caret::default());
+            (self.focus, self.moved) = (to, true);
+            self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
                 self.open = None;
             }
@@ -205,6 +208,7 @@ impl Kept {
     /// something open that it is not in.
     pub fn rest_on(&mut self, target: Target) {
         if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+            self.by_keys = false;
             self.focus_on(Some(target));
         }
     }
@@ -251,7 +255,7 @@ impl Kept {
 
     /// Whether `target` is in what is open: a part of the node that opened it, but not the
     /// whole, which is what is pressed to open it.
-    pub(crate) fn holds(&self, target: Target) -> bool {
+    pub fn holds(&self, target: Target) -> bool {
         self.opened(target.node) && target.part != Part::Whole
     }
 
@@ -296,6 +300,9 @@ impl Kept {
         values.retain(|&(node, _), given| given.stays(node, documents));
         texts.retain(|&node, given| given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
+        let node = self.focus.map(|focus| focus.node);
+        let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
+        self.redraw |= self.typing.heard.take_if(ends).is_some();
     }
 
     /// Whether the scroll `node` has more `way`.

@@ -1,10 +1,11 @@
 //! What is said into a microphone, as text for the shell (`speech` has the messages). It is
 //! an app of its own (`voice/bin`), of which this crate is all but the start.
 //!
-//! The app ([`run`]) has the microphones from the system and a conduit to the shell. A
-//! `conversation` with the shell takes its asks and the sound, and answers. While the shell
-//! wants it to listen the app keeps a `microphone` open, and at no other time. The sound is
-//! in memory only until the model has heard it, and neither it nor what was said goes to a log.
+//! The app ([`run`]) has a conduit to the shell, and the microphones from the system, or a
+//! desktop's from its sound server. A `conversation` with the shell takes its asks and the
+//! sound, and answers. While the shell wants it to listen the app keeps a `microphone` open,
+//! and at no other time. The sound is in memory only until the model has heard it, and neither
+//! it nor what was said goes to a log.
 //!
 //! One thread does all of it but the load of a model. It takes the longest over the text, 2.5 s
 //! for 20 s of quick speech on the board, while the sound waits in the driver's buffer; between
@@ -53,7 +54,7 @@ mod weights;
 
 use std::time::Duration;
 
-pub use process::run;
+pub use process::{Microphones, run};
 
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;

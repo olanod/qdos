@@ -27,6 +27,12 @@ pub(crate) const TONES: [Tone; 5] = [Tone::Neutral, Tone::Info, Tone::Success, T
 /// text 24 pixels to an em.
 pub(crate) const SHELL: Viewport = Viewport { columns: 83, rows: 28, pixel_width: 1292, pixel_height: 861 };
 
+/// A picture `width` by `height` pixels large: the start of a PNG, which says so.
+pub(crate) fn png([width, height]: [u32; 2]) -> s4_rui::Picture {
+    let sides = [width, height].map(u32::to_be_bytes).concat();
+    s4_rui::Picture::png([b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", &sides[..]].concat()).unwrap()
+}
+
 /// `root`, as the shell keeps it: committed by S4 under the shell's limits.
 pub(crate) fn committed(root: WidgetInstance) -> Document {
     let document =
@@ -197,14 +203,15 @@ pub(crate) fn filled_with(layout: &Layout, role: Role) -> Vec<Rect> {
     layout.items.iter().filter(filled).map(|item| item.rect).collect()
 }
 
-/// What shows of an item: a surface, its fill and its border; an icon; a text; or a
-/// disc, its initials and its ring.
+/// What shows of an item: a surface, its fill and its border; an icon; a text; a
+/// disc, its initials and its ring; or the alt of a picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mark<'a> {
     Surface(Option<Role>, Option<Role>),
     Icon(Icon, Role),
     Text(&'a str, Role),
     Disc(&'a str, Option<Role>),
+    Picture(&'a str),
 }
 
 /// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
@@ -220,6 +227,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
         What::Field(field) => Some(Mark::Text(&field.value, field.role)),
         What::Disc(disc) => Some(Mark::Disc(&disc.initials, disc.ring)),
+        What::Picture(picture) => Some(Mark::Picture(&picture.alt.text)),
     });
     marks.collect()
 }
@@ -300,7 +308,12 @@ pub(crate) fn accented(view: &View) -> Rect {
 /// around it, and there are no more than `max_quads`; the solid ones are opaque.
 pub(crate) fn assert_in_panel(view: &View) {
     assert!(all(view).len() <= max_quads(VIEWPORT));
-    for (nth, Level { solid, ink, .. }) in view.levels().iter().enumerate() {
+    for (nth, Level { solid, ink, pictures, .. }) in view.levels().iter().enumerate() {
+        // Each is in the ink after what is in its place, which is all its own.
+        assert!(
+            pictures.iter().all(|Pictured { instead, .. }| instead.start <= instead.end && instead.end < ink.len())
+        );
+        assert!(pictures.is_sorted_by(|last, next| last.instead.end < next.instead.start));
         assert!(solid.iter().all(|quad| quad.uv == [SOLID[0]; 2] && quad.color[3] == u8::MAX));
         for (quads, own) in [(solid, 3), (ink, 4)] {
             for (n, &Quad { rect, slant: [right, down], .. }) in quads.iter().enumerate() {

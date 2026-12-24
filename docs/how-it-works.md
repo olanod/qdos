@@ -135,9 +135,9 @@ volumes, with nothing where there is no view; and a small reticle ahead of the e
 on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
-beside the demo app, optional too, whose view it shows, and the stand-in with
-`power`; `stress` runs it with eight stress apps in place of the demo; `dev` leaves
-it out, as the VMs have no GPU it draws with.
+beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
+hears for it ("Dictation"), and the stand-in with `power`; `stress` runs it with eight
+stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -153,21 +153,24 @@ it out, as the VMs have no GPU it draws with.
   in that mode. Each display buffer has a vertex buffer of its own, of about 6 MB,
   which its frame's boxes and then its quads' vertices are copied into, once its last
   frame is drawn: every box and every panel at its most.
-- **A world** is behind the panels while the app that holds the grant `world` runs and has
-  its conduit to the shell. For now that is all it takes, and the world is the shell's own,
-  a floor and a sky ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what one
-  is; so no distro of ours gives the grant yet. A frame then has two images, drawn in one
+- **A world** is behind the panels while the view of the app that holds the grant `world`
+  says so, by a node of a kind of ours in its root
+  ([world.rs](../support/s4-conduit/src/world.rs)); a view of any other app is as if it had
+  not said it. The world is the shell's own, a floor and a sky
+  ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what is in one. In our
+  distro `shell` the demo has the grant, and a switch for it. A frame then has two images, drawn in one
   go: the world at half the width and height, a quarter of the work, which the display
   scales up on its primary plane; and the panels over nothing, with their alpha, which an
   overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  such an app all is nearly black, which glasses show as clear. Once an app
+  a world all is nearly black, which glasses show as clear. Once an app
   asks for a world the planes are parted, and they stay so. A display shows no world, and
   the log says why, if it has no second plane or refuses the two, by a test commit or as
   the world comes, as a world drawn at the frame's full size is too much for the A733's
   GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's scales only
   with our module, and without it shows black where a test commit says that all is well.
-  Once made, the world's pictures, 31 MB, and the display's two buffers for it stay until
-  the shell ends.
+  A thread makes the world, beside the frames, and these copy its pictures, 31 MB, to the GPU
+  1 MB each, before those of apps: it shows some half a second after it is made. It and the
+  display's two buffers for it then stay until the shell ends.
 - **Things** can be in a world, though ours has none yet: models at rest in the format of
   [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
   lit by a small picture of the light, looked up by which way a corner faces the eye, and
@@ -196,7 +199,8 @@ it out, as the VMs have no GPU it draws with.
   with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn last, at the nearest depth, over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last the marker that the
+  microphone is open, if it shows: over everything. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -216,8 +220,8 @@ it out, as the VMs have no GPU it draws with.
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
   on the glasses.
-- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`) gets a
-  panel, the first ahead, and a new conduit replaces its view there; with no panel
+- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
+  `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
   ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
   view's S4 viewport, 83 `ch` by 28 lines, on a background that goes 24 pixels
@@ -225,14 +229,16 @@ it out, as the VMs have no GPU it draws with.
   flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
   each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
   a chart's values as lines or bars ([plot.rs](../support/panels/src/view/plot.rs)),
-  and one not drawn as itself yet as its kind's name and its text. It draws them as
+  and one not drawn as itself yet as its kind's name and its text, but one of a kind that
+  is not S4's not at all. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are
   ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
   may, is one target around those in it
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box. What is a thing of its own, as a card or
+  with the focus has a brass ring within its box, and the chosen one of several cards or rows
+  a thick green frame. What is a thing of its own, as a card or
   what is to press on its own surface, stands out of the panel towards the viewer, with a
   weak shade around it and an edge that catches the light, and with the focus it comes
   nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
@@ -260,6 +266,18 @@ it out, as the VMs have no GPU it draws with.
   on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
+- **Pictures:** an app's image, or an avatar's photo, which fills its disc from the middle, names a PNG
+  by its hash and its size, and the file comes after the page, at most 1 MiB. A view has at most 64 of
+  them, of 4 million pixels in all ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a
+  page names more. Until one is there an image's alt shows in its place, or an avatar's initials.
+  The first frame that is to draw it has a thread read it, which takes the panels in turn
+  ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
+  after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
+  levels it takes up to 21 MiB there, for as long as the page names it: also while its panel is behind
+  the viewer, and as a view that stopped goes on showing it, until another takes the panel. So all 8
+  panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
+  freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
+  panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
@@ -305,12 +323,37 @@ it out, as the VMs have no GPU it draws with.
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
-  panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
-  only by the glasses' select, and only a target it is on; while a menu is open, a press out
-  of it only closes it. Held still, it never takes the focus, so whichever moved the focus last
-  wins ([views.rs](../shell/src/views.rs)).
+  ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s after the user last
+  looked at its scroll or near it, unless they go by the keys there, and starts to come back as soon as
+  they look there again. The select at one that is not there yet is as one beside it, and presses nothing
+  ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
+  reticle while glasses track the head, goes to the view too: once it comes on a target anew and
+  rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
+  only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
+  takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
+- **Dictation:** Ctrl+Space has the user speak into the text field with the focus, but not into
+  a password, and Ctrl+Shift+Space does in Spanish instead of English; as they speak, the one of
+  the other language goes on in that. The words so far show in the field. The user ends it with a
+  pause, or with the same keys again, and the app is told once, of the whole text
+  ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say nothing for 5 s, and
+  after 20 s of speech; and any other key, or a select, ends it with the words that show, but
+  Escape drops them. The same keys while the text is still being written have the user speak on
+  once it is there. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel
+  have one to speak, where the system can hear and not in a password. While it listens that key
+  shows how loud the user is, and ends it. One beside it changes the language, which stays so for
+  all fields, and as they speak keeps their words and goes on in the other: the app is told of
+  each part, and Ctrl+Z takes back the last. While they can't speak, as nothing hears any more,
+  these keys keep their place and only have the marker say why. Another takes the text
+  back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only
+  that has the microphone. From the ask on, until that process says it is closed, the shell shows
+  a marker over all else, which also says why there is no text. Where the marker can't be seen,
+  with the display gone, or the window hidden or not in front, a dictation ends with the words
+  that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is told that
+  the user speaks, and nothing said is logged. In a window the same process hears, if the window's
+  `Settings` name it. It is started with `desktop` then, and takes the microphone that the user
+  chose for their desktop from its sound server, PulseAudio or PipeWire
+  ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
+  waits for it nor fails with it.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
@@ -365,7 +408,7 @@ it out, as the VMs have no GPU it draws with.
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -385,12 +428,14 @@ it out, as the VMs have no GPU it draws with.
   told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. The glasses' shell has
   no panel at the side. Behind the panels is a world of a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say there is
-  none, or the desktop has no GPU and draws with the processor: then a plain colour is there.
+  ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
+  window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
+  the desktop has no GPU and draws with the processor there is none, but a plain colour.
   The world is drawn first, and the depth of its things cleared after it, so that it hides
-  nothing. Its five pictures, 31 MB with their smaller levels, are computed as the window
-  opens, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
-  then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
+  nothing. Its five pictures, 31 MB with their smaller levels, are computed as it first
+  shows, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on
+  the glasses, with a frame for each part; the plain colour shows until then. Its clouds and
+  the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does. A conduit to the shell and the files it asks
@@ -410,7 +455,7 @@ it out, as the VMs have no GPU it draws with.
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
   text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
   is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
-  neither does so with a password; Ctrl+V pastes
+  neither does so with a password; Ctrl+V pastes, and Ctrl+Z takes back what was pasted or said last
   ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.

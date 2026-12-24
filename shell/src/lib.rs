@@ -1,13 +1,15 @@
 //! What the shell is made of, whatever it shows on: apps' views (`views`), where they stand
 //! around the viewer and how they are seen (`scene`), keys to type with on the screen (`pad`),
-//! what keys type (`keymap`), and the GPU that draws it all (`gpu`).
+//! what keys type (`keymap`), what the user says (`voice`), and the GPU that draws it all (`gpu`).
 //! `main.rs` shows them on the glasses.
 
 pub mod gpu;
 pub mod keymap;
 mod pad;
+mod pills;
 pub mod scene;
 pub mod views;
+pub mod voice;
 mod words;
 
 use std::{error::Error, fmt, time::Duration};

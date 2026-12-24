@@ -186,8 +186,8 @@ fn run(connection: OwnedFd) -> Result<End> {
     // The panel the keys go to.
     let mut ahead = 0;
     let mut reticle = Reticle::default();
-    // The world behind the panels, from when an app is first to have one, and kept when that app
-    // ends, for when it runs again: the shell's own, as no app can say yet what one is.
+    // The world behind the panels, from when an app first has one, and kept from then on, for when it
+    // has one again: the shell's own, as no app can say yet what is in it.
     let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
@@ -201,11 +201,12 @@ fn run(connection: OwnedFd) -> Result<End> {
             let shown = views.shown();
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
+            frame.marker = views.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let wanted = views.wants_world() && display.shows_worlds(&gpu);
-            let backdrop = wanted.then(|| backdrop.get_or_insert_with(Backdrop::begin));
-            let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
+            let wanted = views.has_world() && display.shows_worlds(&gpu);
+            let backdrop = wanted.then(|| backdrop.get_or_insert_with(|| Backdrop::begin(&gpu)));
+            let world = backdrop.and_then(Backdrop::world);
             display.show(&gpu, &frame, world)?;
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
@@ -218,6 +219,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             Ok(Instant::now() + SHOWN)
         };
     loop {
+        // The marker that the microphone is open shows with the picture, or not at all.
+        views.marker_seen(screen.display().is_some() && settled.is_none());
         // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
@@ -260,8 +263,8 @@ fn run(connection: OwnedFd) -> Result<End> {
                 views.select(ahead, gaze, keyboards.on_screen());
             }
         }
-        for (key, repeat) in keyboards.read(typed) {
-            views.key(ahead, key, repeat);
+        for typed in keyboards.read(typed) {
+            views.typed(ahead, typed);
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
@@ -312,10 +315,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     glasses = None;
                 }
                 Update::Conduit { app, world, socket } => {
-                    views.connect(&app, socket);
-                    if world {
-                        views.allow_world(&app);
-                    }
+                    views.connect(&app, socket, world);
                 }
                 Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
