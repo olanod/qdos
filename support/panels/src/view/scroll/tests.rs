@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ButtonVariant, ListItem, MenuItem, view};
+use s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view};
 
 use super::{super::testing::*, *};
 use crate::{Key, layout::PILL_QUADS};
@@ -463,5 +463,74 @@ fn hostile_collections_are_bounded() {
             assert!(bars(&view) <= 13, "{}", bars(&view));
             assert_in_panel(&view);
         }
+    }
+}
+
+/// The user is at each scroll that they look at, or near a pill of, and not at one under a dialog; and
+/// at those that the focus is in while they go by the keys, not where the gaze or a select put it.
+#[test]
+fn the_user_is_at_the_scrolls_they_look_at_or_go_in() {
+    let above = || more_lines(view::column(), 4);
+    let list = view::list((0..30).map(|row| ListItem::new(format!("row {row}"))).collect(), |_| ()).build();
+    let page = above().child(more_lines(view::scroll().child(list.height_units(5.0)), 9).height_units(8.0));
+    let (layout, mut kept, view) = shown(page);
+    let list = list_of(&layout);
+    let page = layout.items.iter().find(|item| item.what == What::Scroll).unwrap().node.unwrap();
+    let [both, outer, none] = [vec![page, list], vec![page], vec![]].map(BTreeSet::from_iter);
+    let at = |kept: &Kept, line: f32| layout.attended(&view, kept, Some([LINE, line * LINE]));
+    assert_eq!([6.0, 10.5, 3.0].map(|line| at(&kept, line)), [both.clone(), outer, none.clone()]);
+    for (does, attends) in [(None, &none), (Some(Key::Down), &both), (Some(Key::Select), &none)] {
+        match does {
+            None => kept.rest_on(row(list, 0)),
+            Some(Key::Select) => _ = layout.select(&view, &mut kept, Some(row(list, 1))),
+            Some(key) => _ = layout.key(&view, &mut kept, key),
+        }
+        assert_eq!(layout.attended(&view, &kept, None), *attends, "{does:?}");
+    }
+
+    // The menu alone, once it is open, and not the scroll it is in.
+    let items = (0..60).map(|n| MenuItem::item(format!("item {n}"))).collect();
+    let (layout, mut kept, _) = shown(lines(30).child(view::menu("Tools", items, |_| ())).height_units(8.0));
+    let mut goes = |key| {
+        let view = typed(&layout, &mut kept, &[key]);
+        layout.attended(&view, &kept, None)
+    };
+    let ([page], [menu]) = (&Vec::from_iter(goes(Key::Tab))[..], &Vec::from_iter(goes(Key::Enter))[..]) else {
+        panic!()
+    };
+    assert!(page != menu);
+
+    let scrolled = |dialog: Option<Node<()>>| {
+        let page = above().child(lines(30).height_units(8.0));
+        let (layout, mut kept, view) = shown(dialog.into_iter().fold(page, |page, dialog| page.child(dialog)));
+        let node = kept.scrolls.keys().next().copied().unwrap();
+        kept.scroll_by(node, Way::Down, 100.0);
+        let view = if kept.changed() { layout.draw(&mut kept) } else { view };
+        let near = [[WIDTH / 2.0, 2.5], [WIDTH / 2.0, 1.5], [LINE, 2.5]].map(|[x, line]| [x, line * LINE]);
+        near.map(|at| layout.attended(&view, &kept, Some(at)).contains(&node))
+    };
+    assert_eq!(scrolled(None), [true, false, false]);
+    let dialog = view::dialog().header(view::text("Sow?")).on_dismiss(()).build();
+    assert_eq!(scrolled(Some(dialog.into())), [false; 3]);
+}
+
+/// A pill is all ink, which alone fades, also over none: first its shade, its ring if it has the focus,
+/// and its border, then all of its fill, and its icon.
+#[test]
+fn a_pill_is_ink_alone() {
+    let (layout, mut kept, view) = shown(lines(9).child(view::column().height_units(30.0)).button("On", ()));
+    let target = Target { node: level(&view).pills[0].scroll, part: Part::Scroll(Way::Down) };
+    for focused in [false, true] {
+        kept.focus_on(focused.then_some(target));
+        let view = layout.draw(&mut kept);
+        let level = level(&view);
+        let [Pill { ink, rim, rect, .. }] = &level.pills[..] else { panic!("{:?}", level.pills) };
+        assert!(!level.solid.iter().any(|quad| intersect(quad.rect, *rect) == quad.rect));
+        let (around, rest) = level.ink[ink.clone()].split_at(*rim);
+        let (icon, fill) = rest.split_last().unwrap();
+        let is = |role: Role| move |quad: &Quad| quad.color == role.color();
+        assert!(around.iter().any(is(Role::Muted)) && !around.iter().any(is(Role::Raised)));
+        assert_eq!(around.iter().any(is(Role::Focus)), focused);
+        assert!(!fill.is_empty() && fill.iter().all(is(Role::Raised)) && icon.uv == Icon::ChevronDown.uv());
     }
 }
