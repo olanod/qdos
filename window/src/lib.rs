@@ -197,6 +197,8 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // The microphone closes before the marker goes with the window.
+        self.front.hidden(true);
         let Some(closing) = self.open.take() else { return };
         let window = &closing.window;
         if !window.is_maximized() && window.fullscreen().is_none() {
