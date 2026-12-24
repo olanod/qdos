@@ -2,7 +2,8 @@
 name = "voice"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-only"
+# The clips of the tests are under the other one (clips/CREDITS).
+license = "GPL-3.0-only AND CC-BY-4.0"
 publish = false
 description = "Hears what is said and writes it down"
 

@@ -6,12 +6,9 @@ use core::{
     ops::Range,
     slice::{ChunksExact, ChunksExactMut},
 };
-use std::io;
-
-use crate::weights::Weights;
 
 /// The parts each attention is split into.
-pub const HEADS: usize = 8;
+const HEADS: usize = 8;
 
 /// Numbers in rows of one width.
 #[derive(Clone, Default)]
@@ -51,7 +48,7 @@ impl Rows {
         self.numbers.windows(len * self.width).step_by(step * self.width)
     }
 
-    /// Adds the rows of `more` at the end.
+    /// Adds the rows of `more` at the end. They are as wide as these, unless these are none yet.
     pub fn append(&mut self, mut more: Rows) {
         self.width = more.width;
         self.numbers.append(&mut more.numbers);
@@ -112,7 +109,7 @@ fn dots(a: &[f32], b: &[[f32; 16]]) -> [f32; 16] {
         add_products(&mut odd, &[*next_a; 16], next_b);
     }
     a_rest.iter().zip(b_rest).for_each(|(a, b)| add_products(&mut even, &[*a; 16], b));
-    add_products(&mut even, &[1.0; 16], &odd);
+    even.iter_mut().zip(odd).for_each(|(even, odd)| *even += odd);
     even
 }
 
@@ -125,10 +122,6 @@ pub struct Linear {
 }
 
 impl Linear {
-    pub fn load(weights: &Weights, name: &str) -> io::Result<Self> {
-        Ok(Self::new(weights.rows(&format!("{name}.weight"))?, weights.maybe(&format!("{name}.bias"))?))
-    }
-
     pub fn new(weights: Rows, constants: Option<Rows>) -> Self {
         Self { weights, constants }
     }
@@ -151,7 +144,7 @@ impl Linear {
             }
             let mut columns = vec![[0.0; 16]; self.weights.width];
             for (i, input) in inputs.iter().enumerate() {
-                columns.iter_mut().flat_map(|row| row.get_mut(i)).zip(*input).for_each(|(at, x)| *at = *x);
+                columns.iter_mut().filter_map(|row| row.get_mut(i)).zip(*input).for_each(|(at, x)| *at = *x);
             }
             for (output, weights) in self.weights.iter().enumerate() {
                 let column = sums.iter_mut().skip(output).step_by(width);
@@ -170,9 +163,8 @@ impl Linear {
 pub struct Norm(Rows);
 
 impl Norm {
-    /// The scales are the tensor `name`, with `plus` added to each.
-    pub fn load(weights: &Weights, name: &str, plus: f32) -> io::Result<Self> {
-        Ok(Self(weights.rows(name)?.map(|scale| scale + plus)))
+    pub fn new(scales: Rows) -> Self {
+        Self(scales)
     }
 
     pub fn forward(&self, x: &Rows) -> Rows {
@@ -188,10 +180,12 @@ impl Norm {
     }
 }
 
+/// Lets large numbers through and holds small and negative ones back, on a smooth curve: GELU.
 pub fn gelu(x: f32) -> f32 {
     0.5 * x * (1.0 + libm::erff(x * FRAC_1_SQRT_2))
 }
 
+/// The same on another curve: SiLU.
 pub fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
 }
@@ -215,19 +209,17 @@ impl Seen {
     }
 }
 
+/// Finds for a row what matters to it in the rows seen. Each of those has a key and a value;
+/// the row asks with a query, and gets the mean of the values, each weighed by how well its
+/// key answers. In [`HEADS`] parts, each on its own share of the numbers.
 pub struct Attention {
-    query: Linear,
-    key: Linear,
-    value: Linear,
-    output: Linear,
+    pub query: Linear,
+    pub key: Linear,
+    pub value: Linear,
+    pub output: Linear,
 }
 
 impl Attention {
-    pub fn load(weights: &Weights, name: &str) -> io::Result<Self> {
-        let linear = |part| Linear::load(weights, &format!("{name}.{part}_proj"));
-        Ok(Self { query: linear("q")?, key: linear("k")?, value: linear("v")?, output: linear("o")? })
-    }
-
     /// Adds the rows of `x` to what is seen, each key turned by `turn` if there is one.
     pub fn see(&self, x: &Rows, turn: Option<&Turn>, seen: &mut Seen) {
         seen.keys.append(Turn::apply(turn, self.key.forward(x)));
@@ -264,17 +256,18 @@ impl Attention {
 pub struct Turn(Vec<(f32, f32)>);
 
 impl Turn {
-    /// For heads of `head` numbers.
-    pub fn at(position: usize, head: usize) -> Self {
-        let pairs = head * 4 / 5 / 2;
+    /// For rows of `width` numbers.
+    pub fn at(position: usize, width: usize) -> Self {
+        let pairs = width / HEADS * 4 / 5 / 2;
         // The later the pair, the slower it turns, down to one ten thousandth.
         let angle = |i| position as f64 / 10_000f64.powf(i as f64 / pairs as f64);
         Self((0..pairs).map(|i| angle(i).sin_cos()).map(|(sin, cos)| (sin as f32, cos as f32)).collect())
     }
 
     fn apply(turn: Option<&Self>, mut rows: Rows) -> Rows {
+        let Some(Self(turn)) = turn else { return rows };
         let head = (rows.width / HEADS).max(1);
-        for (part, Self(turn)) in rows.numbers.chunks_exact_mut(head).zip(turn.into_iter().cycle()) {
+        for part in rows.numbers.chunks_exact_mut(head) {
             for ([a, b], (sin, cos)) in part.as_chunks_mut().0.iter_mut().zip(turn) {
                 (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);
             }
@@ -314,6 +307,23 @@ mod tests {
         }
     }
 
+    /// A query that all keys answer alike finds the plain mean of the values in its range, and
+    /// one that a key answers far better finds that key's value.
+    #[test]
+    fn an_attention_weighs_values_by_their_keys() {
+        let same = || Linear::new(Rows::new(8, (0..64).map(|i| f32::from(u8::from(i % 9 == 0))).collect()), None);
+        let attention = Attention { query: same(), key: same(), value: same(), output: same() };
+        let mut seen = Seen::default();
+        attention.see(&Rows::new(8, [[0.0; 8], [1.0; 8]].concat()), None, &mut seen);
+        let found = |query: f32, range: Range<usize>, value: f32| {
+            let found = attention.attend(&Rows::new(8, vec![query; 8]), None, &seen, |_| range.clone());
+            found.len() == 1 && found.iter().flatten().all(|mean| near(*mean, value))
+        };
+        assert!(found(0.0, 0..2, 0.5));
+        assert!(found(100.0, 0..2, 1.0));
+        assert!(found(100.0, 0..1, 0.0));
+    }
+
     #[test]
     fn a_norm_takes_out_the_mean_and_the_size() {
         let norm = Norm(Rows::new(4, vec![1.0, 1.0, 1.0, 2.0]));
@@ -333,7 +343,7 @@ mod tests {
     #[test]
     fn a_turn_rotates_pairs() {
         let rows = Rows::new(80, vec![1.0; 80]);
-        let turned = Turn::apply(Some(&Turn::at(3, 10)), rows);
+        let turned = Turn::apply(Some(&Turn::at(3, 80)), rows);
         for head in turned.numbers.chunks_exact(10) {
             assert!(near(head[0], 3f32.cos() - 3f32.sin()) && near(head[1], 3f32.cos() + 3f32.sin()));
             assert!(head[..8].chunks_exact(2).all(|pair| near(pair[0] * pair[0] + pair[1] * pair[1], 2.0)));

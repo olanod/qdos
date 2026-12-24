@@ -1,6 +1,6 @@
-//! The model that turns speech into text: Moonshine Streaming, one for each language.
-//! Another one of its kind is another entry of [`MODELS`]; another kind would take this
-//! module's place.
+//! The model that turns speech into text: Moonshine Streaming tiny, one for each language.
+//! Another language's is another entry of [`MODELS`]. A larger one has more layers and other
+//! windows, and is refused; another kind would take this module's place.
 
 use std::{
     collections::HashMap,
@@ -40,6 +40,7 @@ pub struct Pinned {
 
 /// The models of <https://huggingface.co/moonshine-ai>, under the MIT licence.
 pub const MODELS: &[Model] = &[
+    // Revision f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a.
     Model {
         language: Language::ENGLISH,
         folder: "moonshine-streaming-tiny",
@@ -52,6 +53,7 @@ pub const MODELS: &[Model] = &[
             sha256: "28bbc54a47dfa33673affa26010f23ac452685b18c76e81451d9b3ea25a54d54",
         },
     },
+    // Revision 215dc49e20d2efcfc438cd788b02920639bd85a0.
     Model {
         language: Language::SPANISH,
         folder: "moonshine-streaming-tiny-es",
@@ -82,23 +84,32 @@ impl Pinned {
                 Some(bytes) => hash.update(bytes),
             }
         }
-        let hash: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-        if hash == self.sha256 { Ok(file) } else { Err(wrong()) }
+        if hex(&hash.finalize()) == self.sha256 { Ok(file) } else { Err(wrong()) }
     }
 }
 
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The models there are, and the one in memory.
-pub struct Engine<'a> {
+pub struct Engine {
     folder: PathBuf,
-    models: &'a [Model],
+    models: &'static [Model],
     loaded: Option<(Language, Moonshine)>,
     used: Instant,
 }
 
-impl<'a> Engine<'a> {
-    /// The `models` in `folder`, none loaded yet.
-    pub fn new(folder: PathBuf, models: &'a [Model]) -> Self {
-        Self { folder, models, loaded: None, used: Instant::now() }
+impl Engine {
+    /// The models in `folder`, each in one named after it, and none loaded yet.
+    pub fn new(folder: PathBuf) -> Self {
+        Self { folder, models: MODELS, loaded: None, used: Instant::now() }
+    }
+
+    /// With one model, of the tests.
+    #[cfg(test)]
+    pub fn with(folder: &Path, model: Model) -> Self {
+        Self { models: vec![model].leak(), ..Self::new(folder.into()) }
     }
 
     /// The model for `language`, loaded unless it was the last one used.
@@ -153,10 +164,12 @@ impl Moonshine {
         let mut json = vec![0; model.tokenizer.len as usize];
         model.tokenizer.open(&folder.join("tokenizer.json"))?.read_exact_at(&mut json, 0)?;
         let tokenizer: Tokenizer = serde_json::from_slice(&json)?;
-        let weights = Weights::read(model.weights.open(&folder.join("model.safetensors"))?)?;
+        let mut weights = Weights::read(model.weights.open(&folder.join("model.safetensors"))?)?;
+        let (encoder, decoder) = (Encoder::load(&mut weights)?, Decoder::load(&mut weights)?);
+        weights.all_read()?;
         Ok(Self {
-            encoder: Encoder::load(&weights)?,
-            decoder: Decoder::load(&weights)?,
+            encoder,
+            decoder,
             pieces: tokenizer.model.vocab.into_iter().map(|(piece, token)| (token, piece)).collect(),
             rest: Vec::new(),
             heard: 0,
@@ -189,24 +202,25 @@ impl Moonshine {
     pub fn words(&mut self, stop: impl FnMut() -> bool) -> Option<String> {
         // As the model's authors advise, so that it cannot go on for ever.
         let most = self.heard * 13 / 2 / RATE + 2;
-        self.decoder.decode(most, stop).map(|tokens| self.text(&tokens))
+        self.decoder.decode(most, stop).map(|tokens| self.written(&tokens))
     }
 
-    /// All that was said, after which nothing more may be pushed before a reset.
-    pub fn text_of_all(&mut self, stop: impl FnMut() -> bool) -> Option<String> {
+    /// All that was said, unless `stop` says so between two tokens. It is then forgotten:
+    /// what is pushed next begins anew.
+    pub fn text(&mut self, stop: impl FnMut() -> bool) -> Option<String> {
         self.encode(true);
-        self.words(stop)
+        let text = self.words(stop);
+        self.reset();
+        text
     }
 
     /// The tokens' text: in their pieces `▁` is a space, `<0x0A>` a byte, and any other
     /// name in brackets a sign to the model.
-    fn text(&self, tokens: &[usize]) -> String {
+    fn written(&self, tokens: &[usize]) -> String {
         let mut bytes = Vec::new();
         for piece in tokens.iter().filter_map(|token| self.pieces.get(token)) {
-            let name = piece.strip_prefix('<').and_then(|piece| piece.strip_suffix('>'));
-            match name.map(|name| name.strip_prefix("0x")) {
-                Some(Some(hex)) => bytes.extend(u8::from_str_radix(hex, 16)),
-                Some(None) => {}
+            match piece.strip_prefix('<').and_then(|piece| piece.strip_suffix('>')) {
+                Some(name) => bytes.extend(name.strip_prefix("0x").and_then(|hex| u8::from_str_radix(hex, 16).ok())),
                 None => bytes.extend(piece.replace('▁', " ").bytes()),
             }
         }
@@ -223,8 +237,12 @@ mod tests {
     #[test]
     fn a_file_that_is_not_the_one_meant_is_not_read() {
         let folder = tempfile::tempdir().unwrap();
-        let model = [fake::model(folder.path(), &["▁hello"], false)];
-        let hears = || Engine::new(folder.path().into(), &model).hears(Language::ENGLISH).map(|_| ());
+        let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁hello"], false));
+        assert!(engine.hears(Language::SPANISH).is_err());
+        let mut hears = || {
+            engine.loaded = None;
+            engine.hears(Language::ENGLISH).map(|_| ())
+        };
         assert!(hears().is_ok());
         for name in ["model.safetensors", "tokenizer.json"] {
             let path = folder.path().join("fake").join(name);
@@ -239,41 +257,51 @@ mod tests {
             assert_eq!(hears().unwrap_err().kind(), io::ErrorKind::NotFound, "{name}");
             fs::write(&path, right).unwrap();
         }
-        let mut engine = Engine::new(folder.path().into(), &model);
-        assert!(engine.hears(Language::SPANISH).is_err());
+        assert!(hears().is_ok());
+    }
+
+    /// A file with one layer more is the right one by its hash, and still not this kind of model.
+    #[test]
+    fn a_larger_model_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut model = fake::model(folder.path(), &["▁hello"], false);
+        let mut tensors = fake::tensors(&[2; 4], || 0.0);
+        let layer = |name: &str| name.contains("layers.5.").then(|| name.replace("layers.5.", "layers.6."));
+        let more: Vec<_> = tensors.iter().filter_map(|(name, tensor)| Some((layer(name)?, tensor.clone()))).collect();
+        tensors.extend(more);
+        model.weights = fake::pinned(&folder.path().join("fake/model.safetensors"), &fake::safetensors(&tensors));
+        let error = Engine::with(folder.path(), model).hears(Language::ENGLISH).map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("layers.6."), "{error}");
     }
 
     #[test]
     fn tokens_are_written_as_their_pieces_say() {
         let folder = tempfile::tempdir().unwrap();
         let pieces = ["▁El", "▁a", "<0xC3>", "<0xB1>", "o", "<sign>", "."];
-        let model = [fake::model(folder.path(), &pieces, false)];
-        let mut engine = Engine::new(folder.path().into(), &model);
+        let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &pieces, false));
         let model = engine.hears(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
-        assert_eq!(model.text_of_all(|| false).as_deref(), Some(" El año."));
         assert_eq!(model.words(|| true), None);
-        model.reset();
-        assert_eq!(model.words(|| false).as_deref(), Some(""), "nothing was heard");
+        assert_eq!(model.words(|| false).as_deref(), Some(" El año."));
+        assert_eq!(model.text(|| false).as_deref(), Some(" El año."));
+        assert_eq!(model.words(|| false).as_deref(), Some(""), "it is forgotten");
     }
 
     /// A model that never ends its text is cut off, by the length of what it heard.
     #[test]
     fn a_text_has_an_end() {
         let folder = tempfile::tempdir().unwrap();
-        let model = [fake::model(folder.path(), &["▁on"], true)];
-        let mut engine = Engine::new(folder.path().into(), &model);
+        let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], true));
         let model = engine.hears(Language::ENGLISH).unwrap();
         model.push(&fake::silence(2.0));
-        assert_eq!(model.text_of_all(|| false), Some(" on".repeat(15)));
+        assert_eq!(model.text(|| false), Some(" on".repeat(15)));
     }
 
     /// The real models, which `just hears` fetches.
     #[test]
     #[ignore = "it needs the models: `just hears`"]
     fn the_models_hear_what_is_said() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/models");
-        let mut engine = Engine::new(folder, MODELS);
+        let mut engine = Engine::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/models"));
         for (language, clip, said) in [
             (Language::ENGLISH, "en", " He clasped his hands on the desk and said."),
             (Language::SPANISH, "es", " Imagínese la pista de esquí como una ruta de senderismo."),
@@ -282,15 +310,14 @@ mod tests {
             // With the pause that ends it, without which the full stop may be a comma.
             let sound = [fake::clip(clip), fake::silence(1.2)].concat();
             sound.chunks(RATE / 20).for_each(|piece| model.push(piece));
-            assert_eq!(model.text_of_all(|| false).as_deref(), Some(said));
+            assert_eq!(model.text(|| false).as_deref(), Some(said));
         }
     }
 
     #[test]
     fn a_model_at_rest_is_freed() {
         let folder = tempfile::tempdir().unwrap();
-        let model = [fake::model(folder.path(), &["▁on"], false)];
-        let mut engine = Engine::new(folder.path().into(), &model);
+        let mut engine = Engine::with(folder.path(), fake::model(folder.path(), &["▁on"], false));
         assert_eq!(engine.rest(), None);
         engine.hears(Language::ENGLISH).unwrap();
         assert!(engine.rest().is_some_and(|left| left <= REST) && engine.loaded.is_some());

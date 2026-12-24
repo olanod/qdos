@@ -4,15 +4,18 @@
 use std::io;
 
 use crate::{
-    maths::{Attention, HEADS, Linear, Norm, Rows, Seen, Turn, silu},
+    maths::{Attention, Linear, Norm, Rows, Seen, Turn, silu},
     weights::Weights,
 };
 
 /// The tokens that begin and end a text.
 const START: usize = 1;
 const END: usize = 2;
+
 const LAYERS: usize = 6;
 
+/// Adds to a token's row what it finds in the tokens before it, then what it finds in the
+/// frames, then what two linear layers make of it.
 struct Layer {
     own: Attention,
     own_norm: Norm,
@@ -27,16 +30,16 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &Weights, i: usize) -> io::Result<Self> {
+    fn load(weights: &mut Weights, i: usize) -> io::Result<Self> {
         let name = |part| format!("model.decoder.layers.{i}.{part}");
         Ok(Self {
-            own: Attention::load(weights, &name("self_attn"))?,
-            own_norm: Norm::load(weights, &name("input_layernorm.weight"), 0.0)?,
-            cross: Attention::load(weights, &name("encoder_attn"))?,
-            cross_norm: Norm::load(weights, &name("post_attention_layernorm.weight"), 0.0)?,
-            wide: Linear::load(weights, &name("mlp.fc1"))?,
-            narrow: Linear::load(weights, &name("mlp.fc2"))?,
-            linear_norm: Norm::load(weights, &name("final_layernorm.weight"), 0.0)?,
+            own: weights.attention(&name("self_attn"))?,
+            own_norm: weights.norm(&name("input_layernorm.weight"), 0.0)?,
+            cross: weights.attention(&name("encoder_attn"))?,
+            cross_norm: weights.norm(&name("post_attention_layernorm.weight"), 0.0)?,
+            wide: weights.linear(&name("mlp.fc1"))?,
+            narrow: weights.linear(&name("mlp.fc2"))?,
+            linear_norm: weights.norm(&name("final_layernorm.weight"), 0.0)?,
             said: Seen::default(),
             heard: Seen::default(),
         })
@@ -72,26 +75,26 @@ pub struct Decoder {
     layers: Vec<Layer>,
     norm: Norm,
     /// Frames so far.
-    heard: usize,
+    frames: usize,
 }
 
 impl Decoder {
-    pub fn load(weights: &Weights) -> io::Result<Self> {
+    pub fn load(weights: &mut Weights) -> io::Result<Self> {
         let linear = |weights| Linear::new(weights, None);
         Ok(Self {
             tokens: linear(weights.rows("model.decoder.embed_tokens.weight")?),
             scores: weights.maybe("proj_out.weight")?.map(linear),
             positions: weights.rows("model.decoder.pos_emb.weight")?,
             layers: (0..LAYERS).map(|i| Layer::load(weights, i)).collect::<io::Result<_>>()?,
-            norm: Norm::load(weights, "model.decoder.norm.weight", 0.0)?,
-            heard: 0,
+            norm: weights.norm("model.decoder.norm.weight", 0.0)?,
+            frames: 0,
         })
     }
 
     /// Takes the encoder's next frames.
     pub fn listen(&mut self, frames: Rows) {
-        let positions = self.positions.part(self.heard, frames.len());
-        self.heard += frames.len();
+        let positions = self.positions.part(self.frames, frames.len());
+        self.frames += frames.len();
         let x = frames.plus(&positions);
         for layer in &mut self.layers {
             layer.cross.see(&x, None, &mut layer.heard);
@@ -106,17 +109,18 @@ impl Decoder {
         }
         let mut text = Vec::new();
         let mut token = START;
-        while self.heard > 0 && text.len() < most {
+        while self.frames > 0 && text.len() < most {
             if stop() {
                 return None;
             }
             let x = self.tokens.weights.part(token, 1);
-            let turn = Turn::at(text.len(), x.width() / HEADS);
+            let turn = Turn::at(text.len(), x.width());
             let x = self.layers.iter_mut().fold(x, |x, layer| layer.forward(x, &turn));
             let scores = self.scores.as_ref().unwrap_or(&self.tokens).forward(&self.norm.forward(&x));
-            token = scores.iter().flatten().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b))?.0;
-            if token == END {
-                break;
+            let best = scores.iter().flatten().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b));
+            match best {
+                None | Some((END, _)) => break,
+                Some((best, _)) => token = best,
             }
             text.push(token);
         }
@@ -125,7 +129,7 @@ impl Decoder {
 
     /// Forgets what was heard.
     pub fn reset(&mut self) {
-        self.heard = 0;
+        self.frames = 0;
         for layer in &mut self.layers {
             (layer.said, layer.heard) = (Seen::default(), Seen::default());
         }

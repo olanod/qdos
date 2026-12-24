@@ -9,7 +9,7 @@ use std::{fs::File, io, os::unix::fs::FileExt};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::maths::Rows;
+use crate::maths::{Attention, Linear, Norm, Rows};
 
 /// The longest header read: those of the models have 20 KB.
 const HEADER_MAX: u64 = 1 << 20;
@@ -19,6 +19,8 @@ pub struct Weights {
     /// Where the numbers begin, and their length, in bytes.
     data: u64,
     len: u64,
+    /// The header's entries that are not read yet. Not all are tensors: `__metadata__`, in some
+    /// files, is made of other fields.
     tensors: Map<String, Value>,
 }
 
@@ -48,8 +50,9 @@ impl Weights {
         Ok(Self { file, data, len, tensors: serde_json::from_slice(&json)? })
     }
 
-    fn floats(&self, name: &str) -> io::Result<(Vec<f32>, Vec<usize>)> {
-        let entry = self.tensors.get(name).ok_or_else(|| wrong(format!("no tensor {name}")))?;
+    /// A tensor as rows, of its last dimension. Each can be read once.
+    pub fn rows(&mut self, name: &str) -> io::Result<Rows> {
+        let entry = self.tensors.remove(name).ok_or_else(|| wrong(format!("no tensor {name}")))?;
         let Entry { dtype, shape, data_offsets: [from, to] } = Entry::deserialize(entry)?;
         let bytes = shape.iter().try_fold(4u64, |n, side| n.checked_mul(*side as u64));
         // An empty one is no part of a model, and would have rows of no width.
@@ -63,18 +66,37 @@ impl Weights {
             self.file.read_exact_at(chunk, self.data + at)?;
             floats.extend(chunk.as_chunks().0.iter().map(|bytes| f32::from_le_bytes(*bytes)));
         }
-        Ok((floats, shape))
-    }
-
-    /// A tensor as rows, of its last dimension.
-    pub fn rows(&self, name: &str) -> io::Result<Rows> {
-        let (numbers, shape) = self.floats(name)?;
-        Ok(Rows::new(shape.last().copied().unwrap_or(1), numbers))
+        Ok(Rows::new(shape.last().copied().unwrap_or(1), floats))
     }
 
     /// The tensor, if the model has it.
-    pub fn maybe(&self, name: &str) -> io::Result<Option<Rows>> {
+    pub fn maybe(&mut self, name: &str) -> io::Result<Option<Rows>> {
         self.tensors.contains_key(name).then(|| self.rows(name)).transpose()
+    }
+
+    /// The linear layer `name`: its weights, and its constants if the model has them.
+    pub fn linear(&mut self, name: &str) -> io::Result<Linear> {
+        Ok(Linear::new(self.rows(&format!("{name}.weight"))?, self.maybe(&format!("{name}.bias"))?))
+    }
+
+    /// The norm whose scales are the tensor `name`, with `plus` added to each: the encoder's
+    /// are kept less 1.
+    pub fn norm(&mut self, name: &str, plus: f32) -> io::Result<Norm> {
+        Ok(Norm::new(self.rows(name)?.map(|scale| scale + plus)))
+    }
+
+    pub fn attention(&mut self, name: &str) -> io::Result<Attention> {
+        let mut linear = |part| self.linear(&format!("{name}.{part}_proj"));
+        Ok(Attention { query: linear("q")?, key: linear("k")?, value: linear("v")?, output: linear("o")? })
+    }
+
+    /// Fails if a tensor was not read: it is then of a model with more in it than is computed
+    /// here, such as more layers.
+    pub fn all_read(&self) -> io::Result<()> {
+        match self.tensors.keys().find(|name| *name != "__metadata__") {
+            Some(name) => Err(wrong(format!("a tensor of another kind of model, {name}"))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -98,11 +120,13 @@ mod tests {
             let len = shape.iter().product();
             (name.to_owned(), (shape, numbers[..len].to_vec()))
         });
-        let weights = read(&fake::safetensors(&tensors.into())).unwrap();
+        let mut weights = read(&fake::safetensors(&tensors.into())).unwrap();
         let many = weights.rows("many").unwrap();
         assert_eq!((many.len(), many.width()), (400, 100));
         assert!(many.iter().flatten().eq(&numbers));
+        assert!(weights.all_read().is_err());
         assert_eq!(weights.rows("one").unwrap().len(), 1);
+        assert!(weights.all_read().is_ok());
         assert!(weights.rows("none").is_err());
         assert!(weights.maybe("none").unwrap().is_none());
     }
@@ -115,7 +139,8 @@ mod tests {
         assert!(read(&[9, 0, 0, 0, 0, 0, 0, 0, b'{', b'}']).is_err(), "shorter than its header");
         assert!(read(&[2, 0, 0, 0, 0, 0, 0, 0, b'{', b'{']).is_err());
         let entry = |dtype, shape: &[u64], offsets: &[u64]| {
-            let header = json!({ "x": { "dtype": dtype, "shape": shape, "data_offsets": offsets } });
+            let entry = json!({ "dtype": dtype, "shape": shape, "data_offsets": offsets });
+            let header = json!({ "x": entry, "__metadata__": {} });
             read(&fake::file(&header, &[0; 16])).unwrap().rows("x").is_ok()
         };
         assert!(entry("F32", &[2, 2], &[0, 16]));
