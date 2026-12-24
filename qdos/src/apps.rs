@@ -68,9 +68,10 @@ pub enum Event {
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
 /// a second open of it is not its master; an input device one app grabs, the
 /// others do not hear; a render node is one user's; an interface one file claims;
-/// most sound streams open once. Until the system shares them (#13).
-pub const EXCLUSIVE: [Grant; 6] =
-    [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses, Grant::Microphone, Grant::Speaker];
+/// most sound streams open once; and the user stands in one world at a time. Until the
+/// system shares them (#13).
+pub const EXCLUSIVE: [Grant; 7] =
+    [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses, Grant::Microphone, Grant::Speaker, Grant::World];
 
 /// Why apps are not ones a system runs.
 #[derive(Debug, PartialEq)]
@@ -156,6 +157,10 @@ pub enum Grant {
     Microphone,
     /// The sound streams that play, in the same way.
     Speaker,
+    /// To fill all that the user sees around the panels. The system gives nothing for it, but
+    /// tells each app that has a conduit to the holder ([`Update::Conduit`](crate::Update::Conduit)):
+    /// one of them draws it.
+    World,
 }
 
 impl fmt::Display for Grant {
@@ -168,6 +173,7 @@ impl fmt::Display for Grant {
             Grant::Glasses => "glasses",
             Grant::Microphone => "microphone",
             Grant::Speaker => "speaker",
+            Grant::World => "world",
         };
         f.write_str(name)
     }
@@ -275,6 +281,7 @@ mod tests {
                 vec![app("a", &[Speaker]), app("b", &[Speaker])],
                 Err(Invalid::Shared(Speaker, vec![name("a"), name("b")])),
             ),
+            (vec![app("a", &[World]), app("b", &[World])], Err(Invalid::Shared(World, vec![name("a"), name("b")]))),
         ];
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");
