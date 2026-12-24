@@ -23,6 +23,21 @@
 //! shell takes all or none of. A view the shell does not take them for shows each
 //! volume's fallback. Pose flows go beside the documents, one chunk a datagram:
 //! the app drops a chunk the socket has no room for. Poses change no document.
+//!
+//! A document names a picture by the hash of its file, and the app's session sends each file once,
+//! over a flow of its own beside the documents: an app's author does nothing for it. The shell takes
+//! only what the document names, and of that
+//!
+//! - PNGs of at most `max_flow_credit` bytes ([`LIMITS`]), each side at most [`MAX_SIDE`] pixels;
+//! - at most [`VIEW_PICTURES`] at once: one more waits, and comes once the document names one of them
+//!   no longer;
+//! - at most [`VIEW_PIXELS`] in all: one past them does not come for as long as the document names
+//!   it, though another goes, and the app is not told: the shell's log says so;
+//! - at most 16 MiB of files that no frame had to draw yet, as of pictures scrolled out of sight: the
+//!   same goes for one past them.
+//!
+//! Until a picture is there, and if it doesn't come, its image shows its alt. The shell reads one at a
+//! time, of all apps in turn, so it may wait for another app's.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -43,14 +58,13 @@ use rustix::{
     io::Errno,
 };
 use s4_protocol::{
-    Capabilities, DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError,
-    SessionState, StateError, TypeRef,
-    spatial::{self, poses},
+    CORE_MAJOR, Capabilities, DecodeError, DocumentError, EncodeError, Grant, Grants, Identifier, Limits, Message,
+    Observe, Peer, Permission, ProtocolError, SessionState, StateError, TypeRef, spatial,
 };
 use s4_rui::{App, DocumentSessionError, Subscription, SubscriptionSource};
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, Drawing, Received};
+pub use client::{Bytes, Client, Drawing, Received};
 pub use files::Files;
 pub use s4_protocol;
 pub use s4_rui;
@@ -63,8 +77,8 @@ mod server;
 mod tests;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app calls no facility and has no resource. Its flows are pose flows, one for each of
-/// at most 16 volumes, of the largest chunks they take.
+/// an app calls no facility. Its resources are the pictures the document names, and its flows
+/// those of the poses of at most 16 volumes, and of the bytes of one picture at a time.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
     max_frame_bytes: LEN_CEILING as u32 - 3,
@@ -77,11 +91,12 @@ pub const LIMITS: Limits = Limits {
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
     max_pending_calls: 0,
-    max_open_resources: 0,
-    max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16,
-    max_flow_chunk: poses::MAX_CHUNK,
-    // A realtime flow takes no credit.
-    max_flow_credit: 0,
+    max_open_resources: VIEW_PICTURES,
+    max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
+    // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
+    max_flow_chunk: 32 << 10,
+    // S4 offers no picture of more bytes.
+    max_flow_credit: 1 << 20,
 };
 
 /// The command by which the shell asks an app to settle what it has yet to with the user, as a text
@@ -114,24 +129,49 @@ pub const CLOSE: &str = "app.close";
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 
-/// What both sides speak of S4's extensions: the spatial extension, whole.
+/// The most pictures that the shell has for a view.
+pub const VIEW_PICTURES: u16 = 64;
+/// The most pixels of a side of a picture that the shell takes.
+pub const MAX_SIDE: u32 = 4096;
+/// The most pixels of all the pictures that the shell has for a view, by the sizes that its document
+/// names: about as many as there are on both displays of the glasses.
+pub const VIEW_PIXELS: u64 = 1 << 22;
+
+/// S4's kinds of a file, and of the flow of its bytes.
+const FILE: &str = "s4.blob";
+const FILE_BYTES: &str = "s4.resource-bytes";
+
+/// The kind called `name`, of the version `major`. None if S4 takes no such name, which the tests of
+/// each would show, as neither side would then speak it.
+fn kind(name: &str, major: u16) -> Option<TypeRef> {
+    TypeRef::new(Identifier::new(name).ok()?, major).ok()
+}
+
+/// What both sides speak beside S4's own widgets: the spatial extension, whole, and pictures.
 fn extension() -> Capabilities {
     Capabilities {
         extensions: spatial::widget_types().to_vec(),
-        flows: vec![spatial::pose_flow()],
+        resources: kind(FILE, CORE_MAJOR).into_iter().collect(),
+        flows: [Some(spatial::pose_flow()), kind(FILE_BYTES, CORE_MAJOR)].into_iter().flatten().collect(),
         ..Capabilities::default()
     }
 }
 
+/// Leave for all that, for the session: none of it shows more than the panel does.
+fn grants() -> Grants {
+    let Capabilities { resources, flows, .. } = extension();
+    let granted = |kinds: Vec<_>| kinds.into_iter().map(|ty| Permission { ty, grant: Grant::Session }).collect();
+    Grants { resources: granted(resources), flows: granted(flows), ..Grants::default() }
+}
+
 /// The facility that stands for a panel at the side of what else the shell shows. A shell that has
-/// one offers it, and an app that wants its view there takes it. It is never called.
+/// one offers it, and an app that wants its view there takes it. It is never called, so no leave is
+/// given for it.
 const SIDE: &str = "qdos.side";
 
 /// What a shell speaks that has a panel `at_side`, or an app that wants one, or either without.
-fn capabilities(at_side: bool) -> Result<Capabilities, Error> {
-    let side = Identifier::new(SIDE).ok().and_then(|id| TypeRef::new(id, 1).ok());
-    let side = side.ok_or(Error::Encode(EncodeError::Invalid("facility")))?;
-    Ok(Capabilities { facilities: at_side.then_some(side).into_iter().collect(), ..extension() })
+fn capabilities(at_side: bool) -> Capabilities {
+    Capabilities { facilities: kind(SIDE, 1).filter(|_| at_side).into_iter().collect(), ..extension() }
 }
 
 /// One encoded message, a datagram.
@@ -253,7 +293,8 @@ pub enum Error {
     TooLarge { what: &'static str, size: Option<u64>, max: u64 },
     /// The app's runtime failed to make its next document.
     Session(DocumentSessionError),
-    /// The app asked for an effect that is neither a pose flow nor a file from its [`Host`].
+    /// The app asked for an effect that is neither a pose flow, a picture's file, nor a file from its
+    /// [`Host`].
     Effect,
     /// A message or a timer led to more than 256 turns of the app's, as it
     /// answered the ends of its effects with more.

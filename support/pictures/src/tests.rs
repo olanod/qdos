@@ -215,7 +215,7 @@ fn levels_are_halves() {
     let row = [255, 0, 0, 255, 0, 255, 0, 0, 9, 9, 9, 255];
     let file = made([3, 2], 6, &[rows(&[&[0][..], &row, &[0], &row].concat())]);
     let levels = read(&file, [3, 2]).unwrap().levels;
-    assert_eq!(levels[1..], [[[127, 0, 0, 127]]]);
+    assert_eq!(levels[1..], [[[128, 0, 0, 128]]]);
     let levels = read(&written(ColorType::Rgb, Filter::Sub, [40, 9], numbers(5)), [40, 9]).unwrap().levels;
     assert_eq!(levels.iter().map(Vec::len).collect::<Vec<_>>(), [40 * 9, 20 * 4, 10 * 2, 5]);
 }

@@ -254,6 +254,18 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
+- **Pictures:** an app's image names a PNG by its hash and its size, and the file comes after
+  the page, at most 1 MiB. A view has at most 64 of them, of 4 million pixels in all
+  ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a page names more. Until one is
+  there its alt shows in its place.
+  The first frame that is to draw it has a thread read it, which takes the panels in turn
+  ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
+  after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
+  levels it takes up to 21 MiB there, for as long as the page names it: also while its panel is behind
+  the viewer, and as a view that stopped goes on showing it, until another takes the panel. So all 8
+  panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
+  freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
+  panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
@@ -310,8 +322,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the field. The user ends it with a pause, or with Ctrl+Space again, and the app is told once,
   of the whole text ([typing.rs](../support/panels/src/typing.rs)). It also ends if they say
   nothing for 5 s, and after 20 s of speech; and any other key, or a select, ends it with the words
-  that show, but Escape drops them. Ctrl+Z takes the text back. A process of its own hears, and
-  only that has the microphone. From the ask on, until that process says it is closed, the shell
+  that show, but Escape drops them. Ctrl+Z takes the text back. With the glasses alone, the keys on the panel have one to
+  speak in each language, where the system can hear and not in a password, and one that takes
+  the text back while there is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears,
+  and only that has the microphone. From the ask on, until that process says it is closed, the shell
   shows a marker over all else, which also says why there is no text. Where the marker can't be
   seen, with the display gone, or the window hidden or not in front, a dictation ends with the
   words that show, and Ctrl+Space does nothing ([voice.rs](../shell/src/voice.rs)). No app is

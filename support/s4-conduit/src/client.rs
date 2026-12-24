@@ -2,35 +2,45 @@
 
 use std::{
     collections::VecDeque,
+    fmt,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
 use qdos::conduits::TrySend;
 use s4_protocol::{
-    ClientHello, DocumentStore, Event, EventContext, FlowAccept, FlowData, FlowId, FlowOffer, FlowSelection, Grant,
-    Grants, Message, NodeId, Observe, Peer, Permission, Route, StateError, UiEvent, Viewport, WidgetInstance,
+    ClientHello, DocumentStore, Event, EventContext, FlowAccept, FlowData, FlowId, FlowOffer, FlowSelection, Message,
+    NodeId, Observe, Peer, PictureRef, ResourceAccept, ResourceOffer, Route, StateError, UiEvent, Viewport,
+    WidgetInstance,
     spatial::{
         self,
         poses::{self, Pose},
     },
 };
 
-use crate::{CONTROL_LANE, Error, Frame, LIMITS, Link, SIDE, capabilities, code, fatal};
+use crate::{CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, SIDE, capabilities, code, fatal, grants};
+use blobs::Blobs;
+
+mod blobs;
 
 /// The most messages [`Client::try_recv`] takes at a call, which the shell makes
 /// each time the conduit has something to read.
 const MESSAGES: usize = 8;
 
+/// The most answers that wait for an app to read them. One that reads them never leaves so many: the
+/// shell answers each offer once, and gives credit once for half a window.
+pub(crate) const ANSWERS: usize = 64;
+
 /// The shell's end of an app's conduit: the app's document, as far as it came,
-/// and the pose flows that move its boxes.
+/// the pose flows that move its boxes, and the pictures it names.
 ///
 /// It never waits: what it sends goes if the socket has room, and is dropped if
-/// not, but for its answers to the app's offers of flows, which wait for room.
+/// not, but for its answers to what the app offers and sends, which wait for room.
 pub struct Client {
     pub(crate) link: Link,
     /// The pose flows open, one at most for each volume.
     flows: Vec<PoseFlow>,
-    /// The answers to offers the socket had no room for yet.
+    blobs: Blobs,
+    /// The answers the socket had no room for yet.
     answers: VecDeque<Frame>,
 }
 
@@ -55,6 +65,19 @@ pub enum Received {
     Poses { volume: NodeId, poses: Vec<Pose> },
     /// The pose flow of the volume closed: its boxes are at rest.
     Rest(NodeId),
+    /// The file of a picture that the document named, or names, is here: its `bytes` are of the hash
+    /// in its name, and not looked at otherwise.
+    Picture { picture: PictureRef, bytes: Bytes },
+}
+
+/// The bytes of a file, of which its `Debug` says only how many.
+#[derive(PartialEq)]
+pub struct Bytes(pub Vec<u8>);
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
 }
 
 /// A pose flow the shell accepted.
@@ -73,19 +96,23 @@ struct PoseFlow {
 
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
-    /// spatial extension, with its pose flow granted for the session, and
+    /// spatial extension and pictures, with their flows granted for the session, and
     /// `viewport`, its `ch` across and lines down neither 0, and its pixels; and whether it `has_side`,
     /// a place at the side for an app that wants its view there.
     pub fn connect(socket: OwnedFd, viewport: Viewport, has_side: bool) -> Result<Self, Error> {
-        let mut client = Client { link: Link::new(socket, Peer::Client)?, flows: Vec::new(), answers: VecDeque::new() };
-        let pose_flow = Permission { ty: spatial::pose_flow(), grant: Grant::Session };
+        let mut client = Client {
+            link: Link::new(socket, Peer::Client)?,
+            flows: Vec::new(),
+            blobs: Blobs::default(),
+            answers: VecDeque::new(),
+        };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: capabilities(has_side)?,
-            grants: Grants { flows: vec![pose_flow], ..Grants::default() },
+            capabilities: capabilities(has_side),
+            grants: grants(),
             viewport,
             resume: None,
         }))?;
@@ -97,6 +124,9 @@ impl Client {
     /// patch is reduced; one that only acknowledges events changes nothing drawn.
     /// A patch the document cannot take is answered with a Resync, or dropped if
     /// it comes before the first document.
+    ///
+    /// It takes each picture that the document names, within the limits the crate's doc tells, and
+    /// gives its file once that is whole.
     ///
     /// The shell accepts a pose flow for each volume, the first offered for it,
     /// with chunks of the most bytes the app offers, and refuses any other. Poses
@@ -134,8 +164,26 @@ impl Client {
             (Observe::Apply, Message::Patch(patch)) if !patch.ops.is_empty() || patch.focus.is_some() => {
                 Ok(Some(self.changed()))
             }
+            (Observe::Apply, Message::ResourceOffer(offer)) => {
+                let accepted = self.takes(&offer);
+                self.reply(&Message::ResourceAccept(ResourceAccept { resource: offer.resource, accepted }))
+                    .map(|()| None)
+            }
+            (Observe::Apply, Message::ResourceClose(close)) => {
+                self.blobs.gone(close.id);
+                Ok(None)
+            }
             (Observe::Apply, Message::FlowOffer(offer)) => self.offered(&offer).map(|()| None),
+            (Observe::Apply, Message::FlowData(data)) if self.blobs.comes_over(data.flow) => {
+                match self.blobs.sent(&data) {
+                    Some(credit) => self.reply(&Message::FlowCredit(credit)).map(|()| None),
+                    None => Ok(None),
+                }
+            }
             (Observe::Apply, Message::FlowData(data)) => Ok(self.poses(&data)),
+            (Observe::Apply, Message::FlowClose(close)) if self.blobs.comes_over(close.id) => {
+                Ok(self.blobs.closed(&close))
+            }
             (Observe::Apply, Message::FlowClose(close)) => Ok(self.closed(close.id)),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
@@ -160,25 +208,36 @@ impl Client {
         Received::Document
     }
 
-    /// Answers `offer`, of a pose flow, as [`Client::try_recv`] says. An app that
-    /// offers one while it has not taken the answers to as many as it may have
-    /// open breaks S4's limit.
-    fn offered(&mut self, offer: &FlowOffer) -> Result<(), Error> {
-        if self.answers.len() >= self.link.limits.max_open_flows.into() {
-            return Err(Error::Protocol(StateError::Limit));
-        }
-        let selection = self.select(offer).map(|(selection, flow)| {
-            self.flows.push(flow);
-            selection
-        });
-        let answer = self.link.frame(&Message::FlowAccept(FlowAccept { flow: offer.flow, selection }))?;
-        self.answers.push_back(answer);
-        self.answer()
+    /// Whether to take the file of `offer`, as [`Client::try_recv`] says.
+    fn takes(&mut self, offer: &ResourceOffer) -> bool {
+        let document = self.link.state.documents().document();
+        let named = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
+        // S4 offers no file longer than the most credit that a flow may have.
+        self.blobs.offered(offer, &named, self.link.limits.max_flow_credit)
     }
 
-    /// What the shell selects of `offer`, and the flow it opens, if it takes it.
-    /// S4 lets the app offer pose flows alone.
-    fn select(&self, offer: &FlowOffer) -> Option<(FlowSelection, PoseFlow)> {
+    /// Answers `offer`, of a flow, as [`Client::try_recv`] says.
+    fn offered(&mut self, offer: &FlowOffer) -> Result<(), Error> {
+        let selection = self.accept(offer);
+        self.reply(&Message::FlowAccept(FlowAccept { flow: offer.flow, selection }))
+    }
+
+    /// What the shell selects of `offer`, if it takes it, which it then keeps: S4 lets the app offer
+    /// flows of poses, and of the bytes of a file taken, alone.
+    fn accept(&mut self, offer: &FlowOffer) -> Option<FlowSelection> {
+        let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?.try_into().ok()?;
+        let initial_credit = if offer.spec.kind.as_str() == FILE_BYTES {
+            self.blobs.opened(offer)?
+        } else {
+            let flow = self.pose_flow(offer)?;
+            self.flows.push(flow);
+            0
+        };
+        Some(FlowSelection { lane, max_chunk: offer.spec.max_chunk, initial_credit })
+    }
+
+    /// The flow that `offer` opens, if it is of a volume shown that has none.
+    fn pose_flow(&self, offer: &FlowOffer) -> Option<PoseFlow> {
         let node = poses::volume_of(&offer.parameters)?;
         if self.flows.iter().any(|flow| flow.volume == node) {
             return None;
@@ -186,15 +245,22 @@ impl Client {
         let documents = self.link.state.documents();
         let document = documents.document()?;
         let volume = volumes(&document.root).into_iter().find(|volume| volume.id == node)?;
-        let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?;
-        let selection =
-            FlowSelection { lane: lane.try_into().ok()?, max_chunk: offer.spec.max_chunk, initial_credit: 0 };
         let (document, generation) = (document.document, documents.generation(node)?);
-        let flow = PoseFlow { flow: offer.flow, volume: node, document, generation, boxes: Some(boxes(volume)) };
-        Some((selection, flow))
+        Some(PoseFlow { flow: offer.flow, volume: node, document, generation, boxes: Some(boxes(volume)) })
     }
 
-    /// Sends the answers to offers that wait, while the socket has room.
+    /// Sends `answer` once there is room. An app that goes on while [`ANSWERS`] wait for it to read
+    /// them ends the session.
+    fn reply(&mut self, answer: &Message) -> Result<(), Error> {
+        if self.answers.len() >= ANSWERS {
+            return Err(Error::Protocol(StateError::Limit));
+        }
+        let answer = self.link.frame(answer)?;
+        self.answers.push_back(answer);
+        self.answer()
+    }
+
+    /// Sends the answers that wait, while the socket has room.
     fn answer(&mut self) -> Result<(), Error> {
         while let Some(answer) = self.answers.front() {
             if self.link.frames.try_send(answer)? == TrySend::Full {

@@ -2,20 +2,22 @@
 //! a pixel, and of all that the wearer sees, for someone to look at:
 //! `pictures/<name>.png` in the target folder.
 
-use std::{fs::File, io::BufWriter};
+use std::io::BufWriter;
 
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
+    Bytes,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Side,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture, Side,
         SortDirection, TableCell, TableRow, Tone, view,
     },
 };
 
 use super::*;
 use crate::{
+    gpu,
     scene::tests::panel,
     views::{
         Views,
@@ -97,6 +99,7 @@ fn views_are_drawn_as_pictures() {
         ),
         ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
+        ("images", images()),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
@@ -182,6 +185,7 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-middle", 0, &typed, false, [0.0, -1.0]),
         ("keys-right", 0, &typed, false, [-4.6, -1.0]),
         ("keys-signs", 0, &["o", "123"], false, [1.0, 0.0]),
+        ("keys-stop", 0, &["Speak"], false, [0.0, 0.0]),
         ("keys-password", 1, &["b"], false, [0.0, -1.5]),
         ("keys-over-dialog", 1, &["b", "e"], false, [0.0, -1.5]),
     ] {
@@ -616,6 +620,71 @@ fn avatars() -> Node<()> {
         .child(person("Sam Carter", "Brings the wood", Tone::Info))
         .child(person("Tom", "Left the group", Tone::Danger))
         .into()
+}
+
+/// Images, all of whose files came but the last's: as large as their pixels, in a row, of a height the
+/// app gives, one of them see-through, and in a box of another shape.
+fn images() -> Shown {
+    let beans = painted([480, 270], |[x, y]| {
+        let pole = (x - 0.5).abs() < 0.01 || (x - 0.5 - 0.05 * (30.0 * y).sin()).abs() < 0.008;
+        if pole { [0.25, 0.45, 0.2, 1.0] } else { [0.55 + 0.4 * y, 0.75 + 0.1 * x, 0.9 - 0.5 * y, 1.0] }
+    });
+    let peas = painted([640, 480], |[x, y]| {
+        let pea = (0..5).any(|n| ((x - 0.18 - 0.16 * n as f32) * 4.0).hypot((y - 0.5) * 3.0) < 0.3);
+        if pea { [0.6, 0.85, 0.3, 1.0] } else { [0.2, 0.4 + 0.2 * x, 0.2, 1.0] }
+    });
+    // Its clear pixels are red, which is not to show.
+    let leek = painted([120, 480], |[x, y]| {
+        let wide = if y < 0.5 { 0.12 + 0.6 * (0.5 - y) } else { 0.12 };
+        let inside = (10.0 * (wide - (x - 0.5).abs())).clamp(0.0, 1.0);
+        if inside > 0.0 { [y, 0.5 + 0.5 * y, 0.3 + 0.7 * y * y, inside] } else { [1.0, 0.0, 0.0, 0.0] }
+    });
+    let chard = painted([16, 16], |[x, y]| [x, 0.5, y, 1.0]);
+    let garden = painted([1200, 200], |[x, y]| {
+        let bed = (12.0 * x).fract() > 0.15 && (3.0 * y).fract() > 0.2;
+        if bed { [0.25, 0.35 + 0.4 * x, 0.2, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }
+    });
+    let bed = |name: &str, alt: &str, picture: &Picture| {
+        let what = view::column().gap(0.5).child(view::image(alt, picture).height_units(4.0)).text(name);
+        view::card().body(what).build()
+    };
+    let page = page("What grew this summer")
+        .row(|row| {
+            let row = row.gap(1.5).child(view::image("Beans climbing a pole, in flower", &beans));
+            row.column(|column| column.text("The beans came first, in the last week of May.").text("Sown on 28 April."))
+        })
+        .row(|row| {
+            let row = row.gap(1.0).child(bed("Peas", "Peas in their pods", &peas));
+            let row = row.child(bed("Leek", "A leek", &leek)).child(bed("Chard", "Chard", &chard));
+            row.child(view::image("The whole garden from above", &garden).width_units(24.0).height_units(6.0))
+        });
+    sent(drawn_as(page, None), &[beans, peas, leek, chard])
+}
+
+/// A PNG of so many pixels, each of the red, green, blue and alpha that `colour` has where that is, from
+/// 0 to 1 across and down.
+pub fn painted(size: [u32; 2], colour: impl Fn([f32; 2]) -> [f32; 4]) -> Picture {
+    let mut file = Vec::new();
+    let mut png = png::Encoder::new(&mut file, size[0], size[1]);
+    png.set_color(png::ColorType::Rgba);
+    let at = |n: u32, side: u32| (n as f32 + 0.5) / side as f32;
+    let pixels = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [at(x, size[0]), at(y, size[1])]));
+    let bytes: Vec<u8> = pixels.flat_map(|at| colour(at).map(|c| (255.0 * c + 0.5) as u8)).collect();
+    png.write_header().unwrap().write_image_data(&bytes).unwrap();
+    Picture::png(file).unwrap()
+}
+
+/// What is `shown` once the files of `pictures` came.
+fn sent(shown: Shown, pictures: &[Picture]) -> Shown {
+    let pictures: Vec<_> = pictures
+        .iter()
+        .map(|picture| Arc::new(gpu::Picture::new(picture.reference(), Bytes(picture.bytes().to_vec())).unwrap()))
+        .collect();
+    let mut levels = shown.levels.to_vec();
+    for (place, picture) in levels.iter_mut().flat_map(|level| &mut level.pictures) {
+        *picture = pictures.iter().find(|picture| picture.of == place.of).cloned();
+    }
+    Shown { levels: levels.into(), ..shown }
 }
 
 /// Avatars in boxes of other sizes, two of them wider or higher than the disc.
@@ -1068,7 +1137,14 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    drawn(gpu.draw(&mut target, &scene, None).unwrap());
+    // Also once the last picture came.
+    loop {
+        let comes = scene.pictures().any(|(_, picture)| picture.comes());
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        if !comes {
+            break;
+        }
+    }
     write(name, SIZE, pixel);
 }
 
@@ -1077,7 +1153,7 @@ pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> 
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
-    let file = BufWriter::new(File::create(folder.join(name).with_extension("png")).unwrap());
+    let file = BufWriter::new(fs::File::create(folder.join(name).with_extension("png")).unwrap());
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgb);
     let pixels: Vec<u8> =

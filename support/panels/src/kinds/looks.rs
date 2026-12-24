@@ -48,7 +48,7 @@ pub(super) const QUIET: Surface = Surface { fill: Some(Role::Surface), ..Surface
 /// The surface of what only shows, as a card: quiet, and a plate.
 pub(super) const PLATE: Surface = Surface { border: Some(Role::Border), stands: Stands::Plate, ..QUIET };
 /// A plate's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
-const PLATE_RADIUS: f32 = 0.6;
+pub(super) const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;
 const PLATE_BESIDE: f32 = 1.5;
 

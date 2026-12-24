@@ -4,16 +4,17 @@
 use std::time::Duration;
 
 use s4_protocol::{
-    Capabilities, ClientHello, Close, Document, FiniteF64, FlowData, FlowId, FlowOffer, FlowSelection, Grant, Grants,
-    LaneOffer, Length, Limits, Object, Permission, Route, ServerHello,
+    Capabilities, ClientHello, Close, Document, FiniteF64, FlowData, FlowId, FlowOffer, FlowSelection, Grants,
+    LaneOffer, Length, Limits, Object, Route,
     spatial::{
         self, Transform,
-        poses::{MAX_CHUNK, Pose},
+        poses::{self, MAX_CHUNK, Pose},
     },
 };
 use s4_rui::{Effect, EffectOutput, Id};
 
 use super::*;
+use crate::client::ANSWERS;
 
 /// A volume of one box, which a pose flow turns a step at each turn, and every
 /// millisecond while it spins, under buttons that change the volume, remove it,
@@ -103,11 +104,6 @@ impl App for Turner {
     }
 }
 
-/// What `client` takes of all it was sent.
-fn take(client: &mut Client) -> Vec<Received> {
-    (0..16).filter_map(|_| client.try_recv().unwrap()).collect()
-}
-
 /// The poses of the Turner's box after `steps` steps, as the shell gets them.
 fn poses(steps: u32) -> Received {
     let poses = vec![Pose { node: cube_id().as_raw(), transform: turned(steps) }];
@@ -140,10 +136,6 @@ fn says_a_box(node: &WidgetInstance) -> bool {
     node.props.get("text") == Some(&Value::from("a box"))
 }
 
-fn pose_grant() -> Grants {
-    Grants { flows: vec![Permission { ty: spatial::pose_flow(), grant: Grant::Session }], ..Grants::default() }
-}
-
 /// The app and the shell take the extension whole: the app shows the volume, and
 /// offers its flow.
 #[test]
@@ -151,7 +143,7 @@ fn the_shell_takes_the_spatial_extension_whole() {
     let (mut client, mut server) = connect(Turner::default());
     let root = hello(&mut client, &mut server);
     assert_eq!(*client.link.state.negotiated_capabilities(), extension());
-    assert_eq!(*client.link.state.negotiated_grants(), pose_grant());
+    assert_eq!(*client.link.state.negotiated_grants(), grants());
     assert!(has(&root, &is_volume) && !has(&root, &says_a_box));
     assert!(matches!(next(&mut client), Message::FlowOffer(_)));
 }
@@ -169,7 +161,7 @@ fn a_shell_without_the_whole_extension_gets_the_fallback_and_no_flow() {
         (part, Grants::default(), LIMITS, false),
         (Capabilities::default(), Grants::default(), flowless, false),
         (extension(), Grants::default(), LIMITS, true),
-        (extension(), pose_grant(), flowless, true),
+        (extension(), grants(), flowless, true),
     ] {
         let (socket, app) = pair();
         let shell = Conduit::<Frame, Frame>::try_from(socket).unwrap();
@@ -273,20 +265,20 @@ fn a_flow_the_shell_closes_is_offered_again() {
     assert_eq!((offer.flow, poses::volume_of(&offer.parameters)), (2, Some(volume_id().as_raw())));
 }
 
-/// Past the 16 flows a session may have open, counting offers not yet answered,
+/// Past the 17 flows a session may have open, counting offers not yet answered,
 /// the app refuses an offer itself; the shell refuses the others of the volume.
 /// The flow the shell took goes on.
 #[test]
 fn the_app_refuses_a_flow_past_the_limit() {
-    let (mut client, mut server) = connect(Turner { extra: 16, ..Turner::default() });
+    let (mut client, mut server) = connect(Turner { extra: 17, ..Turner::default() });
     hello(&mut client, &mut server);
     take(&mut client);
     assert!(node(&client, "text", "refused 1").is_some(), "the app refused none");
-    for _ in 0..16 {
+    for _ in 0..17 {
         turn(&mut server);
     }
     take(&mut client);
-    assert!(node(&client, "text", "refused 16").is_some());
+    assert!(node(&client, "text", "refused 17").is_some());
     press(&mut client, "turn");
     turn(&mut server);
     assert_eq!(take(&mut client), [poses(1)]);
@@ -339,51 +331,32 @@ fn a_full_conduit_drops_chunks_and_the_view_goes_on() {
     assert!(matches!(take(&mut client)[..], [Received::Poses { volume: moved, .. }] if moved == volume));
 }
 
-/// The frames of a Turner's session, the app's and the shell's: the hellos, the
-/// document and the offer; the flow accepted; a turn's poses; the volume grown,
-/// its flow closed and offered again, and accepted.
-fn session() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
-    let ((socket, shell_end), (app_end, view)) = (pair(), pair());
-    let mut client = shell(socket);
-    let mut server = Server::new(view, Turner::default()).unwrap();
-    let shell_end = Conduit::<Frame, Frame>::try_from(shell_end).unwrap();
-    let app_end = Conduit::<Frame, Frame>::try_from(app_end).unwrap();
-    let (mut from_app, mut from_shell) = (Vec::new(), Vec::new());
-    // Passes on what the shell sent, turns the app, and passes on what it sent.
-    let mut step = |client: &mut Client, server: &mut Server| {
-        while let Some(frame) = shell_end.try_recv().unwrap() {
-            app_end.send(&frame).unwrap();
-            from_shell.push(frame.0);
-        }
-        turn(server);
-        while let Some(frame) = app_end.try_recv().unwrap() {
-            shell_end.send(&frame).unwrap();
-            from_app.push(frame.0);
-        }
-        take(client)
-    };
-    assert_eq!(step(&mut client, &mut server), [Received::Document]);
-    step(&mut client, &mut server);
-    press(&mut client, "turn");
-    assert_eq!(step(&mut client, &mut server), [poses(1)]);
-    press(&mut client, "grow");
-    assert_eq!(step(&mut client, &mut server), [Received::Document, rest()]);
-    step(&mut client, &mut server);
-    (from_app, from_shell)
+/// A Turner's session: the hellos, the document and the offer; the flow accepted; a turn's
+/// poses; the volume grown, its flow closed and offered again, and accepted.
+fn session() -> Relayed {
+    let mut session = Relayed::new(Turner::default());
+    assert_eq!(session.step(), [Received::Document]);
+    session.step();
+    press(&mut session.client, "turn");
+    assert_eq!(session.step(), [poses(1)]);
+    press(&mut session.client, "grow");
+    assert_eq!(session.step(), [Received::Document, rest()]);
+    session.step();
+    session
 }
 
 /// Datagrams at a shell along a session with pose flows: random bytes, and the
 /// app's frames changed. Taking them never panics.
 #[test]
 fn arbitrary_datagrams_with_flows_at_the_shell_never_panic() {
-    hostile_at_the_shell(&session().0);
+    hostile_at_the_shell(&session().from_app);
 }
 
 /// Datagrams at an app along a session with pose flows: random bytes, and the
 /// shell's frames changed. Taking them never panics.
 #[test]
 fn arbitrary_datagrams_with_flows_at_the_app_never_panic() {
-    hostile_at_the_app(&session().1, Turner::default);
+    hostile_at_the_app(&session().from_shell, Turner::default);
 }
 
 // The shell against an app driven by hand, which breaks the rules an honest app
@@ -395,10 +368,6 @@ const TEXT: NodeId = 4;
 
 fn floats(values: &[f64]) -> Value {
     Value::Array(values.iter().map(|&value| Value::Float(FiniteF64::new(value).unwrap())).collect())
-}
-
-fn core(kind: &str, node: NodeId) -> WidgetInstance {
-    WidgetInstance::leaf(node, TypeRef::new(Identifier::new(kind).unwrap(), 1).unwrap())
 }
 
 /// The document `document`, at its first revision.
@@ -420,34 +389,12 @@ fn scene(document: u64) -> Document {
     Document { document, route: Route::root(), revision: 1, input_ack: 0, root: Box::new(root), focus: None }
 }
 
-/// The app's end of a conduit, driven by hand.
-struct Script(Conduit<Frame, Frame>);
-
-/// A shell and an app driven by hand, which has said hello with the extension,
-/// and sent its document.
+/// The shell and an app driven by hand, whose document is that.
 fn script() -> (Client, Script) {
-    let (socket, app) = pair();
-    let mut client = shell(socket);
-    let script = Script(Conduit::try_from(app).unwrap());
-    script.0.try_recv().unwrap().expect("the hello");
-    script.say(&Message::ServerHello(ServerHello {
-        application: Identifier::new("test").unwrap(),
-        session: 1,
-        resumed: false,
-        limits: LIMITS,
-        capabilities: extension(),
-        grants: pose_grant(),
-    }));
-    script.say(&Message::Document(scene(1)));
-    assert_eq!(take(&mut client), [Received::Document]);
-    (client, script)
+    script_of(scene(1))
 }
 
 impl Script {
-    fn say(&self, message: &Message) {
-        self.0.send(&Frame(s4_protocol::encode(message, LIMITS).unwrap())).unwrap();
-    }
-
     /// Offers a pose flow `flow` bound to `node`.
     fn offers(&self, flow: FlowId, node: NodeId) {
         let lanes = vec![LaneOffer { binding: Identifier::new(CONTROL_LANE).unwrap(), parameters: Value::Null }];
@@ -515,9 +462,8 @@ fn the_shell_takes_one_flow_a_volume() {
     assert_eq!(script.chunk(&mut client, 4, 0, chunk(&[BOX])).unwrap(), Some(moved(&[1])));
 }
 
-/// An answer the socket has no room for goes once it has room. An app that
-/// offers flows while the answers to as many as it may have open wait, so that
-/// it has more offers out than that, ends the session.
+/// An answer the socket has no room for goes once it has room. An app that offers more while
+/// [`ANSWERS`] wait ends the session.
 #[test]
 fn answers_wait_for_room() {
     let (mut client, script) = script();
@@ -532,11 +478,12 @@ fn answers_wait_for_room() {
     assert!(script.answer(1).is_some());
 
     fill(&mut client);
-    for flow in 2..18 {
+    let last = 2 + ANSWERS as FlowId;
+    for flow in 2..last {
         script.offers(flow, TEXT);
         assert_eq!(client.try_recv().unwrap(), None);
     }
-    script.offers(18, TEXT);
+    script.offers(last, TEXT);
     let ended = client.try_recv();
     assert!(matches!(ended, Err(Error::Protocol(StateError::Limit))), "{ended:?}");
 }
