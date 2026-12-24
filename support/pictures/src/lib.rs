@@ -106,10 +106,11 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
         _ => Vec::new(),
     };
 
-    // Each row, after a byte that says by what it was filtered.
+    // Each row, after a byte that says by what it was filtered; and a byte to spare, as with no room
+    // left `miniz_oxide` asks for no more input, though the stream may end only in the next part.
     let (width, height) = (width as usize, height as usize);
-    let mut rows = vec![0; (1 + bytes * width) * height];
-    if decompress_slice_iter_to_slice(&mut rows, data.into_iter(), true, true) != Ok(rows.len()) {
+    let mut rows = vec![0; (1 + bytes * width) * height + 1];
+    if decompress_slice_iter_to_slice(&mut rows, data.into_iter(), true, true) != Ok(rows.len() - 1) {
         return Err(Refused("does not inflate to its size"));
     }
     let mut pixels = Vec::with_capacity(width * height);
