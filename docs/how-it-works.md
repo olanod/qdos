@@ -370,10 +370,14 @@ it out, as the VMs have no GPU it draws with.
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
-  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
-  there is none, or the desktop has no GPU and draws with the processor: then a plain colour
-  is there. The world is drawn first and without depth, so that it hides nothing. Its four
+  into a field nor out of one: that takes a click or a key. An app that asks for it by
+  `Host::at_side` has its panel at the right of the window, or below once that is higher
+  than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The app is
+  told that panel's size as it changes. The other panels show only as the ring is turned,
+  and the app's name only while there is another, or once it stopped. The glasses' shell has
+  no panel at the side. Behind the panels is a world of a floor and a sky
+  ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say there is
+  none, or the desktop has no GPU and draws with the processor: then a plain colour is there. The world is drawn first and without depth, so that it hides nothing. Its four
   pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
   of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
