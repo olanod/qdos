@@ -74,9 +74,10 @@ impl Layout {
     /// Leaves the line that was `held` where it is, and gives the app its share if that is another.
     fn set_line(&self, kept: &mut Kept, Held { node, share, .. }: Held) {
         kept.put_back();
+        let Some(step) = self.steps(node) else { return };
+        let share = step.within(share);
         if self.share(node, kept) != Some(share)
-            && let (Some(step), Ok(value)) = (self.steps(node), Value::float(share))
-            && let Ok(name) = Identifier::new(step.by)
+            && let (Ok(value), Ok(name)) = (Value::float(share), Identifier::new(step.by))
         {
             kept.give(UiEvent::Action { node, name, value }, self.version);
         }
@@ -102,7 +103,8 @@ impl Layout {
         shares.extend(kept.held.map(|held| (held.node, held.share)));
         let moved = shares.into_iter().filter_map(|(node, share)| {
             let (_, _, laid_out) = self.shares.iter().find(|(splitter, ..)| *splitter == node)?;
-            Some((node, (share - self.steps(node)?.within(*laid_out)) as f32))
+            let step = self.steps(node)?;
+            Some((node, (step.within(share) - step.within(*laid_out)) as f32))
         });
         moved.filter(|&(node, by)| by != 0.0 || kept.holds_line_of(node)).collect()
     }
@@ -301,6 +303,26 @@ mod tests {
                 assert!((now[0] - at[0]).abs() < 0.1, "{now:?} {at:?}");
             }
         }
+    }
+
+    /// If the app raises the least share while the line is in hand beyond it, the line goes to that, and is
+    /// set there.
+    #[test]
+    fn a_line_in_hand_keeps_to_a_new_least_share() {
+        let (first, mut kept) = (document(page(0.5, false)), Kept::default());
+        let node = splitter(&first);
+        kept.focus_on(Some(whole(node)));
+        typed(&laid_out(&first), &mut kept, &[Key::Enter]);
+        typed(&laid_out(&first), &mut kept, &[Key::Left; 30]);
+        let button = |name| view::button(name, ()).build();
+        let raised = view::splitter(button("Beans"), button("Leek"), 0.5, 0.3, |_| ()).build();
+        let raised = view::column().child(button("Beds")).child(raised.height_units(20.0)).child(button("Notes"));
+        let layout = laid_out(&Document { revision: 2, ..document(raised) });
+        let held = layout.draw(&mut kept);
+        assert!(kept.holds_line());
+        let set = typed(&layout, &mut kept, &[Key::Enter]);
+        assert_eq!(grip(&set, node), grip(&held, node));
+        assert_eq!(kept.shares(), [(node, 0.3)].into());
     }
 
     /// The line of a splitter in a scroll, on a card, is taken where it shows, and its grip stands out of the

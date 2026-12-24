@@ -982,9 +982,10 @@ impl Drawing<'_> {
     fn moved_line(&self, item: &Item) -> Option<Inside> {
         let &(_, by) = self.lines.iter().find(|&&(splitter, _)| item.is_line_of(splitter))?;
         let (down, room) = self.layout.sides(item)?;
-        let Inside { gone: [x, y], .. } = self.around(item);
+        let around = self.around(item);
+        let [x, y] = around.gone;
         let gone = if down { [x, y - by * room] } else { [x - by * room, y] };
-        Some(Inside { gone, ..self.around(item) })
+        Some(Inside { gone, ..around })
     }
 
     /// Draws the line at `at`, which has moved, as `within` says, over both sides of its splitter.
