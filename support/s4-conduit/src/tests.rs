@@ -612,9 +612,11 @@ fn a_world_that_the_app_may_not_have_is_refused() {
 /// Deeper in the view it says nothing.
 #[test]
 fn a_world_is_only_in_the_root() {
-    let is_in = |view: View<()>| world::is_in(&view.into_protocol());
-    assert!(is_in(View::new(view::column().text("a").child(world().unwrap()))));
-    assert!(!is_in(View::new(view::column().child(view::column().child(world().unwrap())))));
+    let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
+    let column = |inside| node(kind("s4.column", 1).unwrap(), vec![inside]);
+    let world = || node(world::kind().unwrap(), Vec::new());
+    assert!(world::is_in(&column(world())));
+    assert!(!world::is_in(&column(column(world()))) && !world::is_in(&world()));
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,
