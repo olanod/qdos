@@ -34,8 +34,8 @@ impl Tree {
             style.justify_content = style.justify_content.or(Some(within));
         }
         let inside = self.add(Item { press, ..Item::new(Some(node.id), link) }, style, at)?;
-        let size = at.size * self.metrics.em;
-        let text = self.said(node, size, role, node.layout.align);
+        let text = self.said(node, at.size * self.metrics.em, role, node.layout.align);
+        let size = text.text().map_or(0.0, |text| text.size);
         self.part(text, inside)?;
         self.icon(What::Icon(Icon::ChevronRight, role), size, inside)
     }

@@ -1682,7 +1682,7 @@ impl Viewer {
         let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| self.looked) else { return };
         let scrolls = view.levels().iter().flat_map(|level| &level.pills).map(|pill| pill.scroll).collect();
         let attended = layout.attended(view, &self.kept, self.looks_at());
-        if self.pills.watch(scrolls, &attended, now) {
+        if self.pills.watch(scrolls, &attended, self.kept.scrolled_by_key(), now) {
             self.hand_over(false);
         }
     }
@@ -6020,6 +6020,20 @@ pub(crate) mod tests {
             steps.dwell(after(20));
             assert_eq!([20, 21].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
         }
+    }
+
+    /// A key that scrolls from elsewhere shows the pills of what it scrolls, for as long as a look past
+    /// them does.
+    #[test]
+    fn pills_show_as_a_key_scrolls_from_elsewhere() {
+        let (mut steps, start) = (Steps::new(Terms), Instant::now());
+        let (_, beside) = steps.target(0);
+        let after = |seconds| start + Duration::from_secs(seconds);
+        steps.gaze(Some(beside), after(0));
+        assert_eq!([0, 1].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
+        steps.keys(&[Key::PageDown]);
+        assert!(steps.is_scrolled());
+        assert_eq!([2, 3, 4].map(|seconds| steps.pill(after(seconds))), [(true, true), (false, true), (false, false)]);
     }
 
     /// A button, and beside it a text with more than shows.
