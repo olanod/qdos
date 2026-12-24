@@ -302,7 +302,10 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
-    use rustix::net::{SendFlags, send};
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        net::{SendFlags, send},
+    };
     use speech::VoiceEnd;
 
     const SOON: Duration = Duration::from_secs(10);
@@ -327,10 +330,17 @@ mod tests {
             Played { voice, ear, woken, id: 0 }
         }
 
+        /// What the shell asked for next, or how its conduit ended: within a while.
+        fn asked(&self) -> std::result::Result<ToVoice, Error> {
+            let soon = Timespec { tv_sec: SOON.as_secs() as i64, tv_nsec: 0 };
+            assert_eq!(poll(&mut [PollFd::new(&self.ear, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
+            self.ear.recv()
+        }
+
         /// Begins a dictation in English, which the process that hears is asked for.
         fn listens(&mut self) {
             assert!(self.voice.listen(Language::ENGLISH, Instant::now()));
-            let ToVoice::Listen { id, language: Language::ENGLISH } = self.ear.recv().unwrap() else { panic!() };
+            let Ok(ToVoice::Listen { id, language: Language::ENGLISH }) = self.asked() else { panic!() };
             self.id = id;
         }
 
@@ -375,7 +385,7 @@ mod tests {
             played.shows(Some(LISTENS));
         }
         played.voice.finish();
-        assert_eq!(played.ear.recv().unwrap(), ToVoice::Finish { id: played.id });
+        assert_eq!(played.asked().unwrap(), ToVoice::Finish { id: played.id });
         played.hears(Heard::Ended(Ok(line("Water the peas."))));
         played.shows(None);
         assert_eq!(played.voice.said(), Some(Said::All(Some(line("Water the peas.")))));
@@ -392,7 +402,7 @@ mod tests {
             played.hears(Heard::Level(90));
             played.shows(Some(LISTENS));
             played.voice.cancel();
-            assert_eq!(played.ear.recv().unwrap(), ToVoice::Cancel { id: played.id });
+            assert_eq!(played.asked().unwrap(), ToVoice::Cancel { id: played.id });
             played.hears(Heard::Words(line("Water the")));
             played.hears(Heard::Level(91));
             played.shows(Some(Marker::Listens(Language::ENGLISH, 91)));
@@ -477,7 +487,7 @@ mod tests {
         let mut played = Played::new();
         played.listens();
         played.voice = Voice::default();
-        assert!(matches!(played.ear.recv(), Err(Error::Closed)));
+        assert!(matches!(played.asked(), Err(Error::Closed)));
     }
 
     /// The marker has the microphone's picture for as long as it may be open, and then only; and there
