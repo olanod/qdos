@@ -368,6 +368,12 @@ impl Recorder {
         self.0.period
     }
 
+    /// The frames that the driver holds until they are read, which may be far fewer than those
+    /// asked for.
+    pub fn buffer_frames(&self) -> usize {
+        self.0.buffer
+    }
+
     /// Begins to record; also again, from now, after [`Error::Xrun`], it was read too late,
     /// or [`Error::Suspended`].
     pub fn start(&mut self) -> Result<()> {

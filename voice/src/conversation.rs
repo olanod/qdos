@@ -21,11 +21,6 @@ use crate::{
 /// How many asks are done in a row, at most, so that the sound never waits for long.
 const ASKS: usize = 8;
 
-/// The words so far may take so long, as the sound meanwhile has to find room in the driver: on
-/// the board those of up to some 13 s of speech do. None are begun for so long before the limit,
-/// so that it is kept by the clock too.
-const LONGEST: Duration = Duration::from_millis(1500);
-
 /// So much of the sound before the finder is sure of speech goes to the model: the 0.19 s that it is
 /// sure by, and a soft beginning. After more quiet than that the model makes out no single word.
 const BEFORE: Duration = Duration::from_millis(400);
@@ -176,20 +171,25 @@ impl Conversation {
             Ok(None) => return Ok(()),
             Err(error) => return self.no_model(&error),
         };
+        // As the model comes it may have much to hear, and no time for words beside that.
+        let much = listen.waiting.len() > RATE;
         if listen.pause.spoke() {
             model.push(&mem::take(&mut listen.waiting));
         }
+        // The words so far may take so long, as the sound meanwhile has to find room in the driver:
+        // for the glasses' that is 1.5 s, which on the board does for some 13 s of speech.
+        let longest = listen.microphone.as_ref().map_or(Duration::ZERO, |microphone| microphone.holds() * 3 / 4);
         // Only while someone speaks: words begun in the quiet could still be written as the pause
-        // is over, and would hold up the text.
-        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(LONGEST);
-        if listen.pause.speaks() && listen.samples >= listen.words_at && !last {
+        // is over, and would hold up the text, as those begun shortly before the limit would.
+        let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(longest);
+        if listen.pause.speaks() && listen.samples >= listen.words_at && !much && !last {
             let from = Instant::now();
             let mut stops = stops(&self.shell, listen, &mut self.next);
-            let words = model.words(move || from.elapsed() > LONGEST || stops());
+            let words = model.words(move || from.elapsed() > longest || stops());
             let took = from.elapsed();
             // Later ones would take longer still. And at most half of the time goes into them, so
             // that the sound never falls behind.
-            let next = if took > LONGEST { LISTEN_MAX } else { WORDS_EVERY.max(2 * took) };
+            let next = if took > longest { LISTEN_MAX } else { WORDS_EVERY.max(2 * took) };
             listen.words_at = listen.samples + samples(next);
             if let Some(words) = words.as_deref().and_then(Line::new) {
                 send(&self.shell, listen.id, Heard::Words(words))?;
@@ -337,6 +337,8 @@ mod tests {
     struct Room {
         shell: ShellEnd,
         sound: VecDeque<io::Result<Vec<f32>>>,
+        /// What the microphone holds.
+        holds: Duration,
         did: Vec<Did>,
     }
 
@@ -370,6 +372,10 @@ mod tests {
         fn read(&mut self) -> io::Result<Vec<f32>> {
             self.0.borrow_mut().sound.pop_front().unwrap_or_else(|| Ok(Vec::new()))
         }
+
+        fn holds(&self) -> Duration {
+            self.0.borrow().holds
+        }
     }
 
     impl AsFd for Stand {
@@ -394,7 +400,7 @@ mod tests {
         }
 
         fn of(shell: ShellEnd, conversation: Conversation, folder: TempDir) -> Self {
-            let room = Room { shell, sound: VecDeque::new(), did: Vec::new() };
+            let room = Room { shell, sound: VecDeque::new(), holds: Duration::from_secs(2), did: Vec::new() };
             Self { conversation, room: Rc::new(RefCell::new(room)), folder }
         }
 
@@ -504,6 +510,16 @@ mod tests {
         assert!(test.listens());
     }
 
+    /// Nor any that take longer than the microphone holds the sound, which the text may.
+    #[test]
+    fn a_microphone_that_holds_little_has_only_the_text() {
+        let mut test = Test::new(&["▁hello"], false);
+        test.room.borrow_mut().holds = Duration::ZERO;
+        test.listen(1);
+        test.hear(&[fake::clip("en"), fake::silence(2.0)].concat());
+        assert_eq!(test.answers(), [(1, Heard::Ended(Ok(line("hello"))))]);
+    }
+
     /// None come in the quiet before the pause is over.
     #[test]
     fn words_are_begun_only_while_someone_speaks() {
@@ -557,7 +573,7 @@ mod tests {
         test.listen(1);
         test.did();
         test.room.borrow().shell.send(&ToVoice::Finish { id: 1 }).unwrap();
-        test.conversation.heard(&fake::clip("en")[..RATE * 2]).unwrap();
+        test.conversation.heard(&fake::clip("en")[..RATE]).unwrap();
         assert!(test.did().is_empty() && test.conversation.listen.as_ref().unwrap().finish);
         test.conversation.listen.as_mut().unwrap().over = true;
         test.room.borrow().shell.send(&ToVoice::Finish { id: 1 }).unwrap();

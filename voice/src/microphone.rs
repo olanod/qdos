@@ -11,8 +11,8 @@ use rusty_alsa::{Config, Error, Format, Recorder};
 
 use crate::{AT_ONCE, RATE, maths::dot};
 
-/// What the driver holds while the words of what was said are written: Linux lets one of USB hold
-/// no more.
+/// What the driver is to hold while the words of what was said are written: Linux lets one of USB
+/// hold no more.
 const HOLDS: Duration = Duration::from_secs(2);
 
 /// One that is open, until it is dropped. There is something to read once its file is readable.
@@ -20,6 +20,9 @@ pub trait Microphone: AsFd {
     /// What it heard since the last call, [`RATE`] samples a second from −1 to 1, or the
     /// first [`AT_ONCE`] of it. Fails if it has gone.
     fn read(&mut self) -> io::Result<Vec<f32>>;
+
+    /// How much it holds between two reads. It fails if more came.
+    fn holds(&self) -> Duration;
 }
 
 /// Opens the stream `file`, which the system gave. What it held before is dropped.
@@ -29,6 +32,7 @@ pub fn open(file: &OwnedFd) -> io::Result<Box<dyn Microphone>> {
 
 struct Stream {
     recorder: Recorder,
+    holds: Duration,
     channels: usize,
     filter: Filter,
     /// For the next frames.
@@ -45,9 +49,10 @@ impl Stream {
         let config = Config { buffer: HOLDS, ..Config::new(rate, *takes.channels.start(), Format::S16Le) };
         let mut recorder = Recorder::new(file, &config).map_err(io::Error::other)?;
         recorder.start().map_err(io::Error::other)?;
+        let holds = Duration::from_secs_f64(recorder.buffer_frames() as f64 / f64::from(rate));
         let every = rate as usize / RATE;
         let channels = config.channels as usize;
-        Ok(Self { recorder, channels, filter: Filter::new(every), room: vec![0; AT_ONCE * every * channels] })
+        Ok(Self { recorder, holds, channels, filter: Filter::new(every), room: vec![0; AT_ONCE * every * channels] })
     }
 }
 
@@ -59,6 +64,10 @@ impl Microphone for Stream {
         };
         let first = self.room.chunks_exact(self.channels).take(read).filter_map(|frame| frame.first());
         Ok(self.filter.some(first.map(|sample| f32::from(*sample) / 32768.0)))
+    }
+
+    fn holds(&self) -> Duration {
+        self.holds
     }
 }
 
