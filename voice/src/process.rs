@@ -126,7 +126,7 @@ mod tests {
     };
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::{Heard, Language, NoText, ShellEnd, ToVoice};
-    use std::{fs::File, os::fd::BorrowedFd, thread};
+    use std::{fs::File, os::fd::BorrowedFd, thread, time::Duration};
     use tempfile::TempDir;
 
     fn sockets() -> (OwnedFd, OwnedFd) {
@@ -176,6 +176,10 @@ mod tests {
                 Err(Errno::AGAIN) => Ok(Vec::new()),
                 Err(error) => Err(error.into()),
             }
+        }
+
+        fn holds(&self) -> Duration {
+            Duration::from_secs(2)
         }
     }
 

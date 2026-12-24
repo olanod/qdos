@@ -883,6 +883,8 @@ impl Viewer {
                 self.lay_out(&mut client, inputs)?;
                 self.next_layout = Instant::now() + RELAYOUT;
             }
+            // After the layout: `heard` waits while there is a document yet to be laid out, and an app that
+            // changes by itself may have sent the next by the next turn. What was said would then never go in.
             self.heard(Instant::now());
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
@@ -3047,7 +3049,8 @@ pub(crate) mod tests {
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
     /// it: each text typed, and each submitted. Its fields are as `kind` makes them. It takes a
-    /// text as `takes` makes it, and may change what its field is for at the first.
+    /// text as `takes` makes it, and may change what its field is for at the first. If it `ticks`, a count
+    /// over them goes up by itself every few ms.
     #[derive(Clone)]
     struct Names {
         kind: fn(Field<Got>) -> Field<Got>,
@@ -3055,6 +3058,7 @@ pub(crate) mod tests {
         name: String,
         takes: fn(String) -> String,
         changes: bool,
+        ticks: Option<u32>,
         /// Whether it asks for the focus on the name at its start.
         asks: bool,
     }
@@ -3063,11 +3067,13 @@ pub(crate) mod tests {
     enum Got {
         Typed(String),
         Submitted,
+        Ticks,
     }
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { kind: |field| field, got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
+            let (got, name) = (Arc::default(), String::new());
+            Names { kind: |field| field, got, name, takes, changes: false, ticks: None, asks: false }
         }
 
         /// The texts typed, and those submitted.
@@ -3086,7 +3092,8 @@ pub(crate) mod tests {
             };
             let changed = self.changes && !self.got().0.is_empty();
             let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
-            s4_rui::View::new(view::column().child(name).button("Next", Got::Submitted).child(field("last", "")))
+            let column = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
+            s4_rui::View::new(column.child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
         fn update(&mut self, got: Got, _cx: &mut Cx<Got>) {
@@ -3097,7 +3104,13 @@ pub(crate) mod tests {
                     self.name = (self.takes)(text);
                 }
                 Got::Submitted => submitted.push(self.name.clone()),
+                Got::Ticks => self.ticks = self.ticks.map(|ticks| ticks + 1),
             }
+        }
+
+        fn subscriptions(&self) -> Subscriptions<Got> {
+            let subscriptions = Subscriptions::new();
+            if self.ticks.is_some() { subscriptions.timer("tick", 4, |_| Got::Ticks) } else { subscriptions }
         }
 
         fn start(&mut self, cx: &mut Cx<Got>) {
@@ -3523,7 +3536,7 @@ pub(crate) mod tests {
         assert!(has(&steps, "great") && !has(&steps, "Undo"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::SPANISH, .. })));
-        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Stop"));
+        assert!(!has(&steps, "great") && !has(&steps, "Hablar") && has(&steps, "Speak") && has(&steps, "Parar"));
         steps.tap(&["Hablar"]);
         assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
         hears(&mut steps, &ear, Heard::Ended(Ok(Line::new("Rosa").unwrap())));
@@ -4135,6 +4148,21 @@ pub(crate) mod tests {
         two.keys(1, &[Key::Undo]);
         two.gets(0, "", 0);
         two.gets(1, "", 0);
+    }
+
+    /// What the user says gets to an app whose view changes all the time.
+    #[test]
+    fn what_is_said_gets_to_an_app_that_changes_by_itself() {
+        let app = Names { ticks: Some(0), ..Names::new(|text| text) };
+        let mut views = Views::default();
+        let mut server = connect(&mut views, "a", app.clone());
+        let mut ear = Ear::new(&views.voice, || ());
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "a", None));
+        views.key(0, Key::Tab, false);
+        views.speak(0, Language::ENGLISH);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        ear.hears(Heard::Ended(Ok(Line::new("Water the peas.").unwrap())));
+        until(&views, &mut [&mut server], |_| app.got().0 == ["Water the peas."]);
     }
 
     /// Whatever else the user does as they speak, what they saw of their words stays, unless that was
