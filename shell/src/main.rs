@@ -203,7 +203,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let backdrop = views.wants_world().then(|| backdrop.get_or_insert_with(Backdrop::begin));
+            let wanted = views.wants_world() && display.shows_worlds(&gpu);
+            let backdrop = wanted.then(|| backdrop.get_or_insert_with(Backdrop::begin));
             let world = backdrop.and_then(|backdrop| backdrop.world(&gpu));
             display.show(&gpu, &frame, world)?;
             match &mut pace {
