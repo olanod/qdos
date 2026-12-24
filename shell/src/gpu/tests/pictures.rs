@@ -1220,7 +1220,6 @@ fn splitter() -> Node<()> {
 fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let [width, height] = SIZE;
     let frame = [width, 2 * (height + BELOW)];
-    let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
     let panel = panel(0);
     let [_, top, z] = panel.top_left;
     let far = NECK.to_eye[2] - z;
@@ -1234,20 +1233,37 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
-    let mut panels = Panels::default();
-    panels[0] = Some(Shown { levels: levels.into(), boxes, at_side: false });
+    let shown = Shown { levels: levels.into(), boxes, at_side: false };
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
-    let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
-    // Also once the last picture came.
-    loop {
-        let comes = scene.pictures().any(|(_, picture)| picture.comes());
-        drawn(gpu.draw(&mut target, &scene, None).unwrap());
-        if !comes {
-            break;
+    let draw = |shown: Shown| {
+        let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
+        let mut panels = Panels::default();
+        panels[0] = Some(shown);
+        let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
+        // Also once the last picture came.
+        loop {
+            let comes = scene.pictures().any(|(_, picture)| picture.comes());
+            drawn(gpu.draw(&mut target, &scene, None).unwrap());
+            if !comes {
+                break;
+            }
         }
+        pixel
+    };
+    let pixel = draw(shown.clone());
+    write(name, SIZE, &pixel);
+    if shown.levels.iter().any(|level| !level.pictures.is_empty()) {
+        // The same as with each picture drawn where it is in its level's ink.
+        let mut levels = shown.levels.to_vec();
+        for level in &mut levels {
+            level.rounds = level.pictures.iter().map(|(place, _)| place.instead.end + 1).collect();
+        }
+        let in_order = draw(Shown { levels: levels.into(), ..shown });
+        let differs =
+            (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).find(|&(x, y)| pixel(x, y) != in_order(x, y));
+        assert_eq!(differs, None, "{name}: a pixel that its pictures drawn together change");
     }
-    write(name, SIZE, pixel);
 }
 
 /// Writes the picture `name`, of this size and these pixels.
