@@ -12,6 +12,7 @@ mod deb;
 mod distro;
 pub mod image;
 mod installer;
+mod licences;
 mod lock;
 mod models;
 mod modules;

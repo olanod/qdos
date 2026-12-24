@@ -23,6 +23,7 @@ use crate::{
     distro::{self, Distro},
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
     image::{self, SlotImage},
+    licences,
     models::List,
     modules::{self, Pack, Selection},
 };
@@ -307,7 +308,8 @@ impl Build {
         // The device names itself as its profile is named.
         let name = board_name(profile)?;
         let lock = Lock::load(profile, &board)?;
-        let (distro_profile, distro) = (distro.display().to_string(), Distro::load(distro)?);
+        let (distro_path, distro) = (distro, Distro::load(distro)?);
+        let distro_profile = distro_path.display().to_string();
         let built = Programs::of(&board, &distro, &self.cargo_profile)
             .map_err(|e| eyre!("{} with {distro_profile}: {e}", profile.display()))?;
         built.check(name, &self.cargo_profile, &distro_profile)?;
@@ -315,6 +317,17 @@ impl Build {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
         };
+        let mut licences = Vec::new();
+        for (name, app) in &distro.app {
+            let dir = Path::new(LICENCES_DIR).join(name.to_string());
+            let texts = licences::read(&app.licences, distro_path, Path::new(""))?;
+            licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
+        }
+        let mut lists = Vec::new();
+        for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
+            let list = List::load(path)?;
+            lists.push((licences::read(&list.licences, path, Path::new(""))?, list));
+        }
         empty(out_dir)?;
 
         // The container is the directory itself; a board boots an initrd.
@@ -328,13 +341,9 @@ impl Build {
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
         }
-        for (name, app) in &distro.app {
-            for RelativePath(licence) in &app.licences {
-                let file = licence.file_name().ok_or_else(|| eyre!("{}: no file name", licence.display()))?;
-                let path = Path::new(LICENCES_DIR).join(name.to_string()).join(file);
-                output.bytes(&path, &fs::read(licence).map_err(|e| eyre!("{}: {e}", licence.display()))?)?;
-                report(Update::File(path))?;
-            }
+        for (path, text) in licences {
+            output.bytes(&path, &text)?;
+            report(Update::File(path))?;
         }
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the
@@ -370,8 +379,8 @@ impl Build {
 
         if let Some(boot) = &board.boot {
             let mut models = BTreeMap::new();
-            for RelativePath(list) in distro.app.values().filter_map(|app| app.models.as_ref()) {
-                for (path, bytes) in List::load(list)?.read(&mirror)? {
+            for (licences, list) in lists {
+                for (path, bytes) in licences.into_iter().chain(list.read(&mirror)?) {
                     if models.get(&path).is_some_and(|other| *other != bytes) {
                         return Err(eyre!("{path}: two lists of models have different files at this path"));
                     }
