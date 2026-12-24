@@ -157,7 +157,9 @@ impl Press {
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
             (Does::Open, _) => None,
             (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
-            (Does::Run { by, command }, _) => Some(UiEvent::Invoke { node: *by, command: command.clone() }),
+            (Does::Run { by, command }, _) => {
+                Some(UiEvent::Invoke { node: *by, command: command.clone(), pressed: Some(node) })
+            }
             (Does::Follow(href), _) => act("s4.link", Value::Text(href.clone())),
         }
     }
