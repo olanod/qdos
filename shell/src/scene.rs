@@ -54,7 +54,7 @@ const EYES: f32 = NECK.ipd / PIXEL;
 /// The size of a view's body text, the em in pixels.
 const BODY: f32 = 24.0;
 /// The size of a panel that asks for nothing, all of which is its app's view's: its pixels, and as
-/// many `ch` across and lines down of body text as fit. No panel is larger.
+/// many `ch` across and lines down of body text as fit. No panel has room for more text.
 pub const VIEWPORT: Viewport = Viewport {
     columns: (PANEL_PIXELS[0] as f32 / (CH * BODY)) as u32,
     rows: (PANEL_PIXELS[1] as f32 / (LINE_HEIGHT * BODY)) as u32,
@@ -72,7 +72,7 @@ pub(crate) const PAD: Viewport = {
     }
 };
 /// The most quads a panel shows besides an app's view, for which there are at most
-/// `panels`' most for the largest, `VIEWPORT`: the view's chrome.
+/// `panels`' most for `VIEWPORT`, as they go by the text there is room for: the view's chrome.
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, and the reticle. About 265,000, 6.4 MB of
