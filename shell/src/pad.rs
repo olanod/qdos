@@ -136,7 +136,8 @@ impl Pad {
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
     /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
-    /// last at once; and the key of the language that the user `speaks` now ends that.
+    /// last at once. While the user `speaks`, either key to speak ends that, and the one of that language
+    /// says so.
     pub fn keep_up(
         &mut self,
         view: &View,
@@ -346,10 +347,11 @@ impl Page {
             }
             rows = rows.child(keys);
         }
-        let languages: &[_] = if speech { &[("Speak", Language::ENGLISH), ("Hablar", Language::SPANISH)] } else { &[] };
+        let languages: &[_] =
+            if speech { &[("Speak", "Stop", Language::ENGLISH), ("Hablar", "Parar", Language::SPANISH)] } else { &[] };
         let mut last = row().child(key(if signs { "abc" } else { "123" }, Does::Signs, NAMED));
-        for &(label, language) in languages {
-            let label = if speaks == Some(language) { "Stop" } else { label };
+        for &(begins, ends, language) in languages {
+            let label = if speaks == Some(language) { ends } else { begins };
             last = last.child(key(label, Does::Speaks(language), NAMED));
         }
         let space = SPACE - languages.len() as f64 * (NAMED + APART);
