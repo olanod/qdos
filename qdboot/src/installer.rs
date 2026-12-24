@@ -373,7 +373,7 @@ impl Build {
             for RelativePath(list) in distro.app.values().filter_map(|app| app.models.as_ref()) {
                 for (path, bytes) in List::load(list)?.read(&mirror)? {
                     if models.get(&path).is_some_and(|other| *other != bytes) {
-                        return Err(eyre!("{path}: two lists of models have another file at this path"));
+                        return Err(eyre!("{path}: two lists of models have different files at this path"));
                     }
                     models.insert(path, bytes);
                 }

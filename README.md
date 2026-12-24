@@ -28,8 +28,9 @@ resolver 3).
 - **`voice`** — hears what is said and writes it down for the shell, until a pause: speech to
   text on the processor, in safe Rust, with models it only reads if they are the pinned
   ones. The `shell` distro packs it and names the list of its models, so the image has them
-  on a partition of their own. `just hears` fetches them into `target/models/`, and `just window` hears with
-  them, if they are there, by the desktop's microphone: Ctrl+Space in a text field.
+  on a partition of their own. `just hears` fetches them into `target/models/`, and
+  `just window` hears with them, if they are there, by the desktop's microphone:
+  Ctrl+Space in a text field.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),

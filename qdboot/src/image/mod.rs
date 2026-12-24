@@ -304,6 +304,7 @@ mod tests {
     /// without them.
     #[test]
     fn models_have_a_partition_of_their_own() {
+        assert!(offsets(2048).iter().all(|at| at % MIB == 0));
         let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
         let path = std::env::current_exe().unwrap().with_file_name("models.img");
         let table = |models: &[(&str, &[u8])]| {
