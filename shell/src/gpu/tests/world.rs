@@ -27,7 +27,7 @@ fn turned(left: f32) -> Quat {
 /// What the window shows of `scene`, before the `world`, if any: the colour of each pixel.
 fn shown(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> impl Fn(u32, u32) -> [u8; 3] {
     let (mut target, pixel) = buffer(card, gpu, SIZE[0], SIZE[1]);
-    drawn(gpu.draw(&mut target, scene, world.map(|world| Behind { world, canvas: None })).unwrap());
+    drawn(gpu.draw(&mut target, scene, world).unwrap());
     pixel
 }
 
@@ -83,14 +83,14 @@ fn the_world_apart_shows_as_in_one_frame() {
     let scene = Scene::new(Duration::ZERO, turned(ASIDE), FOV, Some([width, height]), &panels);
     let (dmabuf, frame, over) = dumb(&card, width, height);
     let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
-    drawn(gpu.draw(&mut target, &scene, Some(Behind { world: &world, canvas: None })).unwrap());
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let pixels = |over: &dyn Fn(u32, u32) -> [u8; 4]| -> Vec<[u8; 4]> {
         (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| over(x, y)).collect()
     };
     let whole = pixels(&over);
     let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
-    let canvas = gpu.canvas(dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
-    drawn(gpu.draw(&mut target, &scene, Some(Behind { world: &world, canvas: Some(&canvas) })).unwrap());
+    gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let over = pixels(&over);
     let halves = || (1..height / 2 - 1).flat_map(|y| (1..width / 2 - 1).map(move |x| (x, y)));
     let four = |x, y| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[i, j]| ((2 * y + j) * width + 2 * x + i) as usize);

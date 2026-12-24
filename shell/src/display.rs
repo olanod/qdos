@@ -12,7 +12,6 @@
 //! A733's DE33 under sun4i-drm), and Mesa's own display path does the same.
 
 use std::{
-    cell::OnceCell,
     iter,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     time::Duration,
@@ -22,15 +21,16 @@ use rusty_drm::{Change, Connector, Dumb, Format, ModeInfo, Property};
 
 use crate::{
     Result, failed,
-    gpu::{Behind, Canvas, Frame, Gpu, ROW_PIXELS, Target, World},
+    gpu::{Frame, Gpu, ROW_PIXELS, Target, World},
     scene::Scene,
 };
 
 /// The `type` of an overlay plane, and of a primary one.
 const OVERLAY: u64 = 0;
 const PRIMARY: u64 = 1;
-/// A display buffer is of a multiple of so many rows, for it to be of whole pages, all of which
-/// the GPU needs: its rows are of 256 bytes at least.
+/// A display buffer is of a multiple of so many rows: with rows of a multiple of 256 bytes
+/// (`ROW_PIXELS`) it is then of whole pages, all of which the GPU needs. A mode of 1080 rows
+/// is so by itself; the world's buffer, of half as many, is not.
 const ROWS: u32 = 16;
 /// The flags of a commit that tests a mode set, and does nothing.
 const TEST: u32 = rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET;
@@ -51,7 +51,8 @@ pub struct Display {
     lease: OwnedFd,
     /// The name of the connector shown on, such as `DP-1`.
     pub connector: String,
-    /// The CRTC, as its bit in what a plane says of its CRTCs, and its primary plane.
+    /// The CRTC, by its id and by its bit in what a plane says of its CRTCs; and its primary
+    /// plane.
     crtc: (u32, u32),
     primary: Plane,
     buffers: [Buffer; 2],
@@ -59,9 +60,8 @@ pub struct Display {
     next: usize,
     /// The frame committed last, unless the GPU had drawn it by then.
     committed: Option<Frame>,
-    /// How it shows a world, once it has one to show, if it can; and whether it did last.
-    apart: OnceCell<Option<Apart>>,
-    shows_world: bool,
+    /// How it shows a world: not asked until there is one to show, and then none if it can't.
+    apart: Option<Option<Apart>>,
     /// What a commit before the first sets: the CRTC off.
     off: Change,
     /// What the first commit sets besides the frame: the mode.
@@ -104,13 +104,15 @@ impl Plane {
 /// quarter of the work, and scaled up by the display; and the frame over it, on an overlay
 /// plane, blended by its alpha, which its colours are multiplied by, as planes take them.
 struct Apart {
-    /// For each of the display's buffers, that one with its alpha, and what the world of its
-    /// frame is drawn on: a framebuffer and a canvas of the GPU.
-    over: [u32; 2],
-    behind: [(u32, Canvas); 2],
+    /// For each of the display's buffers, that one with its alpha, and the one that the world of
+    /// its frame is drawn on, which its target has as a canvas: framebuffers.
+    with_alpha: [u32; 2],
+    behind: [u32; 2],
     overlay: Plane,
-    /// What sets the planes for a world, and for none.
-    turns: [Vec<Change>; 2],
+    /// What sets the planes for a world, and for none; and whether they are set for one.
+    on: Vec<Change>,
+    off: Vec<Change>,
+    shown: bool,
 }
 
 impl Apart {
@@ -122,7 +124,7 @@ impl Apart {
         gpu: &Gpu,
         (crtc, bit): (u32, u32),
         primary: &Plane,
-        buffers: &[Buffer; 2],
+        buffers: &mut [Buffer; 2],
         size: [u32; 2],
     ) -> Result<Apart> {
         let properties = |id| rusty_drm::properties(lease, id).map_err(failed("listing properties"));
@@ -136,29 +138,31 @@ impl Apart {
             }
         }
         let (overlay, at_overlay) = overlay.ok_or("the lease has no overlay plane for it")?;
-        let turns = turns(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
+        let [on, off] = turns(crtc, (primary.id, &properties(primary.id)?), (overlay, &at_overlay), size)?;
         let overlay = Plane::new(overlay, &at_overlay)?;
         let [width, height] = size;
-        let over = |buffer: &Buffer| {
+        let with_alpha = |buffer: &Buffer| {
             rusty_drm::add_fb(lease, width, height, &buffer.dumb, Format::Argb8888)
                 .map_err(failed("making a framebuffer with alpha"))
         };
-        let over = [over(&buffers[0])?, over(&buffers[1])?];
-        let behind = || -> Result<(u32, Canvas)> {
+        let with_alpha = [with_alpha(&buffers[0])?, with_alpha(&buffers[1])?];
+        let behind = |buffer: &mut Buffer| -> Result<u32> {
             let (width, height) = (width / 2, height / 2);
             let (dumb, fb) = framebuffer(lease, width, height)?;
-            Ok((fb, gpu.canvas(export(lease, &dumb)?, dumb.size, width, height, dumb.pitch)?))
+            gpu.apart(&mut buffer.target, export(lease, &dumb)?, dumb.size, width, height, dumb.pitch)?;
+            Ok(fb)
         };
-        let apart = Apart { over, behind: [behind()?, behind()?], overlay, turns };
+        let [first, second] = buffers;
+        let apart = Apart { with_alpha, behind: [behind(first)?, behind(second)?], overlay, on, off, shown: false };
         let shown = apart.shows(primary, 0, None);
-        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.turns[0][..], &shown].concat())
+        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.on[..], &shown].concat())
             .map_err(failed("its two planes"))?;
         Ok(apart)
     }
 
     /// The changes that show the `nth` buffers, the world's on `primary`, once `frame` is drawn.
     fn shows(&self, primary: &Plane, nth: usize, frame: Option<&Frame>) -> Vec<Change> {
-        primary.shows(self.behind[nth].0, frame).chain(self.overlay.shows(self.over[nth], frame)).collect()
+        primary.shows(self.behind[nth], frame).chain(self.overlay.shows(self.with_alpha[nth], frame)).collect()
     }
 }
 
@@ -171,7 +175,9 @@ fn turns(
     (overlay, at_overlay): (u32, &[Property]),
     size: [u32; 2],
 ) -> Result<[Vec<Change>; 2]> {
-    find(at_primary, "SCALING_FILTER")?;
+    // Whoever brings up a board reads this.
+    find(at_primary, "SCALING_FILTER")
+        .map_err(|_| "its primary plane does not say that it scales (the A7Z: with `just display_modules`)")?;
     let part = |[width, height]: [u32; 2]| -> Result<[Change; 2]> {
         Ok([
             set(primary, at_primary, "SRC_W", u64::from(width) << 16)?,
@@ -259,8 +265,7 @@ impl Display {
                         buffers,
                         next: 0,
                         committed: None,
-                        apart: OnceCell::new(),
-                        shows_world: false,
+                        apart: None,
                         off,
                         modeset: Some(modeset),
                         mode,
@@ -297,15 +302,20 @@ impl Display {
     /// since, as by glasses unplugged, would stay off. After it a `world`, if any, is behind
     /// the scene, unless the display can't show one, which is logged once.
     pub fn show(&mut self, gpu: &Gpu, scene: &Scene, world: Option<&World>) -> Result<()> {
-        // A test commit says something only once the display is on.
-        let world = world.filter(|_| self.modeset.is_none()).and_then(|world| {
-            let made = || Apart::new(&self.lease, gpu, self.crtc, &self.primary, &self.buffers, self.mode.size());
-            let told = |e: &_| eprintln!("Display {} shows no world behind the panels: {e}", self.card);
-            Some((world, self.apart.get_or_init(|| made().inspect_err(told).ok()).as_ref()?))
-        });
+        // Asked once, and only once the display is on: a test commit says nothing before.
+        if world.is_some() && self.modeset.is_none() && self.apart.is_none() {
+            let size = self.mode.size();
+            let apart = Apart::new(&self.lease, gpu, self.crtc, &self.primary, &mut self.buffers, size);
+            if let Err(e) = &apart {
+                eprintln!("Display {} shows no world behind the panels: {e}", self.card);
+            }
+            self.apart = Some(apart.ok());
+        }
+        let mut apart = self.apart.as_mut().and_then(Option::as_mut);
+        // A display that can't show a world apart shows none.
+        let world = world.filter(|_| apart.is_some());
         let Buffer { fb, target, .. } = &mut self.buffers[self.next];
-        let behind = world.map(|(world, apart)| Behind { world, canvas: Some(&apart.behind[self.next].1) });
-        let frame = gpu.draw(target, scene, behind)?;
+        let frame = gpu.draw(target, scene, world)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
             rusty_drm::commit(&self.lease, rusty_drm::ALLOW_MODESET, &[self.off])
@@ -313,16 +323,14 @@ impl Display {
             flags |= rusty_drm::ALLOW_MODESET;
         }
         let mut changes = self.modeset.take().unwrap_or_default();
-        if self.shows_world != world.is_some()
-            && let Some(Some(Apart { turns: [on, off], .. })) = self.apart.get()
-        {
-            self.shows_world = world.is_some();
-            let (turn, is) = if self.shows_world { (on, "a world is") } else { (off, "nothing is") };
+        if let Some(apart) = apart.as_deref_mut().filter(|apart| apart.shown != world.is_some()) {
+            apart.shown = world.is_some();
+            let (turn, is) = if apart.shown { (&apart.on, "a world is") } else { (&apart.off, "nothing is") };
             eprintln!("Display {}: {is} behind the panels", self.card);
             changes.extend(turn);
         }
-        match world {
-            Some((_, apart)) => changes.extend(apart.shows(&self.primary, self.next, frame.as_ref())),
+        match apart.filter(|apart| apart.shown) {
+            Some(apart) => changes.extend(apart.shows(&self.primary, self.next, frame.as_ref())),
             None => changes.extend(self.primary.shows(*fb, frame.as_ref())),
         }
         rusty_drm::commit(&self.lease, flags, &changes).map_err(failed("showing a frame"))?;
@@ -472,6 +480,7 @@ mod tests {
         assert!(turns(3, (1, &primary), (2, &overlay), [3840, 1080]).is_err());
         primary.push(Property { id: 110, name: "SCALING_FILTER".into(), value: 0 });
         let turns = turns(3, (1, &primary), (2, &overlay), [3840, 1080]).unwrap();
+        // The ids are from 100 and from 200 on, in the order of `names`.
         let [on, off] = turns.map(|changes| {
             let told = |Change { object, property, value }: &Change| (*object, names[*property as usize % 100], *value);
             changes.iter().map(told).collect::<Vec<_>>()

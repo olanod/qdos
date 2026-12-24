@@ -417,8 +417,8 @@ impl Views {
         self.world.take_if(|world| world == app);
     }
 
-    /// Whether a world is to show: while the app that may show one runs, and its view goes on.
-    pub fn has_world(&self) -> bool {
+    /// Whether a world is to show now: while the app that may show one runs, and its view goes on.
+    pub fn wants_world(&self) -> bool {
         self.views.iter().flatten().any(|view| self.world.as_ref() == Some(&view.app) && !view.ended())
     }
 
@@ -1550,19 +1550,19 @@ pub(crate) mod tests {
     fn a_world_is_there_while_its_app_is() {
         let mut views = Views::default();
         let _other = connect(&mut views, "other", Counter::default());
-        assert!(!views.has_world());
+        assert!(!views.wants_world());
         for held in [true, false] {
             let demo = connect(&mut views, "demo", Counter::default());
             views.allow_world("demo");
             views.app_ended("other");
-            assert!(views.has_world());
+            assert!(views.wants_world());
             if held {
                 views.app_ended("demo");
-                assert!(!views.has_world());
+                assert!(!views.wants_world());
             }
             drop(demo);
             until(&views, &mut [], |shown| notes(shown, 1, "demo stopped before it showed anything"));
-            assert!(!views.has_world());
+            assert!(!views.wants_world());
         }
     }
 

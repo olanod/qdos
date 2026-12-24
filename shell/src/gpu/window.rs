@@ -10,7 +10,7 @@ use std::{
 use ash::{khr, vk};
 use panels::Atlas;
 
-use super::{Backdrop, Behind, Canvas, FORMAT, Gpu, Target};
+use super::{Backdrop, Canvas, FORMAT, Gpu, Target};
 use crate::{Result, failed, scene::Scene};
 
 /// What the GPU needs to show in a window.
@@ -143,8 +143,7 @@ impl Window {
                 mem::swap(free, &mut self.next);
                 let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
                 let world = self.world.as_mut().and_then(|world| world.world(&self.gpu));
-                let behind = world.map(|world| Behind { world, canvas: None });
-                self.gpu.record(target, scene, behind, layout, family)?;
+                self.gpu.record(target, scene, world, layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
                 let present = vk::PresentInfoKHR::default()
                     .wait_semaphores(slice::from_ref(&target.shown))

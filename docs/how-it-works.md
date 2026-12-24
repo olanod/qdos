@@ -101,10 +101,10 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   daemon links none of it, which `just test` checks.
 
 An app may ask for a file of the user's to read, by the endings of the names it knows
-(`Request::File`). It needs no grant, as the user is to choose the file. It gets a
-read-only descriptor and the file's name, but never where the file is; or else the reason
-why there is none. The system has nothing yet to let the user choose with, and answers
-`NoPicker`.
+(`Request::File`, or in an S4 app the `Files` of its `Host`). It needs no grant, as the
+user is to choose the file. It gets a read-only descriptor and the file's name, but never
+where the file is; or else the reason why there is none. The system has nothing yet to let
+the user choose with, and answers `NoPicker`.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
@@ -153,17 +153,20 @@ it out, as the VMs have no GPU it draws with.
   in that mode. Each display buffer has a vertex buffer of its own, of about 6 MB,
   which its frame's boxes and then its quads' vertices are copied into, once its last
   frame is drawn: every box and every panel at its most.
-- **A world** is behind the panels while the app that holds the grant `world` is connected.
-  For now that is all it takes, and the world is the shell's own, a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what one is. A frame then
-  has two images, drawn in one go: the world at half the width and height, a quarter of the
-  work, which the display scales up on its primary plane; and the panels over nothing, with
-  their alpha, which an overlay plane lays over it (`Apart` in
-  [display.rs](../shell/src/display.rs)). Without such an app, all is nearly black, which
-  glasses show as clear, and the frame is on the primary plane alone. So it is too, and the
-  log says why, if the display has no second plane or does not take the two, or if its
-  primary plane has no property `SCALING_FILTER`: the A733's scales only with our module, and
-  without it shows black where a test commit says that all is well.
+- **A world** is behind the panels while the app that holds the grant `world` runs and has
+  its conduit to the shell. For now that is all it takes, and the world is the shell's own,
+  a floor and a sky ([world.rs](../shell/src/gpu/world.rs)), as no app can say yet what one
+  is; so no distro of ours gives the grant yet. A frame then has two images, drawn in one
+  go: the world at half the width and height, a quarter of the work, which the display
+  scales up on its primary plane; and the panels over nothing, with their alpha, which an
+  overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
+  such an app all is nearly black, which glasses show as clear, and the frame is on the
+  primary plane alone. A display shows no world, and the log says why, if it has no second
+  plane or does not take the two, as a world drawn at the frame's full size is too much for
+  the A733's GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's
+  scales only with our module, and without it shows black where a test commit says that all
+  is well. Once made, the world's pictures, 31 MB, and the display's two buffers for it stay
+  until the shell ends.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
   texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every

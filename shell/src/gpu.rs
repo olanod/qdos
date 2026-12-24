@@ -125,7 +125,7 @@ impl Mesh {
 }
 
 /// An image the GPU draws into, with a depth buffer of its own.
-pub struct Canvas {
+struct Canvas {
     image: vk::Image,
     extent: vk::Extent2D,
     /// The views of the image and of its depth buffer, that buffer, and its memory.
@@ -134,18 +134,12 @@ pub struct Canvas {
     framebuffer: vk::Framebuffer,
 }
 
-/// A world behind a frame, and what it is drawn on.
-#[derive(Clone, Copy)]
-pub struct Behind<'a> {
-    pub world: &'a World,
-    /// The canvas that the display shows behind the frame, as large as that: the frame is then
-    /// clear where it shows nothing. Or none, and the world is drawn in the frame.
-    pub canvas: Option<&'a Canvas>,
-}
-
 /// What the GPU draws a frame into, as one of the display's buffers.
 pub struct Target {
     canvas: Canvas,
+    /// What a world behind its frames is drawn on, for a display that lays the frame over it: the
+    /// frame is then clear where it shows nothing. Without one the world is drawn in the frame.
+    behind: Option<Canvas>,
     /// The vertex buffer its frame reads: its boxes, then its quads' vertices. It is
     /// mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
@@ -321,8 +315,23 @@ impl Gpu {
         unsafe { self.target_on(canvas, &vk::SemaphoreCreateInfo::default().push_next(&mut export)) }
     }
 
-    /// Such a buffer, in the same way, as a canvas for the world behind a frame.
-    pub fn canvas(&self, dmabuf: OwnedFd, size: u64, width: u32, height: u32, pitch: u32) -> Result<Canvas> {
+    /// Has a world behind the frames of `target` drawn apart from them, into the display's
+    /// buffer `dmabuf`, which is as `target` says of one, and may be smaller than the target's.
+    pub fn apart(
+        &self,
+        target: &mut Target,
+        dmabuf: OwnedFd,
+        size: u64,
+        width: u32,
+        height: u32,
+        pitch: u32,
+    ) -> Result<()> {
+        target.behind = Some(self.canvas(dmabuf, size, width, height, pitch)?);
+        Ok(())
+    }
+
+    /// The display's buffer `dmabuf`, as `target` says of one, as a canvas.
+    fn canvas(&self, dmabuf: OwnedFd, size: u64, width: u32, height: u32, pitch: u32) -> Result<Canvas> {
         let device = &self.device;
         let extent = vk::Extent2D { width, height };
         let layouts = [vk::SubresourceLayout { row_pitch: pitch.into(), ..Default::default() }];
@@ -423,21 +432,21 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            Ok(Target { canvas, buffer, boxes, vertices, commands, drawn, shown })
+            Ok(Target { canvas, behind: None, buffer, boxes, vertices, commands, drawn, shown })
         }
     }
 
     /// Draws `scene` into `target` once its last frame is drawn, waiting at most
     /// `TIMEOUT` for that: of its boxes those `Scene::instances` gives, and of its
     /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
-    /// the target, with what is `behind` them, if anything, whose canvas the last frame of
-    /// another target must not still use. Returns the frame submitted, or none if it is drawn
-    /// already.
-    pub fn draw(&self, target: &mut Target, scene: &Scene, behind: Option<Behind>) -> Result<Option<Frame>> {
+    /// the target, with the `world`, if any, behind them: on the canvas that the target was
+    /// given for one (`apart`), or else in the frame itself. Returns the frame submitted, or
+    /// none if it is drawn already.
+    pub fn draw(&self, target: &mut Target, scene: &Scene, world: Option<&World>) -> Result<Option<Frame>> {
         // SAFETY: valid handles and structures, as in `open`.
         unsafe {
             // Handed to the display, which reads them as they are: their contents are kept.
-            self.record(target, scene, behind, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
+            self.record(target, scene, world, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
             // On the clock the kernel notes a sync file's signal by.
             let submitted = clock(ClockId::Monotonic);
             self.submit(target, &[])?;
@@ -466,8 +475,8 @@ impl Gpu {
         unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
     }
 
-    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with what is
-    /// `behind` it, if anything; and then hands each image over in the `layout` that the
+    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with the
+    /// `world`, if any, behind it; and then hands each image over in the `layout` that the
     /// queues of `family` read it in.
     ///
     /// # Safety
@@ -476,7 +485,7 @@ impl Gpu {
         &self,
         target: &mut Target,
         scene: &Scene,
-        behind: Option<Behind>,
+        world: Option<&World>,
         layout: vk::ImageLayout,
         family: u32,
     ) -> Result<()> {
@@ -536,24 +545,24 @@ impl Gpu {
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
-            let world = |world: &World, on: &Canvas| {
+            let draw_world = |world: &World, on: &Canvas| {
                 for eye in &eyes {
                     view(eye, on);
                     world.record(self, commands, eye, scene.time);
                 }
             };
-            match behind {
-                Some(Behind { world: behind, canvas: Some(canvas) }) => {
-                    begin(canvas, scene.background);
-                    world(behind, canvas);
-                    hand_over(canvas);
+            match (world, &target.behind) {
+                (Some(world), Some(behind)) => {
+                    begin(behind, scene.background);
+                    draw_world(world, behind);
+                    hand_over(behind);
                     begin(&target.canvas, [0.0; 4]);
                 }
-                Some(Behind { world: behind, canvas: None }) => {
+                (Some(world), None) => {
                     begin(&target.canvas, scene.background);
-                    world(behind, &target.canvas);
+                    draw_world(world, &target.canvas);
                 }
-                None => begin(&target.canvas, scene.background),
+                (None, _) => begin(&target.canvas, scene.background),
             }
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn
