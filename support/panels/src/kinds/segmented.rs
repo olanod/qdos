@@ -9,7 +9,6 @@ use s4_protocol::WidgetInstance;
 use taffy::{AvailableSpace, Dimension, FlexDirection, FlexWrap, Style};
 
 use super::{
-    Props,
     choice::{Choice, chosen},
     looks::*,
 };
@@ -28,7 +27,7 @@ impl Tree {
         let inside = self.add(choice.all(across), style, at)?;
         let labels = node.children.iter().map(|option| {
             let role = shown_as(option, Role::Text);
-            (option, role, self.text(option.text("text").unwrap_or_default(), em, role))
+            (option, role, self.said(option, em, role, None))
         });
         let labels: Vec<_> = labels.collect();
         let wide = |label: &What| label.text().map_or(0.0, |text| text.measure(AvailableSpace::MaxContent).width);

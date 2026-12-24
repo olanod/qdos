@@ -212,7 +212,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses.
+  on the glasses. An app names an icon by S4's name for it, to be before a text or a label
+  ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
+  still gets its label from the app: that is its name, and it shows if the icon is not known.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
   `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed

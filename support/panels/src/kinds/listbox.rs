@@ -42,7 +42,7 @@ impl Tree {
 
     /// Adds the text of `row`, across it.
     pub(super) fn row_text(&mut self, row: &WidgetInstance, at: At) -> Option<()> {
-        let text = self.text(row.text("text").unwrap_or_default(), self.metrics.em, at.role);
+        let text = self.said(row, self.metrics.em, at.role, None);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, at).map(drop)
     }
 

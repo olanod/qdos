@@ -81,7 +81,7 @@ impl Tree {
         if let Some(chevron) = chevron(node, mark) {
             self.icon(chevron, self.metrics.em, inside)?;
         }
-        let label = self.text(node.text("label").unwrap_or_default(), self.metrics.em, text);
+        let label = self.said(node, self.metrics.em, text, None);
         self.part(label, inside)
     }
 }
