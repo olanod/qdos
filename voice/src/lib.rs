@@ -58,6 +58,9 @@ pub use process::run;
 /// Samples a second of the sound the model hears, which is in one channel.
 pub const RATE: usize = 16_000;
 
+/// The most samples that are heard at once: half a second.
+const PIECE: usize = RATE / 2;
+
 /// The samples in `time`.
 const fn samples(time: Duration) -> usize {
     RATE * time.as_millis() as usize / 1000
