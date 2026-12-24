@@ -26,6 +26,10 @@ const ASKS: usize = 8;
 /// so that it is kept by the clock too.
 const LONGEST: Duration = Duration::from_millis(1500);
 
+/// So much of the sound before the finder is sure of speech goes to the model: the 0.19 s that it is
+/// sure by, and a soft beginning. After more quiet than that the model makes out no single word.
+const BEFORE: Duration = Duration::from_millis(400);
+
 /// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
 pub const LATE: Duration = Duration::from_secs(2);
 
@@ -154,6 +158,10 @@ impl Conversation {
         listen.samples += sound.len();
         listen.pause.heard(sound);
         listen.waiting.extend(sound);
+        if !listen.pause.spoke() {
+            let early = listen.waiting.len().saturating_sub(samples(BEFORE));
+            listen.waiting.drain(..early);
+        }
         if let Some(level) = listen.level(sound) {
             send(&self.shell, listen.id, Heard::Level(level))?;
         }
@@ -168,7 +176,9 @@ impl Conversation {
             Ok(None) => return Ok(()),
             Err(error) => return self.no_model(&error),
         };
-        model.push(&mem::take(&mut listen.waiting));
+        if listen.pause.spoke() {
+            model.push(&mem::take(&mut listen.waiting));
+        }
         // Only while someone speaks: words begun in the quiet could still be written as the pause
         // is over, and would hold up the text.
         let last = listen.finish || listen.samples > samples(LISTEN_MAX) - samples(LONGEST);
@@ -744,6 +754,26 @@ mod tests {
             texts.push(test.answers().pop().unwrap().1);
         }
         assert!(matches!(&texts[0], Heard::Ended(Ok(text)) if text.as_str().len() > 40));
+        assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
+    }
+
+    /// The quiet before them does not count, however long, nor does a click in it.
+    #[test]
+    fn what_comes_long_before_the_first_words_is_forgotten() {
+        // As the model has no end, its text is the longer the more it heard.
+        let mut test = Test::new(&["▁on"], true);
+        let clip = [fake::clip("en"), fake::silence(2.0)].concat();
+        // All of 0.4 s or some times that, which are whole pieces to the finder and to `hear`.
+        let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
+        let mut texts = Vec::new();
+        for before in [fake::silence(0.8), fake::silence(4.0), click] {
+            test.listen(1);
+            test.hear(&before);
+            assert!(test.conversation.engine.model(true).unwrap().unwrap().is_fresh());
+            test.hear(&clip);
+            texts.push(test.answers().pop().unwrap().1);
+        }
+        assert!(matches!(&texts[0], Heard::Ended(Ok(_))));
         assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
     }
 
