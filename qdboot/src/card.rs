@@ -17,7 +17,8 @@ const PIECE: usize = 1 << 20;
 
 /// Writes `image` to the disk named `to`, or to the only one that can be taken out, once
 /// the person has seen what is on it and agreed. With `empty` nothing on it is kept.
-pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<()> {
+/// False if they did not agree.
+pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<bool> {
     let mut image = File::open(image).map_err(|e| eyre!("{}: {e}", image.display()))?;
     let size = image.metadata()?.len();
     let (disk, mut card) = match to.map(Path::new).filter(|path| path.is_file()) {
@@ -38,7 +39,8 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<()> {
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
     if !agreed(&answer, &disk.name, keep.is_some()) {
-        return Err(eyre!("{}: nothing was written", disk.name));
+        println!("Nothing was written.");
+        return Ok(false);
     }
 
     let mut shown = 0;
@@ -57,7 +59,7 @@ pub fn run(image: &Path, to: Option<&str>, empty: bool) -> Result<()> {
         eyre!("{e}\n{} is written only in part and doesn't start: write it again.{data}", disk.name)
     })?;
     println!("{} holds the image: {} differed and were written, and all was read back.", disk.name, bytes(written));
-    Ok(())
+    Ok(true)
 }
 
 /// The file at `path` as a card.

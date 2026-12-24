@@ -66,7 +66,9 @@ fn main() -> Result<ExitCode> {
             let image: PathBuf = args.free_from_str()?;
             let disk: Option<String> = args.opt_free_from_str()?;
             finish(args)?;
-            card::run(&image, disk.as_deref(), empty)?;
+            if !card::run(&image, disk.as_deref(), empty)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Some("lock") => {
             let profile: PathBuf = args.value_from_str("--board")?;
