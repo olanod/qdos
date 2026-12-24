@@ -26,6 +26,15 @@ impl Quat {
         Quat { w: cos, x, y, z }
     }
 
+    /// The rotation's angle, at most half a turn, times its axis.
+    pub fn rotation_vector(self) -> [f32; 3] {
+        // The other of the two quaternions of a rotation goes the longer way.
+        let Quat { w, x, y, z } = if self.w < 0.0 { self.negated() } else { self };
+        let sin = norm([x, y, z]);
+        let by = if sin < 1e-9 { 2.0 } else { 2.0 * sin.atan2(w) / sin };
+        [x, y, z].map(|c| by * c)
+    }
+
     /// The shortest rotation that turns the direction `from` into `to`; about x for
     /// opposite ones.
     pub fn between(from: [f32; 3], to: [f32; 3]) -> Quat {
@@ -40,6 +49,11 @@ impl Quat {
     /// The inverse rotation.
     pub fn conjugate(self) -> Quat {
         Quat { w: self.w, x: -self.x, y: -self.y, z: -self.z }
+    }
+
+    /// The other quaternion of the same rotation.
+    fn negated(self) -> Quat {
+        Quat { w: -self.w, x: -self.x, y: -self.y, z: -self.z }
     }
 
     pub fn normalized(self) -> Quat {
@@ -111,6 +125,20 @@ pub(crate) mod tests {
         assert!(near((up * left).rotate([0.0, 0.0, -1.0]), [-1.0, 0.0, 0.0], 1e-6));
         // z turns to x.
         assert!(near(left.columns()[2], [1.0, 0.0, 0.0], 1e-6));
+    }
+
+    #[test]
+    fn a_rotation_gives_its_vector() {
+        for v in [[0.0; 3], [1e-5, 0.0, -2e-5], [0.3, -1.2, 0.4], [0.0, 3.1, 0.0]] {
+            let turn = Quat::from_rotation_vector(v);
+            assert!([turn, turn.negated()].iter().all(|turn| near(turn.rotation_vector(), v, 1e-5)), "{v:?}");
+        }
+        // The shorter way round.
+        assert!(near(
+            Quat::from_rotation_vector([0.0, 4.0, 0.0]).rotation_vector(),
+            [0.0, 4.0 - 4.0 * FRAC_PI_2, 0.0],
+            1e-5
+        ));
     }
 
     #[test]

@@ -44,6 +44,11 @@ impl Keyboards {
         self.keyboards.retain(|keyboard| keyboard.id != id);
     }
 
+    /// The layout of the keys to show on the screen: none if there is a keyboard to type with.
+    pub fn on_screen(&self) -> Option<Keymap> {
+        self.keyboards.is_empty().then_some(self.keymap)
+    }
+
     /// Each keyboard's file, to poll.
     pub fn files(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
         self.keyboards.iter().map(|keyboard| keyboard.file.as_fd())
@@ -297,11 +302,12 @@ mod tests {
     #[test]
     fn a_keyboard_given_again_replaces_the_last() {
         let mut keyboards = Keyboards::default();
+        assert_eq!(keyboards.on_screen(), Some(Keymap::default()));
         for _ in 0..2 {
             keyboards.add(&info(DeviceKind::Keyboard), pipe().0);
         }
-        assert_eq!(keyboards.files().count(), 1);
+        assert_eq!((keyboards.files().count(), keyboards.on_screen()), (1, None));
         keyboards.remove(DeviceId(7));
-        assert_eq!(keyboards.files().count(), 0);
+        assert_eq!((keyboards.files().count(), keyboards.on_screen()), (0, Some(Keymap::default())));
     }
 }
