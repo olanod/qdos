@@ -22,6 +22,7 @@ pub use keys::Key;
 pub use layout::{GOES, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
+pub use typing::Said;
 pub use view::{Level, MARGIN, Moving, Raised, View};
 
 mod commands;
@@ -42,6 +43,8 @@ mod font {
     include!(concat!(env!("OUT_DIR"), "/font.rs"));
 }
 
+/// The icons, each a square an em a side (`build.rs`).
+pub use font::Icon;
 /// The middle of the atlas's disc, where the field is all inside, for solid quads: its
 /// texels' neighbours are inside too.
 pub use font::SOLID;
@@ -50,9 +53,8 @@ pub use font::SOLID;
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
 /// The disc: `ROUND`, whose quarters are a surface's corners, and `DISC_CELL`, that with the
 /// field around it, `SPREAD` times as wide, which goes from all to nothing between `FALL` of its
-/// radius within its edge and as far outside; and the icons, each a square an em a side
-/// (`build.rs`).
-use font::{DISC_CELL, FALL, Icon, ROUND, SPREAD};
+/// radius within its edge and as far outside.
+use font::{DISC_CELL, FALL, ROUND, SPREAD};
 /// The reticle: a ring, and its rim, a wider ring to draw under it, three quarters of its
 /// square across.
 pub use font::{RIM, RING};

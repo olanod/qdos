@@ -64,7 +64,8 @@ impl Settings {
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them, or all have ended. It is not closed over what an app
+/// window until it is closed, which ends them, or all have ended. One named `voice` has no view, and
+/// hears what the user says. The window is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
 /// and the window says so once none is left.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
@@ -195,8 +196,8 @@ impl Shell {
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                keys.into_iter().for_each(|key| front.key(key, event.repeat));
+                let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
+                typed.into_iter().for_each(|typed| front.typed(typed));
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),

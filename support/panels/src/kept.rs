@@ -25,7 +25,7 @@ use crate::{
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
-    typing::{Caret, Typing},
+    typing::Typing,
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -194,7 +194,8 @@ impl Kept {
     /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
-            (self.focus, self.moved, self.typing.caret) = (to, true, Caret::default());
+            (self.focus, self.moved) = (to, true);
+            self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
                 self.open = None;
             }
@@ -296,6 +297,9 @@ impl Kept {
         values.retain(|&(node, _), given| given.stays(node, documents));
         texts.retain(|&node, given| given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
+        let node = self.focus.map(|focus| focus.node);
+        let ends = |heard: &mut Given<String>| !node.is_some_and(|node| heard.stays(node, documents));
+        self.redraw |= self.typing.heard.take_if(ends).is_some();
     }
 
     /// Whether the scroll `node` has more `way`.
