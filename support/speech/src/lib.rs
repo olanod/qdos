@@ -74,7 +74,8 @@ pub enum Heard {
     /// microphone is open.
     Level(u8),
     /// The words so far, instead of those before, each [`WORDS_EVERY`] or less often:
-    /// later ones may change any of them, and a slow or busy processor leaves them out.
+    /// later ones may change any of them, and a slow or busy processor leaves them out, as it
+    /// does all later ones once they take too long to write.
     Words(Line),
     /// The microphone is closed, and the text is being written, which can take seconds.
     Closed,
