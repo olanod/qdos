@@ -272,12 +272,10 @@ impl Kept {
         Some(node)
     }
 
-    /// What is open, and the words that the user looks for there, if they do.
-    pub(crate) fn sought(&self) -> Option<(NodeId, Vec<String>)> {
+    /// What is open, and what the user looks for there, if they do.
+    pub(crate) fn sought(&self) -> Option<(NodeId, &str)> {
         let node = self.open?;
-        let text = self.texts.get(&node)?.value.to_lowercase();
-        let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
-        Some((node, words.map(String::from).collect()))
+        Some((node, &self.texts.get(&node)?.value))
     }
 
     /// Closes what is open, if anything: the focus goes back from there to what opened it, and the

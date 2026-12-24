@@ -2,8 +2,8 @@
 //! a list's rows. It shows another once the app says so.
 //!
 //! One that is `searchable` has a field over them. While it is open, what is typed goes there, and
-//! only the options that have each word of it show ([`Layout::searched`]): capitals and what is
-//! between the words count for nothing, as one may have said them. Enter goes to those. The app is told
+//! only the options that have each word of it show ([`Layout::searched`]): capitals, accents and what
+//! is between the words count for nothing, as one may have said them. Enter goes to those. The app is told
 //! none of it, and it is forgotten once the select closes.
 
 use std::borrow::Cow;
@@ -36,15 +36,16 @@ impl Layout {
     /// The same, but where the user searches the rows of what `kept` has open, with only those that have
     /// what they look for, one under another. All around them stays where it is.
     pub(crate) fn searched(&self, kept: &Kept) -> Cow<'_, Layout> {
-        let sought = kept.sought().and_then(|(node, words)| {
+        let sought = kept.sought().and_then(|(node, sought)| {
             let is = |item: &Item| item.what == What::Scroll && item.node == Some(node);
-            Some((self.items.iter().position(is)?, words))
+            Some((self.items.iter().position(is)?, plain(sought)))
         });
-        let Some((scroll, words)) = sought else { return Cow::Borrowed(self) };
+        let Some((scroll, sought)) = sought else { return Cow::Borrowed(self) };
+        let words = || sought.split(|c: char| !c.is_alphanumeric());
         let has = |row: &[Item]| {
-            let text = row.iter().filter_map(|item| item.what.text()).map(|text| text.text.to_lowercase());
+            let text = row.iter().filter_map(|item| item.what.text()).map(|text| plain(&text.text));
             let text = text.collect::<Vec<_>>().join(" ");
-            words.iter().all(|word| text.contains(word))
+            words().all(|word| text.contains(word))
         };
         // Where each item is now, or else the next that is left; and one past the last.
         let (mut items, mut now) = (Vec::new(), Vec::new());
@@ -72,11 +73,31 @@ impl Layout {
     }
 }
 
+/// `text` in small letters without their signs, be those of the letter, for each that a panel shows, or
+/// after it. A letter of its own, as ß, stays.
+fn plain(text: &str) -> String {
+    let letters = text.chars().flat_map(char::to_lowercase).filter(|c| !matches!(c, '\u{300}'..='\u{36F}'));
+    letters
+        .map(|c| match c {
+            'à'..='å' | 'ª' => 'a',
+            'ç' => 'c',
+            'è'..='ë' => 'e',
+            'ì'..='ï' => 'i',
+            'ñ' => 'n',
+            'ò'..='ö' | 'ø' | 'º' => 'o',
+            'ù'..='ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use s4_rui::{Node, view};
 
-    use crate::{Icon, Key, Part, Said, Target, view::testing::*};
+    use super::plain;
+    use crate::{Icon, Key, Part, Said, Target, font, view::testing::*};
 
     fn soils(index: u32) -> Node<u32> {
         view::select(["Clay", "Loam", "Sand", "Peat", "Chalk", "Silt"], index, false, |index| index)
@@ -163,6 +184,52 @@ mod tests {
         assert!([Key::Char('w'), Key::Down].iter().all(|&key| app.key(key).is_none()));
         assert_eq!(app.kept.focus().unwrap().part, Part::Item(1));
         assert!(!app.kept.typing());
+    }
+
+    /// No accent counts, in what is typed nor in an option, which shows as the app wrote it.
+    #[test]
+    fn a_search_goes_by_letters_without_their_signs() {
+        for (sought, option) in [
+            ("alamo", "Álamo"),
+            ("ÁLAMO", "Alamo"),
+            ("a\u{301}lamo", "Álamo"),
+            ("nino", "Niño"),
+            ("niño", "Nin\u{303}o"),
+            ("pinguino", "El pingüino"),
+        ] {
+            let mut app = Used::new(move || view::column().child(view::select(["Yew", option], 0, true, |at| at)));
+            app.key(Key::Tab);
+            app.key(Key::Enter);
+            assert!(sought.chars().all(|c| app.key(Key::Char(c)).is_none()));
+            assert_eq!(texts(&app.layout.searched(&app.kept)), ["Yew", option], "{sought}");
+            assert_eq!([Key::Enter, Key::Enter].map(|key| app.key(key)), [None, Some(1)]);
+        }
+    }
+
+    /// Each letter that a panel shows is one of a to z, but for those of their own.
+    #[test]
+    fn every_letter_has_a_plain_one() {
+        let signed = [
+            ("a", "ÀÁÂÃÄÅàáâãäåª"),
+            ("c", "Çç"),
+            ("e", "ÈÉÊËèéêë"),
+            ("i", "ÌÍÎÏìíîï"),
+            ("n", "Ññ"),
+            ("o", "ÒÓÔÕÖØòóôõöøº"),
+            ("u", "ÙÚÛÜùúûü"),
+            ("y", "Ýýÿ"),
+            ("æ", "Ææ"),
+            ("ð", "Ðð"),
+            ("þ", "Þþ"),
+            ("ß", "ß"),
+            ("µ", "µ"),
+        ];
+        for letter in font::GLYPHS.iter().map(|glyph| glyph.c).filter(|c| c.is_alphabetic()) {
+            let small = letter.to_ascii_lowercase().to_string();
+            let of = signed.iter().find(|(_, letters)| letters.contains(letter)).map(|(of, _)| *of);
+            assert!(letter.is_ascii() || of.is_some(), "{letter}");
+            assert_eq!(plain(&letter.to_string()), of.unwrap_or(&small));
+        }
     }
 
     /// What was typed is gone however the select closes, and the user types no more.
