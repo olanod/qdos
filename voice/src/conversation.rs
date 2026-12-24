@@ -22,7 +22,8 @@ use crate::{
 const ASKS: usize = 8;
 
 /// So much of the sound before the finder is sure of speech goes to the model: the 0.19 s that it is
-/// sure by, and a soft beginning. After more quiet than that the model makes out no single word.
+/// sure by, and a soft beginning. After more quiet the model loses words that are said alone: of
+/// 200 in English it wrote 184 after 0.4 s, 154 after 0.8 s and 2 after 3 s.
 const BEFORE: Duration = Duration::from_millis(400);
 
 /// How far the sound may fall behind the clock: a microphone that gives nothing says nothing of it.
@@ -171,13 +172,15 @@ impl Conversation {
             Ok(None) => return Ok(()),
             Err(error) => return self.no_model(&error),
         };
-        // As the model comes it may have much to hear, and no time for words beside that.
+        // As the model comes it may have much to hear, and no time for words beside that. The board
+        // needs 0.15 s to hear a second.
         let much = listen.waiting.len() > RATE;
         if listen.pause.spoke() {
             model.push(&mem::take(&mut listen.waiting));
         }
-        // The words so far may take so long, as the sound meanwhile has to find room in the driver:
-        // for the glasses' that is 1.5 s, which on the board does for some 13 s of speech.
+        // The words so far may take so long, as what comes meanwhile has to find room in the driver,
+        // and a quarter of that is left for hearing the sound before them. For the glasses' it is
+        // 1.5 s, which on the board does for some 13 s of speech.
         let longest = listen.microphone.as_ref().map_or(Duration::ZERO, |microphone| microphone.holds() * 3 / 4);
         // Only while someone speaks: words begun in the quiet could still be written as the pause
         // is over, and would hold up the text, as those begun shortly before the limit would.
@@ -573,6 +576,7 @@ mod tests {
         test.listen(1);
         test.did();
         test.room.borrow().shell.send(&ToVoice::Finish { id: 1 }).unwrap();
+        // More than a second of sound would begin no words.
         test.conversation.heard(&fake::clip("en")[..RATE]).unwrap();
         assert!(test.did().is_empty() && test.conversation.listen.as_ref().unwrap().finish);
         test.conversation.listen.as_mut().unwrap().over = true;
@@ -779,7 +783,8 @@ mod tests {
         // As the model has no end, its text is the longer the more it heard.
         let mut test = Test::new(&["▁on"], true);
         let clip = [fake::clip("en"), fake::silence(2.0)].concat();
-        // All of 0.4 s or some times that, which are whole pieces to the finder and to `hear`.
+        // Each is a multiple of 0.4 s, so that the clip after it falls on the same frames of the
+        // finder and the same pieces of `hear`.
         let click = [&fake::silence(0.8), &fake::clip("en")[RATE / 2..RATE * 6 / 10], &fake::silence(2.3)].concat();
         let mut texts = Vec::new();
         for before in [fake::silence(0.8), fake::silence(4.0), click] {

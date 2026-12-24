@@ -21,7 +21,7 @@ pub trait Microphone: AsFd {
     /// first [`AT_ONCE`] of it. Fails if it has gone.
     fn read(&mut self) -> io::Result<Vec<f32>>;
 
-    /// How much it holds between two reads. It fails if more came.
+    /// How much it holds between two reads. A read fails if more came.
     fn holds(&self) -> Duration;
 }
 
