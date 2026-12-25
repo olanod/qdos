@@ -226,6 +226,8 @@ const ICONS: &[(&str, &[Stroke])] = &[
         ],
     ),
     ("Minus", &[Line(&[[5.5, 12.0], [18.5, 12.0]])]),
+    // A disc less another: each arc ends where the two circles meet.
+    ("Moon", &[Arc([13.0, 12.0], 8.5, 36, 288), Arc([19.0, 10.0], 7.0, 82, 241)]),
     ("More", &[dot([5.0, 12.0]), dot([12.0, 12.0]), dot([19.0, 12.0])]),
     ("Pause", &[Line(&[[8.0, 5.0], [8.0, 19.0]]), Line(&[[16.0, 5.0], [16.0, 19.0]])]),
     (
