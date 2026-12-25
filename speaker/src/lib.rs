@@ -2,7 +2,8 @@
 //!
 //! A text goes a sentence at a time through three steps, so that the first is heard before the last is
 //! made: `text` writes numbers and symbols in words, `english` makes phonemes of the words by
-//! two lists, and `model` speech of the phonemes. `body` makes the voices of those that the model has.
+//! two lists, or by their `letters`, and `model` speech of the phonemes. `body` makes the voices of those that
+//! the model has.
 //!
 //! The text may come from any app: it has a limit, and what reads it can't fail.
 //!
@@ -14,6 +15,7 @@
 
 mod body;
 mod english;
+mod letters;
 mod model;
 mod numbers;
 mod text;
