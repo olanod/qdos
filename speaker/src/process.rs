@@ -90,8 +90,9 @@ struct Speech {
     played: usize,
     /// No other comes.
     last: bool,
-    /// None until there is sound.
+    /// None until there is sound; and whether they took any.
     speakers: Option<Box<dyn Speakers>>,
+    begun: bool,
     /// When there was last sound for them, or they took some.
     since: Instant,
 }
@@ -168,12 +169,17 @@ impl Process {
 
     fn speak(&mut self) -> Result<(), Error> {
         let Some(speech) = &mut self.speech else { return Ok(()) };
-        match speech.go_on(&self.open) {
+        let (id, had_begun) = (speech.id, speech.begun);
+        let went = speech.go_on(&self.open);
+        let begun = speech.begun;
+        if begun && !had_begun {
+            self.tell(id, Said::Begun)?;
+        }
+        match went {
             Ok(false) => Ok(()),
             Ok(true) => self.end(Said::Spoken),
             Err(error) => {
                 eprintln!("a text is not said: {error}");
-                let begun = speech.speakers.is_some();
                 self.end(if begun { Said::Cut } else { Said::Refused })
             }
         }
@@ -181,7 +187,10 @@ impl Process {
 
     /// Ends the text, if there is one: it is silent before the shell hears what came of it.
     fn end(&mut self, said: Said) -> Result<(), Error> {
-        let Some(id) = self.speech.take().map(|speech| speech.id) else { return Ok(()) };
+        self.speech.take().map_or(Ok(()), |speech| self.tell(speech.id, said))
+    }
+
+    fn tell(&self, id: u32, said: Said) -> Result<(), Error> {
         let Some(shell) = &self.shell else { return Ok(()) };
         // The socket has room for many: with it full, the shell has long stopped reading.
         match shell.try_send(&FromSpeaker { id, said })? {
@@ -193,7 +202,8 @@ impl Process {
 
 impl Speech {
     fn new(id: u32, sound: Receiver<Piece>) -> Self {
-        Self { id, sound, piece: Vec::new(), played: 0, last: false, speakers: None, since: Instant::now() }
+        let (piece, since) = (Vec::new(), Instant::now());
+        Self { id, sound, piece, played: 0, last: false, speakers: None, begun: false, since }
     }
 
     /// Whether it waits for the speakers, and not for the next piece.
@@ -220,7 +230,7 @@ impl Speech {
                 };
                 match speakers.write(rest)? {
                     0 => return Ok(false),
-                    some => (self.played, self.since) = (self.played + some, Instant::now()),
+                    some => (self.played, self.since, self.begun) = (self.played + some, Instant::now(), true),
                 }
                 continue;
             }
@@ -337,6 +347,7 @@ mod tests {
         let mut test = Test::new();
         test.say(1, "one two");
         test.plays(20);
+        assert_eq!(test.said(), (1, Said::Begun));
         test.process.go_on().unwrap();
         assert_eq!(test.shell.try_recv().unwrap(), None, "as it still plays");
         send(&test.speakers, &[0], SendFlags::empty()).unwrap();
@@ -350,14 +361,14 @@ mod tests {
         test.say(1, "one two three");
         test.plays(10);
         test.say(2, "four five");
-        assert_eq!(test.said(), (1, Said::Cut));
+        assert_eq!([test.said(), test.said()], [(1, Said::Begun), (1, Said::Cut)]);
         test.plays(10);
         test.shell.send(&ToSpeaker::Stop).unwrap();
-        assert_eq!(test.said(), (2, Said::Cut));
+        assert_eq!([test.said(), test.said()], [(2, Said::Begun), (2, Said::Cut)]);
         assert!(test.process.speech.is_none());
         test.shell.send(&ToSpeaker::Stop).unwrap();
         test.process.go_on().unwrap();
-        assert_eq!(test.shell.try_recv().unwrap(), None, "each has one answer");
+        assert_eq!(test.shell.try_recv().unwrap(), None, "each has one end");
         // The shell goes, and what it had said ends with it.
         test.say(3, "one two three");
         test.plays(10);
@@ -381,6 +392,7 @@ mod tests {
         let mut test = Test::new();
         test.say(1, "one two");
         test.plays(10);
+        assert_eq!(test.said(), (1, Said::Begun));
         test.process.speech.as_mut().unwrap().since = Instant::now().checked_sub(LATE).unwrap();
         assert_eq!(test.said(), (1, Said::Cut));
     }

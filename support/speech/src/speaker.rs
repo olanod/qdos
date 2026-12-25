@@ -1,9 +1,9 @@
 //! What the shell and the process that speaks, `speaker`, say to each other over a conduit: the shell
-//! gives it a text, and hears once that is said, or why not. The sound itself never crosses.
+//! gives it a text, and hears how far that is. The sound itself never crosses.
 //!
-//! One text is said at a time: a newer one cuts the older. Each has one [`FromSpeaker`], and once that
-//! has come it has closed its stream to the speakers: only what the sound server and the device still hold
-//! sounds on, for a moment.
+//! One text is said at a time: a newer one cuts the older. Of each it hears that its sound begins, unless
+//! that never does, and then once how it ended. By then the process has closed its stream to the speakers:
+//! only what the sound server and the device still hold sounds on, for a moment.
 
 use std::fmt;
 
@@ -58,7 +58,7 @@ impl fmt::Debug for Text {
     }
 }
 
-/// What came of the text with this id.
+/// How far the text with this id is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FromSpeaker {
     pub id: u32,
@@ -70,8 +70,11 @@ impl Message for FromSpeaker {
     const MAX_LEN: usize = 5 + 1;
 }
 
+/// How far a text is: all but the first are its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Said {
+    /// Its sound begins now.
+    Begun,
     /// All of it.
     Spoken,
     /// Not to its end: the shell had it stop, or has another, or the sound failed.
@@ -111,7 +114,7 @@ mod tests {
         }
         let longest = FromSpeaker { id: u32::MAX, said: Said::Refused };
         assert_eq!(encode(&longest).unwrap().len(), FromSpeaker::MAX_LEN);
-        for said in [Said::Spoken, Said::Cut, Said::Refused] {
+        for said in [Said::Begun, Said::Spoken, Said::Cut, Said::Refused] {
             let answer = FromSpeaker { id: 7, said };
             assert_eq!(decode(&encode(&answer).unwrap()), Ok(answer));
         }
