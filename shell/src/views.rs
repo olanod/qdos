@@ -1081,8 +1081,7 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
-                    let files: BTreeSet<_> =
-                        world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
+                    let files: BTreeSet<_> = world.iter().flat_map(|world| world.bodies()).flatten().copied().collect();
                     let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
                     if end != self.goes.0 {
                         self.goes = (end, false);
