@@ -99,7 +99,8 @@ impl fmt::Display for Invalid {
             Invalid::UnknownConduit(app, other) => write!(f, "app {app} names a conduit to {other}, which is no app"),
             Invalid::OwnConduit(app) => write!(f, "app {app} names a conduit to itself"),
             Invalid::SameUser(one, other) => {
-                write!(f, "apps {one} and {other} would both run as user {}: rename one", one.id())
+                write!(f, "apps {one} and {other} would both run as user {}: rename the newer one", one.id())?;
+                write!(f, ", as what an app kept stays under its name")
             }
         }
     }

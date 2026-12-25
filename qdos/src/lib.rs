@@ -197,8 +197,9 @@ pub enum Update {
     /// `..` leads nowhere: it is the top of a mount of its own.
     ///
     /// Until this comes, the app cannot know what it kept; once it has, a file that is not there was
-    /// never kept. If the folder cannot be given, as on a root that is read-only, `Root` comes as an
-    /// event. It comes anew after `Lagged`, the same folder: the earlier descriptor is still good.
+    /// never kept. If the folder cannot be given, as one that is still to be made on a root that is
+    /// read-only, `Root` comes as an event. It comes anew after `Lagged`, the same folder: the earlier
+    /// descriptor is still good.
     ///
     /// The app is to bound what it keeps: nothing else does, and a full root is full for all.
     Folder {

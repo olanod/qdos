@@ -77,7 +77,8 @@ ends ("Health and the watchdog").
   alone, so no app gets into another's by path or symlink, and the directory is the top of a
   mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
   Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
-  included.
+  included. An update from a drive is recorded there first, so none can be installed then, not even
+  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
