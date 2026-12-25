@@ -523,7 +523,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **In a window:** `just window` shows the demo's view in a window of a desktop
   (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
   Android phone, where an app starts no programs, the library shows views from threads instead
-  (`App::Thread`), which nothing keeps from each other. The
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
