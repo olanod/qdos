@@ -298,8 +298,8 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
     Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things })
 }
 
-/// What tells the app of the view with this `root` that its world is seen from there now, if it is to be told and has it
-/// go nowhere else since.
+/// What tells the app of the view with this `root` that its world is seen from there now, if it asks for that and has
+/// it go nowhere else since.
 pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let Some(Value::Array(way)) = world.props.get(SEEN) else { return None };

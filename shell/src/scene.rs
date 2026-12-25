@@ -32,7 +32,7 @@ use std::{
 use glasses::{NECK, Quat};
 use panels::{
     CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
-    SWING, TURN, Target, Uv,
+    SWING, TURN, Target, Uv, Way,
 };
 use s4_conduit::{
     panel,
@@ -404,6 +404,8 @@ pub struct Level {
     pub rounds: Vec<usize>,
     /// Where it is, and what is on it or stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
+    /// Where what goes across in it shows, on the panel, and whether it has more to its left and to its right.
+    pub across: Vec<(Rect, [bool; 2])>,
     /// How it goes counter to the head, if it does.
     pub(crate) counter: Option<Counter>,
 }
@@ -425,6 +427,7 @@ impl Level {
             surfaces: Vec::new(),
             pictures: Vec::new(),
             rounds: Vec::new(),
+            across: Vec::new(),
             counter: None,
         }
     }
@@ -454,8 +457,8 @@ impl Level {
         let surfaces = on.chain(raised).collect();
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
         let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
-        let rounds = level.rounds.clone();
-        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, ..Level::empty(panel, size) }
+        let (rounds, across) = (level.rounds.clone(), level.across().collect());
+        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, ..Level::empty(panel, size) }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -743,6 +746,12 @@ impl Shown {
         let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))
+    }
+
+    /// Whether something that goes across is `at` this point of its panel, with more that `way`.
+    pub fn goes_across(&self, at: [f32; 2], way: Way) -> bool {
+        let more = |[left, right]: [bool; 2]| if way == Way::Up { left } else { right };
+        self.levels.iter().flat_map(|level| &level.across).any(|&(rect, has)| more(has) && within(rect, at))
     }
 
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels

@@ -391,6 +391,17 @@ impl Layout {
         }
     }
 
+    /// Has the innermost scroll across with more that `way`, where the user swiped `at` the panel, go on as its
+    /// pill there does. The focus stays. None does under what is open.
+    pub fn swipe(&self, view: &View, kept: &mut Kept, at: [f32; 2], way: Way) {
+        let scroll = view
+            .innermost(kept, at, way, true)
+            .and_then(|node| self.items.get(self.place(Target { node, part: Part::Scroll(way) })?));
+        if let Some(scroll) = scroll {
+            self.scroll(kept, scroll, way, By::Page);
+        }
+    }
+
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that goes so and has a
     /// pill there in `view`; or if none around it has any, the first that has, but for a
     /// focus in what is beside something. The focus stays.
@@ -414,15 +425,18 @@ impl Layout {
 
     /// Scrolls `scroll` that `way`, as far as `by` says, if it has more there.
     fn scroll(&self, kept: &mut Kept, scroll: &Item, way: Way, by: By) {
-        let by = match by {
+        let Some(node) = scroll.node.filter(|&node| kept.more(node, way)) else { return };
+        if scroll.across {
+            kept.set_out(node, kept.scrolls.get(&node).map_or(0.0, |scroll| scroll.past));
+        }
+        let page = self.to_page(kept, node, way);
+        let by = page.unwrap_or_else(|| match by {
             By::Step | By::Aside => f64::from(STEP * self.line),
             By::Page => self.page(scroll),
             By::End => f64::MAX,
-        };
-        if let Some(node) = scroll.node {
-            kept.scroll_by(node, way, by);
-            kept.scrolled_by_key = Some(node);
-        }
+        });
+        kept.scroll_by(node, way, by);
+        kept.scrolled_by_key = Some(node);
     }
 
     /// Where Tab goes from the focus, `way` down or up: into the next stop, or round to the
