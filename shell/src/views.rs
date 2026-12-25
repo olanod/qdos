@@ -143,7 +143,7 @@ use crate::{
     pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed},
     things::Stands,
-    voice::{Dictation, Marker, READS, Speech, Unsaid, Voice, Why, Words},
+    voice::{Dictation, Keep, Marker, READS, Speech, Unsaid, Voice, Why, Words},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -307,6 +307,15 @@ struct Says {
     call: Option<u64>,
     /// Whether the app knows that the sound has begun.
     begun: bool,
+}
+
+/// What an app has kept, to be said later: until when that waits for what speaks, and the call to answer.
+struct Keeps {
+    text: speaker::Text,
+    voice: speaker::Voice,
+    until: Instant,
+    keep: Option<Keep>,
+    call: u64,
 }
 
 /// What an app may do beside showing its view.
@@ -928,6 +937,7 @@ struct Viewer {
     speaks: Option<Dictation>,
     /// What the app says.
     says: Option<Says>,
+    keeps: Option<Keeps>,
     /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
     /// each with what it is for if it is to do nothing once that is another.
     holds_until: Option<Instant>,
@@ -1018,6 +1028,7 @@ impl Viewer {
             voice: Voice::default(),
             speaks: None,
             says: None,
+            keeps: None,
             holds_until: None,
             held: VecDeque::new(),
             dropped: false,
@@ -1063,7 +1074,7 @@ impl Viewer {
             let again = (self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some())
                 .then(|| Instant::now() + RELAYOUT);
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
-            let speech = self.speaks.is_some() || self.is_to_listen() || tells;
+            let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
             let due = [self.lays_out_at(), draw, dwells, self.comes_up, behind, self.pills.goes(), again, speech]
@@ -1088,6 +1099,7 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             self.spoke(&mut client)?;
+            self.kept(&mut client)?;
             let now = Instant::now();
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
@@ -1197,6 +1209,13 @@ impl Viewer {
                         client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
                     }
                 }
+                Some(Received::Keep { call, voice, text }) => {
+                    let until = Instant::now() + SAYS_BY;
+                    // An app asks for one at a time: another is not one of ours.
+                    if let Some(last) = self.keeps.replace(Keeps { text, voice, until, keep: None, call }) {
+                        client.kept(last.call, speaker::Kept::No).map_err(|e| ended(&e))?;
+                    }
+                }
                 Some(Received::Over { call }) => match &mut self.says {
                     Some(says) if says.begun => says.call = Some(call),
                     _ => client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?,
@@ -1252,6 +1271,22 @@ impl Viewer {
             self.says = None;
         }
         client.said(call, said).map_err(|e| ended(&e))
+    }
+
+    /// Has the app's text kept, whether or not it is before the user, and tells it once that is so, or can't be.
+    fn kept(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        let Some(keeps) = &mut self.keeps else { return Ok(()) };
+        if keeps.keep.is_none() && self.may.speak {
+            keeps.keep = self.voice.keep(keeps.voice, &keeps.text);
+        }
+        let kept = match &keeps.keep {
+            Some(keep) => keep.kept(),
+            None => (!self.may.speak || Instant::now() >= keeps.until).then_some(speaker::Kept::No),
+        };
+        let Some(kept) = kept else { return Ok(()) };
+        let call = keeps.call;
+        self.keeps = None;
+        client.kept(call, kept).map_err(|e| ended(&e))
     }
 
     /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
@@ -6199,6 +6234,81 @@ pub(crate) mod tests {
         assert!(mouth.is_asked_nothing());
         drop(views);
         app.join().unwrap();
+    }
+
+    /// Has a text kept as it starts, and then says it; and what it heard of both.
+    #[derive(Clone, Default)]
+    struct Greets(Arc<Mutex<Vec<Greeted>>>);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Greeted {
+        Kept(speaker::Kept),
+        Said(speaker::Said),
+    }
+
+    impl App for Greets {
+        type Message = Greeted;
+
+        fn view(&self, _: &ViewContext) -> s4_conduit::s4_rui::View<Greeted> {
+            s4_conduit::s4_rui::View::new(view::text("Good morning"))
+        }
+
+        fn start(&mut self, cx: &mut Cx<Greeted>) {
+            cx.effect(s4_conduit::keep("Good morning", speaker::Voice::Calm, Greeted::Kept).unwrap());
+        }
+
+        fn update(&mut self, greeted: Greeted, cx: &mut Cx<Greeted>) {
+            self.0.lock().unwrap().push(greeted);
+            if greeted == Greeted::Kept(speaker::Kept::Yes) {
+                cx.effect(s4_conduit::say("Good morning", speaker::Voice::Calm, Greeted::Said).unwrap());
+            }
+        }
+    }
+
+    /// An app's text is kept though the user has another before them, once there is what speaks; and none is as
+    /// that goes, or for an app that may not speak, which what speaks never hears of.
+    #[test]
+    fn an_app_has_a_text_kept_and_then_says_it() {
+        use {Greeted::{Kept, Said}, speaker::Kept::{No, Yes}};
+        for (may, kept, heard) in [
+            (true, Some(Yes), &[Kept(Yes), Said(speaker::Said::NotKept)][..]),
+            (true, None, &[Kept(No)]),
+            (false, None, &[Kept(No)]),
+        ] {
+            let (mut views, (mut mouth, socket)) = (Views::for_window(|| (), Board::default()), Mouth::new());
+            let (greets, (shell, view)) = (Greets::default(), pair(SocketType::SEQPACKET));
+            views.faces(1);
+            views.connect("a", shell, May { speak: may, ..May::default() });
+            let mut server = Server::new(view, greets.clone()).unwrap();
+            let app = thread::spawn(move || {
+                while server.turn().is_ok() {
+                    let _ = poll(&mut [PollFd::new(&server, PollFlags::IN)], None);
+                }
+            });
+            until(&views, &mut [], |shown| levels_on(shown, 0).is_some());
+            views.connect(SPEAKER, socket, May::default());
+            if may {
+                let asked = mouth.asked();
+                let speaker::ToSpeaker::Keep { id, .. } = asked else { panic!("{asked:?}") };
+                match kept {
+                    Some(kept) => mouth.keeps(id, kept),
+                    None => mouth = Mouth::new().0,
+                }
+            }
+            if kept.is_some() {
+                views.faces(0);
+                assert!(matches!(mouth.asked(), speaker::ToSpeaker::Say { .. }));
+                mouth.tells(mouth.id, speaker::Said::NotKept);
+            }
+            let until = Instant::now() + Duration::from_secs(5);
+            while *greets.0.lock().unwrap() != heard {
+                assert!(Instant::now() < until, "{:?}", greets.0.lock().unwrap());
+                thread::yield_now();
+            }
+            assert!(!may || kept.is_none() || mouth.is_asked_nothing());
+            drop(views);
+            app.join().unwrap();
+        }
     }
 
     /// The microphone is closed as the view goes that the user speaks in.

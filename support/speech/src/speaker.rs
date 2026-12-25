@@ -1,6 +1,9 @@
 //! What the shell and the process that speaks, `speaker`, say to each other over a conduit: the shell
 //! gives it a text, and hears how far that is. The sound itself never crosses.
 //!
+//! A sound may take longer to make than to hear. So the process can make that of a text ahead and keep it
+//! ([`ToSpeaker::Keep`]), and on a device, where one made meanwhile would hold up the frames, it says no other.
+//!
 //! One text is said at a time: a newer one cuts the older. Of each it hears that its sound begins, unless
 //! that never does, and then once how it ended. By then the process has closed its stream to the speakers:
 //! only what the sound server and the device still hold sounds on, for a moment.
@@ -12,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 /// The most characters of a [`Text`]: about a minute.
 pub const TEXT_MAX: usize = 1000;
+/// And of one to [keep](ToSpeaker::Keep): some seven seconds. A device can take half a minute to make those, and then
+/// makes no other.
+pub const KEEP_MAX: usize = 120;
 
 /// The shell's end.
 pub type ShellEnd = Conduit<ToSpeaker, FromSpeaker>;
@@ -25,10 +31,14 @@ pub enum ToSpeaker {
     Say { id: u32, voice: Voice, text: Text },
     /// Be silent. Changes nothing if it is already.
     Stop,
+    /// Make the sound of this, of at most [`KEEP_MAX`] characters, and keep it, for when it is to be said. Its id is
+    /// of those of `Keep` alone. One is made after the other, beside what is said, and each is answered once, by
+    /// [`FromSpeaker::Kept`].
+    Keep { id: u32, voice: Voice, text: Text },
 }
 
 impl Message for ToSpeaker {
-    /// The longest, a `Say`: two tags, an id of five bytes, and a text with a length of two.
+    /// The longest, a `Say` or a `Keep`: two tags, an id of five bytes, and a text with a length of two.
     const MAX_LEN: usize = 2 + 5 + 2 + 4 * TEXT_MAX;
 }
 
@@ -58,16 +68,29 @@ impl fmt::Debug for Text {
     }
 }
 
-/// How far the text with this id is.
+/// What the shell hears.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FromSpeaker {
-    pub id: u32,
-    pub said: Said,
+pub enum FromSpeaker {
+    /// How far the text to say with this id is.
+    Said { id: u32, said: Said },
+    /// Whether the sound of the text to keep with this id is there now.
+    Kept { id: u32, kept: Kept },
 }
 
 impl Message for FromSpeaker {
-    /// An id of five bytes and a tag.
-    const MAX_LEN: usize = 5 + 1;
+    /// Two tags and an id of five bytes.
+    const MAX_LEN: usize = 2 + 5;
+}
+
+/// Whether the sound of a text is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kept {
+    /// It is there now.
+    Yes,
+    /// It is longer than any that is: of more than [`KEEP_MAX`] characters, or far longer said than written.
+    TooLong,
+    /// Nor will it be: there is nothing to say in it, or nothing to make it, or too much waits for that.
+    No,
 }
 
 /// How far a text is: all but the first are its end.
@@ -81,6 +104,8 @@ pub enum Said {
     Cut,
     /// None of it: it is too long, or there is nothing to say in it, or no model or speaker to say it.
     Refused,
+    /// None of it: on this device a text is said only once its sound is kept, and this one's isn't.
+    NotKept,
 }
 
 /// A voice: all are grown-ups'.
@@ -109,14 +134,16 @@ mod tests {
         let text = Text::try_from("\u{10000}".repeat(TEXT_MAX)).unwrap();
         let say = ToSpeaker::Say { id: u32::MAX, voice: Voice::Thin, text };
         assert_eq!(encode(&say).unwrap().len(), ToSpeaker::MAX_LEN);
-        for ask in [say, ToSpeaker::Stop] {
+        let keep = ToSpeaker::Keep { id: 7, voice: Voice::Calm, text: Text::try_from("Hello".to_owned()).unwrap() };
+        for ask in [say, ToSpeaker::Stop, keep] {
             assert_eq!(decode(&encode(&ask).unwrap()), Ok(ask));
         }
-        let longest = FromSpeaker { id: u32::MAX, said: Said::Refused };
-        assert_eq!(encode(&longest).unwrap().len(), FromSpeaker::MAX_LEN);
-        for said in [Said::Begun, Said::Spoken, Said::Cut, Said::Refused] {
-            let answer = FromSpeaker { id: 7, said };
-            assert_eq!(decode(&encode(&answer).unwrap()), Ok(answer));
+        let said = [Said::Begun, Said::Spoken, Said::Cut, Said::Refused, Said::NotKept];
+        let said = said.map(|said| FromSpeaker::Said { id: u32::MAX, said });
+        let kept = [Kept::Yes, Kept::TooLong, Kept::No].map(|kept| FromSpeaker::Kept { id: u32::MAX, kept });
+        for answer in said.into_iter().chain(kept) {
+            let bytes = encode(&answer).unwrap();
+            assert_eq!((bytes.len(), decode(&bytes)), (FromSpeaker::MAX_LEN, Ok(answer)));
         }
     }
 }

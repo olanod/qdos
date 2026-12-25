@@ -1,6 +1,6 @@
 //! An app that has texts said.
 
-use speech::speaker::{TEXT_MAX, Text};
+use speech::speaker::{KEEP_MAX, TEXT_MAX, Text};
 
 use super::*;
 
@@ -9,6 +9,8 @@ use super::*;
 struct Talks {
     heard: usize,
     said: Option<Said>,
+    /// Whether each text that it had kept is, as it heard.
+    kept: Vec<Kept>,
 }
 
 #[derive(Clone)]
@@ -17,6 +19,8 @@ enum Talk {
     /// So many texts at once.
     Many(usize),
     Said(Said),
+    Keep(String),
+    Kept(Kept),
 }
 
 const VOICES: [Voice; 5] = [Voice::Plain, Voice::Calm, Voice::Light, Voice::Deep, Voice::Thin];
@@ -28,6 +32,9 @@ impl App for Talks {
         let page = view::column().text(format!("{}: {:?}", self.heard, self.said));
         let say = |text: &str, voice| Talk::Say(text.into(), voice);
         let page = page.button("two lines", say("Good\nmorning", Voice::Calm)).button("many", Talk::Many(5));
+        let page = page.text(format!("{:?}", self.kept)).button("keep one", Talk::Keep("One".into()));
+        let page = page.button("keep two", Talk::Keep("Two".into()));
+        let page = page.button("keep all", Talk::Keep("x".repeat(KEEP_MAX + 1)));
         let page = page.button("too long", say(&"x".repeat(TEXT_MAX + 1), Voice::Plain));
         View::new(VOICES.iter().fold(page, |page, &voice| page.button(format!("{voice:?}"), say("Hello", voice))))
     }
@@ -39,6 +46,8 @@ impl App for Talks {
                 (0..times).for_each(|n| cx.effect(say(format!("{n}"), Voice::Plain, Talk::Said).unwrap()))
             }
             Talk::Said(said) => (self.heard, self.said) = (self.heard + 1, Some(said)),
+            Talk::Keep(text) => cx.effect(keep(text, Voice::Thin, Talk::Kept).unwrap()),
+            Talk::Kept(kept) => self.kept.push(kept),
         }
     }
 }
@@ -128,6 +137,58 @@ fn a_text_that_is_too_long_is_refused() {
     let (mut client, mut server) = talks(true);
     assert_eq!(pressed(&mut client, &mut server, "too long"), []);
     shows(&mut client, &mut server, 1, Some(Said::Refused));
+}
+
+/// The texts to keep that reached the shell: the call of each, and the text.
+fn to_keep(client: &mut Client) -> Vec<(u64, String)> {
+    let keeps = |received| match received {
+        Received::Keep { call, voice: Voice::Thin, text } => Some((call, text.as_str().to_owned())),
+        _ => None,
+    };
+    take(client).into_iter().filter_map(keeps).collect()
+}
+
+/// An app hears whether its text is kept, whatever it has said meanwhile. The shell has one at a time, and the app
+/// hears of the newest alone.
+#[test]
+fn an_app_hears_whether_its_text_is_kept() {
+    let (mut client, mut server) = talks(true);
+    press(&mut client, "keep one");
+    turn(&mut server);
+    let first = to_keep(&mut client);
+    assert_eq!(first[0].1, "One");
+    let asked = pressed(&mut client, &mut server, "many");
+    assert_eq!(asked.len(), 2);
+    client.said(asked[0].0, Said::NotKept).unwrap();
+    turn(&mut server);
+    let newest = self::asked(&mut client);
+    client.said(newest[0].0, Said::NotKept).unwrap();
+    shows(&mut client, &mut server, 1, Some(Said::NotKept));
+    press(&mut client, "keep two");
+    turn(&mut server);
+    assert_eq!(to_keep(&mut client), []);
+    client.kept(first[0].0, Kept::Yes).unwrap();
+    turn(&mut server);
+    let second = to_keep(&mut client);
+    assert!(node(&client, "text", "[]").is_some(), "it heard of the first");
+    assert_eq!(second[0].1, "Two");
+    client.kept(second[0].0, Kept::Yes).unwrap();
+    turn(&mut server);
+    take(&mut client);
+    assert!(node(&client, "text", "[Yes]").is_some());
+    // The shell never sees one that is too long.
+    press(&mut client, "keep all");
+    turn(&mut server);
+    assert_eq!(to_keep(&mut client), []);
+    turn(&mut server);
+    take(&mut client);
+    assert!(node(&client, "text", "[Yes, TooLong]").is_some());
+    // Without leave none reaches the shell.
+    let (mut client, mut server) = talks(false);
+    press(&mut client, "keep one");
+    turn(&mut server);
+    assert_eq!(to_keep(&mut client), []);
+    assert!(node(&client, "text", "[No]").is_some());
 }
 
 /// Of many texts at once the shell gets no more than it takes, and the newest once it answered; and the app

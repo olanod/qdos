@@ -1,15 +1,16 @@
 //! The process that speaks (`speaker`), as the shell has it: it is given a text, one at a time, and says
 //! as its sound begins, and once that is over. It is trusted no further than that: what it says of an older text is
 //! dropped, and one that takes no more texts, or is not silent soon after it is told to be, is let go of,
-//! by which it sees its conduit end. When a text may be said, `voice` knows.
+//! by which it sees its conduit end. When a text may be said, `voice` knows. A text may be kept at any time.
 
 use std::{
+    collections::BTreeMap,
     os::fd::OwnedFd,
     time::{Duration, Instant},
 };
 
 use conduits::{Error, TrySend};
-use speech::speaker::{FromSpeaker, Said, ShellEnd, Text, ToSpeaker, Voice};
+use speech::speaker::{FromSpeaker, Kept, Said, ShellEnd, Text, ToSpeaker, Voice};
 
 /// So long it may take to be silent. It answers within some 0.1 s, unless it hangs.
 const STOPS: Duration = Duration::from_secs(1);
@@ -23,6 +24,8 @@ const AT_ONCE: usize = 32;
 /// It has at most so many texts to answer. Each comes with at most one `Stop`, and so its conduit is never full,
 /// however many the apps want, while it takes none as the speakers open.
 const OUT: usize = 8;
+/// And so many more to keep, of all apps.
+const KEEPS: usize = 8;
 
 pub(crate) struct Speaker {
     /// The process, if there is one.
@@ -36,6 +39,10 @@ pub(crate) struct Speaker {
     rings: Option<Instant>,
     /// Until when the microphone goes first.
     waits: Option<Instant>,
+    /// The texts to keep that somebody waits for, by their ids, and whether each is kept, once it answered; and
+    /// the last id.
+    keeps: BTreeMap<u32, Option<Kept>>,
+    last_keep: u32,
 }
 
 enum Last {
@@ -46,7 +53,16 @@ enum Last {
 
 impl Default for Speaker {
     fn default() -> Self {
-        Speaker { conduit: None, id: 0, last: Last::Over(Said::Refused), out: 0, rings: None, waits: None }
+        Speaker {
+            conduit: None,
+            id: 0,
+            last: Last::Over(Said::Refused),
+            out: 0,
+            rings: None,
+            waits: None,
+            keeps: BTreeMap::new(),
+            last_keep: 0,
+        }
     }
 }
 
@@ -65,6 +81,30 @@ impl Speaker {
         (self.id, self.last) = (self.id.wrapping_add(1), Last::Goes { begun: false, stopped: None });
         self.out += 1;
         self.tell(&ToSpeaker::Say { id: self.id, voice, text: text.clone() }).then_some(self.id)
+    }
+
+    /// Has the sound of the `text` kept: its id, unless there is nothing to do it now.
+    pub fn keep(&mut self, voice: Voice, text: &Text) -> Option<u32> {
+        self.look();
+        if self.conduit.is_none() || self.keeps.len() >= KEEPS {
+            return None;
+        }
+        self.last_keep = self.last_keep.wrapping_add(1);
+        let id = self.last_keep;
+        self.tell(&ToSpeaker::Keep { id, voice, text: text.clone() }).then(|| self.keeps.insert(id, None))?;
+        Some(id)
+    }
+
+    /// Whether the text to keep `id` is, once that is known.
+    pub fn kept(&mut self, id: u32) -> Option<Kept> {
+        self.look();
+        // One that is not there went with the process.
+        self.keeps.get(&id).copied().unwrap_or(Some(Kept::No))
+    }
+
+    /// Nobody waits for the text to keep `id` any more.
+    pub fn forget(&mut self, id: u32) {
+        self.keeps.remove(&id);
     }
 
     /// Until when the microphone goes first, if it does by `now`.
@@ -120,15 +160,18 @@ impl Speaker {
             let Some(conduit) = &self.conduit else { return };
             match conduit.try_recv() {
                 Ok(None) => return,
-                Ok(Some(FromSpeaker { id, said: Said::Begun })) => match &mut self.last {
+                Ok(Some(FromSpeaker::Said { id, said: Said::Begun })) => match &mut self.last {
                     Last::Goes { begun, .. } if id == self.id => *begun = true,
                     _ => {}
                 },
-                Ok(Some(FromSpeaker { id, said })) => {
+                Ok(Some(FromSpeaker::Said { id, said })) => {
                     self.out = self.out.saturating_sub(1);
                     if id == self.id {
                         self.ends(said);
                     }
+                }
+                Ok(Some(FromSpeaker::Kept { id, kept })) => {
+                    self.keeps.entry(id).and_modify(|answer| *answer = Some(kept));
                 }
                 Err(Error::Closed | Error::Io(_)) => self.lets_go(),
                 // No message.
@@ -154,6 +197,7 @@ impl Speaker {
 
     fn lets_go(&mut self) {
         (self.conduit, self.out) = (None, 0);
+        self.keeps.clear();
         self.ends(Said::Cut);
     }
 }
@@ -195,7 +239,12 @@ pub(crate) mod tests {
 
         /// Says how far the text `id` is.
         pub(crate) fn tells(&self, id: u32, said: Said) {
-            self.end.send(&FromSpeaker { id, said }).unwrap();
+            self.end.send(&FromSpeaker::Said { id, said }).unwrap();
+        }
+
+        /// Says whether the text to keep `id` is.
+        pub(crate) fn keeps(&self, id: u32, kept: Kept) {
+            self.end.send(&FromSpeaker::Kept { id, kept }).unwrap();
         }
     }
 }

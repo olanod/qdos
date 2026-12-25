@@ -111,6 +111,12 @@ pub(crate) struct Speech {
     id: u32,
 }
 
+/// What an app has kept, to be said later.
+pub(crate) struct Keep {
+    voice: Voice,
+    id: u32,
+}
+
 #[derive(Default)]
 struct State {
     /// The process that hears, if there is one.
@@ -289,6 +295,12 @@ impl Voice {
         let faced = state.ahead == Some(panel) && !state.unseen;
         let id = if faced { state.speaker.say(voice, text) } else { None }.ok_or(Unsaid::NotYet)?;
         Ok(Speech { voice: self.clone(), id })
+    }
+
+    /// Has the sound of the `text` made in this voice and kept, unless there is nothing to do it now.
+    pub(crate) fn keep(&self, voice: speaker::Voice, text: &Text) -> Option<Keep> {
+        let id = self.lock().speaker.keep(voice, text)?;
+        Some(Keep { voice: self.clone(), id })
     }
 
     /// The user has the panel `ahead` before them by `now`: what the app of another says is cut.
@@ -511,6 +523,19 @@ impl Speech {
 impl Drop for Speech {
     fn drop(&mut self) {
         self.voice.lock().speaker.cut(self.id, Instant::now());
+    }
+}
+
+impl Keep {
+    /// Whether it is kept, once that is known.
+    pub fn kept(&self) -> Option<speaker::Kept> {
+        self.voice.lock().speaker.kept(self.id)
+    }
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        self.voice.lock().speaker.forget(self.id);
     }
 }
 

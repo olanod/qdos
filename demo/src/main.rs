@@ -20,7 +20,7 @@ use qdos::{
     files::{Chosen, Endings, NoFile},
 };
 use s4_conduit::{
-    CLOSE, Error, Files, Host, Said, Voice,
+    CLOSE, Error, Files, Host, Kept, Said, Voice, keep,
     models::Pose,
     s4_protocol::CrossAlign,
     s4_rui::{
@@ -93,6 +93,7 @@ enum Msg {
     Opened(Result<Arc<Chosen>, NoFile>),
     Say,
     Said(Said),
+    Kept(Kept),
     Close,
     Stay,
     End,
@@ -107,6 +108,10 @@ fn cube_id() -> Id {
 }
 
 impl Demo {
+    fn says(&self) -> String {
+        format!("{} is selected.", ITEMS.get(self.selected as usize).unwrap_or(&"Nothing"))
+    }
+
     /// The world, and the globe in it, on the floor to the right.
     fn outside(&self) -> Result<NodeBuilder<Msg>, BuildError> {
         let (sin, cos) = (PI * f32::from(self.turned) / f32::from(TURNS)).sin_cos();
@@ -138,7 +143,11 @@ impl App for Demo {
             .row(|row| {
                 let row = row.gap(1.0).align(CrossAlign::Center);
                 let row = row.text(format!("Selected: {selected}")).button("Say it", Msg::Say);
-                if self.said == Some(Said::Refused) { row.text("It can't be said now") } else { row }
+                match self.said {
+                    Some(Said::Refused) => row.text("It can't be said now"),
+                    Some(Said::NotKept) => row.text("It is said in a moment"),
+                    _ => row,
+                }
             })
             .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file))
             .child(view::switch("A world behind the panels", self.world, Msg::World));
@@ -195,11 +204,18 @@ impl App for Demo {
                 };
             }
             Msg::Say => {
-                let selected = ITEMS.get(self.selected as usize).unwrap_or(&"Nothing");
-                cx.effect(say(format!("{selected} is selected."), Voice::Plain, Msg::Said).expect("valid names"));
+                cx.effect(say(self.says(), Voice::Plain, Msg::Said).expect("valid names"));
                 self.said = None;
             }
-            Msg::Said(said) => self.said = Some(said),
+            Msg::Said(said) => {
+                self.said = Some(said);
+                if said == Said::NotKept {
+                    cx.effect(keep(self.says(), Voice::Plain, Msg::Kept).expect("valid names"));
+                }
+            }
+            // The item selected by now may be another: then it is that one's turn.
+            Msg::Kept(Kept::Yes) => self.update(Msg::Say, cx),
+            Msg::Kept(_) => self.said = Some(Said::Refused),
             Msg::Close => self.asks = true,
             Msg::Stay => self.asks = false,
             Msg::End => cx.exit(),

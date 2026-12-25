@@ -1030,7 +1030,7 @@ pub(crate) mod tests {
         front.press();
         front.release();
         assert_eq!(mouth.recv().unwrap(), ToSpeaker::Stop);
-        mouth.send(&FromSpeaker { id, said: speaker::Said::Cut }).unwrap();
+        mouth.send(&FromSpeaker::Said { id, said: speaker::Said::Cut }).unwrap();
         assert!(matches!(mouth.recv().unwrap(), ToSpeaker::Say { .. }));
         points(&mut front, 0);
         assert_eq!(mouth.try_recv().unwrap(), None);
