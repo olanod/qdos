@@ -462,12 +462,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
-  (`panel::stands`) has its panel at the right of the window, or below once that is higher
-  than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The app is
-  told that panel's size as it changes. The other panels show only as the ring is turned,
+  (`panel::stands`) has its panel at the side: at the right of the window, or below once that
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
-  in sight ([scene.rs](../shell/src/scene.rs)). Behind the panels is a world of a floor and a sky
+  in sight ([scene.rs](../shell/src/scene.rs)). A panel at the top is higher
+  up, on the glasses and in a window, and has no surface: only what stands on it shows, and the
+  look goes past it between that. The marker of the microphone is below then. Behind the panels
+  is a world of a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
   window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
   the desktop has no GPU and draws with the processor there is none, but a plain colour.

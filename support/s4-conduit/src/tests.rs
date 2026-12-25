@@ -614,8 +614,9 @@ fn a_panel_stands_where_its_view_says() {
         let column = kind("s4.column", 1).unwrap();
         panel::of(&WidgetInstance { children: vec![stands], ..WidgetInstance::leaf(1, column) })
     };
-    let places = [Value::Text("side".into()), Value::Text("under".into()), Value::Bool(true)].map(says);
-    assert_eq!(places, [Some(Place::Side), None, None]);
+    let places = ["side", "top", "under"].map(|place| says(Value::Text(place.into())));
+    assert_eq!(places, [Some(Place::Side), Some(Place::Top), None]);
+    assert_eq!(says(Value::Bool(true)), None);
 }
 
 /// A world is there as an app's view says so and only if the app may have one: without it the view is as
