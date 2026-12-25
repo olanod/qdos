@@ -25,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 use super::*;
 use crate::{
     panel::{Place, stands},
-    world::{Body, Plays, Seen, WAY, fades, goes, thing, without_floor},
+    world::{Body, Plays, Seen, WAY, arrives, fades, goes, thing, without_floor},
 };
 
 mod blobs;
@@ -716,6 +716,46 @@ fn a_world_goes_by_a_way() {
     assert_eq!(seen(&way), Seen { way: is, fades: false });
     assert_eq!(seen(&long).way.len(), WAY + 1);
     assert!(seen(&[]).way.is_empty());
+}
+
+/// Whose world goes to two places, of which the first is not the last; where it heard that this is; and whether it asks.
+struct Arrives(Vec<Pose>, bool);
+
+impl App for Arrives {
+    type Message = Pose;
+
+    fn view(&self, _context: &ViewContext) -> View<Pose> {
+        let way = [Garden::SEEN, Garden::POSE].map(|pose| (pose, Duration::from_secs(1)));
+        let world = goes(without_floor().unwrap(), &way);
+        let world = if self.1 { arrives(world, |at| at).unwrap() } else { world };
+        View::new(view::column().text(format!("{:?}", self.0)).child(world))
+    }
+
+    fn update(&mut self, at: Pose, _cx: &mut Cx<Pose>) {
+        self.0.push(at);
+    }
+}
+
+/// An app hears that its world is at the last place of its way, and at no other, and only if it asks for that.
+#[test]
+fn an_app_hears_that_its_world_is_there() {
+    for asks in [true, false] {
+        let (shell, view) = pair();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+        assert!(client.arrived(Garden::POSE).unwrap(), "it has no world yet");
+        let mut server = Server::new(view, Arrives(vec![], asks)).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.world().is_some());
+        for at in [Garden::SEEN, Garden::POSE] {
+            assert!(client.arrived(at).unwrap());
+        }
+        let focus = send(&mut client, UiEvent::Focus { node: None });
+        assert_eq!(focus, if asks { 2 } else { 1 });
+        (0..focus).for_each(|_| turn(&mut server));
+        until(&mut client, |client| client.acknowledged() == focus);
+        let heard = if asks { vec![Garden::POSE] } else { vec![] };
+        assert!(node(&client, "text", &format!("{heard:?}")).is_some());
+    }
 }
 
 /// Deeper in the view it says nothing.

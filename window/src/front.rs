@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use models::Pose;
 use qdos_shell::{
     Result, clock,
     gpu::Things,
@@ -106,6 +107,11 @@ impl Front {
     /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
     fn world(&self) -> Option<Things> {
         self.views.world().or_else(|| self.world.clone())
+    }
+
+    /// Says where the world that shows rests by now, if it does.
+    pub fn rests(&self, at: Option<Pose>) {
+        self.views.rests(at);
     }
 
     /// Whether the user faces the app `name`: its view has the keys, and is not only passed by as

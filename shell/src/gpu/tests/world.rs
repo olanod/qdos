@@ -697,13 +697,14 @@ fn a_world_is_seen_from_elsewhere() {
     let world = there(&card, &gpu, made(&mut backdrop, &goes(&two, &[on_top], false)));
     assert!(near_all(&shows(&world, 10_000), &of(&on_top, 2, 10_000)));
     assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
+    assert_eq!(backdrop.rests(), Some(on_top));
     // There, by a way, and then through the haze.
     let mut time = 10_000;
     for (to, fades) in [(globe, false), (below, false), (on_top, true)] {
         let named = goes(&two, &[on_top, to][usize::from(fades)..], fades);
         for frame in 0..=10 {
             assert!(Arc::ptr_eq(backdrop.world(Some(&named)).unwrap(), &world));
-            assert_eq!(backdrop.again(), Some(Duration::ZERO));
+            assert_eq!((backdrop.again(), backdrop.rests()), (Some(Duration::ZERO), None));
             let shown = shows(&world, time);
             if fades && frame == 5 {
                 let haze = scenery::HORIZON.map(|c| (255.0 * c).round() as u8);
@@ -712,7 +713,7 @@ fn a_world_is_seen_from_elsewhere() {
             time += 200;
         }
         assert!(near_all(&shows(&world, time), &of(&to, 2, time)));
-        assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
+        assert_eq!((backdrop.again(), backdrop.rests()), (Some(Duration::from_millis(100)), Some(to)));
         assert!(!near_all(&shows(&world, time), &shows(&bare, time)), "nothing is in view");
     }
     // With a third thing it goes once that is there, and not before; and the last world shows until then.

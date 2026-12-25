@@ -345,6 +345,14 @@ impl Client {
         self.documents().document().and_then(|document| world::of(&document.root))
     }
 
+    /// Tells the app that its world is seen from there now, if it asks for that and has it go nowhere else since. False
+    /// if there was no room: the shell then tells it again.
+    pub fn arrived(&mut self, at: models::Pose) -> Result<bool, Error> {
+        let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
+        let Some(event) = world::arrived(&document.root, at) else { return Ok(true) };
+        Ok(self.try_send(event, drawn)?.is_some())
+    }
+
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
     /// next view goes; not its pixels, as S4's event has none. Returns the event's sequence, as
     /// [`Client::try_send`] does, or none if there is no document yet, or no room: the shell then
