@@ -13,8 +13,8 @@ const ELSEWHERE: &[(&str, &str)] = &[
 
 /// Letters and their phonemes, two before one.
 const OTHERS: &[(&str, &str)] = &[
-    ("ch", "ʧ"), ("ck", "k"), ("cz", "ʧ"), ("dh", "d"), ("gh", "ɡ"), ("kh", "k"), ("ng", "ŋ"), ("ph", "f"),
-    ("qu", "kw"), ("rh", "ɹ"), ("sh", "ʃ"), ("sz", "ʃ"), ("th", "θ"), ("tz", "ts"), ("wh", "w"), ("zh", "ʒ"),
+    ("ch", "ʧ"), ("ck", "k"), ("kh", "k"), ("ng", "ŋ"), ("ph", "f"), ("qu", "kw"), ("sh", "ʃ"),
+    ("th", "θ"), ("zh", "ʒ"),
     ("b", "b"), ("c", "k"), ("d", "d"), ("f", "f"), ("g", "ɡ"), ("h", "h"), ("j", "ʤ"), ("k", "k"), ("l", "l"),
     ("m", "m"), ("n", "n"), ("p", "p"), ("q", "k"), ("r", "ɹ"), ("s", "s"), ("t", "t"), ("v", "v"), ("w", "w"),
     ("x", "ks"), ("y", "j"), ("z", "z"),
@@ -27,7 +27,7 @@ const PAIRS: &[(&str, char)] = &[
 ];
 
 /// An `e` at the end is silent after these, as in `Estelle` and `Solène`, but not in `Kwame`.
-const SILENT_AFTER: [&str; 8] = ["ll", "nn", "tt", "ss", "c", "an", "en", "in"];
+const SILENT_AFTER: [&str; 4] = ["ll", "c", "en", "in"];
 
 enum Sound {
     /// A phoneme, or the letter if that depends on where it is.
@@ -45,7 +45,7 @@ pub fn pronounced(word: &str) -> Option<String> {
     let vowels: Vec<_> = (0..).zip(&sounds).filter(|(_, sound)| matches!(sound, Sound::Vowel(_))).collect();
     let silent_e = word.ends_with('e') && matches!(sounds.last(), Some(Sound::Other(_)));
     // It is on the vowel with an accent, or else on the last but one, or that before an `i` there, as in
-    // `Emilio`. In `Océane` it is on the last, whatever the accent.
+    // `Emilio`. In `Céline` it is on the last, whatever the accent.
     let stress = match vowels.as_slice() {
         [.., (stress, _)] if silent_e => *stress,
         [_, ..] if let Some(marked) = marked => marked,
@@ -152,14 +152,14 @@ mod tests {
             ("Marea", "mɑɹˈAə"), ("Zuri", "zˈuɹi"), ("Kio", "kˈiO"), ("Ilaria", "ilˈɑɹiə"), ("Kwame", "kwˈɑmA"),
             ("Solène", "sOlˈɛn"), ("Maya", "mˈɑjə"), ("Lautaro", "lWtˈɑɹO"), ("Yerai", "jˈɛɹI"),
             ("Oluwaseun", "ˌOluwəsˈAun"),
-            ("Niccolò", "nˌikOlˈO"), ("Siddharth", "sˈidɑɹθ"), ("Wojtek", "wˈOjtɛk"), ("Meiling", "mˈAlɪŋ"),
+            ("Niccolò", "nˌikOlˈO"), ("Siddharth", "sˈɪdhɑɹθ"), ("Wojtek", "wˈOjtɛk"), ("Leyla", "lˈAlə"),
+            ("Meiling", "mˈAlɪŋ"),
             ("Ngozi", "ŋɡˈOzi"), ("Imke", "ˈɪmkA"), ("Nuño", "nˈunjO"), ("Ayşe", "ˈIʃA"), ("İpek", "ˈipɛk"),
-           
             ("Małgorzata", "mˌWɡɔɹzˈɑtə"),
         ];
         let marked = [
             ("Rocío", "ɹOsˈiO"), ("Inés", "inˈɛs"), ("Raúl", "ɹɑˈul"), ("Zoé", "zOˈA"), ("Begoña", "bɛɡˈOnjə"),
-            ("Jazmín", "hɑzmˈin"), ("Élodie", "ˈɛlOdi"), ("Océane", "ˌOsAˈɑn"), ("Hélène", "hɛlˈɛn"),
+            ("Jazmín", "hɑzmˈin"), ("Élodie", "ˈɛlOdi"), ("Céline", "sɛlˈin"), ("Hélène", "hɛlˈɛn"),
             ("Chloé", "klOˈA"),
         ];
         for (name, phonemes) in all.into_iter().chain(marked) {

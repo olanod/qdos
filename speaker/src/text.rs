@@ -23,11 +23,20 @@ const SHORT: &[(&str, &str)] = &[
     ("i.e", "that is"),
 ];
 
+/// The accents that change how a letter is said, as signs of their own after it, and those letters with them.
+const ACCENTS: [(char, &str, &str); 5] = [
+    ('\u{300}', "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+    ('\u{301}', "aeiouyAEIOUYcnszCNSZ", "áéíóúýÁÉÍÓÚÝćńśźĆŃŚŹ"),
+    ('\u{303}', "nN", "ñÑ"),
+    ('\u{30c}', "cnrszCNRSZ", "čňřšžČŇŘŠŽ"),
+    ('\u{327}', "stST", "şţŞŢ"),
+];
+
 /// The sentences of `text`, with numbers, symbols and what is written short in words, and one sign for each mark:
 /// `,;:.!?…—()“”`. What nobody says is left out.
 pub fn sentences(text: &str) -> Vec<String> {
     // All in capitals is no text of letters that are said by their names.
-    let said = if text.contains(char::is_lowercase) { as_said(text) } else { as_said(&text.to_lowercase()) };
+    let said = as_said(&composed(if text.contains(char::is_lowercase) { text.into() } else { text.to_lowercase() }));
     let mut sentences = vec![String::new()];
     let mut ended = false;
     for c in said.chars() {
@@ -46,6 +55,23 @@ pub fn sentences(text: &str) -> Vec<String> {
         CLOSE.iter().fold(words, |words, mark| words.replace(&format!(" {mark}"), &mark.to_string()))
     };
     sentences.iter().map(tidy).filter(|sentence| sentence.contains(char::is_alphabetic)).collect()
+}
+
+/// The text with each letter and the accent after it as one, as far as the accent changes how that is said,
+/// and without the other accents.
+fn composed(text: String) -> String {
+    let mut composed = String::new();
+    for c in text.chars() {
+        if !('\u{300}'..='\u{36f}').contains(&c) {
+            composed.push(c);
+        } else if let Some((_, plain, own)) = ACCENTS.iter().find(|(accent, ..)| *accent == c)
+            && let Some((_, own)) = plain.chars().zip(own.chars()).find(|(plain, _)| composed.ends_with(*plain))
+        {
+            composed.pop();
+            composed.push(own);
+        }
+    }
+    composed
 }
 
 fn as_said(text: &str) -> String {
@@ -192,6 +218,7 @@ mod tests {
             ("see x.y.com, in 5 ms.", "see x dot y dot com, in five ms."),
             ("from -$5 to $2.5 million", "from minus five dollars to two point five million dollars"),
             ("costs $5.50.", "costs five dollars and fifty cents."),
+            ("Marti\u{301}n, N\u{303}usta and Zu\u{308}rich", "Martín, Ñusta and Zurich"),
         ];
         for (text, said) in all {
             assert_eq!(sentences(text), [said], "{text}");
