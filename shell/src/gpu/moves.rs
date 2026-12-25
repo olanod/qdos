@@ -199,7 +199,7 @@ impl Place {
     }
 
     /// The place of what has this pose here.
-    fn of(&self, pose: &Pose) -> Place {
+    pub fn of(&self, pose: &Pose) -> Place {
         let ([x, y, z, w], mut axes) = (pose.turn, [[0.0; 3]; 3]);
         for ((axis, turned), scale) in axes.iter_mut().zip(Quat { w, x, y, z }.normalized().columns()).zip(pose.scale) {
             *axis = self.along(turned.map(|c| scale * c));
@@ -212,7 +212,7 @@ impl Place {
         [0, 1, 2].map(|n| self.origin[n] + from[n])
     }
 
-    fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+    pub fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
         [0, 1, 2].map(|n| x * self.axes[0][n] + y * self.axes[1][n] + z * self.axes[2][n])
     }
 }

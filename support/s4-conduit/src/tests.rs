@@ -306,7 +306,8 @@ impl App for Garden {
         let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
         let [tree, nowhere] = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
         // No clip has a name as long as the second, which comes cut.
-        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7), nowhere];
+        let sign = view::text("the oak");
+        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7).screen("sign", sign), nowhere];
         View::new(if self.0 {
             // Longer than it may take.
             let world = fades(without_floor().unwrap(), Garden::SEEN, Duration::from_secs(9));
@@ -659,6 +660,8 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
                 let [clip, then] = ["bow", &("sway".repeat(8) + "s")].map(|name| Some(name.to_owned()));
                 assert_eq!([&tree.plays, &nowhere.plays], [&Plays { clip, then, again: 7 }, &Plays::default()]);
+                let (name, sign) = tree.screen.as_ref().unwrap();
+                assert!(name == "sign" && sign.props.get("text").is_some() && nowhere.screen.is_none());
                 // In the order of the document, and each once.
                 let all = [&later[..3], &files[..1]].concat();
                 assert!(blobs::files(&mut client, &mut server) == all);

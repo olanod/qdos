@@ -13,7 +13,7 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::MARGIN;
-use qdos_shell::scene::{self, PANELS, Sizes, VIEWPORT, pixels, sized};
+use qdos_shell::scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, sized};
 use s4_conduit::{panel::Place, s4_protocol::Viewport};
 
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
@@ -178,7 +178,13 @@ impl Look {
     pub fn gaze(&self, [x, y]: [f32; 2], panel: usize, size: Viewport) -> Option<[f32; 2]> {
         let ([middle_x, middle_y], grain) = (self.fit.middle, self.grain() * pixel());
         let look = [(x - middle_x) * grain, (middle_y - y) * grain, -1.0];
-        scene::gaze_towards(self.orientation(), look, panel, size)
+        scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
+    }
+
+    /// From where in the world the eye looks, and which way, through the point `at` of the window.
+    pub fn past(&self, [x, y]: [f32; 2]) -> [[f32; 3]; 2] {
+        let ([middle_x, middle_y], grain) = (self.fit.world, self.grain() * pixel());
+        scene::looks(self.orientation(), [(x - middle_x) * grain, (middle_y - y) * grain, -1.0])
     }
 
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
@@ -235,7 +241,7 @@ impl Look {
 
 /// How large a panel's pixel is, as large as it looks from the eye that faces it, at a distance of 1.
 fn pixel() -> f32 {
-    let panel = scene::panel(0, VIEWPORT);
+    let panel = scene::panel(Stand::default(), VIEWPORT);
     panel.pixel / (NECK.to_eye[2] - panel.top_left[2])
 }
 
@@ -259,7 +265,7 @@ pub(crate) mod tests {
         let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
         let scene = Scene { shift, shift_behind, ..scene };
         let quad = Quad { rect: [at; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
-        let [x, y, z] = placed(panel, size, &[quad])[0].at;
+        let [x, y, z] = placed(Stand::new(panel, None), size, &[quad])[0].at;
         let clip = scene.eyes(window)[0].world;
         let [x, y, _, w] = [0, 1, 2, 3].map(|n| clip[0][n] * x + clip[1][n] * y + clip[2][n] * z + clip[3][n]);
         [(1.0 + x / w) / 2.0 * window[0] as f32, (1.0 - y / w) / 2.0 * window[1] as f32]
@@ -326,6 +332,26 @@ pub(crate) mod tests {
             for at in [[1.0, 1.0], [across - 1.0, down - 1.0]] {
                 let gaze = look.gaze(seen(&look, size, 0, side, at), 0, side).unwrap();
                 assert!(gaze.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.1), "{size:?} {at:?}: {gaze:?}");
+            }
+        }
+    }
+
+    /// The pointer looks into the world where that is drawn under it, though the panels are elsewhere.
+    #[test]
+    fn the_pointer_looks_past_the_panels() {
+        for size in SIZES {
+            let mut look = Look::new(size);
+            look.stands(Some((Place::Side, look.sizes().side)), true);
+            let nothing = [const { None }; PANELS];
+            let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
+            let clip = Scene { shift_behind: look.shifts()[1], ..scene }.eyes(size)[0].world_behind;
+            for at in [[3.0, 5.0], [200.0, 300.0]] {
+                let [from, way] = look.past(at);
+                let there: [f32; 3] = array::from_fn(|n| from[n] + 4.0 * way[n]);
+                let [x, y, w] =
+                    [0, 1, 3].map(|n| (0..3).map(|axis| clip[axis][n] * there[axis]).sum::<f32>() + clip[3][n]);
+                let seen = [(1.0 + x / w) / 2.0 * size[0] as f32, (1.0 - y / w) / 2.0 * size[1] as f32];
+                assert!((0..2).all(|n| (seen[n] - at[n]).abs() < 0.1), "{size:?} {at:?}: {seen:?}");
             }
         }
     }

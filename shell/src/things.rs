@@ -8,10 +8,11 @@ use std::{
 use models::{Group, Model, Name};
 use s4_conduit::{
     AHEAD_BYTES, Bytes, WORLD_BYTES,
+    s4_protocol::{NodeId, WidgetInstance},
     world::{Named, World},
 };
 
-use crate::gpu::{GIVEN, Seen, Thing, Things};
+use crate::gpu::{GIVEN, Glass, Seen, Thing, Things};
 
 /// Why a thing is not drawn whose files were to come before it.
 const NO_ROOM: &str = "its files were named ahead, and there was no room for them";
@@ -27,6 +28,8 @@ pub struct Stands {
     shows: Vec<(Named, Thing)>,
     /// The same, as given last.
     given: Option<Things>,
+    /// The first of these whose screen is to show a view.
+    glass: Option<(NodeId, Glass)>,
 }
 
 enum File {
@@ -84,6 +87,14 @@ impl Stands {
         self.things()
     }
 
+    /// The view that shows on a thing's screen, and that thing, if one does.
+    pub fn screen(&self) -> Option<(NodeId, &Glass, &WidgetInstance)> {
+        let (node, glass) = self.glass.as_ref()?;
+        let mut things = self.named.iter().flat_map(|world| &world.things);
+        let (_, view) = things.find(|thing| thing.node == *node)?.screen.as_ref()?;
+        Some((*node, glass, view))
+    }
+
     /// Takes in that the file called `name`, of a body that is named ahead, does not come: the things to show.
     pub fn no_room(&mut self, name: Name) -> Option<Things> {
         self.files.entry(name).or_insert_with(|| (File::Refused(NO_ROOM.into()), 0));
@@ -127,6 +138,16 @@ impl Stands {
             Some(Ok(seen)) if waits => last().or(Some(seen)),
             seen => seen.and_then(Result::ok),
         };
+        self.glass = None;
+        if let Some((nth, named, name)) =
+            (0..).zip(things).find_map(|(nth, named)| Some((nth, named, &named.screen.as_ref()?.0)))
+            && let Some((_, thing)) = shows.iter().find(|(shown, _)| shown.node == named.node)
+        {
+            self.glass = Glass::of(&thing.model, &thing.groups, name).map(|glass| (named.node, glass));
+            if self.glass.is_none() {
+                refused.push(format!("thing {nth} of the world has no screen {name:?} with room for a line"));
+            }
+        }
         self.shows = shows;
         let used: BTreeSet<_> =
             world.bodies().chain(self.shows.iter().map(|(shown, _)| &shown.files)).flatten().collect();
@@ -177,13 +198,13 @@ impl Stands {
 mod tests {
     use models::{Clip, Detail, Material, Pose, name};
     use s4_conduit::{
-        s4_protocol::NodeId,
+        s4_protocol::{CORE_MAJOR, Identifier, NodeId, TypeRef},
         world::{self, Plays},
     };
     use std::time::Duration;
 
     use super::*;
-    use crate::gpu::cube;
+    use crate::gpu::{board, cube};
 
     /// The files of a cube of this material: its model's, and its group's, which all have.
     fn files(material: Material) -> [Vec<u8>; 2] {
@@ -194,7 +215,13 @@ mod tests {
     /// The thing of `node`, of these files, so far to the right.
     fn thing(node: NodeId, files: &[Vec<u8>], right: f32) -> Named {
         let pose = Some(Pose { at: [right, 0.0, -3.0], ..Pose::IDENTITY });
-        Named { node, files: files.iter().map(|file| name(file)).collect(), pose, plays: Plays::default() }
+        Named {
+            node,
+            files: files.iter().map(|file| name(file)).collect(),
+            pose,
+            plays: Plays::default(),
+            screen: None,
+        }
     }
 
     /// Of each thing that shows: which it is, its material, and how far to the right it is.
@@ -436,6 +463,33 @@ mod tests {
         // Its group, which the last has too, is there.
         came(&mut stands, &new[0]);
         assert_eq!(plays(stands.given.as_ref().unwrap()), (Material::Metal, 2.0, "bow".to_owned(), 3));
+    }
+
+    /// The view on a thing's screen shows once that does, as the document has it now: the first that names one. The log
+    /// is told of a name that its model doesn't have.
+    #[test]
+    fn a_things_screen_shows_a_view() {
+        let (model, groups) = board();
+        let files = model.files(&groups.each_ref()).unwrap();
+        let text = TypeRef::new(Identifier::new("s4.text").unwrap(), CORE_MAJOR).unwrap();
+        let view = |id| WidgetInstance::leaf(id, text.clone());
+        let named =
+            |node, screen: &str, id| Named { screen: Some((screen.into(), view(id))), ..thing(node, &files, 0.0) };
+        let shows = |stands: &Stands| stands.screen().map(|(node, _, view)| (node, view.id));
+        let mut stands = Stands::default();
+        let things = [thing(6, &files, 0.0), named(7, "front", 1), named(8, "front", 2)];
+        stands.named(world(things.to_vec()));
+        assert_eq!(shows(&stands), None);
+        files.iter().for_each(|file| _ = came(&mut stands, file));
+        assert_eq!(shows(&stands), Some((7, 1)));
+        let first = stands.named(world(vec![named(7, "front", 3)])).unwrap();
+        assert_eq!(shows(&stands), Some((7, 3)));
+        assert!(first.are(&stands.named(world(vec![named(7, "front", 4)])).unwrap()), "no other world is made");
+        let comes = Named { screen: Some(("front".into(), view(5))), ..thing(9, &[files[0].clone(), vec![1]], 0.0) };
+        stands.named(world(vec![comes, named(7, "front", 4)]));
+        assert_eq!(shows(&stands), None);
+        stands.named(world(vec![named(7, "back", 5)]));
+        assert!(shows(&stands).is_none() && refused(&stands)[0].contains("no screen \"back\""));
     }
 
     /// One whose files are not a model and the groups that it names is not drawn, and the others are.
