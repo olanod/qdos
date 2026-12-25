@@ -43,7 +43,8 @@
 //!
 //! The files of the things in a [`world`](world::world) come in the same way, after the pictures: each of
 //! at most `max_flow_credit` bytes, and at most [`WORLD_BYTES`] in all. One past them does not come for
-//! as long as the document names it, and the shell's log says so.
+//! as long as the document names it, and the shell's log says so. Those that only what is named
+//! [`ahead`](world::ahead) has come last, and at most [`AHEAD_FILES`] and [`AHEAD_BYTES`] of them.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -145,6 +146,10 @@ const CONTROL_LANE: &str = "s4.control";
 pub const VIEW_FILES: u16 = 256;
 /// The most bytes of all the files that the shell has for a view's world.
 pub const WORLD_BYTES: u64 = 32 << 20;
+/// The most files that the shell has for a view's world only [`ahead`](world::ahead), of the [`VIEW_FILES`]; and the
+/// most bytes of these, beside the [`WORLD_BYTES`] of its things.
+pub const AHEAD_FILES: u16 = 160;
+pub const AHEAD_BYTES: u64 = 16 << 20;
 /// The most pixels of a side of a picture that the shell takes.
 pub const MAX_SIDE: u32 = 4096;
 /// The most pixels of all the pictures that the shell has for a view, by the sizes that its document
