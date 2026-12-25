@@ -120,7 +120,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View};
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View, Way};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -343,6 +343,8 @@ enum Input {
     PutBack,
     /// Whether the user sees the marker, and with it the view, which is another now.
     Seen(bool),
+    /// What goes across there is to go on that way (`Views::swipe`).
+    Swipe { gaze: [f32; 2], way: Way, pressed: bool },
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -692,6 +694,15 @@ impl Views {
         }
     }
 
+    /// Has what goes across at the `gaze` in the view on the panel `ahead` go on that `way`: the user swiped
+    /// it there, or if `pressed`, pulled at it since the select before, which does nothing if that was on
+    /// something to press.
+    pub fn swipe(&mut self, ahead: usize, gaze: [f32; 2], way: Way, pressed: bool) {
+        if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
+            view.inputs.give(Input::Swipe { gaze, way, pressed });
+        }
+    }
+
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
     /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. A line in hand in one goes
@@ -777,6 +788,10 @@ struct Viewer {
     /// Where the panel of what shows is to stand, if not as any other, and how it went there.
     place: Option<panel::Place>,
     glides: [Went; 2],
+    /// How what goes across in it went to where it shows, as a part of that way.
+    slides: Went,
+    /// Whether the last select was on something to press.
+    pressed: bool,
     may_have_world: bool,
     app: String,
     shared: Arc<Shared>,
@@ -854,6 +869,8 @@ impl Viewer {
     /// The view of `app` on `panel`, of this `size`, connecting.
     fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
         let handover = Handover { shown: waits(panel, size, app, false), ended: false };
+        let mut kept = Kept::default();
+        kept.glides(0.0);
         Viewer {
             panel,
             size,
@@ -864,6 +881,8 @@ impl Viewer {
             named: false,
             place: None,
             glides: Default::default(),
+            slides: Went::default(),
+            pressed: false,
             may_have_world: false,
             app: app.into(),
             shared: Arc::new(Shared {
@@ -882,7 +901,7 @@ impl Viewer {
             pictures: Vec::new(),
             overfull: false,
             stands: Stands::default(),
-            kept: Kept::default(),
+            kept,
             lost: false,
             says_lost: false,
             asked: 0,
@@ -914,6 +933,9 @@ impl Viewer {
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
             self.kept.put_back();
+            // What that has set out is there at once.
+            self.draw();
+            self.kept.glides(0.0);
             self.draw();
             self.hand_over(true);
             eprintln!("App {}: its view ended: {why}", self.app);
@@ -928,7 +950,8 @@ impl Viewer {
         let offers = Offers { world: self.may_have_world };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
-            let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
+            let draws = self.posed || self.kept.is_on_way();
+            let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
             let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
             let heard = (self.speaks.is_some() || self.is_to_listen()).then(|| Instant::now() + READS);
@@ -967,6 +990,7 @@ impl Viewer {
             if self.holds_until.is_some() {
                 self.input(&mut client, [], Instant::now())?;
             }
+            self.slide();
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
@@ -1231,11 +1255,12 @@ impl Viewer {
                     return Ok(true);
                 }
                 let (on, typed_in) = (self.gazed(), self.typed_in());
+                self.pressed = on.is_some();
                 // One that they are in already is picked anew.
                 if on.is_some() && on == self.kept.focus() {
                     self.pick(now);
                 }
-                let taken = on.filter(|&on| self.pills.takes(on, at));
+                let taken = on.filter(|&on| self.takes(on, at));
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
@@ -1260,6 +1285,14 @@ impl Viewer {
                 self.dwell = None;
                 if let Some(shown) = &self.shown {
                     shown.view.scroll(&mut self.kept, gaze, by);
+                }
+                drawn |= self.draw();
+            }
+            Input::Swipe { gaze, way, pressed } => {
+                // One that waits may be on something to press.
+                let is_pull = !pressed || !self.pressed && self.held.is_empty();
+                if let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| is_pull) {
+                    layout.swipe(view, &mut self.kept, gaze, way);
                 }
                 drawn |= self.draw();
             }
@@ -1300,7 +1333,7 @@ impl Viewer {
                     // Done, which keeps what was said.
                     Aimed::Pad(Some(Does::Types(Key::Escape))) => true,
                     Aimed::Pad(does) => matches!(does, Some(Does::Types(key)) if leaves(key)),
-                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.pills.takes(on, at)),
+                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.takes(on, at)),
                 },
                 Input::StopTyping => true,
                 _ => false,
@@ -1365,6 +1398,13 @@ impl Viewer {
             Some(pad) => Aimed::Pad(pad.does_at(aim)),
             None => Aimed::View(self.shown.as_ref().and_then(|shown| shown.view.target(aim.gaze))),
         }
+    }
+
+    /// Whether the select, made `at` a time, was of `target` as far as the user saw: a pill comes and goes, but
+    /// not the page that peeks there.
+    fn takes(&self, target: Target, at: Instant) -> bool {
+        let is_page = self.shown.as_ref().is_some_and(|shown| shown.view.is_page(target));
+        is_page || self.pills.takes(target, at)
     }
 
     /// Takes it that this `input` was for nothing; but where the user left, they type no more.
@@ -1764,6 +1804,16 @@ impl Viewer {
         }
     }
 
+    /// Draws what goes across where it is by now, if it is on its way, at most once in `REDRAW`.
+    fn slide(&mut self) {
+        if self.kept.is_on_way() && Instant::now() >= self.next_draw {
+            self.kept.glides(self.slides.away(clock(ClockId::Monotonic)));
+            if self.draw() {
+                self.hand_over(false);
+            }
+        }
+    }
+
     /// Where the user looks on the view, if they do, and not at the keys on the screen.
     fn looks_at(&self) -> Option<[f32; 2]> {
         let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
@@ -1878,6 +1928,9 @@ impl Viewer {
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
+        if self.kept.sets_out() {
+            self.slides = Went { from: 1.0, since: clock(ClockId::Monotonic) };
+        }
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
@@ -2032,7 +2085,7 @@ pub(crate) mod tests {
 
     use glasses::Quat;
     use models::{Detail, Material};
-    use panels::{DIP, Part, Way};
+    use panels::{DIP, Part};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -2042,8 +2095,8 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
-            ViewContext, view,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
+            Subscriptions, Tone, ViewContext, view,
         },
         world::{Body, thing, world},
     };
@@ -2758,6 +2811,122 @@ pub(crate) mod tests {
         assert!(held[0] > x + 100 && is_on(&steps));
         steps.select(beside);
         assert!(steps.target(0).1 == held && !is_on(&steps));
+    }
+
+    /// A bar at the top, and two cards further down, of which the second peeks from beside the first.
+    struct Benches;
+
+    impl App for Benches {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let middle = |node: s4_rui::Node<()>| view::row().justify(MainAlign::Center).child(node);
+            let card = |title, text, does| {
+                let body = view::column().gap(1.0).child(view::text(text)).child(view::row().button(does, ()));
+                view::card().header(view::text(title)).body(body).build().width_units(44.0)
+            };
+            let cards = view::row().gap(1.0).child(card("Orders", "Two chairs, by Friday", "Begin")).child(card(
+                "Stock",
+                "Oak for one table",
+                "Count",
+            ));
+            let cards = view::scroll().axis(ScrollAxis::Horizontal).child(cards).build().width_units(52.0);
+            let bar = view::card().body(view::row().gap(1.0).button("Plane", ()).button("Saw", ())).build();
+            let page = view::column().child(stands(panel::Place::Top).unwrap()).child(middle(bar));
+            s4_rui::View::new(page.child(view::column().height_units(9.0)).child(middle(cards)))
+        }
+
+        fn update(&mut self, _done: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// Where the second card of `Benches` peeks.
+    fn peeks(steps: &Steps) -> [u16; 2] {
+        let [[_, top], [right, _]] = lock(&steps.viewer.shared).shown.levels[0].across[0].0;
+        [right - 10.0, top + 10.0].map(|side| side as u16)
+    }
+
+    /// The view of `Benches` as it opens, or with this part of the way `left` to the second card, all risen to
+    /// where it rests.
+    pub(crate) fn benches(left: Option<f32>) -> Shown {
+        let mut steps = standing_in(Benches, false);
+        if let Some(left) = left {
+            steps.select(peeks(&steps));
+            steps.viewer.kept.glides(left);
+            steps.viewer.draw();
+            steps.viewer.hand_over(false);
+        }
+        rested(&steps)
+    }
+
+    /// The card that peeks takes a press though its pill has gone, as it is there to be seen; and the view then
+    /// goes there in steps, each handed over, until it is there.
+    #[test]
+    fn a_page_glides_in_as_it_is_pressed() {
+        let mut steps = standing_in(Benches, false);
+        let start = Instant::now();
+        let [x, y] = peeks(&steps);
+        steps.gaze(Some([x - 200, y]), start);
+        steps.viewer.watch(start);
+        steps.gaze(None, start);
+        steps.viewer.watch(start);
+        steps.viewer.watch(start + Duration::from_secs(9));
+        assert!(!lock(&steps.viewer.shared).shown.levels[0].pills[0].1);
+        steps.select([x, y]);
+        assert!(steps.viewer.kept.is_on_way());
+        let (mut handed, mut last) = (0, lock(&steps.viewer.shared).shown.clone());
+        while steps.viewer.kept.is_on_way() {
+            thread::sleep(steps.viewer.next_draw.saturating_duration_since(Instant::now()));
+            steps.viewer.slide();
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink);
+            (handed, last) = (handed + 1, shown);
+        }
+        assert!(handed > 1, "{handed}");
+    }
+
+    /// As the app stops, what goes across is where it goes to: if it is on its way, and if it is only to set out.
+    #[test]
+    fn a_page_is_there_as_the_app_stops() {
+        for is_out in [true, false] {
+            let [ended, there] = [false, true].map(|was_there| {
+                let mut steps = standing_in(Benches, false);
+                let Viewer { shown, kept, .. } = &mut steps.viewer;
+                let Laid { layout, view, .. } = shown.as_ref().unwrap();
+                let (count, _) = view.targets()[3];
+                layout.select(view, kept, Some(count));
+                if is_out || was_there {
+                    steps.viewer.draw();
+                    assert!(steps.viewer.kept.is_on_way());
+                }
+                if was_there {
+                    steps.viewer.kept.glides(0.0);
+                    steps.viewer.draw();
+                }
+                let Steps { viewer, typing: (_giver, inputs), .. } = steps;
+                let shared = viewer.shared.clone();
+                let (shell, app) = pair(SocketType::SEQPACKET);
+                drop(app);
+                viewer.run(shell, &inputs);
+                lock(&shared).shown.levels[0].ink.clone()
+            });
+            assert!(ended == there, "{is_out}");
+        }
+    }
+
+    /// A pull goes on by a card, but not if it began on something to press; a swipe does wherever it is.
+    #[test]
+    fn a_pull_from_a_button_turns_no_page() {
+        let mut steps = standing_in(Benches, false);
+        let ([x, y], button) = (peeks(&steps), steps.target(2).1);
+        for (at, pressed, goes) in [(button, true, false), ([x - 200, y], true, true), (button, false, true)] {
+            steps.select(at);
+            let swipe = |way| Input::Swipe { gaze: at.map(f32::from), way, pressed };
+            steps.viewer.input(&mut steps.client, [swipe(Way::Down)], Instant::now()).unwrap();
+            assert_eq!(steps.viewer.kept.is_on_way(), goes, "{at:?} {pressed}");
+            steps.viewer.kept.glides(0.0);
+            steps.viewer.input(&mut steps.client, [swipe(Way::Up)], Instant::now()).unwrap();
+            steps.viewer.kept.glides(0.0);
+        }
     }
 
     /// The view on the first panel of an app that asks for a name, at `place` on the glasses, and once the

@@ -21,7 +21,7 @@ use crate::{
     scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{asks, at_rest, bar, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
+        tests::{asks, at_rest, bar, benches, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -237,6 +237,20 @@ fn a_view_at_the_side_is_drawn_as_pictures() {
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         let orientation = Quat::from_rotation_vector([0.0, left.to_radians(), 0.0]);
         seen_with(&card, &gpu, name, orientation, &panels, &[&thing]);
+    }
+}
+
+/// The same thing behind two cards beside each other at the top: with the first whole, on the way to the
+/// second, and with that.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn pages_are_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let thing = [cuboid([0.0, 0.0, -3.0], Quat::IDENTITY, [0.7; 3], [230, 150, 40])];
+    for (name, left) in [("pages-first", None), ("pages-between", Some(0.4)), ("pages-second", Some(0.0))] {
+        let shown = benches(left);
+        let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+        seen_with(&card, &gpu, name, Quat::IDENTITY, &panels, &[&thing]);
     }
 }
 
