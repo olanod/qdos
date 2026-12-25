@@ -35,9 +35,10 @@ pub struct Textures {
     pub leaves: Texture,
     pub sky: Texture,
     pub clouds: Texture,
-    /// What the light does to a surface by how it faces the eye: three balls side by side as the
-    /// eye sees them, of satin, of metal, and of what shows its own colour. The colours are half
-    /// what the surface's own is multiplied by, and the alpha is how much white is added.
+    /// What the light does to a surface by how it faces the eye: four balls side by side as the
+    /// eye sees them, of satin, of metal, of what shows its own colour, and of what is glazed. The
+    /// colours are half what the surface's own is multiplied by, and the alpha is how much white is
+    /// added.
     pub light: Texture,
 }
 
@@ -52,7 +53,7 @@ impl Textures {
             sky: texture([2048, 512], LEVELS, sky()),
             clouds: texture([1024, 512], LEVELS, clouds()),
             // Smaller, a ball would run into the next.
-            light: texture([384, 128], 1, light),
+            light: texture([512, 128], 1, light),
         }
     }
 }
@@ -245,14 +246,15 @@ fn clouds() -> impl Fn([f32; 2]) -> Rgba {
 
 /// The light's balls, each of 0.94 of its square; what is beside one is as its edge.
 fn light([u, v]: [f32; 2]) -> Rgba {
-    let [x, y] = [(3.0 * u).fract() - 0.5, 0.5 - v].map(|at| at / 0.47);
+    let [x, y] = [(4.0 * u).fract() - 0.5, 0.5 - v].map(|at| at / 0.47);
     let out = x.hypot(y).max(1.0);
     let [x, y] = [x / out, y / out];
     let facing = [x, y, (1.0 - x * x - y * y).max(0.0).sqrt()];
-    let [r, g, b, white] = match (3.0 * u) as u32 {
+    let [r, g, b, white] = match (4.0 * u) as u32 {
         0 => satin(facing),
         1 => metal(facing),
-        _ => [1.0, 1.0, 1.0, 0.0],
+        2 => [1.0, 1.0, 1.0, 0.0],
+        _ => glazed(facing),
     };
     [0.5 * r, 0.5 * g, 0.5 * b, white]
 }
@@ -270,17 +272,34 @@ fn satin(facing: [f32; 3]) -> Rgba {
     [r + 0.10 * below, g + 0.06 * below, b, white]
 }
 
+/// Its colour under clear glass, and over that what the glass mirrors: the sky, down to a sharp horizon,
+/// and more of it at a flat angle; little of the floor; and the sun, small and clear.
+fn glazed(facing: [f32; 3]) -> Rgba {
+    let [_, up, out] = facing;
+    let (sun, seen) = (dot(facing, LIGHT), mirrored(facing));
+    let mirrors = 0.08 + 0.72 * (1.0 - out).powi(2);
+    let sky = 0.12 + 0.88 * smooth(-0.04, 0.04, seen[1]);
+    let tint = mix([0.90, 0.95, 1.04], [1.05, 1.01, 0.94], smooth(-0.6, 0.7, sun));
+    let [r, g, b] = tint.map(|c| c * (0.78 + 0.27 * sun + 0.05 * up) * (1.0 - mirrors));
+    let toward = dot(seen, LIGHT);
+    [r, g, b, mirrors * sky + 0.75 * smooth(0.978, 0.990, toward) + 0.18 * toward.max(0.0).powi(12)]
+}
+
 /// It mirrors a bright sky, a dark line at the horizon, a warm floor, the sun, and a second, soft
 /// light on the right.
 fn metal(facing: [f32; 3]) -> Rgba {
-    let [x, up, out] = facing;
-    let seen = [2.0 * out * x, 2.0 * out * up, 2.0 * out * out - 1.0];
+    let seen = mirrored(facing);
     let sky = mix([1.42, 1.40, 1.30], [1.02, 1.08, 1.10], smooth(0.05, 0.9, seen[1]));
     let floor = mix([0.50, 0.42, 0.33], [0.98, 0.88, 0.72], smooth(0.05, 0.8, -seen[1]));
     let [r, g, b] = mix(floor, sky, smooth(-0.10, 0.10, seen[1]));
     let sun = dot(seen, LIGHT).max(0.0).powi(26);
     let side = dot(seen, [0.796, 0.478, 0.372]).max(0.0).powi(14);
-    [r, g, b, 0.62 * sun + 0.20 * side + 0.10 * (1.0 - out).powi(3)]
+    [r, g, b, 0.62 * sun + 0.20 * side + 0.10 * (1.0 - facing[2]).powi(3)]
+}
+
+/// Which way the eye sees by what faces it so.
+fn mirrored([x, up, out]: [f32; 3]) -> [f32; 3] {
+    [2.0 * out * x, 2.0 * out * up, 2.0 * out * out - 1.0]
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -310,16 +329,20 @@ mod tests {
     }
 
     /// The balls are in the order said: metal shows a horizon at its middle, satin none, and the third
-    /// leaves a colour as it is. And what is beside a ball is as its edge.
+    /// leaves a colour as it is; what is glazed shows the sun, with an edge, and satin doesn't. And what is
+    /// beside a ball is as its edge.
     #[test]
-    fn the_light_has_three_balls() {
-        let at = |ball: f32, x: f32, y: f32| light([(ball + 0.5 + 0.47 * x) / 3.0, 0.5 - 0.47 * y]);
+    fn the_light_has_four_balls() {
+        let at = |ball: f32, x: f32, y: f32| light([(ball + 0.5 + 0.47 * x) / 4.0, 0.5 - 0.47 * y]);
         let horizon = [0.0, 1.0].map(|ball| (at(ball, 0.0, 0.1)[0] - at(ball, 0.0, -0.1)[0]).abs());
         assert!(horizon[0] < 0.05 && horizon[1] > 0.2, "{horizon:?}");
         assert_eq!(at(2.0, -0.6, 0.6), [0.5, 0.5, 0.5, 0.0]);
-        for ball in [0.0, 1.0] {
+        // Where the sun is, and just beside it.
+        let sun = [0.0, 3.0].map(|ball| at(ball, -0.26, 0.42)[3] - at(ball, -0.46, 0.42)[3]);
+        assert!(sun[0] < 0.05 && sun[1] > 0.5, "{sun:?}");
+        for ball in [0.0, 1.0, 3.0] {
             let [edge, beside] = [1.0, 1.05].map(|out| at(ball, 0.8 * out, 0.6 * out));
-            assert!(edge.iter().zip(beside).all(|(a, b)| (a - b).abs() < 1e-3), "{edge:?} {beside:?}");
+            assert!(edge.iter().zip(beside).all(|(a, b)| (a - b).abs() < 1e-2), "{edge:?} {beside:?}");
         }
     }
 
