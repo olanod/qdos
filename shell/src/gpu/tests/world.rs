@@ -321,6 +321,9 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
+        // It is the first to give way to the panels, and the thing stays.
+        world.gives_way(1, Duration::ZERO);
+        assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
     }
 }
 
