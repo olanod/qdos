@@ -43,7 +43,7 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
-    scene::{self, Aim, PANELS, Reticle, SIDE, Scene, Shown},
+    scene::{self, Aim, PANELS, Reticle, Scene, Shown},
     views::Views,
 };
 use rustix::{
@@ -183,7 +183,6 @@ fn run(connection: OwnedFd) -> Result<End> {
     // From the first frame shown.
     let mut pace = None::<Pace>;
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
-    views.have_side(SIDE);
     // The panel the keys go to.
     let mut ahead = 0;
     // Whether the head was tracked at the last turn.
@@ -204,7 +203,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             views.gaze(ahead, gaze(glasses, shown[ahead].as_ref()));
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));
-            frame.marker = views.marker(Instant::now()).map(|marker| (marker, [0.0, scene::MARKER_UP]));
+            let marker = views.marker(Instant::now());
+            frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));

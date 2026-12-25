@@ -12,9 +12,8 @@
 //! a new session, the app's state kept: the app's first message on it is the whole
 //! document.
 //!
-//! An app may ask for its view to stand at the side of what else the shell shows
-//! ([`Host::at_side`]), in a panel of another size, if the shell has a place there. And its view may
-//! have a [`world`](world::world) behind the panels, if the shell lets this app have one.
+//! A view may say where its panel [`stands`](panel::stands), as at the side of what else the shell shows.
+//! And it may have a [`world`](world::world) behind the panels, if the shell lets this app have one.
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
@@ -78,6 +77,7 @@ pub use server::Server;
 
 mod client;
 mod files;
+pub mod panel;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -156,10 +156,11 @@ fn kind(name: &str, major: u16) -> Option<TypeRef> {
     TypeRef::new(Identifier::new(name).ok()?, major).ok()
 }
 
-/// What both sides speak beside S4's own widgets: the spatial extension, whole, and pictures.
+/// What both sides speak beside S4's own widgets: the spatial extension, whole, where a panel stands, and
+/// pictures.
 fn extension() -> Capabilities {
     Capabilities {
-        extensions: spatial::widget_types().to_vec(),
+        extensions: spatial::widget_types().iter().cloned().chain(panel::kind()).collect(),
         resources: kind(FILE, CORE_MAJOR).into_iter().collect(),
         flows: [Some(spatial::pose_flow()), kind(FILE_BYTES, CORE_MAJOR)].into_iter().flatten().collect(),
         ..Capabilities::default()
@@ -173,16 +174,9 @@ fn grants() -> Grants {
     Grants { resources: granted(resources), flows: granted(flows), ..Grants::default() }
 }
 
-/// The facility that stands for a panel at the side of what else the shell shows. A shell that has
-/// one offers it, and an app that wants its view there takes it. It is never called, so no leave is
-/// given for it.
-const SIDE: &str = "qdos.side";
-
 /// What a view may have beside its panel's page: what the shell offers its app, or the app asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Offers {
-    /// A panel at the side of what else the shell shows.
-    pub side: bool,
     /// A [`world`](world::world) behind the panels.
     pub world: bool,
 }
@@ -190,7 +184,6 @@ pub struct Offers {
 /// What a shell speaks that offers a view so much, or an app that asks for it.
 fn capabilities(offers: Offers) -> Capabilities {
     let mut speaks = extension();
-    speaks.facilities.extend(kind(SIDE, 1).filter(|_| offers.side));
     speaks.extensions.extend(world::kinds().filter(|_| offers.world));
     speaks
 }
@@ -444,7 +437,6 @@ pub struct Host {
     system: System,
     waker: Waker,
     files: Files,
-    at_side: bool,
 }
 
 /// Has the app of a [`Host`] look, if it is to be [`woken`]: from any thread, at any time.
@@ -479,26 +471,7 @@ impl Host {
     /// For the app that `system` connects, whose view [`serve`](Host::serve) runs.
     pub fn new(system: System) -> Result<Host, Error> {
         let wakes = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io)?;
-        Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()?, at_side: false })
-    }
-
-    /// Asks for the view's panel to stand aside, so that what the app has straight ahead in its
-    /// [`world`](world::world) is free. A shell with no such place shows the panel as any other, so the
-    /// app does with both.
-    ///
-    /// - In a window the panel is at the right, or below in a high one, and what is straight ahead shows in
-    ///   the middle of the rest. The app is not told how much that is: of a square window about 8° across.
-    /// - On the glasses the panel is at the right, turned to the user. Two metres away, from 0.8 m left of
-    ///   what is straight ahead to 0.25 m right of it is free, whatever other apps show, and more farther
-    ///   away, but for the keys on the screen, while the user types. With the head turned a little to the
-    ///   panel, both are in sight. This is so for the first app: the panel of another is further round the
-    ///   user, and what is straight ahead stays where it is.
-    ///
-    /// The panel there has another size, which the shell tells only once it has the app's first view,
-    /// made for the usual one, and again when it changes: `App::view` goes by the columns and rows of
-    /// its `ViewContext` each time.
-    pub fn at_side(self) -> Host {
-        Host { at_side: true, ..self }
+        Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()? })
     }
 
     /// What a thread of the app keeps, to wake it by.
@@ -520,13 +493,10 @@ impl Host {
     /// the system for its files. An app that asks for another effect fails with
     /// [`Error::Effect`]. Fails once a session fails, or the connection to the system does.
     pub fn serve<A: App + Send>(self, shell: &str, app: A) -> Result<(), Error> {
-        let Host { system, waker: Waker(wakes), files, at_side } = self;
+        let Host { system, waker: Waker(wakes), files } = self;
         system.ready()?;
         // The app has asked for nothing yet that a reply could be to.
         let mut server = Server::new(conduit(&system, shell, |_| ())?, app)?.with(files);
-        if at_side {
-            server = server.at_side();
-        }
         loop {
             server.ask(&system)?;
             let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());

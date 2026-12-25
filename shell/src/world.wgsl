@@ -15,6 +15,8 @@ struct World {
     sky_to: f32,
     // How far the leaves sway from where they rest, of their picture's size.
     sway: vec2<f32>,
+    // How much of a haze is before all of it, near and far, as the world changes place in it.
+    gone: f32,
 }
 // Given to the vertex shaders alone.
 var<immediate> world: World;
@@ -41,7 +43,7 @@ fn hazed(at: vec3<f32>) -> f32 {
     let up = max(way.y / 4.0, 0.001);
     // How thick it is on the way there, on average.
     let far = 0.024 * length(way) * (1.0 - exp(-up)) / up;
-    return 1.0 - exp(-far * far);
+    return 1.0 - (1.0 - world.gone) * exp(-far * far);
 }
 
 @vertex
@@ -58,7 +60,7 @@ fn fs_floor(corner: Corner) -> @location(0) vec4<f32> {
 @vertex
 fn vs_sky(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
     let clouds = vec2(3.0 * uv.x + world.drift, 1.6 * uv.y);
-    let haze = smoothstep(world.sky_to - 0.1, world.sky_to + 0.2, uv.y);
+    let haze = mix(smoothstep(world.sky_to - 0.1, world.sky_to + 0.2, uv.y), 1.0, world.gone);
     let clear = vec2(uv.x, min(uv.y, world.sky_to));
     return Corner(world.clip * vec4(world.eye + at, 1.0), clear, clouds, vec4(world.horizon, haze));
 }
@@ -92,9 +94,9 @@ fn fs_shade(shaded: Shaded) -> @location(0) vec4<f32> {
 
 struct Lit {
     @builtin(position) position: vec4<f32>,
-    // What the light multiplies, and the haze before it.
+    // What the light multiplies; and the haze before it, with how much of the thing shows through that.
     @location(0) color: vec3<f32>,
-    @location(1) haze: vec3<f32>,
+    @location(1) haze: vec4<f32>,
     // Where in the light's picture it is.
     @location(2) faces: vec2<f32>,
 }
@@ -141,7 +143,7 @@ fn vs_thing(point: Point, place: Place) -> Lit {
     return Lit(
         world.clip * vec4(at, 1.0),
         2.0 * (1.0 - haze) * point.color.rgb,
-        haze * world.horizon,
+        vec4(haze * world.horizon, 1.0 - haze),
         vec2((round(255.0 * point.color.a) + ball.x) / 4.0, ball.y),
     );
 }
@@ -149,5 +151,5 @@ fn vs_thing(point: Point, place: Place) -> Lit {
 @fragment
 fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
     let falls = textureSample(light, repeated, lit.faces);
-    return vec4(lit.color * falls.rgb + falls.a + lit.haze, 1.0);
+    return vec4(lit.color * falls.rgb + falls.a * lit.haze.a + lit.haze.rgb, 1.0);
 }
