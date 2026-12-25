@@ -46,14 +46,10 @@ use connection::{Connection, Device, Fault};
 use mailboxes::Mailboxes;
 
 mod connection;
+mod folder;
 pub(crate) mod glasses;
 mod mailboxes;
 
-/// The first app's uid and gid, and the next app's the next, in name order. They own
-/// nothing on the device. An app's id follows from its place in the distro, so one
-/// added or removed shifts the others': nothing holds files by them until apps are
-/// granted storage.
-const FIRST_ID: u32 = 1000;
 /// Its stderr is cut into lines of at most this many bytes.
 const MAX_LINE: usize = 4096;
 /// What the apps may log together: `LOG_BURST` bytes at once, then `LOG_RATE` a
@@ -180,9 +176,9 @@ pub fn start(bus: Bus, requests: mpsc::Sender<Power>, cgroup: Cgroup) -> (Apps, 
     let apps = manifest.unwrap_or_default();
     let count = u32::try_from(apps.len()).unwrap_or(u32::MAX);
     let shared = Shared { bus, requests, essential, cgroup, mailboxes: Mailboxes::new(&apps), apps: count };
-    let tasks = apps.into_iter().zip(FIRST_ID..).map(|(app, id)| {
+    let tasks = apps.into_iter().map(|app| {
         let (stop, stopped) = oneshot::channel();
-        (stop, tokio::spawn(supervise(app, id, shared.clone(), stopped)))
+        (stop, tokio::spawn(supervise(app, shared.clone(), stopped)))
     });
     (Apps(tasks.collect()), receiver)
 }
@@ -204,17 +200,17 @@ struct Shared {
     apps: u32,
 }
 
-/// Runs `app` as uid and gid `id` until `stop`: starts it and serves it. Once it
+/// Runs `app` until `stop`: starts it and serves it. Once it
 /// did not start or its run failed, says why, fails it if it is essential, tells
 /// every app, and starts it afresh after a wait.
-async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receiver<()>) {
+async fn supervise(app: App, shared: Shared, mut stop: oneshot::Receiver<()>) {
     let Shared { bus, requests, essential, cgroup, mailboxes, apps } = shared;
     let (name, key) = (&app.name, format!("apps/{}", app.name));
     let (mut log, mut backoff) = (None, Backoff::default());
     loop {
         let started = Instant::now();
         let spawned = log_writer(&mut log, name, apps)
-            .and_then(|stderr| spawn(&app, id, cgroup(name, apps)?, stderr, essential.clone(), mailboxes.clone()));
+            .and_then(|stderr| spawn(&app, cgroup(name, apps)?, stderr, essential.clone(), mailboxes.clone()));
         let afresh = match spawned {
             Err(e) => {
                 error!("App {name} did not start: {e}");
@@ -333,14 +329,13 @@ impl Drop for Process {
     }
 }
 
-/// Starts `app` as uid and gid `id`, in the cgroup whose directory is `cgroup` if
+/// Starts `app` as its user ([`Name::id`]), in the cgroup whose directory is `cgroup` if
 /// there is one, with `stderr` as its stderr, and returns it with its connection,
 /// which tells `essential` when it is ready and takes the app's mailbox among
 /// `mailboxes` at its Hello. Fails, and the program never runs, if it cannot join
 /// the cgroup or any privilege cannot be dropped.
 fn spawn(
     app: &App,
-    id: u32,
     cgroup: Option<OwnedFd>,
     stderr: OwnedFd,
     essential: watch::Sender<Essential>,
@@ -351,7 +346,8 @@ fn spawn(
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok().map(File::from);
     let memory_events = read("memory.events").zip(read("../memory.events"));
-    give_gpu(app, Path::new(DRI), id)?;
+    give_gpu(app, Path::new(DRI))?;
+    let id = app.name.id();
     let mut command = Command::new(format!("{}/{}", apps::DIR, app.name));
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
     let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION_FD)])?;
@@ -362,14 +358,15 @@ fn spawn(
 /// Where the DRM nodes are.
 const DRI: &str = "/dev/dri";
 
-/// If `app` is granted `gpu`, makes the render nodes in `dri` the user `id`'s: the
+/// If `app` is granted `gpu`, makes the render nodes in `dri` its user's: the
 /// kernel makes them root's, mode 0600, so they are that user's alone. A node that
 /// appears later is given at the app's next start: its driver finds no GPU and it
-/// ends. None is given back: no other process runs as `id`.
-fn give_gpu(app: &App, dri: &Path, id: u32) -> io::Result<()> {
+/// ends. None is given back: no other process runs as that user.
+fn give_gpu(app: &App, dri: &Path) -> io::Result<()> {
     if !app.grants.contains(&Grant::Gpu) {
         return Ok(());
     }
+    let id = app.name.id();
     for node in render_nodes(dri)? {
         // The link itself, were one there; a node removed meanwhile is no GPU.
         match lchown(&node, Some(id), Some(id)) {
@@ -399,7 +396,8 @@ fn render_nodes(dri: &Path) -> io::Result<Vec<PathBuf>> {
 /// the kernel leases a CRTC with its primary and cursor planes. Glasses' device is
 /// opened read-write and claims its model's interfaces ([`glasses::open`]), and a copy
 /// of that open file is sent. So is one of a sound stream's, opened read-write, and
-/// non-blocking: a busy one fails at once, and does not hold the daemon up.
+/// non-blocking: a busy one fails at once, and does not hold the daemon up. An app's folder is
+/// a mount of its own, and the folder at its top is sent ([`folder::open`]).
 fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
     match device {
         Device::Input(id) => {
@@ -414,6 +412,7 @@ fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
             Ok((master, lessee))
         }
         Device::Glasses(name) => glasses::open(name),
+        Device::Folder(app) => folder::open(app),
         Device::Sound(id) => {
             let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC;
             let file = rustix::fs::open(format!("/dev/snd/{id}"), flags, Mode::empty())?;
@@ -727,7 +726,7 @@ mod tests {
         let (requests, cgroup) = (mpsc::channel(1).0, |_: &str, _| Ok(None));
         let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(supervise(app("vos", false), FIRST_ID, shared, stopped));
+        let task = tokio::spawn(supervise(app("vos", false), shared, stopped));
         let started = Instant::now();
         let mut ended = Vec::new();
         for _ in 0..4 {
@@ -762,15 +761,15 @@ mod tests {
     fn the_render_nodes_are_given_with_the_grant_alone() {
         use std::os::unix::fs::MetadataExt;
         let dri = scratch_dri("test-dri-give");
-        let id = FIRST_ID + 3141;
         let owner = |name: &str| std::fs::symlink_metadata(dri.join(name)).unwrap().uid();
         let mine = owner("card0");
-        give_gpu(&app("ui", false), &dri, id).unwrap();
+        give_gpu(&app("ui", false), &dri).unwrap();
         assert_eq!((owner("renderD128"), owner("renderD129")), (mine, mine));
         let granted = App { grants: vec![Grant::Gpu], ..app("ui", false) };
-        let given = give_gpu(&granted, &dri, id);
+        let given = give_gpu(&granted, &dri);
         if rustix::process::geteuid().is_root() {
             given.unwrap();
+            let id = granted.name.id();
             assert_eq!([owner("renderD128"), owner("renderD129"), owner("card0")], [id, id, mine]);
         } else {
             assert_eq!(given.unwrap_err().kind(), io::ErrorKind::PermissionDenied);

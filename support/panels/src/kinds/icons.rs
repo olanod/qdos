@@ -75,6 +75,7 @@ pub(super) fn named(name: &str) -> Option<Icon> {
         "lock" => Icon::Lock,
         "bell" => Icon::Bell,
         "star" => Icon::Star,
+        "moon" => Icon::Moon,
         _ => return None,
     })
 }

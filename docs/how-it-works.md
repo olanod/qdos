@@ -28,9 +28,9 @@ of the manifest, unless the manifest cannot be read or decoded, or fails the che
 qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
 ends ("Health and the watchdog").
 
-- **As its own user:** uid and gid 1000 for the first in name order, 1001 for the
-  next, and so on: adding or removing an app shifts the others', which own no file
-  yet. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
+- **As its own user:** a uid and gid from 10000 to 59999 that follows from its name alone
+  (`Name::id`), so what it keeps stays its own whatever apps come and go. Two apps with one
+  number fail `apps::check`. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
   equal share of the apps' log rate and burst, so that together their lines cannot
   hold up a stop, and one app's flood holds back no other.
 - **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
@@ -51,9 +51,10 @@ ends ("Health and the watchdog").
   around the panels: the system tells each app that has a conduit to its holder, so that
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
-  an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
-  system, storage, the network and the apps reach every app. Each grant but `power`
-  and `say` has one holder at most:
+  an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
+  a folder of its own, described below. The events of the
+  system, storage, the network and the apps reach every app. Each grant but `power`,
+  `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -70,6 +71,14 @@ ends ("Health and the watchdog").
   stream is there, and a holder that passes a copy on trusts the other app with it for
   good: if the holder then starts again, the stream is busy, and comes to it only once
   its card comes anew.
+- `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
+  directory that comes with the event of the root: before that the app cannot know what it
+  kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's
+  alone, so no app gets into another's by path or symlink, and the directory is the top of a
+  mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
+  Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
+  included. An update from a drive is recorded there first, so none can be installed then, not even
+  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -199,10 +208,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Nothing in the world is before it, so it shows only
-  from near by, and goes while the world does, to come back as that rests, which the app may be told too; the model's
-  own screen is beneath. The look and a press come to its buttons where they are on no panel, as the last frame had
-  it; the press is dropped if that showed other buttons than there are now. One screen in a world shows a view.
+  screen, so that each eye sees another part of it past the edge. Its ground is drawn with the world, over the model's
+  own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
+  to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
+  no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
+  a world shows a view.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -213,10 +223,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
-  leaves out a step more of the world, by what is seen least: high detail but for the nearest
-  thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
-  under the viewer's feet, such as an app's own ground, after all others; in a world seen from elsewhere that is
-  only what has the world's origin in it, not a piece of ground that lies on this. Floor and sky stay.
+  leaves out a step more of the world: first the view on a thing's screen, whose thing goes last of
+  all, then by what is seen least: high detail but for the nearest thing, the shades, that detail too,
+  then thing by thing, the heaviest first, and what is under the viewer's feet, such as an app's own
+  ground, after the others; in a world seen from elsewhere that is only what has the world's origin in it,
+  not a piece of ground that lies on this. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest

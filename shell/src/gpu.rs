@@ -110,8 +110,8 @@ pub struct Gpu {
     /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
     cube: ManuallyDrop<Mesh>,
-    /// What draws the opaque quads, the blended ones, and pictures, and all of the view on a screen; and the atlas, as
-    /// the blended ones' fragment shader samples it.
+    /// What draws the opaque quads, the blended ones, and pictures, and the view on a screen, but for its ground; and
+    /// the atlas, as the blended ones' fragment shader samples it.
     opaque: Pipeline,
     blended: Pipeline,
     pictured: Pipeline,
@@ -716,10 +716,14 @@ impl Gpu {
             // Then the quads: each run's after the last's, drawn over them, as many as
             // fit, its parts copied in turn, the vertices' one copy in a frame; then
             // drawn for each eye, each run by its pipeline through its clip. Those of the
-            // view on a screen in the world come first, under all others.
+            // view on a screen in the world come first, under all others, and in one run, as
+            // one pipeline draws them all: each run takes the driver some time.
             let (mut end, mut runs) = (0, Vec::new());
-            let behind = screen.iter().flat_map(|screen| scene::runs(&[&screen.levels], scene.time, scene.steady));
-            let behind = behind.map(|run| (screen.as_ref(), run));
+            let behind = screen.iter().map(|screen| {
+                let runs = scene::runs(&[screen.levels()], scene.time, scene.steady);
+                let parts = runs.into_iter().flat_map(|run| run.parts).collect();
+                (Some(screen), Run { kind: Kind::Ink, on_head: false, parts })
+            });
             for (screen, Run { kind, on_head, parts }) in behind.chain(scene.runs().into_iter().map(|run| (None, run)))
             {
                 let first = end;
@@ -740,8 +744,6 @@ impl Gpu {
                     let clip = if on_head { eye.on_head } else { eye.world };
                     let told = Told { clip, ..Told::default() };
                     let (pipeline, set, told) = match (screen, kind) {
-                        // Its pictures are not kept.
-                        (Some(_), Kind::Picture { .. }) => continue,
                         (Some(screen), _) => {
                             let Some(told) = screen.told(eye) else { continue };
                             (&self.on_screen, self.atlas.set, told)
