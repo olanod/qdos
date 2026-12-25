@@ -1168,12 +1168,11 @@ impl Viewer {
         drop(last);
     }
 
-    /// Gives them the view on a screen as last drawn.
+    /// Gives them the view on a screen as last drawn, for the next of them.
     fn shows_on_screen(&self) {
         if let Some(things) = &mut *self.shared.world() {
             things.small = self.on_screen.as_ref().map(|screen| screen.small.clone());
         }
-        self.wakes();
     }
 
     /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
@@ -1396,6 +1395,7 @@ impl Viewer {
                 }
                 if self.on_screen.as_mut().is_some_and(OnScreen::draws) {
                     self.shows_on_screen();
+                    self.wakes();
                 }
             }
             Input::StopTyping => drawn |= self.stop_typing(now),
@@ -1901,6 +1901,7 @@ impl Viewer {
             screen.come_up();
             if screen.draws() {
                 self.shows_on_screen();
+                self.wakes();
             }
         }
         if self.comes_up.take_if(|at| now >= *at).is_some() {
@@ -2565,21 +2566,26 @@ pub(crate) mod tests {
         let small = |steps: &Steps| world(steps).small.unwrap();
         let (first, now) = (world(&steps), Instant::now());
         let old = small(&steps).nth;
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wakes = woken.clone();
+        steps.viewer.wake = Some(Arc::new(move || _ = wakes.fetch_add(1, Ordering::Relaxed)));
         // Whether a press with the look there is of something; and what the app says then.
         let press = |steps: &mut Steps, looks: Option<([f32; 2], u64)>| {
             let looked = small(steps);
             let looks = looks.map(|(at, nth)| Looked { at, nth });
+            woken.store(0, Ordering::Relaxed);
             steps.viewer.input(&mut steps.client, [Input::Behind(looks), Input::PressBehind], now).unwrap();
             let pressed = small(steps);
             steps.viewer.come_up(now + HELD / 2);
             assert!(Arc::ptr_eq(&small(steps), &pressed));
             steps.viewer.come_up(now + HELD);
             let up = small(steps);
+            let woken = woken.load(Ordering::Relaxed);
             steps.settle();
             assert!(Arc::ptr_eq(&small(steps), &up), "it is laid out for each document");
             steps.lay_out();
             let is_down = !Arc::ptr_eq(&looked, &pressed);
-            assert_eq!(is_down, !Arc::ptr_eq(&pressed, &up), "{looks:?}");
+            assert_eq!((is_down, woken), (!Arc::ptr_eq(&pressed, &up), if is_down { 2 } else { 0 }), "{looks:?}");
             let root = format!("{:?}", steps.client.documents().document().unwrap().root);
             let says = (0..9).find(|n| root.contains(&format!("{} of 5, {} back", n % 3, n / 3)));
             (is_down, says.unwrap())
