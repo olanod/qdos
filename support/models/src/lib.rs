@@ -18,7 +18,9 @@
 //! **The bytes:** the version, one byte, then [`Group`] or [`Model`] in [postcard]'s format,
 //! field by field as declared here, each number as short as it can be, with nothing after it:
 //! so a file has one name. A corner is 28 bytes. A change of the format is a new version, and a
-//! reader refuses those it doesn't know.
+//! reader refuses those it doesn't know. One more [`Material`] after the last is none:
+//! what was written before is read as ever, and a reader that doesn't know it refuses a model
+//! that has it.
 //!
 //! **What was read holds:** each file is within the [`limits`], its numbers finite, its
 //! directions and turns of unit length within 1 %, and all that is named by a number is there.
@@ -180,6 +182,8 @@ pub enum Material {
     Glows,
     /// What the screen of this number shows.
     Screen(u8),
+    /// Its colour under a smooth, clear coat, such as ceramic has; over a dark one it is as glass.
+    Glazed,
 }
 
 /// How near a model is when a group is drawn: one with groups in one detail only is drawn in
