@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
+use pinned::{Pinned, hex};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use speech::Language;
@@ -10,7 +11,6 @@ use speech::Language;
 use crate::{
     RATE,
     engine::Model,
-    pinned::{Pinned, hex},
     weights::Weights,
 };
 

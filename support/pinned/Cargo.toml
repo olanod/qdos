@@ -1,0 +1,13 @@
+[package]
+name = "pinned"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Files that are known by their hash"
+
+[dependencies]
+sha2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

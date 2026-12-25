@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pinned::{Pinned, Reader};
 use serde::Deserialize;
 use speech::Language;
 
@@ -17,7 +18,6 @@ use crate::{
     RATE,
     decoder::Decoder,
     encoder::Encoder,
-    pinned::{Pinned, Reader},
     samples,
     weights::Weights,
 };
