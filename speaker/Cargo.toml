@@ -9,6 +9,7 @@ description = "Says a text"
 
 [dependencies]
 conduits = { path = "../support/conduits" }
+cores = { path = "../support/cores" }
 pinned = { path = "../support/pinned" }
 pulse = { path = "../support/pulse" }
 qdos = { path = "../qdos" }

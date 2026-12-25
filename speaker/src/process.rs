@@ -11,6 +11,7 @@ use std::{
 };
 
 use conduits::{Error, TrySend};
+use cores::Work;
 use qdos::{
     Event, System, Update,
     sound::{self, StreamInfo, Way},
@@ -51,11 +52,18 @@ pub enum Through {
 pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<(), qdos::Error> {
     let system = System::connect(connection)?;
     system.ready()?;
-    let maker = Maker::new(move || Speaker::load(&models), REST)?;
-    let open: Open = match through {
-        Through::System => |streams| first(streams, speakers::open),
-        Through::Desktop => |_| speakers::of_desktop(),
+    let (open, on_a_device): (Open, bool) = match through {
+        Through::System => (|streams| first(streams, speakers::open), true),
+        Through::Desktop => (|_| speakers::of_desktop(), false),
     };
+    let load = move || {
+        // On the thread that makes the sound: the one that plays it is on any.
+        if on_a_device {
+            cores::keep_to(Work::Speaking);
+        }
+        Speaker::load(&models)
+    };
+    let maker = Maker::new(load, REST)?;
     let mut process = Process::new(maker, open);
     loop {
         process.wait(&system)?;

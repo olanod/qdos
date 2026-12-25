@@ -431,6 +431,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
+- **Cores:** where some are faster than others, one of the fast ones is for the shell's frames alone, what hears
+  the user has another, and the sound of a text is made on a slow one: at full speed it makes frames late from
+  any other ([cores](../support/cores/src/lib.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
