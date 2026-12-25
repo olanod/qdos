@@ -19,7 +19,8 @@ use s4_protocol::{
 };
 
 use crate::{
-    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel, world,
+    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel,
+    world::{self, World},
 };
 use blobs::Blobs;
 
@@ -73,6 +74,9 @@ pub enum Received {
     Picture { picture: PictureRef, bytes: Bytes },
     /// A file of a thing in the app's world is here, as a picture's: its `bytes` are of this `name`.
     File { name: Name, bytes: Bytes },
+    /// There is no room for a file that only what the app names ahead has: it comes once a document named it no longer
+    /// and another does again.
+    NoRoom(Name),
 }
 
 /// The bytes of a file, of which its `Debug` says only how many.
@@ -170,9 +174,12 @@ impl Client {
                 Ok(Some(self.changed()))
             }
             (Observe::Apply, Message::ResourceOffer(offer)) => {
-                let accepted = self.takes(&offer);
-                self.reply(&Message::ResourceAccept(ResourceAccept { resource: offer.resource, accepted }))
-                    .map(|()| None)
+                let world = self.world();
+                let accepted = self.takes(&offer, world.as_ref());
+                self.reply(&Message::ResourceAccept(ResourceAccept { resource: offer.resource, accepted }))?;
+                let is_named =
+                    |name: &Name| world.is_some_and(|world| world.bodies().flatten().any(|file| file == name));
+                Ok(offer.digest.filter(|name| !accepted && is_named(name)).map(Received::NoRoom))
             }
             (Observe::Apply, Message::ResourceClose(close)) => {
                 self.blobs.gone(close.id);
@@ -214,13 +221,14 @@ impl Client {
     }
 
     /// Whether to take the file of `offer`, as [`Client::try_recv`] says.
-    fn takes(&mut self, offer: &ResourceOffer) -> bool {
+    fn takes(&mut self, offer: &ResourceOffer, world: Option<&World>) -> bool {
         let document = self.link.state.documents().document();
         let pictures = document.map(|document| PictureRef::all_in(&document.root)).unwrap_or_default();
-        let files: Vec<_> =
-            self.world().into_iter().flat_map(|world| world.things).flat_map(|thing| thing.files).collect();
+        let things = world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files);
+        let ahead = world.iter().flat_map(|world| &world.ahead).flatten();
+        let [things, ahead]: [Vec<_>; 2] = [things.copied().collect(), ahead.copied().collect()];
         // S4 offers no file longer than the most credit that a flow may have.
-        self.blobs.offered(offer, &pictures, &files, self.link.limits.max_flow_credit)
+        self.blobs.offered(offer, &pictures, [&things, &ahead], self.link.limits.max_flow_credit)
     }
 
     /// Answers `offer`, of a flow, as [`Client::try_recv`] says.

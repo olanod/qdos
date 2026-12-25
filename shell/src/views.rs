@@ -129,7 +129,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
+    AHEAD_BYTES, AHEAD_FILES, Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -828,6 +828,8 @@ struct Viewer {
     pictures: Vec<Arc<Picture>>,
     /// Whether the log says that it has more of them than there is room for.
     overfull: bool,
+    /// And whether that it names more ahead than there is room for.
+    ahead_overfull: bool,
     /// What stands in its world.
     stands: Stands,
     /// Where the app has it go in the end, and whether the app was told that it is there.
@@ -926,6 +928,7 @@ impl Viewer {
             shown: None,
             pictures: Vec::new(),
             overfull: false,
+            ahead_overfull: false,
             stands: Stands::default(),
             goes: (None, false),
             kept,
@@ -1081,8 +1084,7 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
-                    let files: BTreeSet<_> =
-                        world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
+                    let files: BTreeSet<_> = world.iter().flat_map(|world| world.bodies()).flatten().copied().collect();
                     let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
                     if end != self.goes.0 {
                         self.goes = (end, false);
@@ -1109,6 +1111,14 @@ impl Viewer {
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
                 Some(Received::File { name, bytes }) => {
                     let things = self.stands.came(name, &bytes);
+                    self.shows_things(things);
+                }
+                Some(Received::NoRoom(name)) => {
+                    if !mem::replace(&mut self.ahead_overfull, true) {
+                        let mib = AHEAD_BYTES >> 20;
+                        eprintln!("{}: its world names more ahead than {AHEAD_FILES} files or {mib} MiB", self.app);
+                    }
+                    let things = self.stands.no_room(name);
                     self.shows_things(things);
                 }
             }

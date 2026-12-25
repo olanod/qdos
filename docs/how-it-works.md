@@ -197,8 +197,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
   origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
-  things are near enough for that. If things are named with it, it goes once the world with these shows. An app that
-  asks for it is told once the world is there.
+  things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
+  is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
+  An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
