@@ -39,7 +39,7 @@ use panels::{Icon, Quad, Role};
 use rustix::net::{Shutdown, shutdown};
 use speech::{
     FromVoice, Heard, Language, Line, ShellEnd, Stopped, ToVoice,
-    speaker::{self, Said, Text},
+    speaker::{self, Said, Utterance},
 };
 
 use crate::{speaker::Speaker, views::NOTICE};
@@ -279,27 +279,21 @@ impl Voice {
         self.lock().speaker.speak_by(socket);
     }
 
-    /// Has the `text` of the app on this `panel` said in this voice by `now`, in place of any other.
-    pub(crate) fn say(
-        &self,
-        panel: usize,
-        voice: speaker::Voice,
-        text: &Text,
-        now: Instant,
-    ) -> Result<Speech, Unsaid> {
+    /// Has this, of the app on this `panel`, said by `now`, in place of any other.
+    pub(crate) fn say(&self, panel: usize, what: &Utterance, now: Instant) -> Result<Speech, Unsaid> {
         let mut state = self.lock();
         let hears = state.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed);
         if hears || state.speaker.yields(now).is_some() {
             return Err(Unsaid::Microphone);
         }
         let faced = state.ahead == Some(panel) && !state.unseen;
-        let id = if faced { state.speaker.say(voice, text) } else { None }.ok_or(Unsaid::NotYet)?;
+        let id = if faced { state.speaker.say(what) } else { None }.ok_or(Unsaid::NotYet)?;
         Ok(Speech { voice: self.clone(), id })
     }
 
-    /// Has the sound of the `text` made in this voice and kept, unless there is nothing to do it now.
-    pub(crate) fn keep(&self, voice: speaker::Voice, text: &Text) -> Option<Keep> {
-        let id = self.lock().speaker.keep(voice, text)?;
+    /// Has the sound of this made and kept, unless there is nothing to do it now.
+    pub(crate) fn keep(&self, what: &Utterance) -> Option<Keep> {
+        let id = self.lock().speaker.keep(what)?;
         Some(Keep { voice: self.clone(), id })
     }
 
@@ -903,7 +897,12 @@ pub(crate) mod tests {
     }
 
     fn says(voice: &Voice, now: Instant) -> Result<Speech, Unsaid> {
-        voice.say(0, speaker::Voice::Deep, &String::from("Good morning").try_into().unwrap(), now)
+        voice.say(0, &good_morning(), now)
+    }
+
+    fn good_morning() -> Utterance {
+        let text = String::from("Good morning").try_into().unwrap();
+        Utterance { app: "notes".into(), voice: speaker::Voice::Deep, text }
     }
 
     /// The microphone opens only once the last text is silent, whatever came of those before; and until then
@@ -986,6 +985,20 @@ pub(crate) mod tests {
         while mouth.id < 9 {
             mouth.asked();
         }
+    }
+
+    /// Nor does a flood of texts to keep that nobody waits for: each counts until it is answered.
+    #[test]
+    fn a_flood_of_texts_to_keep_costs_no_speech() {
+        let (played, mut mouth, _speech) = speaks();
+        let kept = (0..500).filter(|_| played.voice.keep(&good_morning()).is_some()).count();
+        assert!(says(&played.voice, played.at).is_ok());
+        for _ in 0..kept {
+            let ToSpeaker::Keep { id, .. } = mouth.asked() else { panic!("not to keep") };
+            mouth.keeps(id, speaker::Kept::No);
+        }
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        assert!(played.voice.keep(&good_morning()).is_some());
     }
 
     /// A text is cut once it is dropped, or the user presses anything: once.

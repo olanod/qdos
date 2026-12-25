@@ -20,7 +20,7 @@ use qdos::{
     files::{Chosen, Endings, NoFile},
 };
 use s4_conduit::{
-    CLOSE, Error, Files, Host, Kept, Said, Voice, keep,
+    CLOSE, Error, Files, Host, Kept, Said, Voice, keep_sound,
     models::Pose,
     s4_protocol::CrossAlign,
     s4_rui::{
@@ -210,7 +210,7 @@ impl App for Demo {
             Msg::Said(said) => {
                 self.said = Some(said);
                 if said == Said::NotKept {
-                    cx.effect(keep(self.says(), Voice::Plain, Msg::Kept).expect("valid names"));
+                    cx.effect(keep_sound(self.says(), Voice::Plain, Msg::Kept).expect("valid names"));
                 }
             }
             // The item selected by now may be another: then it is that one's turn.

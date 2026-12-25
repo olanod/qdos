@@ -74,6 +74,9 @@ const MORE_WORDS: (&str, Pinned) = (
     Pinned { len: 3_418_388, sha256: "ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04" },
 );
 
+/// All of them: another of any may have a text sound otherwise.
+const FILES: [(&str, Pinned); 5] = [NETWORK, SOUNDS, VOICES, MORE_WORDS, WORDS];
+
 /// All that it takes to speak, in memory.
 pub struct Speaker {
     english: English,
@@ -130,8 +133,7 @@ mod tests {
             let text = |key: &str| file[key].as_str().unwrap().to_owned();
             (text("path"), file["size"].as_integer().unwrap() as usize, text("sha256"))
         });
-        let own = [NETWORK, SOUNDS, VOICES, MORE_WORDS, WORDS];
-        assert!(listed.eq(own.map(|(path, pinned)| (path.into(), pinned.len, pinned.sha256.into()))));
+        assert!(listed.eq(FILES.map(|(path, pinned)| (path.into(), pinned.len, pinned.sha256.into()))));
     }
 
     #[test]

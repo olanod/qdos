@@ -450,8 +450,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
-  An app can have the sound of a short text made ahead by `s4_conduit::keep`: the process has it in memory, on a device also in
-  its folder (the grant `keep`), found by a hash of text, voice and model ([kept.rs](../speaker/src/kept.rs)).
+  An app can have the sound of a short text made ahead by `s4_conduit::keep_sound`:
+  the process has it in memory, on a device also in its folder (the grant `keep`), found by a hash of app, text,
+  voice and model ([kept.rs](../speaker/src/kept.rs)).
   On a device it says only what is kept, as it makes a sound three times slower than it is heard.
 - **Cores:** where some are faster than others, the shell's frames keep to a fast one, what hears the
   user to another, and the sound of a text is made on a slow one: at full speed it makes frames late from

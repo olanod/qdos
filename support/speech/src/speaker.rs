@@ -18,6 +18,8 @@ pub const TEXT_MAX: usize = 1000;
 /// And of one to [keep](ToSpeaker::Keep): some seven seconds. A device can take half a minute to make those, and then
 /// makes no other.
 pub const KEEP_MAX: usize = 120;
+/// The most bytes of the name of an [`App`].
+pub const APP_MAX: usize = 32;
 
 /// The shell's end.
 pub type ShellEnd = Conduit<ToSpeaker, FromSpeaker>;
@@ -28,18 +30,52 @@ pub type SpeakerEnd = Conduit<FromSpeaker, ToSpeaker>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToSpeaker {
     /// Say this from now on. Each has an id of its own.
-    Say { id: u32, voice: Voice, text: Text },
+    Say { id: u32, what: Utterance },
     /// Be silent. Changes nothing if it is already.
     Stop,
     /// Make the sound of this, of at most [`KEEP_MAX`] characters, and keep it, for when it is to be said. Its id is
     /// of those of `Keep` alone. One is made after the other, beside what is said, and each is answered once, by
     /// [`FromSpeaker::Kept`].
-    Keep { id: u32, voice: Voice, text: Text },
+    Keep { id: u32, what: Utterance },
 }
 
 impl Message for ToSpeaker {
-    /// The longest, a `Say` or a `Keep`: two tags, an id of five bytes, and a text with a length of two.
-    const MAX_LEN: usize = 2 + 5 + 2 + 4 * TEXT_MAX;
+    /// The longest, a `Say` or a `Keep`: two tags, an id of five bytes, a name with a length of one, and a text with
+    /// one of two.
+    const MAX_LEN: usize = 2 + 5 + 1 + APP_MAX + 2 + 4 * TEXT_MAX;
+}
+
+/// A text in a voice, and the app that it is of: what is kept for one is not there for another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Utterance {
+    pub app: App,
+    pub voice: Voice,
+    pub text: Text,
+}
+
+/// The name of an app, or how it begins if it is longer than [`APP_MAX`]: on a device none is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct App(String);
+
+impl App {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for App {
+    fn from(name: &str) -> Self {
+        Self(name.get(..name.floor_char_boundary(APP_MAX)).unwrap_or_default().to_owned())
+    }
+}
+
+impl TryFrom<String> for App {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() > APP_MAX { Err("a name that is too long") } else { Ok(Self(name)) }
+    }
 }
 
 /// A text to say, of at most [`TEXT_MAX`] characters: whatever an app sent, in lines or not. The one that
@@ -132,9 +168,12 @@ mod tests {
     fn messages_come_back_as_they_went() {
         assert!(Text::try_from("x".repeat(TEXT_MAX + 1)).is_err());
         let text = Text::try_from("\u{10000}".repeat(TEXT_MAX)).unwrap();
-        let say = ToSpeaker::Say { id: u32::MAX, voice: Voice::Thin, text };
+        assert!(App::try_from("x".repeat(APP_MAX + 1)).is_err());
+        let app = App::from(&*"\u{10000}".repeat(APP_MAX));
+        let say = ToSpeaker::Say { id: u32::MAX, what: Utterance { app, voice: Voice::Thin, text } };
         assert_eq!(encode(&say).unwrap().len(), ToSpeaker::MAX_LEN);
-        let keep = ToSpeaker::Keep { id: 7, voice: Voice::Calm, text: Text::try_from("Hello".to_owned()).unwrap() };
+        let text = Text::try_from("Hello".to_owned()).unwrap();
+        let keep = ToSpeaker::Keep { id: 7, what: Utterance { app: "notes".into(), voice: Voice::Calm, text } };
         for ask in [say, ToSpeaker::Stop, keep] {
             assert_eq!(decode(&encode(&ask).unwrap()), Ok(ask));
         }

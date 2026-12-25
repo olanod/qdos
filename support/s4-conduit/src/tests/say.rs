@@ -46,7 +46,7 @@ impl App for Talks {
                 (0..times).for_each(|n| cx.effect(say(format!("{n}"), Voice::Plain, Talk::Said).unwrap()))
             }
             Talk::Said(said) => (self.heard, self.said) = (self.heard + 1, Some(said)),
-            Talk::Keep(text) => cx.effect(keep(text, Voice::Thin, Talk::Kept).unwrap()),
+            Talk::Keep(text) => cx.effect(keep_sound(text, Voice::Thin, Talk::Kept).unwrap()),
             Talk::Kept(kept) => self.kept.push(kept),
         }
     }

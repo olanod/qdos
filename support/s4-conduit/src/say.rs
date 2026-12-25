@@ -75,7 +75,7 @@ pub(crate) const BEGUN: EffectOutput = EffectOutput::Resource { id: u64::MAX, ac
 /// the app says another text meanwhile, that one cuts it, and the app hears only of the newer. A press cuts
 /// no text that still waits: it is said once it can be.
 ///
-/// On a device a text is said only if its sound was made ahead ([`keep`]), and is [`Said::NotKept`] otherwise.
+/// On a device a text is said only if its sound was made ahead ([`keep_sound`]), and is [`Said::NotKept`] otherwise.
 pub fn say<M>(
     text: impl Into<String>,
     voice: Voice,
@@ -91,11 +91,11 @@ pub fn say<M>(
 }
 
 /// The effect that has the sound of `text` in this `voice` made ahead and kept, so that [`say`] of the same begins
-/// at once, and gives the app what `got` makes of whether it is there now. It is for
-/// short texts, of at most 120 characters, such as a greeting:
+/// at once, and gives the app what `got` makes of whether it is there now. It is for short texts, of at most 120
+/// characters, such as a greeting:
 ///
 /// ```
-/// # use s4_conduit::{Kept, Said, Voice, s4_rui::{App, Cx, View, ViewContext, view}, keep, say};
+/// # use s4_conduit::{Kept, Said, Voice, s4_rui::{App, Cx, View, ViewContext, view}, keep_sound, say};
 /// struct Greeter;
 ///
 /// const HELLO: (&str, Voice) = ("Good morning!", Voice::Calm);
@@ -110,7 +110,7 @@ pub fn say<M>(
 /// #   type Message = Message;
 /// #   fn view(&self, _: &ViewContext) -> View<Message> { View::new(view::text("Good morning!")) }
 ///     fn start(&mut self, cx: &mut Cx<Message>) {
-///         cx.effect(keep(HELLO.0, HELLO.1, Message::Kept).expect("valid names"));
+///         cx.effect(keep_sound(HELLO.0, HELLO.1, Message::Kept).expect("valid names"));
 ///     }
 ///
 ///     fn update(&mut self, message: Message, cx: &mut Cx<Message>) {
@@ -124,13 +124,13 @@ pub fn say<M>(
 /// One that is there already is answered at once. On a device it is there after a restart too, and to make one can
 /// take more than three times as long as it sounds: an app keeps what it will say as soon as it knows that, whatever
 /// the user does. A longer text, or one far longer said than written, is [`Kept::TooLong`], and it is [`Kept::No`] for
-/// what else [`say`] refuses. The sounds of all apps have room for some three minutes together, and the oldest go
-/// first. If the app has another text kept meanwhile, it hears only of the newer.
+/// what else [`say`] refuses. The sounds of all apps have room for some three minutes together, and those go first
+/// that were not said or asked for the longest. If the app has another text kept meanwhile, it hears only of the newer.
 ///
-/// One text is made at a time, and a sentence of it to its end, also if nobody wants it any more. What is kept is said
-/// at once all the same. On a PC, where one that isn't kept is said too, that one waits for that sentence, which takes
-/// a second or two there.
-pub fn keep<M>(
+/// One text is made at a time, and to its end, also if nobody wants it any more. What is kept is said at once all the
+/// same. On a PC, where one that isn't kept is said too, that one waits for all of the text being made, which takes
+/// some seconds there.
+pub fn keep_sound<M>(
     text: impl Into<String>,
     voice: Voice,
     got: impl Fn(Kept) -> M + Send + 'static,

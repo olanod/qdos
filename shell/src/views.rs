@@ -132,7 +132,10 @@ use s4_conduit::{
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
-use speech::{Language, speaker};
+use speech::{
+    Language,
+    speaker::{self, Utterance},
+};
 
 use crate::{
     clock,
@@ -296,11 +299,10 @@ pub struct Views {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// What an app says, or is about to: in which voice, and until when that waits for its panel to be before the
-/// user, and for what speaks.
+/// What an app says, or is about to: until when that waits for its panel to be before the user, and for what
+/// speaks.
 struct Says {
-    text: speaker::Text,
-    voice: speaker::Voice,
+    what: Utterance,
     until: Instant,
     speech: Option<Speech>,
     /// The app's call that is to be answered, once there is something new to tell.
@@ -311,8 +313,7 @@ struct Says {
 
 /// What an app has kept, to be said later: until when that waits for what speaks, and the call to answer.
 struct Keeps {
-    text: speaker::Text,
-    voice: speaker::Voice,
+    what: Utterance,
     until: Instant,
     keep: Option<Keep>,
     call: u64,
@@ -1203,18 +1204,21 @@ impl Viewer {
                 }
                 Some(Received::Say { call, voice, text }) => {
                     let until = Instant::now() + SAYS_BY;
-                    let says = Says { text, voice, until, speech: None, call: Some(call), begun: false };
+                    let what = Utterance { app: (&*self.app).into(), voice, text };
+                    let says = Says { what, until, speech: None, call: Some(call), begun: false };
                     // The newer cuts the older.
                     if let Some(call) = self.says.replace(says).and_then(|last| last.call) {
                         client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
                     }
                 }
                 Some(Received::Keep { call, voice, text }) => {
-                    let until = Instant::now() + SAYS_BY;
-                    // An app asks for one at a time: another is not one of ours.
-                    if let Some(last) = self.keeps.replace(Keeps { text, voice, until, keep: None, call }) {
-                        client.kept(last.call, speaker::Kept::No).map_err(|e| ended(&e))?;
+                    if self.keeps.is_some() {
+                        // An app of ours has one at a time.
+                        client.kept(call, speaker::Kept::No).map_err(|e| ended(&e))?;
+                        continue;
                     }
+                    let what = Utterance { app: (&*self.app).into(), voice, text };
+                    self.keeps = Some(Keeps { what, until: Instant::now() + SAYS_BY, keep: None, call });
                 }
                 Some(Received::Over { call }) => match &mut self.says {
                     Some(says) if says.begun => says.call = Some(call),
@@ -1254,7 +1258,7 @@ impl Viewer {
             None => {
                 let now = Instant::now();
                 let shows = self.shown.as_ref().ok_or(Unsaid::NotYet);
-                match shows.and_then(|_| self.voice.say(self.panel, says.voice, &says.text, now)) {
+                match shows.and_then(|_| self.voice.say(self.panel, &says.what, now)) {
                     Ok(speech) => {
                         says.speech = Some(speech);
                         None
@@ -1277,7 +1281,7 @@ impl Viewer {
     fn kept(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let Some(keeps) = &mut self.keeps else { return Ok(()) };
         if keeps.keep.is_none() && self.may.speak {
-            keeps.keep = self.voice.keep(keeps.voice, &keeps.text);
+            keeps.keep = self.voice.keep(&keeps.what);
         }
         let kept = match &keeps.keep {
             Some(keep) => keep.kept(),
@@ -6210,7 +6214,8 @@ pub(crate) mod tests {
         thread::sleep(READS * 2);
         assert!(mouth.is_asked_nothing());
         views.faces(0);
-        assert!(matches!(mouth.asked(), ToSpeaker::Say { voice: speaker::Voice::Calm, .. }));
+        let ToSpeaker::Say { what, .. } = mouth.asked() else { panic!("nothing is said") };
+        assert_eq!((what.app.as_str(), what.voice), ("a", speaker::Voice::Calm));
         mouth.tells(mouth.id, Begun);
         told(&[Begun]);
         mouth.tells(mouth.id, Spoken);
@@ -6254,7 +6259,7 @@ pub(crate) mod tests {
         }
 
         fn start(&mut self, cx: &mut Cx<Greeted>) {
-            cx.effect(s4_conduit::keep("Good morning", speaker::Voice::Calm, Greeted::Kept).unwrap());
+            cx.effect(s4_conduit::keep_sound("Good morning", speaker::Voice::Calm, Greeted::Kept).unwrap());
         }
 
         fn update(&mut self, greeted: Greeted, cx: &mut Cx<Greeted>) {

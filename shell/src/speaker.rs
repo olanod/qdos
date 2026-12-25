@@ -10,7 +10,7 @@ use std::{
 };
 
 use conduits::{Error, TrySend};
-use speech::speaker::{FromSpeaker, Kept, Said, ShellEnd, Text, ToSpeaker, Voice};
+use speech::speaker::{FromSpeaker, Kept, Said, ShellEnd, ToSpeaker, Utterance};
 
 /// So long it may take to be silent. It answers within some 0.1 s, unless it hangs.
 const STOPS: Duration = Duration::from_secs(1);
@@ -43,6 +43,8 @@ pub(crate) struct Speaker {
     /// the last id.
     keeps: BTreeMap<u32, Option<Kept>>,
     last_keep: u32,
+    /// How many it is still to answer, also those that nobody waits for any more.
+    keeps_out: usize,
 }
 
 enum Last {
@@ -62,6 +64,7 @@ impl Default for Speaker {
             waits: None,
             keeps: BTreeMap::new(),
             last_keep: 0,
+            keeps_out: 0,
         }
     }
 }
@@ -72,26 +75,27 @@ impl Speaker {
         self.conduit = ShellEnd::try_from(socket).inspect_err(|e| eprintln!("No speech: {e}")).ok();
     }
 
-    /// Has the `text` said, in place of the last: its id, unless there is nothing to say it now.
-    pub fn say(&mut self, voice: Voice, text: &Text) -> Option<u32> {
+    /// Has this said, in place of the last: its id, unless there is nothing to say it now.
+    pub fn say(&mut self, what: &Utterance) -> Option<u32> {
         self.look();
         if self.conduit.is_none() || self.out >= OUT {
             return None;
         }
         (self.id, self.last) = (self.id.wrapping_add(1), Last::Goes { begun: false, stopped: None });
         self.out += 1;
-        self.tell(&ToSpeaker::Say { id: self.id, voice, text: text.clone() }).then_some(self.id)
+        self.tell(&ToSpeaker::Say { id: self.id, what: what.clone() }).then_some(self.id)
     }
 
-    /// Has the sound of the `text` kept: its id, unless there is nothing to do it now.
-    pub fn keep(&mut self, voice: Voice, text: &Text) -> Option<u32> {
+    /// Has the sound of this kept: its id, unless there is nothing to do it now.
+    pub fn keep(&mut self, what: &Utterance) -> Option<u32> {
         self.look();
-        if self.conduit.is_none() || self.keeps.len() >= KEEPS {
+        if self.conduit.is_none() || self.keeps_out >= KEEPS {
             return None;
         }
         self.last_keep = self.last_keep.wrapping_add(1);
         let id = self.last_keep;
-        self.tell(&ToSpeaker::Keep { id, voice, text: text.clone() }).then(|| self.keeps.insert(id, None))?;
+        self.keeps_out += 1;
+        self.tell(&ToSpeaker::Keep { id, what: what.clone() }).then(|| self.keeps.insert(id, None))?;
         Some(id)
     }
 
@@ -171,6 +175,7 @@ impl Speaker {
                     }
                 }
                 Ok(Some(FromSpeaker::Kept { id, kept })) => {
+                    self.keeps_out = self.keeps_out.saturating_sub(1);
                     self.keeps.entry(id).and_modify(|answer| *answer = Some(kept));
                 }
                 Err(Error::Closed | Error::Io(_)) => self.lets_go(),
@@ -196,7 +201,7 @@ impl Speaker {
     }
 
     fn lets_go(&mut self) {
-        (self.conduit, self.out) = (None, 0);
+        (self.conduit, self.out, self.keeps_out) = (None, 0, 0);
         self.keeps.clear();
         self.ends(Said::Cut);
     }

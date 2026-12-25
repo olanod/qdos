@@ -15,7 +15,8 @@
 //! A view may say where its panel [`stands`](panel::stands), as at the side of what else the shell shows.
 //! And it may have a [`world`](world::world) behind the panels, if the shell lets this app have one.
 //!
-//! An app may have a text said aloud ([`say`](fn@say)), and its sound kept for that ([`keep`]), if the shell lets it.
+//! An app may have a text said aloud ([`say`](fn@say)), and its sound kept for that ([`keep_sound`]), if the shell
+//! lets it.
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
@@ -76,7 +77,7 @@ pub use files::Files;
 pub use models;
 pub use s4_protocol;
 pub use s4_rui;
-pub use say::{keep, say};
+pub use say::{keep_sound, say};
 pub use server::Server;
 pub use speech::speaker::{Kept, Said, Voice};
 
