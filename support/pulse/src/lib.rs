@@ -1,9 +1,10 @@
-//! The microphone of a desktop, from its sound server: PulseAudio, or PipeWire in its place,
-//! which speaks the same protocol on the same socket.
+//! The microphone and the speakers of a desktop, from its sound server: PulseAudio, or PipeWire in its
+//! place, which speaks the same protocol on the same socket.
 //!
-//! A stream that records takes three asks: to be let in, to say who asks, and to open it. What
-//! comes then is the sound, and now and then a word on the stream. Our own code writes and
-//! reads just that, in the protocol's version 22 of 2011, which newer servers speak too.
+//! A stream that records ([`Recorder`]) or plays ([`Player`]) takes three asks: to be let in, to say
+//! who asks, and to open it. What comes then, or goes, is the sound, and now and then a word on the
+//! stream. Our own code writes and reads just that, in the protocol's version 22 of 2011, which newer
+//! servers speak too.
 //!
 //! The server is the user's own, but what it sends is read as if it were not: each length is
 //! checked and has a limit, and what is not as it should be ends the stream.
@@ -11,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod player;
 mod wire;
 
 use std::{
@@ -37,11 +39,12 @@ use rustix::{
     process::{getgid, getpid, getuid},
 };
 
+pub use player::Player;
 use wire::{HEADER, Header, Values};
 
 /// How long the server has to open the stream.
 const OPENS: Duration = Duration::from_secs(3);
-/// How much sound comes at a time, at most: each time wakes who reads it.
+/// How much sound comes or goes at a time, at most: each time wakes who reads or writes it.
 const AT_ONCE: Duration = Duration::from_millis(50);
 /// How much the server is asked to keep if it is not read. One that would keep more is not relied
 /// on for that.
@@ -52,7 +55,7 @@ const COMES: Duration = Duration::from_millis(200);
 /// Records from the microphone that the user chose for their desktop until it is dropped, and
 /// from another one as soon as they choose that. The samples have 16 bit, in one channel.
 pub struct Recorder {
-    socket: UnixStream,
+    server: Server,
     rate: u32,
     /// The stream's number at the server, once it is open.
     channel: u32,
@@ -64,6 +67,11 @@ pub struct Recorder {
     since: usize,
     /// Since when they do not cover that time.
     missing: Option<Instant>,
+}
+
+/// The server, with one stream of ours.
+struct Server {
+    socket: UnixStream,
     /// The message that comes now, once its header is read.
     message: Option<Header>,
     /// What came so far of what is read next: a header, what the server says, or some samples.
@@ -73,7 +81,7 @@ pub struct Recorder {
 /// To wait on with other files: readable once there is something to read, or the stream ended.
 impl AsFd for Recorder {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
+        self.server.socket.as_fd()
     }
 }
 
@@ -87,41 +95,23 @@ impl Recorder {
     /// the first also if it has no microphone, as [`ErrorKind::PermissionDenied`] if it does not
     /// let this program in, and as [`ErrorKind::TimedOut`] after the 3 s.
     pub fn start(name: &str, rate: u32) -> Result<Self> {
-        let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
-        let no_server = || Error::new(ErrorKind::NotFound, "there is no sound server of this machine");
-        Self::start_at(&socket(var).ok_or_else(no_server)?, name, rate)
+        Self::start_at(&of_user()?, name, rate)
     }
 
     /// The same, with the server that listens at `path`.
     pub fn start_at(path: &Path, name: &str, rate: u32) -> Result<Self> {
         let until = Instant::now() + OPENS;
-        let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
-        let socket = UnixStream::from(socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?);
-        let address = SocketAddrUnix::new(path)?;
-        // While others wait to be let in, there may be no room for one more.
-        while let Err(error) = connect(&socket, &address) {
-            if error != Errno::AGAIN {
-                return Err(error.into());
-            }
-            if Instant::now() > until {
-                return Err(ErrorKind::TimedOut.into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let mut recorder = Self::new(socket, rate);
-        recorder.ask(&wire::let_in(0), 0, until, wire::is_let_in)?;
-        recorder.ask(&wire::name(1, name), 1, until, |_| Ok(()))?;
-        let bytes = |time: Duration| (time.as_millis() * u128::from(rate) / 1000 * 2) as u32;
-        let record = wire::record(2, name, rate, bytes(AT_ONCE), bytes(HOLDS));
-        let (channel, most) = recorder.ask(&record, 2, until, |answer| wire::channel(answer, rate))?;
+        let mut server = Server::connect(path, name, until)?;
+        let record = wire::record(2, name, rate, bytes(AT_ONCE, rate), bytes(HOLDS, rate));
+        let (channel, most) = server.ask(&record, 2, until, |answer| wire::channel(answer, rate))?;
+        let mut recorder = Self::new(server, rate);
         (recorder.channel, recorder.holds) = (channel, recorder.time(most as usize / 2).min(HOLDS));
-        recorder.all_read = Instant::now();
         Ok(recorder)
     }
 
-    fn new(socket: UnixStream, rate: u32) -> Self {
+    fn new(server: Server, rate: u32) -> Self {
         let (channel, holds, all_read, since) = (0, Duration::ZERO, Instant::now(), 0);
-        Self { socket, rate, channel, holds, all_read, since, missing: None, message: None, part: Vec::new() }
+        Self { server, rate, channel, holds, all_read, since, missing: None }
     }
 
     /// How long so many samples take.
@@ -141,27 +131,26 @@ impl Recorder {
         let all = room.len();
         let mut more = true;
         while room.len() > 0 {
-            let Some(message) = self.message()? else {
+            let Some(message) = self.server.message()? else {
                 more = false;
                 break;
             };
             if message.channel.is_none() {
-                let Some(said) = self.said()? else { break };
-                if wire::ended(&said)? {
-                    return Err(Error::new(ErrorKind::ConnectionAborted, "the sound server ended the stream"));
-                }
+                let Some(said) = self.server.said()? else { break };
+                wire::goes_on(&said)?;
                 // One a call, so that no server holds the caller up with more and more of them.
                 break;
             }
             if message.channel != Some(self.channel) || !message.left.is_multiple_of(2) {
                 return Err(wire::wrong("sound that nobody asked for"));
             }
-            let came = self.fill(message.left.min(room.len() * 2))?;
-            let (some, _) = self.part.as_chunks();
+            let came = self.server.fill(message.left.min(room.len() * 2))?;
+            let (some, _) = self.server.part.as_chunks();
             some.iter().zip(&mut room).for_each(|(bytes, sample)| *sample = i16::from_le_bytes(*bytes));
             let read = some.len() * 2;
-            self.part.drain(..read);
-            self.message = Some(Header { left: message.left - read, ..message }).filter(|message| message.left > 0);
+            self.server.part.drain(..read);
+            let rest = Header { left: message.left - read, ..message };
+            self.server.message = (rest.left > 0).then_some(rest);
             // Nor with sound that is none.
             if !came || read == 0 {
                 more = came;
@@ -183,6 +172,33 @@ impl Recorder {
         }
         Ok(read)
     }
+}
+
+impl Server {
+    /// Lets this program in as `name` at the server that listens at `path`.
+    fn connect(path: &Path, name: &str, until: Instant) -> Result<Self> {
+        let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+        let socket = UnixStream::from(socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?);
+        let address = SocketAddrUnix::new(path)?;
+        // While others wait to be let in, there may be no room for one more.
+        while let Err(error) = connect(&socket, &address) {
+            if error != Errno::AGAIN {
+                return Err(error.into());
+            }
+            if Instant::now() > until {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut server = Self::new(socket);
+        server.ask(&wire::let_in(0), 0, until, wire::is_let_in)?;
+        server.ask(&wire::name(1, name), 1, until, |_| Ok(()))?;
+        Ok(server)
+    }
+
+    fn new(socket: UnixStream) -> Self {
+        Self { socket, message: None, part: Vec::new() }
+    }
 
     /// Asks the server `ask`, and gives what `takes` makes of its answer.
     fn ask<T>(
@@ -192,33 +208,43 @@ impl Recorder {
         until: Instant,
         takes: impl FnOnce(Values) -> Result<T>,
     ) -> Result<T> {
-        // The server knows its user by the credentials. The kernel would add them by itself, but not
-        // for a moment after the server accepts the connection.
-        let who = UCred { pid: getpid(), uid: getuid(), gid: getgid() };
-        let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
-        let mut with = SendAncillaryBuffer::new(&mut space);
-        with.push(SendAncillaryMessage::ScmCredentials(who));
-        // An ask is far from as much as a socket holds.
-        if sendmsg(&self.socket, &[IoSlice::new(ask)], &mut with, SendFlags::NOSIGNAL)? < ask.len() {
-            return Err(ErrorKind::WriteZero.into());
-        }
+        self.send(ask)?;
         loop {
             let left = until.checked_duration_since(Instant::now()).ok_or(ErrorKind::TimedOut)?;
-            if let Some(message) = self.message()? {
-                if message.channel.is_some() {
-                    return Err(wire::wrong("sound that nobody asked for"));
-                }
-                if let Some(said) = self.said()? {
-                    match wire::answer(&said, number)? {
-                        Some(answer) => return takes(answer),
-                        None => continue,
-                    }
+            if let Some(said) = self.word()? {
+                match wire::answer(&said, number)? {
+                    Some(answer) => return takes(answer),
+                    None => continue,
                 }
             }
             match poll(&mut [PollFd::new(&self.socket, PollFlags::IN)], Timespec::try_from(left).ok().as_ref()) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
+        }
+    }
+
+    /// Sends a whole message, without a wait.
+    fn send(&self, message: &[u8]) -> Result<()> {
+        // The server knows its user by the credentials. The kernel would add them by itself, but not
+        // for a moment after the server accepts the connection.
+        let who = UCred { pid: getpid(), uid: getuid(), gid: getgid() };
+        let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
+        let mut with = SendAncillaryBuffer::new(&mut space);
+        with.push(SendAncillaryMessage::ScmCredentials(who));
+        // An ask, or the sound that the server wants at once, is far from as much as a socket holds.
+        if sendmsg(&self.socket, &[IoSlice::new(message)], &mut with, SendFlags::NOSIGNAL)? < message.len() {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+
+    /// The next that the server says, once it is there, on a stream that brings no sound.
+    fn word(&mut self) -> Result<Option<Vec<u8>>> {
+        match self.message()? {
+            Some(message) if message.channel.is_some() => Err(wire::wrong("sound that nobody asked for")),
+            Some(_) => self.said(),
+            None => Ok(None),
         }
     }
 
@@ -252,8 +278,19 @@ impl Recorder {
     }
 }
 
+/// How many bytes so much sound has.
+fn bytes(time: Duration, rate: u32) -> u32 {
+    (time.as_millis() * u128::from(rate) / 1000 * 2) as u32
+}
+
+/// Where the user's own server listens.
+fn of_user() -> Result<PathBuf> {
+    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    socket(var).ok_or_else(|| Error::new(ErrorKind::NotFound, "there is no sound server of this machine"))
+}
+
 /// Where the server listens, by the variables of the environment. What a microphone hears is for
-/// no other machine.
+/// no other machine, nor is what is played.
 fn socket(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let Some(server) = var("PULSE_SERVER") else { return Some(var("XDG_RUNTIME_DIR")?.join("pulse/native")) };
     let server = server.to_str()?;
@@ -267,28 +304,35 @@ mod tests {
     use std::{io::{IoSliceMut, Write}, os::unix::net::UnixListener};
 
     /// What a server says, or the sound it sends, with its header.
-    fn message(channel: u32, bytes: &[u8]) -> Vec<u8> {
+    pub fn message(channel: u32, bytes: &[u8]) -> Vec<u8> {
         [&[bytes.len() as u32, channel, 0, 0, 0].map(u32::to_be_bytes).concat(), bytes].concat()
     }
 
-    fn numbers(numbers: &[u32]) -> Vec<u8> {
+    pub fn numbers(numbers: &[u32]) -> Vec<u8> {
         numbers.iter().flat_map(|number| [&b"L"[..], &number.to_be_bytes()].concat()).collect()
     }
 
-    fn says(says: &[u32]) -> Vec<u8> {
+    pub fn says(says: &[u32]) -> Vec<u8> {
         message(u32::MAX, &numbers(says))
     }
 
     /// Says yes to all three asks, for 16 000 samples a second on channel 7.
-    fn yes() -> [Vec<u8>; 3] {
+    pub fn yes() -> [Vec<u8>; 3] {
         let sizes = numbers(&[2, 2, 7, 50, 96_000, 640]);
         let stream = [&sizes[..], b"a\x03\x01\0\0\x3e\x80", b"m\x01\0 and more"].concat();
         // It speaks version 35, and could share memory.
         [says(&[2, 0, 0x4000_0023]), says(&[2, 1]), message(u32::MAX, &stream)]
     }
 
-    /// Records from a stand-in that gives `answers` to the asks that come, and its end.
     fn start(answers: impl IntoIterator<Item = Vec<u8>>) -> (Result<Recorder>, UnixStream, Vec<Vec<u8>>) {
+        serve(answers, |path| Recorder::start_at(path, "a try", 16_000))
+    }
+
+    /// What `start` makes of a stand-in that gives `answers` to the asks that come, its end, and the asks.
+    pub fn serve<T>(
+        answers: impl IntoIterator<Item = Vec<u8>>,
+        start: impl FnOnce(&Path) -> T,
+    ) -> (T, UnixStream, Vec<Vec<u8>>) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("native");
         let listener = UnixListener::bind(&path).unwrap();
@@ -311,9 +355,9 @@ mod tests {
             }
             (socket, asks)
         });
-        let recorder = Recorder::start_at(&path, "a try", 16_000);
+        let started = start(&path);
         let (socket, asks) = server.join().unwrap();
-        (recorder, socket, asks)
+        (started, socket, asks)
     }
 
     #[test]
@@ -428,8 +472,8 @@ mod tests {
     fn an_ask_tells_whose_it_is() {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let mut recorder = Recorder::new(socket, 16_000);
-        let answer = recorder.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in);
+        let mut stream = Server::new(socket);
+        let answer = stream.ask(&wire::let_in(0), 0, Instant::now(), wire::is_let_in);
         assert_eq!(answer.unwrap_err().kind(), ErrorKind::TimedOut);
         set_socket_passcred(&server, true).unwrap();
         let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmCredentials(1))];
