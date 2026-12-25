@@ -7,7 +7,10 @@ use std::{collections::HashMap, io, iter};
 
 use serde::Deserialize;
 
-use crate::{letters::pronounced, text::sentences};
+use crate::{
+    letters::pronounced,
+    text::{plain, sentences},
+};
 
 /// The phonemes of a piece that the model says in one go, at most: about 10 s of speech.
 const PIECE: usize = 160;
@@ -142,8 +145,7 @@ impl English {
     /// How `word` is said after the word or mark `before`. `next` is whether the next one begins with a
     /// vowel, and none at the end of a phrase.
     fn word(&self, word: &str, before: &str, next: Option<bool>) -> String {
-        // The lists have no other.
-        let (name, word) = (word, &*word.replace('ñ', "n").replace('Ñ', "N"));
+        let (name, word) = (word, &*word.chars().map(plain).collect::<String>());
         let small = word.to_lowercase();
         let own = match (&*small, next) {
             ("a", Some(_)) => "ɐ",
@@ -164,6 +166,7 @@ impl English {
         let last = || self.last.get(&small).filter(|_| next.is_none());
         let said = verb.or_else(last).cloned();
         let said = said.or_else(|| self.known(&self.words, word)).or_else(|| self.known(&self.more, word));
+        let said = said.filter(|said| means(said, name));
         let said = said.unwrap_or_else(|| self.unknown(name));
         // One with a capital is never without any stress.
         if small == word { said } else { stressed(said) }
@@ -214,8 +217,9 @@ impl English {
             return word.split('-').map(|part| self.word(part, "", Some(false))).collect::<Vec<_>>().join(" ");
         }
         if let Some(name) = word.strip_suffix("'s") {
-            return with_s(self.unknown(name));
+            return with_s(self.word(name, "", Some(false)));
         }
+        let (name, word) = (word, &*word.chars().map(plain).collect::<String>());
         // Of two of three letters each it is rather a name, such as `Ayelet`.
         let two = (STEM..word.len()).rev().filter(|_| word.len() > 2 * STEM).filter_map(|at| word.split_at_checked(at));
         let two = two.filter(|(_, other)| other.len() >= STEM).find_map(|(one, other)| {
@@ -224,7 +228,7 @@ impl English {
         });
         let short = word.len() <= CAPITALS && word.chars().all(char::is_uppercase)
             || word.len() <= SMALL && word.chars().all(char::is_lowercase);
-        two.or_else(|| pronounced(word).filter(|_| !short)).unwrap_or_else(|| self.spelled(word))
+        two.or_else(|| pronounced(name).filter(|_| !short)).unwrap_or_else(|| self.spelled(word))
     }
 
     /// The letters by their names, with the stress on the last.
@@ -236,6 +240,22 @@ impl English {
             None => said,
         }
     }
+}
+
+/// Whether what is `said` for a word without accents is this `name`, too: `Nicolás` is not `Nicolas`, as its
+/// accent tells where the stress is. An `é` does only as the last vowel: not in `Céline`.
+fn means(said: &str, name: &str) -> bool {
+    let small = name.to_lowercase();
+    let last = small.rsplit_once('é').is_some_and(|(_, end)| !end.contains(|c| "aeiouy".contains(plain(c))));
+    let marked = name.starts_with(char::is_uppercase) && (last || small.contains(['á', 'í', 'ó', 'ú', 'ñ']));
+    // Whether the first vowel has the stress, and how many follow the one that has.
+    let place = |said: &str| {
+        let is_vowel = |c| VOWELS.contains(c) || c == 'ᵊ';
+        let (before, after) = said.split_once('ˈ')?;
+        Some((!before.contains(is_vowel), after.chars().filter(|c| is_vowel(*c)).count()))
+    };
+    let own = pronounced(name).filter(|_| marked);
+    own.is_none_or(|own| place(said) == place(&own) && (!small.contains('ñ') || said.contains("nj")))
 }
 
 /// Of more than one, or of whose something is.
@@ -297,6 +317,7 @@ mod tests {
             "IT": { "DEFAULT": "ɪt", "NOUN": null }, "it": "ɪt", "and": "ænd", "Mia": "mˈiə", "for": "fɔɹ",
             "record": { "DEFAULT": "ɹˈɛkəɹd", "VERB": "ɹəkˈɔɹd" }, "by": { "DEFAULT": "bI", "None": "bˈI" },
             "wait": "wˈAt", "run": "ɹˈʌn", "use": "jˈuz", "box": "bˈɑks", "city": "sˈɪɾi", "go": "ɡˌO", "hour": "ˈWəɹ",
+            "nicolas": "nˈɪkləs", "sofia": "sOfˈiə",
             "carry": "kˈæɹi", "day": "dˈA", "light": "lˈIt", "to": "tu", "stop": "stˈɑp", "end": "ˈɛnd"
         }"#;
         English::new(words.as_bytes(), r#"{ "olga": "ˈOlɡə", "days": "no" }"#.as_bytes()).unwrap()
@@ -344,6 +365,7 @@ mod tests {
         assert_eq!(said("day-light"), "dˈA lˈIt");
         assert_eq!(said("pfft"), "pˌiˌɛfˌɛftˈi");
         assert_eq!(said("PITU and Pitu"), "pˌiˌItˌijˈu ænd pˈitu", "by its letters if it is short for something");
+        assert_eq!(said("Nicolas and Nicolás and Sofía"), "nˈɪkləs ænd nˌikOlˈɑs ænd sOfˈiə");
         assert_eq!(said("Nuño's and Stoplight"), "nˈunjOz ænd stˈɑplˌIt");
     }
 

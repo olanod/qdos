@@ -23,8 +23,8 @@ const SHORT: &[(&str, &str)] = &[
     ("i.e", "that is"),
 ];
 
-/// The sentences of `text`, with numbers, symbols and what is written short in words, no accents, and one
-/// sign for each mark: `,;:.!?…—()“”`. What nobody says is left out.
+/// The sentences of `text`, with numbers, symbols and what is written short in words, and one sign for each mark:
+/// `,;:.!?…—()“”`. What nobody says is left out.
 pub fn sentences(text: &str) -> Vec<String> {
     // All in capitals is no text of letters that are said by their names.
     let said = if text.contains(char::is_lowercase) { as_said(text) } else { as_said(&text.to_lowercase()) };
@@ -114,7 +114,7 @@ fn word(text: &str) -> (String, &str) {
         match c {
             '\'' | '’' if in_word => word.push('\''),
             '-' if in_word => word.push('-'),
-            _ if c.is_alphabetic() => word.push(plain(c)),
+            _ if c.is_alphabetic() => word.push(c),
             _ => break,
         }
         rest = after;
@@ -129,7 +129,7 @@ fn letters(text: &str) -> (String, &str) {
     while let Some(c) = rest.chars().next().filter(|c| c.is_alphabetic())
         && let Some(after) = rest.strip_prefix(c).and_then(|rest| rest.strip_prefix('.'))
     {
-        letters.push(plain(c).to_string());
+        letters.push(c.to_string());
         rest = after;
     }
     if word(rest).0.len() > 1 { (String::new(), text) } else { (letters.join("."), rest) }
@@ -147,11 +147,12 @@ fn mark(c: char, before: char, next: char) -> Option<char> {
     })
 }
 
-/// A letter without its accent, as the lists have it. An `ñ` is another letter.
-fn plain(c: char) -> char {
+/// A letter without its accent, as the lists have it.
+pub fn plain(c: char) -> char {
     match c {
         'à'..='å' => 'a',
         'ç' => 'c',
+        'ñ' => 'n',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
         'ò'..='ö' | 'ø' => 'o',
@@ -159,6 +160,7 @@ fn plain(c: char) -> char {
         'ý' | 'ÿ' => 'y',
         'À'..='Å' => 'A',
         'Ç' => 'C',
+        'Ñ' => 'N',
         'È'..='Ë' => 'E',
         'Ì'..='Ï' => 'I',
         'Ò'..='Ö' | 'Ø' => 'O',
@@ -178,7 +180,7 @@ mod tests {
             ("It’s “fine”, isn't it?", "It's “fine”, isn't it?"),
             ("He said: \"go\" (now).", "He said: “go” (now)."),
             ("at 15%, or 5 & 6", "at fifteen percent, or five and six"),
-            ("it is -5° in Zürich", "it is minus five degrees in Zurich"),
+            ("it is -5° in Zürich", "it is minus five degrees in Zürich"),
             ("Mr. Smith vs. Dr. Who", "mister Smith versus doctor Who"),
             ("Milk, eggs, etc.", "Milk, eggs, et cetera."),
             ("e.g. at 7:05 a.m. in the U.S.", "for example at seven oh five AM in the US."),

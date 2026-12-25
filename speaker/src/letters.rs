@@ -1,8 +1,11 @@
 //! How a word that is in no list is said, by its letters. It is most likely a name, of any language, so its
 //! vowels are those of most of them, as in `Marea`, and its other letters mostly as in English.
 
-/// Letters of some languages, as English would write them.
+use crate::text::plain;
+
+/// Letters of some languages, as English would write them, and those with an accent that tells the stress.
 const ELSEWHERE: &[(&str, &str)] = &[
+    ("áà", "aˈ"), ("éè", "eˈ"), ("íì", "iˈ"), ("óò", "oˈ"), ("úù", "uˈ"), ("ý", "yˈ"),
     ("āăą", "a"), ("ēĕėęě", "e"), ("īĭįı", "i"), ("ōŏőœ", "o"), ("ūŭůűų", "u"), ("æ", "e"), ("ß", "s"), ("ćč", "ch"),
     ("đď", "d"), ("ğ", ""), ("ł", "w"), ("ñńň", "ny"), ("ř", "r"), ("śšşș", "sh"), ("ťțţ", "t"),
     ("źżž", "zh"), ("'\u{307}", ""),
@@ -35,13 +38,17 @@ enum Sound {
 /// The phonemes of a `word`. None if it has no vowel, or a letter that is not one of ours.
 pub fn pronounced(word: &str) -> Option<String> {
     let written = |c: char| ELSEWHERE.iter().find(|(own, _)| own.contains(c)).map(|(_, ours)| (*ours).to_owned());
-    let word: String = word.to_lowercase().chars().map(|c| written(c).unwrap_or_else(|| c.into())).collect();
-    let sounds = sounds(&word)?;
+    let word = word.to_lowercase();
+    let spanish = word.contains(['ñ', 'í', 'ó', 'ú']);
+    let word: String = word.chars().map(|c| written(c).unwrap_or_else(|| plain(c).into())).collect();
+    let (sounds, marked) = sounds(&word, spanish)?;
     let vowels: Vec<_> = (0..).zip(&sounds).filter(|(_, sound)| matches!(sound, Sound::Vowel(_))).collect();
     let silent_e = word.ends_with('e') && matches!(sounds.last(), Some(Sound::Other(_)));
-    // The last vowel but one has the stress, or that before an `i` there, as in `Emilio`; the last in `Solène`.
+    // It is on the vowel with an accent, or else on the last but one, or that before an `i` there, as in
+    // `Emilio`. In `Océane` it is on the last, whatever the accent.
     let stress = match vowels.as_slice() {
         [.., (stress, _)] if silent_e => *stress,
+        [_, ..] if let Some(marked) = marked => marked,
         [.., (stress, _), (i, Sound::Vowel('i')), (last, _)] if i + 1 == *last => *stress,
         [.., (stress, _), _] | [(stress, _)] => *stress,
         [] => return None,
@@ -77,7 +84,7 @@ pub fn pronounced(word: &str) -> Option<String> {
             'e' if open => 'A',
             'e' if full || closed => 'ɛ',
             'e' => 'ə',
-            'i' if closed && !silent_e => 'ɪ',
+            'i' if closed && !silent_e && marked != Some(at) => 'ɪ',
             'o' if r => 'ɔ',
             'o' => 'O',
             'u' if r => 'ʊ',
@@ -87,18 +94,20 @@ pub fn pronounced(word: &str) -> Option<String> {
     Some(said)
 }
 
-fn sounds(word: &str) -> Option<Vec<Sound>> {
+/// The sounds of a word, and which of them has an accent.
+fn sounds(word: &str, spanish: bool) -> Option<(Vec<Sound>, Option<usize>)> {
     let is_vowel = |c: char| "aeiou".contains(c);
-    let before_e = word.strip_suffix('e').unwrap_or_default();
-    let (mut sounds, mut rest) = (Vec::new(), word);
+    let before_e = word.strip_suffix('e').unwrap_or_default().replace('ˈ', "");
+    let (mut sounds, mut marked, mut rest) = (Vec::new(), None, word);
     while let Some(c) = rest.chars().next() {
         let after = rest.strip_prefix(c)?;
         let next = after.chars().next();
         let to_vowel = next.is_some_and(is_vowel);
         let (sound, left) = if is_vowel(c) || c == 'y' && !to_vowel {
             let pair = PAIRS.iter().find_map(|(pair, said)| Some((*said, rest.strip_prefix(pair)?)));
-            // But the `y` in `Maya` is the next one's.
-            let pair = pair.filter(|(_, left)| !(left.starts_with(is_vowel) && matches!(next, Some('y' | 'w'))));
+            // But the `y` in `Maya` is the next one's, and `Raúl` has two.
+            let glides = matches!(next, Some('y' | 'w'));
+            let pair = pair.filter(|(_, left)| !(left.starts_with('ˈ') || glides && left.starts_with(is_vowel)));
             match (c, after) {
                 ('e', "") if SILENT_AFTER.iter().any(|end| before_e.ends_with(end)) => break,
                 ('i', "e") => (Sound::Vowel('i'), ""),
@@ -111,7 +120,9 @@ fn sounds(word: &str) -> Option<Vec<Sound>> {
                 // One of two.
                 _ if next == Some(c) => "",
                 'c' if said == "k" && matches!(next, Some('e' | 'i' | 'y')) => "s",
+                'c' if said == "ʧ" && !left.starts_with(|c| is_vowel(c) || c == 'y') && !left.is_empty() => "k",
                 'h' if !to_vowel && next != Some('y') => "",
+                'j' if spanish => "h",
                 'j' if !to_vowel && next != Some('y') => "j",
                 'n' if next == Some('k') => "ŋ",
                 'n' if said == "ŋ" && left.starts_with(is_vowel) => "ŋɡ",
@@ -124,8 +135,11 @@ fn sounds(word: &str) -> Option<Vec<Sound>> {
             sounds.push(sound);
         }
         rest = left;
+        if let Some(left) = rest.strip_prefix('ˈ') {
+            (marked, rest) = (sounds.len().checked_sub(1), left);
+        }
     }
-    Some(sounds)
+    Some((sounds, marked))
 }
 
 #[cfg(test)]
@@ -136,13 +150,19 @@ mod tests {
     fn names_are_said_as_they_are_written() {
         let all = [
             ("Marea", "mɑɹˈAə"), ("Zuri", "zˈuɹi"), ("Kio", "kˈiO"), ("Ilaria", "ilˈɑɹiə"), ("Kwame", "kwˈɑmA"),
-            ("Solene", "sOlˈɛn"), ("Maya", "mˈɑjə"), ("Lautaro", "lWtˈɑɹO"), ("Yerai", "jˈɛɹI"),
+            ("Solène", "sOlˈɛn"), ("Maya", "mˈɑjə"), ("Lautaro", "lWtˈɑɹO"), ("Yerai", "jˈɛɹI"),
             ("Oluwaseun", "ˌOluwəsˈAun"),
-            ("Niccolo", "nikˈOlO"), ("Siddharth", "sˈidɑɹθ"), ("Wojtek", "wˈOjtɛk"), ("Meiling", "mˈAlɪŋ"),
+            ("Niccolò", "nˌikOlˈO"), ("Siddharth", "sˈidɑɹθ"), ("Wojtek", "wˈOjtɛk"), ("Meiling", "mˈAlɪŋ"),
             ("Ngozi", "ŋɡˈOzi"), ("Imke", "ˈɪmkA"), ("Nuño", "nˈunjO"), ("Ayşe", "ˈIʃA"), ("İpek", "ˈipɛk"),
+           
             ("Małgorzata", "mˌWɡɔɹzˈɑtə"),
         ];
-        for (name, phonemes) in all {
+        let marked = [
+            ("Rocío", "ɹOsˈiO"), ("Inés", "inˈɛs"), ("Raúl", "ɹɑˈul"), ("Zoé", "zOˈA"), ("Begoña", "bɛɡˈOnjə"),
+            ("Jazmín", "hɑzmˈin"), ("Élodie", "ˈɛlOdi"), ("Océane", "ˌOsAˈɑn"), ("Hélène", "hɛlˈɛn"),
+            ("Chloé", "klOˈA"),
+        ];
+        for (name, phonemes) in all.into_iter().chain(marked) {
             assert_eq!(pronounced(name).as_deref(), Some(phonemes), "{name}");
         }
         for none in ["", "PDF", "Kio中", "Ὀδυσσεύς"] {
