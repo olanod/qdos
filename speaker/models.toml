@@ -1,0 +1,36 @@
+# The model that speaks and its lists of words, for `qdboot fetch` and the image of a distro that names
+# this list. `speaker` takes no others: its own pins (`src/lib.rs`) are the same, as a test holds. Each
+# folder is named after where the files are from and their revision.
+
+# The model and misaki's list are under the first, the CMU's dictionary under the second.
+licences = ["speaker/apache-2.0.LICENSE", "speaker/cmudict.LICENSE"]
+
+[[file]]
+url = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/0843ae614780b04e4260c91b601e374c4b81250d/kitten_tts_2_nano_en.onnx"
+size = 17364795
+sha256 = "3a63a18b3f5cb1dbd99d7f53cb60fdb995e23a21e98d21f9f32d378668dab98e"
+path = "kitten-tts-2-nano-0843ae61/kitten_tts_2_nano_en.onnx"
+
+[[file]]
+url = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/0843ae614780b04e4260c91b601e374c4b81250d/vocab.json"
+size = 1313
+sha256 = "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046"
+path = "kitten-tts-2-nano-0843ae61/vocab.json"
+
+[[file]]
+url = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/0843ae614780b04e4260c91b601e374c4b81250d/voices_en.npz"
+size = 5224846
+sha256 = "8dd673489b0130f23dd32d8c8b7cd49cf454cad029eaa6f0cd8c0f386c374e3e"
+path = "kitten-tts-2-nano-0843ae61/voices_en.npz"
+
+[[file]]
+url = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/0843ae614780b04e4260c91b601e374c4b81250d/g2p/cmu_misaki_us.json"
+size = 3418388
+sha256 = "ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04"
+path = "kitten-tts-2-nano-0843ae61/cmu_misaki_us.json"
+
+[[file]]
+url = "https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_gold.json"
+size = 3000469
+sha256 = "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f"
+path = "misaki-fba12365/us_gold.json"

@@ -1,0 +1,20 @@
+[package]
+name = "speaker"
+version = "0.1.0"
+edition = "2024"
+# The rules for endings and short words are after misaki's, under the second (apache-2.0.LICENSE).
+license = "GPL-3.0-only AND Apache-2.0"
+publish = false
+description = "Says a text"
+
+[dependencies]
+pinned = { path = "../support/pinned" }
+rten = { version = "0.28", features = ["random"] }
+rten-tensor = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+pulse = { path = "../support/pulse" }
+rustix = { workspace = true, features = ["event"] }
+toml = "1"

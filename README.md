@@ -31,6 +31,9 @@ resolver 3).
   on a partition of their own. `just hears` fetches them into `target/models/`, and
   `just window` hears with them, if they are there, by the desktop's microphone:
   Ctrl+Space in a text field.
+- **`speaker`** — says a text, in English and one of five voices, on the processor. No image has
+  it yet. `just says` fetches its model and its lists of words, which are pinned too, and
+  says something through the desktop's speakers.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
@@ -71,6 +74,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and again on a card written anew, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
 | `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation once `just hears` has fetched the models |
 | `just hears` | fetch the models that hear, 286 MB, into `target/models/`, and test them on two clips |
+| `just says [text] [voice]` | fetch the model that speaks, 29 MB, into `target/models/`, and say the text through this desktop's speakers, `plain`, `calm`, `light`, `deep` or `thin` |
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
 | `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |
