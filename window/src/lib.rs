@@ -13,6 +13,7 @@ mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
+use ash::{prelude::VkResult, vk::SurfaceKHR};
 use qdos_shell::{
     Result, failed, gpu,
     views::{May, SPEAKER, VOICE},
@@ -165,14 +166,25 @@ struct Open {
 
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
-        if self.open.is_none() {
-            match Open::new(&self.settings, desktop) {
-                Ok(open) => {
-                    self.front.resize(open.window.inner_size().into());
-                    self.open = Some(open);
-                }
-                Err(e) => self.fail(desktop, e),
+        let resumed = match self.open.take() {
+            Some(open) => open.come_back(),
+            None => Open::new(&self.settings, desktop),
+        };
+        match resumed {
+            Ok(open) => {
+                self.front.resize(open.window.inner_size().into());
+                self.front.hidden(false);
+                self.open = Some(open);
             }
+            Err(e) => self.fail(desktop, e),
+        }
+    }
+
+    /// The user left the app, as on a phone, which then takes back what the window shows in.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.front.hidden(true);
+        if let Some(open) = &mut self.open {
+            open.gpu.leave();
         }
     }
 
@@ -284,17 +296,23 @@ impl Open {
         // The class on X11 too.
         let window = window.with_name(&id, &id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
-        let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
+        let display = window.display_handle()?.as_raw();
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
         // SAFETY: the system's Vulkan loader; and the handles are the window's, which is
         // dropped once nothing draws into it.
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
-            let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
+            gpu::window::Window::open(entry, extensions, surface(&window)?, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
+    }
+
+    /// Shows again, once the system gives the window back what it shows in.
+    fn come_back(mut self) -> Result<Open> {
+        // SAFETY: as in `new`; and `suspended` leaves the surface before the system takes it.
+        unsafe { self.gpu.come_back(surface(&self.window)?)? };
+        Ok(self)
     }
 
     /// Draws what `front` shows.
@@ -305,6 +323,13 @@ impl Open {
         front.rests(self.gpu.rests());
         Ok(())
     }
+}
+
+/// What makes a surface of `window`, while that is there.
+fn surface(window: &Window) -> Result<impl FnOnce(&ash::Entry, &ash::Instance) -> VkResult<SurfaceKHR> + use<>> {
+    let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
+    // SAFETY: the handles are the window's, and whoever gives an instance has its extensions.
+    Ok(move |entry: &_, instance: &_| unsafe { ash_window::create_surface(entry, instance, display, handle, None) })
 }
 
 #[cfg(test)]
