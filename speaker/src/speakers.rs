@@ -13,8 +13,8 @@ use rusty_alsa::{Config, Error, Format, Player};
 
 use crate::RATE;
 
-/// So much sound, of [`RATE`] samples a second, is written at once.
-const AT_ONCE: usize = RATE / 50;
+/// So many samples are written at once: as many as a stream holds, so that it is full as it begins to play.
+const AT_ONCE: usize = RATE / 5;
 
 /// They play sound of [`RATE`] samples a second. Dropped, they are silent at once.
 pub trait Speakers {
