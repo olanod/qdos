@@ -147,14 +147,13 @@ fn mark(c: char, before: char, next: char) -> Option<char> {
     })
 }
 
-/// A letter without its accent, as the lists have it.
+/// A letter without its accent, as the lists have it. An `ñ` is another letter.
 fn plain(c: char) -> char {
     match c {
         'à'..='å' => 'a',
         'ç' => 'c',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
-        'ñ' => 'n',
         'ò'..='ö' | 'ø' => 'o',
         'ù'..='ü' => 'u',
         'ý' | 'ÿ' => 'y',
@@ -162,7 +161,6 @@ fn plain(c: char) -> char {
         'Ç' => 'C',
         'È'..='Ë' => 'E',
         'Ì'..='Ï' => 'I',
-        'Ñ' => 'N',
         'Ò'..='Ö' | 'Ø' => 'O',
         'Ù'..='Ü' => 'U',
         'Ý' => 'Y',
