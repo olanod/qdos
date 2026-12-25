@@ -200,10 +200,15 @@ fn run(connection: OwnedFd) -> Result<End> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
             let shown = views.shown();
+            let gaze = gaze(glasses, shown[ahead].as_ref());
             views.faces(ahead);
-            views.gaze(ahead, gaze(glasses, shown[ahead].as_ref()));
+            views.gaze(ahead, gaze);
             let mut frame = scene(glasses, &shown);
-            frame.reticle = Some(reticle.at(&frame, ahead, &shown));
+            // On no panel, but on a screen in the world.
+            let past = backdrop.as_ref().filter(|_| head.is_some() && gaze.is_none());
+            let (behind, far) = past.and_then(|backdrop: &Backdrop| backdrop.looked_on(frame.look())).unzip();
+            views.looks_behind(behind);
+            frame.reticle = Some(reticle.at(&frame, ahead, &shown, far));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
             // The frame committed last is shown now: the GPU drew it.
@@ -283,6 +288,9 @@ fn run(connection: OwnedFd) -> Result<End> {
         // Pressed beside the panel, or no look is there to follow any more.
         if lost || told.selects > 0 && gaze.is_none() {
             views.put_back();
+        }
+        if gaze.is_none() && shows {
+            (0..told.selects).for_each(|_| views.press_behind());
         }
         for typed in keyboards.read(typed) {
             views.typed(ahead, typed);

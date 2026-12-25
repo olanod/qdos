@@ -31,25 +31,28 @@ use spatial::Matrix;
 
 use crate::{
     Result, clock, failed,
-    scene::{CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
+    scene::{self, CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
 };
 
 mod moves;
 mod picture;
+mod screen;
 mod sight;
 pub mod window;
 mod world;
 
 pub use picture::Picture;
+pub use screen::Looked;
+pub(crate) use screen::{Glass, MOST, Small};
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
-#[cfg(test)]
-pub(crate) use world::tests::cube;
 pub use world::{Backdrop, Thing, Things, World};
+#[cfg(test)]
+pub(crate) use {screen::tests::board, world::tests::cube};
 
 use moves::Place;
 use picture::{PART, Reader, Used};
-use world::PARTS;
+use world::PLACES;
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -107,11 +110,12 @@ pub struct Gpu {
     /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
     cube: ManuallyDrop<Mesh>,
-    /// What draws the opaque quads, the blended ones, and pictures; and the atlas, as the blended
-    /// ones' fragment shader samples it.
+    /// What draws the opaque quads, the blended ones, and pictures, and all of the view on a screen; and the atlas, as
+    /// the blended ones' fragment shader samples it.
     opaque: Pipeline,
     blended: Pipeline,
     pictured: Pipeline,
+    on_screen: Pipeline,
     atlas: ManuallyDrop<Images>,
     reader: Reader,
     commands: vk::CommandPool,
@@ -119,14 +123,19 @@ pub struct Gpu {
     pub name: String,
 }
 
-/// What `quads.wgsl` is told, as it lays it out: the clip, and of a picture the size of its place and
-/// the radius of its corners, in a panel's pixels.
+/// What `quads.wgsl` is told, as it lays it out: the clip; the size of a picture's place, or of the opening before a
+/// view on a screen, and the radius of its corners; and how much of that view shows, to which eye, where the opening
+/// is, and the colour of its ground.
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct Told {
     clip: Matrix,
     size: [f32; 2],
     radius: f32,
-    _pad: f32,
+    shows: f32,
+    eye: [f32; 3],
+    opening: f32,
+    ground: [f32; 4],
 }
 
 /// A pipeline, and its layout.
@@ -344,6 +353,7 @@ impl Gpu {
             let pictured = Draws { fragment: c"fs_picture", ..quads };
             let made = |draws| pipeline(&device, render_pass, draws);
             let (boxes, opaque, blended, pictured) = (made(&boxes)?, made(&opaque)?, made(&quads)?, made(&pictured)?);
+            let on_screen = made(&Draws { vertex: c"vs_screen", fragment: c"fs_screen", ..quads })?;
             let reader = Reader::new(device.clone(), memory, texture_layout)?;
             let cube = ManuallyDrop::new(mesh(&device, &memory, &CUBE.0, &CUBE.1)?);
             Ok(Gpu {
@@ -360,6 +370,7 @@ impl Gpu {
                 opaque,
                 blended,
                 pictured,
+                on_screen,
                 atlas,
                 reader,
                 commands,
@@ -489,14 +500,14 @@ impl Gpu {
             let drawn = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
             let drawn = device.create_fence(&drawn, None).map_err(failed("creating a fence"))?;
             let shown = device.create_semaphore(shown, None).map_err(failed("creating a semaphore"))?;
-            let (size, usage) = (PLACES_AT + size_of::<[Place; PARTS]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
+            let (size, usage) = (PLACES_AT + size_of::<[Place; PLACES]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
             let (buffer, _, at) = mapped(device, &self.memory, size, usage)?;
             // Mapped for good, as its memory is never freed, and aligned to at least
             // 64 bytes; the vertices after the boxes, and the places after these, aligned to
             // theirs. Any bytes in it are boxes, vertices or places.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            let places = slice::from_raw_parts_mut(at.add(PLACES_AT).cast::<Place>(), PARTS);
+            let places = slice::from_raw_parts_mut(at.add(PLACES_AT).cast::<Place>(), PLACES);
             let used = Used {
                 device: device.clone(),
                 drawn,
@@ -612,9 +623,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
-            if let Some(world) = world {
-                world.places(scene.time, target.places);
-            }
+            let screen = world.and_then(|world| world.places(scene.time, target.places));
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
@@ -706,9 +715,13 @@ impl Gpu {
             }
             // Then the quads: each run's after the last's, drawn over them, as many as
             // fit, its parts copied in turn, the vertices' one copy in a frame; then
-            // drawn for each eye, each run by its pipeline through its clip.
+            // drawn for each eye, each run by its pipeline through its clip. Those of the
+            // view on a screen in the world come first, under all others.
             let (mut end, mut runs) = (0, Vec::new());
-            for Run { kind, on_head, parts } in scene.runs() {
+            let behind = screen.iter().flat_map(|screen| scene::runs(&[&screen.levels], scene.time, scene.steady));
+            let behind = behind.map(|run| (screen.as_ref(), run));
+            for (screen, Run { kind, on_head, parts }) in behind.chain(scene.runs().into_iter().map(|run| (None, run)))
+            {
                 let first = end;
                 for part in parts {
                     let part = &part[..part.len().min(MAX_VERTICES - end)];
@@ -716,28 +729,34 @@ impl Gpu {
                     end += part.len();
                 }
                 if end > first {
-                    runs.push((kind, on_head, first as u32, (end - first) as u32));
+                    runs.push((screen, kind, on_head, first as u32, (end - first) as u32));
                 }
             }
             device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
             let mut bound = None;
             for eye in &eyes {
                 view(eye, &target.canvas);
-                for &(kind, on_head, first, count) in &runs {
-                    let (pipeline, set, size, radius) = match kind {
-                        Kind::Solid => (&self.opaque, self.atlas.set, [0.0; 2], 0.0),
-                        Kind::Ink => (&self.blended, self.atlas.set, [0.0; 2], 0.0),
-                        Kind::Picture { picture, size, radius } => {
+                for &(screen, kind, on_head, first, count) in &runs {
+                    let clip = if on_head { eye.on_head } else { eye.world };
+                    let told = Told { clip, ..Told::default() };
+                    let (pipeline, set, told) = match (screen, kind) {
+                        // Its pictures are not kept.
+                        (Some(_), Kind::Picture { .. }) => continue,
+                        (Some(screen), _) => {
+                            let Some(told) = screen.told(eye) else { continue };
+                            (&self.on_screen, self.atlas.set, told)
+                        }
+                        (None, Kind::Solid) => (&self.opaque, self.atlas.set, told),
+                        (None, Kind::Ink) => (&self.blended, self.atlas.set, told),
+                        (None, Kind::Picture { picture, size, radius }) => {
                             let Some(set) = picture.set() else { continue };
-                            (&self.pictured, set, size, radius)
+                            (&self.pictured, set, Told { size, radius, ..told })
                         }
                     };
                     if bound.replace((pipeline.handle, set)) != Some((pipeline.handle, set)) {
                         device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
                         device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[set], &[]);
                     }
-                    let clip = if on_head { eye.on_head } else { eye.world };
-                    let told = Told { clip, size, radius, _pad: 0.0 };
                     device.cmd_push_constants(commands, pipeline.layout, STAGES, 0, bytes(&told));
                     device.cmd_draw(commands, count, 1, first, 0);
                 }
@@ -1621,7 +1640,7 @@ mod tests {
             let root = Box::new(View::new(view::column().child(text)).into_protocol());
             let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
             let view = panels::Layout::new(&document, VIEWPORT).draw(&mut panels::Kept::default());
-            let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
+            let levels = view.levels().iter().map(|level| Level::new(0.into(), VIEWPORT, level)).collect();
             let mut shown = Panels::default();
             shown[0] = Some(Shown { levels, ..Shown::default() });
             drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, &shown, &[]), None).unwrap());
@@ -1715,7 +1734,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0.into(), VIEWPORT, level)).collect();
         shown[0] = Some(Shown { levels, ..Shown::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();

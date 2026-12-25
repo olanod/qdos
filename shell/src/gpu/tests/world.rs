@@ -6,18 +6,23 @@ use std::{
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
-use s4_conduit::world::{FLOOR, Plays};
+use s4_conduit::{
+    s4_protocol::MainAlign,
+    s4_rui::{TextVariant, View, view},
+    world::{FLOOR, Plays},
+};
 use scenery::Textures;
 use speech::Language;
 
 use super::{pictures::write, *};
 use crate::{
     gpu::{
+        Glass, Small, board,
         moves::tests::clip,
         sight::Seen,
         world::{
             Thing,
-            tests::{RED, cube},
+            tests::{RED, cube, instances},
         },
     },
     scene::MARKER_UP,
@@ -267,6 +272,56 @@ fn no_world_is_made_past_its_end() {
     }
     drop(backdrop);
     assert_eq!(Arc::strong_count(&gpu.device), held);
+}
+
+/// A small view shows on a thing's screen, within its round edge, and not on the panel; and as the head moves by parts
+/// of a pixel it is as bright, from the front and from aside. Pictures of it for someone to look at.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_view_shows_on_a_things_screen() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
+    let glass = Glass::of(&model, &groups, "front").unwrap();
+    let page = view::column()
+        .gap(0.5)
+        .justify(MainAlign::Center)
+        .child(view::text("Watering 2 of 5").variant(TextVariant::Strong))
+        .text("Beans are next.")
+        .button("The plan", ());
+    let root = Box::new(View::new(page).into_protocol());
+    let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+    let page = panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default());
+    let small = Arc::new(Small::new(0, glass, 0, page.levels()));
+    let nothing = Panels::default();
+    for (name, turn) in [("on-screen", 0.0_f32), ("on-screen-aside", 0.5)] {
+        let (sin, cos) = (turn / 2.0).sin_cos();
+        let pose = Pose { at: [0.0, -1.0, -2.3], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose };
+        let mut things = Things::new(true, [thing]);
+        let bare = begun(&card, &gpu, &things);
+        things.small = Some(small.clone());
+        let world = begun(&card, &gpu, &things);
+        let scene = |up: f32, right: f32| {
+            let head = Quat::from_rotation_vector([up * FOV / 1510.0, right * FOV / 1510.0, 0.0]);
+            Scene { reticle: None, ..Scene::new(Duration::ZERO, head, FOV, None, &nothing) }
+        };
+        // Of what is about the middle, where the screen is.
+        let light = |world, scene: &Scene| {
+            let pixel = shown(&card, &gpu, scene, Some(world));
+            let all = (200..600).flat_map(|y| (300..980).map(move |x| (x, y)));
+            all.map(|(x, y)| f64::from(pixel(x, y)[1])).sum::<f64>()
+        };
+        let ink = |scene: &Scene| light(&world, scene) - light(&bare, scene);
+        let first = ink(&scene(0.0, 0.0));
+        assert!(first > 1e6, "{first}");
+        for n in 1..8 {
+            let [up, right] = [n as f32 / 8.0, (3 * n % 8) as f32 / 8.0];
+            let moved = ink(&scene(up, right));
+            assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
+        }
+        write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
+    }
 }
 
 /// Pictures of the marker, for someone to look at: as an eye behind the glasses sees it, over a panel
@@ -632,6 +687,18 @@ fn a_world_has_so_many_parts() {
     let nine = shows(eight().chain([stands(9, 8)]).collect());
     assert!(nine == shows(eight().chain([stands(8, 9), stands(9, 8)]).collect()));
     assert!(nine != shows(eight().collect()));
+}
+
+/// The parts of its things are numbered from 1 on, also the first of the first thing.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn no_part_is_instance_0() {
+    let (card, gpu) = open();
+    let (mut model, group) = cube(Material::Satin, Detail::High);
+    model.groups[0].part = 0;
+    let first = Thing { model: Arc::new(model), groups: vec![Arc::new(group)], ..a_cube() };
+    let world = begun(&card, &gpu, &Things::new(true, [first, a_cube()]));
+    assert_eq!(instances(&world), [1, 4]);
 }
 
 fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {

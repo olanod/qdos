@@ -30,7 +30,9 @@ use super::{
     Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Staging, bytes, images, linear, mesh,
     moves::{Moves, Place},
     picture::{PART, lock},
-    pipeline, set_layout,
+    pipeline,
+    screen::{Looked, Opening, Small},
+    set_layout,
     sight::{Seen, Sight, shows},
     staged,
 };
@@ -82,7 +84,10 @@ const MOST: [usize; 3] = [32, 40_000, 50_000];
 /// The most corners and triangles of high detail that a world keeps besides, to draw what comes near in that.
 const KEPT: [usize; 2] = [160_000, 200_000];
 /// The most parts of all of them together: the thread of the frames reckons where each is, for every frame.
-pub(super) const PARTS: usize = 256;
+const PARTS: usize = 256;
+/// The places for them, each an instance's. Nothing is at the first: Mesa's PowerVR driver has instance 0 read its
+/// place from anywhere if another was drawn before it, and the GPU faults (26.3.2, `pvr_update_draw_state`).
+pub(super) const PLACES: usize = 1 + PARTS;
 /// How many of the things that an app names in its world are looked at.
 pub(crate) const GIVEN: usize = 64;
 /// How many of a world's faults a line of the log has.
@@ -202,6 +207,8 @@ pub struct Things {
     pub plays: Arc<[(NodeId, Plays)]>,
     /// Where their world's origin is to be from the eye, if not at it. They are the same things as this changes.
     pub seen: Option<Seen>,
+    /// The view on the screen of one of them. They are the same things as it changes.
+    pub small: Option<Arc<Small>>,
     /// Why others are not among them, for the log.
     pub refused: Arc<[String]>,
 }
@@ -209,7 +216,7 @@ pub struct Things {
 impl Things {
     pub fn new(floor: bool, each: impl IntoIterator<Item = Thing>) -> Things {
         let each = each.into_iter().collect();
-        Things { floor, each, plays: Arc::default(), seen: None, refused: Arc::default() }
+        Things { floor, each, plays: Arc::default(), seen: None, small: None, refused: Arc::default() }
     }
 
     /// Whether they are these, and not only like them; but none are as good as none. A world that is to be seen from
@@ -317,6 +324,12 @@ impl Backdrop {
         }
     }
 
+    /// Where who looks from a place this way, as long as 1, looks on the view on a screen in it, and how far away that
+    /// is, as the last frame had it.
+    pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<(Looked, f32)> {
+        lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
+    }
+
     /// Told, at `now`, how long the GPU `took` for the last frame, if that is known: the world gives way to
     /// the panels if it took too long, and comes back as there is room.
     pub fn took(&mut self, now: Duration, took: Option<Duration>) {
@@ -374,9 +387,11 @@ impl Backdrop {
             Some(things) if things.are(&self.things) => {
                 let plays = !Arc::ptr_eq(&things.plays, &self.things.plays);
                 (self.things.plays, self.things.seen) = (things.plays.clone(), things.seen.clone());
+                self.things.small = things.small.clone();
                 // The next is told as it comes: those that show may still have other clips, and be elsewhere.
                 if self.made.is_none() {
                     lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+                    *lock(&world.small) = self.things.small.clone();
                     if plays {
                         self.asks(Asked::Plays(world.plays(&self.things.plays)));
                     }
@@ -407,6 +422,7 @@ impl Backdrop {
             world.goes_on_from(last);
         }
         lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+        *lock(&world.small) = self.things.small.clone();
         self.asks(Asked::Plays(world.plays(&self.things.plays)));
         let last = self.world.replace(Arc::new(world));
         self.asks(Asked::Free(Box::new(last)));
@@ -581,6 +597,10 @@ pub struct World {
     floor: bool,
     /// Its things, and what these do: the parts of one after the other are the instances.
     stands: Mutex<Vec<Stands>>,
+    /// The view on the screen of one of them.
+    small: Mutex<Option<Arc<Small>>>,
+    /// Where that was in the last frame, if it showed.
+    opening: Mutex<Option<Opening>>,
     /// The same as the GPU's time goes to them, and which steps leave out what of them.
     weighs: Vec<Weighs>,
     gives: Gives,
@@ -601,8 +621,8 @@ impl World {
         let (mut weighs, mut stands) = (Vec::new(), Vec::<Stands>::new());
         for thing in things.iter() {
             let mut less = room.clone();
-            let first: usize = stands.iter().map(|stands| stands.model.parts.len()).sum();
-            let made = if first + thing.model.parts.len() > PARTS {
+            let first = 1 + stands.iter().map(|stands| stands.model.parts.len()).sum::<usize>();
+            let made = if first + thing.model.parts.len() > PLACES {
                 Err("there is no room for its parts".into())
             } else {
                 ground.meshes(thing, things, &mut faults, &mut less)
@@ -621,7 +641,8 @@ impl World {
         }
         let (steps, gives) = steps(&weighs);
         let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
-        (World { ground, floor, stands, weighs, gives, goes_on, steps, step }, faults)
+        let (small, opening) = (Mutex::default(), Mutex::default());
+        (World { ground, floor, stands, small, opening, weighs, gives, goes_on, steps, step }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -691,18 +712,22 @@ impl World {
 
     /// Whether the next frame has something in it elsewhere.
     fn goes_on(&self) -> bool {
-        self.goes_on.load(Ordering::Relaxed) || lock(&self.ground.sight).goes_on()
+        let comes = lock(&self.small).is_some();
+        let sight = lock(&self.ground.sight);
+        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.calm() < 1.0
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
-    /// its instance's place, and finds which of them are near enough for high detail.
-    pub(super) fn places(&self, time: Duration, to: &mut [Place]) {
-        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, to);
-        let seen = {
+    /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
+    /// shows then, if one does.
+    pub(super) fn places(&self, time: Duration, to: &mut [Place]) -> Option<Opening> {
+        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, &mut to[1..]);
+        let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
-            sight.now()
+            (sight.now(), sight.calm())
         };
+        let (small, mut opening) = (lock(&self.small).clone(), None);
         let high = in_high(&self.weighs, &self.gives, step, &seen);
         let ([seen, _], from) = (seen, Place::new(&seen[0]));
         let each = self.gives.gone.iter().zip(high);
@@ -713,12 +738,18 @@ impl World {
             if step < gone {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
-                to.copy_from_slice(&from.all(pose, &model.parts, poses));
+                let places = from.all(pose, &model.parts, poses);
+                if let Some(small) = small.as_ref().filter(|small| small.node == *node) {
+                    opening = small.at(&places, calm);
+                }
+                to.copy_from_slice(&places);
             }
             stands.ball = (from.at(pose.at), seen.scale[0] * stands.reach);
             stands.high = high;
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
+        lock(&self.opening).clone_from(&opening);
+        opening
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts
@@ -726,7 +757,7 @@ impl World {
     ///
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass; the buffer is one of
-    /// vertices of that device, and has the `PARTS` there.
+    /// vertices of that device, and has the `PLACES` there.
     pub(super) unsafe fn record(
         &self,
         commands: vk::CommandBuffer,
@@ -1187,6 +1218,13 @@ pub(crate) mod tests {
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
         let groups = vec![Placed { group: name(&group.write().unwrap()), part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
+    }
+
+    /// The instance that each part is which it draws, thing by thing.
+    pub fn instances(world: &World) -> Vec<u32> {
+        let stands = lock(&world.stands);
+        let drawn = stands.iter().flat_map(|stands| [&stands.meshes.high, &stands.meshes.low]).flatten();
+        drawn.flat_map(|drawn| &drawn.parts).map(|&(instance, _)| instance).collect()
     }
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {

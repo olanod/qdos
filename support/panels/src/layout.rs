@@ -265,6 +265,13 @@ impl Layout {
         self.live(&self.stands(kept).0).into_iter().filter_map(|item| item.press.as_ref()).collect()
     }
 
+    /// Whether pressing `target` only tells the app of that, as a button does: it gives no value, opens nothing, and
+    /// is no field.
+    pub fn is_button(&self, target: Target) -> bool {
+        let does = self.press(target).map(|press| &press.does);
+        matches!(does, Some(Does::Activate | Does::Run { .. } | Does::Follow(_))) && !self.is_field(target)
+    }
+
     /// What there is to press in `items`, by index, whether the user can get at it or not.
     pub(crate) fn presses_in(&self, items: Range<usize>) -> impl Iterator<Item = &Press> + Clone {
         self.items.get(items).into_iter().flatten().filter_map(|item| item.press.as_ref())
@@ -1185,7 +1192,8 @@ impl Tree {
             }),
             justify_content: layout.justify.map(|justify| match justify {
                 MainAlign::Start => JustifyContent::FLEX_START,
-                MainAlign::Center => JustifyContent::CENTER,
+                // What has no room there begins where the room does.
+                MainAlign::Center => JustifyContent::SAFE_CENTER,
                 MainAlign::End => JustifyContent::FLEX_END,
                 MainAlign::SpaceBetween => JustifyContent::SPACE_BETWEEN,
                 MainAlign::SpaceAround => JustifyContent::SPACE_AROUND,

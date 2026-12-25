@@ -18,8 +18,8 @@ use models::Pose;
 use panels::Way;
 use qdos_shell::{
     Result, clock,
-    gpu::Things,
-    scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
+    gpu::{Looked, Things},
+    scene::{Aim, PANELS, Scene, Shown, Stand, VIEWPORT},
     views::{Clipboard, May, Typed, Views, notice},
     voice::Marker,
 };
@@ -54,6 +54,8 @@ pub struct Front {
     pointer: Option<[f32; 2]>,
     pulls: bool,
     held: Instant,
+    /// Where it is on what a screen in the world shows, if it is on that.
+    behind: Option<Looked>,
     /// The panel that the button went down on, until it is let go or pulled `SWIPED`, where on that, and where
     /// the pointer was.
     pressed: Option<(usize, [f32; 2], f32)>,
@@ -103,6 +105,7 @@ impl Front {
             pointer: None,
             pulls: false,
             held: Instant::now(),
+            behind: None,
             pressed: None,
             swiped: None,
             turned: 0.0,
@@ -138,7 +141,7 @@ impl Front {
     /// Shows a line of `text` ahead, in place of the views, which are let go.
     pub fn say(&mut self, text: &str) {
         self.views = Views::default();
-        self.said = Some((self.look.panel, notice(self.look.panel, VIEWPORT, text)));
+        self.said = Some((self.look.panel, notice(Stand::new(self.look.panel, None), VIEWPORT, text)));
     }
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
@@ -199,6 +202,18 @@ impl Front {
         }
     }
 
+    /// From where and which way the pointer looks into the world, if it is on no panel, and doesn't pull the ring.
+    pub fn looks_past(&self) -> Option<[[f32; 3]; 2]> {
+        let at = self.pointer.filter(|_| !self.pulls && self.pointed().is_none())?;
+        Some(self.look.past(at))
+    }
+
+    /// It is there on what a screen in the world shows, if it is on that.
+    pub fn looks_behind(&mut self, at: Option<Looked>) {
+        self.behind = at;
+        self.views.looks_behind(at);
+    }
+
     /// Pulls the ring round by so many of the window's pixels, right or left.
     fn pull(&mut self, right: f32) {
         self.look.pull(right * self.look.grain(), self.open.each_ref().map(Option::is_some));
@@ -214,7 +229,11 @@ impl Front {
             }
             None => {
                 self.views.put_back();
-                self.grab();
+                // It cuts what is said, with nothing there too.
+                self.views.press_behind();
+                if self.behind.is_none() {
+                    self.grab();
+                }
             }
         }
     }
@@ -421,7 +440,7 @@ pub(crate) mod tests {
     use qdos_shell::{scene::pixels, voice::Why};
     use speech::{
         FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd,
-        speaker::{self, ToSpeaker},
+        speaker::{self, FromSpeaker, ToSpeaker},
     };
 
     use crate::{apps::Apps, look::tests::seen};
@@ -714,6 +733,23 @@ pub(crate) mod tests {
         assert_eq!(other.recv_timeout(SOON), Ok(1));
     }
 
+    /// Only beside all panels the pointer looks into the world. A press on a screen there is no pull of the ring.
+    #[test]
+    fn the_pointer_is_on_a_screen_in_the_world() {
+        let (mut front, ..) = rows(["aside"], SIZE);
+        for (at, is_past) in [([200.0, 300.0], true), ([1100.0, 400.0], false)] {
+            front.point(Some(at));
+            assert_eq!(front.looks_past().is_some(), is_past, "{at:?}");
+        }
+        front.point(Some([200.0, 300.0]));
+        for (behind, pulls) in [(Some(Looked { at: [5.0; 2], nth: 0 }), false), (None, true)] {
+            front.looks_behind(behind);
+            front.press();
+            assert!(front.pulls == pulls && front.looks_past().is_none() == pulls);
+            front.release();
+        }
+    }
+
     /// A click beside the panel at the side presses nothing of one that is hidden there.
     #[test]
     fn a_hidden_panel_is_not_pressed() {
@@ -940,24 +976,29 @@ pub(crate) mod tests {
         }
     }
 
-    /// Says a text as it starts.
+    /// Says a text as it starts, and again if that is cut.
     struct Greets;
 
     impl App for Greets {
-        type Message = ();
+        type Message = speaker::Said;
 
-        fn view(&self, _: &ViewContext) -> s4_rui::View<()> {
+        fn view(&self, _: &ViewContext) -> s4_rui::View<speaker::Said> {
             s4_rui::View::new(view::text("Good morning"))
         }
 
-        fn start(&mut self, cx: &mut Cx<()>) {
-            cx.effect(s4_conduit::say("Good morning", s4_conduit::Voice::Calm, |_| ()).unwrap());
+        fn start(&mut self, cx: &mut Cx<speaker::Said>) {
+            self.update(speaker::Said::Cut, cx);
         }
 
-        fn update(&mut self, (): (), _: &mut Cx<()>) {}
+        fn update(&mut self, said: speaker::Said, cx: &mut Cx<speaker::Said>) {
+            if said == speaker::Said::Cut {
+                cx.effect(s4_conduit::say("Good morning", s4_conduit::Voice::Calm, |said| said).unwrap());
+            }
+        }
     }
 
-    /// An app speaks as its panel has the keys, and until another has them: wherever the pointer is.
+    /// An app speaks as its panel has the keys, wherever the pointer is: until a press, on nothing too, or until
+    /// another has the keys.
     #[test]
     fn an_app_speaks_while_it_is_faced() {
         let (mut front, woken, _apps, _) = rows(["other"], WIDE);
@@ -984,6 +1025,12 @@ pub(crate) mod tests {
         assert_eq!(mouth.try_recv().unwrap(), None);
         front.look.panel = greets;
         front.due(None);
+        let ToSpeaker::Say { id, .. } = mouth.recv().unwrap() else { panic!("nothing is said") };
+        front.point(None);
+        front.press();
+        front.release();
+        assert_eq!(mouth.recv().unwrap(), ToSpeaker::Stop);
+        mouth.send(&FromSpeaker { id, said: speaker::Said::Cut }).unwrap();
         assert!(matches!(mouth.recv().unwrap(), ToSpeaker::Say { .. }));
         points(&mut front, 0);
         assert_eq!(mouth.try_recv().unwrap(), None);

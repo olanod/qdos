@@ -107,7 +107,6 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
-    array,
     collections::{BTreeSet, VecDeque},
     io, mem,
     os::fd::OwnedFd,
@@ -137,14 +136,12 @@ use speech::{Language, speaker};
 
 use crate::{
     clock,
-    gpu::{Picture, Things},
+    gpu::{Looked, Picture, Things},
     keymap::Keymap,
+    on_screen::OnScreen,
     pad::{Does, Pad},
     pills::Pills,
-    scene::{
-        self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, VIEWPORT, Went, go, pixels, placed, ring_place,
-        spot,
-    },
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed},
     things::Stands,
     voice::{Dictation, Marker, READS, Speech, Unsaid, Voice, Why, Words},
 };
@@ -179,7 +176,7 @@ const HOLDS_MOST: usize = 32;
 const FIELD: f32 = 16.0;
 /// How long what is pressed is down, on its way there and there, before it comes up: the glasses
 /// report no release, and a tap on a key is as short.
-const HELD: Duration = Duration::from_millis(130);
+pub(crate) const HELD: Duration = Duration::from_millis(130);
 /// How long a close stands before the next one counts, and for how long the user still wants the
 /// window closed.
 const STANDS: Duration = Duration::from_secs(1);
@@ -336,6 +333,8 @@ struct AppView {
     inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
     told: Option<Aim>,
+    /// Where it is on the view on a screen in its world, likewise.
+    told_behind: Option<Looked>,
     /// The sizes of the panels that stand elsewhere, and whether its app is named there, as its thread was
     /// told last.
     told_sizes: (Sizes, bool),
@@ -379,6 +378,10 @@ enum Input {
     Seen(bool),
     /// What goes across there is to go on that way (`Views::swipe`).
     Swipe { gaze: [f32; 2], way: Way, pressed: bool },
+    /// Where the user looks on the view that shows on a screen in its world; none once they left.
+    Behind(Option<Looked>),
+    /// A press of what they look at there.
+    PressBehind,
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -414,6 +417,14 @@ struct Giver {
 struct Inputs {
     queue: Receiver<Input>,
     wake: OwnedFd,
+}
+
+/// Whether the look is elsewhere now than it `was`, by `GAZE_MOVES` or more.
+fn moved(was: Option<[f32; 2]>, now: Option<[f32; 2]>) -> bool {
+    match (was, now) {
+        (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES),
+        (was, now) => was != now,
+    }
 }
 
 /// The two ends of a view's inputs, neither of which waits.
@@ -471,9 +482,9 @@ impl AppView {
         self.shared.unsettled.load(Ordering::Relaxed) && runs(&self.app)
     }
 
-    /// Has the app asked to close if it is to be, and `panel`, its own, say so: false if there is no
+    /// Has the app asked to close if it is to be, and its panel say so: false if there is no
     /// room to tell its thread.
-    fn tell_asked(&mut self, panel: usize) -> bool {
+    fn tell_asked(&mut self) -> bool {
         let asked = self.asked.unwrap_or(0);
         if self.told_asked == asked {
             return true;
@@ -482,7 +493,7 @@ impl AppView {
             // Its thread is no more, which would say it.
             let says = closing(asked).unwrap_or("stopped");
             let shown = &mut lock(&self.shared).shown;
-            if let Some(size) = shown.size() {
+            if let Some(&Level { panel, size, .. }) = shown.levels.first() {
                 let says = format!("{} · {says}", self.app);
                 *shown = Shown { place: shown.place, ..notice(panel, size, &says) };
             }
@@ -578,6 +589,7 @@ impl Views {
                     shared,
                     inputs,
                     told: None,
+                    told_behind: None,
                     told_sizes: (sizes, false),
                     left: false,
                     ahead: false,
@@ -615,6 +627,28 @@ impl Views {
     /// The views whose world may show.
     fn worlds(&self) -> impl Iterator<Item = &AppView> {
         self.views.iter().flatten().filter(|view| view.runs && !view.ended())
+    }
+
+    /// Tells the view whose world shows where the user looks on what a screen in that shows, if they do.
+    pub fn looks_behind(&mut self, mut at: Option<Looked>) {
+        for view in self.views.iter_mut().flatten() {
+            let has_world = view.runs && !view.ended() && view.shared.world().is_some();
+            let at = if has_world { at.take() } else { None };
+            let part = |of: Option<Looked>| (of.map(|of| of.nth), of.map(|of| of.at));
+            let ((was_on, was), (on, now)) = (part(view.told_behind), part(at));
+            if (was_on != on || moved(was, now)) && view.inputs.give(Input::Behind(at)) {
+                view.told_behind = at;
+            }
+        }
+    }
+
+    /// Presses what they look at there, as told last, if they do. It cuts what is said, as a key does.
+    pub fn press_behind(&mut self) {
+        self.voice.hush(Instant::now());
+        if let Some(view) = self.views.iter().flatten().find(|view| view.told_behind.is_some()) {
+            view.inputs.give(Input::PressBehind);
+            self.goes_on();
+        }
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -782,12 +816,8 @@ impl Views {
             view.left = view.left && !view.inputs.give(Input::StopTyping);
             view.ahead = panel == ahead || view.ahead && !view.inputs.give(Input::PutBack);
             let aim = aim.filter(|_| panel == ahead);
-            let moved = match (view.told, aim) {
-                (Some(was), Some(now)) => [(was.gaze, now.gaze), (was.steady, now.steady)]
-                    .iter()
-                    .any(|(was, now)| was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES)),
-                (was, now) => was != now,
-            };
+            let part = |of: fn(Aim) -> [f32; 2]| moved(view.told.map(of), aim.map(of));
+            let moved = part(|aim| aim.gaze) || part(|aim| aim.steady);
             if moved && view.inputs.give(Input::Gaze(aim)) {
                 view.told = aim;
             }
@@ -798,7 +828,7 @@ impl Views {
             if view.told_sizes != sizes && view.inputs.give(Input::Sizes(self.sizes, named)) {
                 view.told_sizes = sizes;
             }
-            let asked = view.tell_asked(panel);
+            let asked = view.tell_asked();
             told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
             told &= view.told_sizes == sizes && view.ahead == (panel == ahead);
         }
@@ -809,7 +839,7 @@ impl Views {
     /// over, if it has a view; and with no view at all, on the first, that there is none.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
         // One for good, for a shell that draws only what changed.
-        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, VIEWPORT, "Nothing is open yet"));
+        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(Stand::default(), VIEWPORT, "Nothing is open yet"));
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
             shown[0] = Some(NOTHING.clone());
@@ -869,8 +899,9 @@ struct Viewer {
     overfull: bool,
     /// And whether that it names more ahead than there is room for.
     ahead_overfull: bool,
-    /// What stands in its world.
+    /// What stands in its world, and the view on a screen there.
     stands: Stands,
+    on_screen: Option<OnScreen>,
     /// Where the app has it go in the end, and whether the app was told that it is there.
     goes: (Option<Pose>, bool),
     /// What the user did in it, and where the focus is.
@@ -936,7 +967,7 @@ struct Laid {
 impl Viewer {
     /// The view of `app` on `panel`, of this `size`, connecting.
     fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
-        let handover = Handover { shown: waits(panel, size, app, false), ended: false };
+        let handover = Handover { shown: waits(Stand::new(panel, None), size, app, false), ended: false };
         let mut kept = Kept::default();
         kept.glides(0.0);
         Viewer {
@@ -971,6 +1002,7 @@ impl Viewer {
             overfull: false,
             ahead_overfull: false,
             stands: Stands::default(),
+            on_screen: None,
             goes: (None, false),
             kept,
             lost: false,
@@ -1030,7 +1062,8 @@ impl Viewer {
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells;
             let speech = speech.then(|| Instant::now() + READS);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, self.pills.goes(), again, speech]
+            let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, behind, self.pills.goes(), again, speech]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1218,13 +1251,26 @@ impl Viewer {
         client.said(call, said).map_err(|e| ended(&e))
     }
 
-    /// Gives the frames what stands in the world. What stood there is freed only once they can go on.
-    fn shows_things(&self, things: Option<Things>) {
-        if things.is_none() {
+    /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
+    /// is freed only once they can go on.
+    fn shows_things(&mut self, mut things: Option<Things>) {
+        let screen = self.on_screen.as_ref().filter(|screen| screen.is_on(&self.stands));
+        // One on another screen is laid out with the panel, though the document may be the same.
+        self.changed |= screen.is_none() && self.stands.screen().is_some();
+        if let Some(things) = &mut things {
+            things.small = screen.map(|screen| screen.small.clone());
+        } else {
             *self.shared.rests() = None;
         }
         let last = mem::replace(&mut *self.shared.world(), things);
         drop(last);
+    }
+
+    /// Gives them the view on a screen as last drawn, for the next of them.
+    fn shows_on_screen(&self) {
+        if let Some(things) = &mut *self.shared.world() {
+            things.small = self.on_screen.as_ref().map(|screen| screen.small.clone());
+        }
     }
 
     /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
@@ -1296,6 +1342,8 @@ impl Viewer {
         }
         self.shown = Some(Laid { layout, drawing, view });
         self.draw();
+        self.on_screen = OnScreen::of(self.on_screen.take(), client, &self.stands);
+        self.shows_on_screen();
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
@@ -1426,6 +1474,27 @@ impl Viewer {
                     layout.swipe(view, &mut self.kept, gaze, way);
                 }
                 drawn |= self.draw();
+            }
+            Input::Behind(at) => {
+                if let Some(screen) = &mut self.on_screen {
+                    screen.look(at);
+                }
+            }
+            Input::PressBehind => {
+                let pressed = self.on_screen.as_mut().and_then(|screen| screen.press(now));
+                // What was typed goes before it.
+                if let Some((event, drawing)) = pressed
+                    && self.report(client)?
+                {
+                    match client.try_send(event, drawing) {
+                        Ok(_) | Err(Error::Stale) => {}
+                        Err(e) => return Err(ended(&e)),
+                    }
+                }
+                if self.on_screen.as_mut().is_some_and(OnScreen::draws) {
+                    self.shows_on_screen();
+                    self.wakes();
+                }
             }
             Input::StopTyping => drawn |= self.stop_typing(now),
             Input::SayLost(lost) => {
@@ -1926,6 +1995,13 @@ impl Viewer {
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
+        if let Some(screen) = self.on_screen.as_mut().filter(|screen| screen.comes_up.is_some_and(|at| now >= at)) {
+            screen.come_up();
+            if screen.draws() {
+                self.shows_on_screen();
+                self.wakes();
+            }
+        }
         if self.comes_up.take_if(|at| now >= *at).is_some() {
             self.kept.release();
             let came_up = self.pad.as_mut().is_some_and(Pad::release);
@@ -2024,17 +2100,19 @@ impl Viewer {
 
     /// Where its panel stands in the ring. A window has every one stand as any other, and shifts what it
     /// shows instead.
-    fn ring_place(&self) -> usize {
-        ring_place(self.panel, self.place.filter(|_| !self.pointer))
+    fn stand(&self) -> Stand {
+        Stand::new(self.panel, self.place.filter(|_| !self.pointer))
     }
 
     /// The view is to be drawn for a panel of this `size` at `place`: it glides there from where it is.
     fn goes(&mut self, place: Option<panel::Place>, size: Viewport) {
-        let (from, now) = (spot(self.ring_place()), clock(ClockId::Monotonic));
+        let (was, now) = (self.stand(), clock(ClockId::Monotonic));
         (self.place, self.size) = (place, size);
-        let to = spot(self.ring_place());
-        if from != to && self.shown.is_some() {
-            self.glides = array::from_fn(|i| Went { from: from[i] - to[i] + self.glides[i].away(now), since: now });
+        let off = was.off(self.stand());
+        if off != [0.0; 2] && self.shown.is_some() {
+            for (went, off) in self.glides.iter_mut().zip(off) {
+                *went = Went { from: off + went.away(now), since: now };
+            }
         }
     }
 
@@ -2043,7 +2121,7 @@ impl Viewer {
     fn hand_over(&mut self, ended: bool) {
         self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
-        let (cut, place) = (self.left_out(&drawn), self.ring_place());
+        let (cut, place) = (self.left_out(&drawn), self.stand());
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
@@ -2107,7 +2185,7 @@ impl Viewer {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
         let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
         let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
-        self.volumes.draw(&shown, &scene::panel(self.ring_place(), self.size))
+        self.volumes.draw(&shown, &scene::panel(self.stand(), self.size))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -2135,7 +2213,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 
 /// What `panel`, of this `size`, shows of a `view`, placed in the world, with its `chrome` on its
 /// first level.
-fn levels(panel: usize, size: Viewport, view: &View, chrome: &[Quad]) -> Vec<Level> {
+fn levels(panel: Stand, size: Viewport, view: &View, chrome: &[Quad]) -> Vec<Level> {
     let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, size, level)).collect();
     if let Some(first) = levels.first_mut() {
         first.ink.extend(placed(panel, size, chrome));
@@ -2158,7 +2236,7 @@ fn closing(asked: usize) -> Option<&'static str> {
 
 /// What `panel`, of this `size`, shows with no view drawn: a line of `text` alone, quiet, on its
 /// plate, in the panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
-pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
+pub fn notice(panel: Stand, size: Viewport, text: &str) -> Shown {
     let [width, height] = pixels(size);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
@@ -2172,7 +2250,7 @@ pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
 
 /// What `panel`, of this `size`, shows in place of the view of `app`: that it is starting, or that
 /// it `ended`.
-fn waits(panel: usize, size: Viewport, app: &str, ended: bool) -> Shown {
+fn waits(panel: Stand, size: Viewport, app: &str, ended: bool) -> Shown {
     let how = if ended { "stopped before it showed anything" } else { "is starting…" };
     notice(panel, size, &format!("{app} {how}"))
 }
@@ -2245,7 +2323,7 @@ pub(crate) mod tests {
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
     use crate::{
-        gpu::cube,
+        gpu::{board, cube},
         pad::{self, tests::at},
         scene::{
             Of, PAD, SIDE, Scene,
@@ -2257,7 +2335,7 @@ pub(crate) mod tests {
 
     /// `levels`, on a panel that asks for nothing.
     fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-        super::levels(panel, VIEWPORT, view, &chrome(Some(app), status, None))
+        super::levels(panel.into(), VIEWPORT, view, &chrome(Some(app), status, None))
     }
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -2467,7 +2545,7 @@ pub(crate) mod tests {
 
     /// Whether panel `panel` shows the notice `text`, and nothing else.
     fn notes(shown: &Frame, panel: usize, text: &str) -> bool {
-        levels_on(shown, panel) == Some(&notice(panel, VIEWPORT, text).levels[..])
+        levels_on(shown, panel) == Some(&notice(panel.into(), VIEWPORT, text).levels[..])
     }
 
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
@@ -2489,7 +2567,8 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2 + crate::voice::MARKER_QUADS);
+        let small = panels::max_quads(crate::gpu::MOST) + 1;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + small + 2 + crate::voice::MARKER_QUADS);
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 
@@ -2534,6 +2613,120 @@ pub(crate) mod tests {
         fn subscriptions(&self) -> Subscriptions<()> {
             Subscriptions::new().timer("look", 5, |_| ())
         }
+    }
+
+    /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
+    /// "Back", which goes with the second press of the other, and one that is called something else after its third.
+    #[derive(Default)]
+    struct Sign([usize; 2]);
+
+    impl App for Sign {
+        type Message = usize;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
+            let (model, groups) = board();
+            let body = Body::new(&model, &groups.each_ref()).unwrap();
+            let [back, next] = self.0;
+            // As wide.
+            let row = view::row().button(if next < 3 { "Spot" } else { "Stop" }, 1);
+            let sign = view::column()
+                .child(view::field("beans", |_| 9))
+                .child(view::switch("Hose", false, |_| 9))
+                .text(format!("{} of 5, {back} back", next % 3))
+                .child(if next < 2 { row.button("Back", 0) } else { row });
+            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
+            s4_rui::View::new(view::column().button("Next", 0).child(world().unwrap().child(thing)))
+        }
+
+        fn update(&mut self, pressed: usize, _cx: &mut Cx<usize>) {
+            self.0[pressed] += 1;
+        }
+    }
+
+    /// What an app says on a screen in its world is not on its panel. A press is for the button that the user looks at,
+    /// or for the only one if they look beside all: it is down at once, and comes up. A switch or a field takes none,
+    /// nor does a view that is gone but for the frames, unless the buttons are the same. It is laid out with the panel,
+    /// and changes without another world.
+    #[test]
+    fn a_screen_in_the_world_is_pressed() {
+        let mut steps = Steps::connecting(0, Sign::default());
+        while !steps.viewer.changed {
+            assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
+            steps.viewer.receive(&mut steps.client).unwrap();
+        }
+        steps.lay_out();
+        assert!(steps.viewer.on_screen.is_none() && !steps.viewer.changed);
+        // Now the files of the thing come, and nothing else.
+        steps.settle();
+        assert!(steps.viewer.lays_out_at().is_some());
+        steps.lay_out();
+        assert_eq!(steps.viewer.shown.as_ref().unwrap().view.targets().len(), 1);
+        let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
+        let small = |steps: &Steps| world(steps).small.unwrap();
+        let (first, now) = (world(&steps), Instant::now());
+        let old = small(&steps).nth;
+        let woken = Arc::new(AtomicU64::new(0));
+        let wakes = woken.clone();
+        steps.viewer.wake = Some(Arc::new(move || _ = wakes.fetch_add(1, Ordering::Relaxed)));
+        // Whether a press with the look there is of something; and what the app says then.
+        let press = |steps: &mut Steps, looks: Option<([f32; 2], u64)>| {
+            let looked = small(steps);
+            let looks = looks.map(|(at, nth)| Looked { at, nth });
+            woken.store(0, Ordering::Relaxed);
+            steps.viewer.input(&mut steps.client, [Input::Behind(looks), Input::PressBehind], now).unwrap();
+            let pressed = small(steps);
+            steps.viewer.come_up(now + HELD / 2);
+            assert!(Arc::ptr_eq(&small(steps), &pressed));
+            steps.viewer.come_up(now + HELD);
+            let up = small(steps);
+            let woken = woken.load(Ordering::Relaxed);
+            steps.settle();
+            assert!(Arc::ptr_eq(&small(steps), &up), "it is laid out for each document");
+            steps.lay_out();
+            let is_down = !Arc::ptr_eq(&looked, &pressed);
+            assert_eq!((is_down, woken), (!Arc::ptr_eq(&pressed, &up), if is_down { 2 } else { 0 }), "{looks:?}");
+            let root = format!("{:?}", steps.client.documents().document().unwrap().root);
+            let says = (0..9).find(|n| root.contains(&format!("{} of 5, {} back", n % 3, n / 3)));
+            (is_down, says.unwrap())
+        };
+        let targets = steps.viewer.on_screen.as_ref().unwrap().targets();
+        let [field, switch, next, back] = targets[..] else { panic!("{targets:?}") };
+        // On the text between them.
+        let beside = [next[0], (switch[1] + next[1]) / 2.0 + 8.0];
+        for (at, is) in [(beside, (false, 0)), (field, (false, 0)), (switch, (false, 0)), (back, (true, 3))] {
+            assert_eq!(press(&mut steps, Some((at, old))), is, "{at:?}");
+        }
+        // It says something else now, over the same buttons.
+        assert_eq!(press(&mut steps, Some((next, old))), (true, 4));
+        assert_eq!(press(&mut steps, Some((next, old))), (true, 5));
+        // Now one button is gone.
+        let new = small(&steps).nth;
+        assert!(new != old);
+        assert_eq!(press(&mut steps, Some((next, old))), (false, 5));
+        assert_eq!([press(&mut steps, None), press(&mut steps, Some((switch, new)))], [(false, 5); 2]);
+        assert_eq!(press(&mut steps, Some((beside, new))), (true, 3));
+        assert!(small(&steps).nth != new, "the button says something else");
+        assert!(world(&steps).are(&first));
+    }
+
+    /// The look and a press on a screen in the world are for the app whose world shows.
+    #[test]
+    fn a_look_behind_is_for_the_app_that_has_the_world() {
+        let (mut views, [one, two]) = (Views::default(), [0; 2].map(|_| inputs().unwrap()));
+        views.views[1] = Some(unserved(1, one.0));
+        views.views[2] = Some(unserved(2, two.0));
+        *views.views[2].as_ref().unwrap().shared.world() = Some(Things::default());
+        views.press_behind();
+        let at = |at, nth| Some(Looked { at: [at; 2], nth });
+        for looks in [at(5.0, 0), at(5.2, 0), at(9.0, 0), at(9.0, 1), None] {
+            views.looks_behind(looks);
+            views.press_behind();
+        }
+        assert_eq!(one.1.take().unwrap(), []);
+        let [first, further, other] = [at(5.0, 0), at(9.0, 0), at(9.0, 1)].map(Input::Behind);
+        let press = Input::PressBehind;
+        let told = [first, press, press, further, press, other, press, Input::Behind(None)];
+        assert_eq!(two.1.take().unwrap(), told);
     }
 
     /// A world shows while an app that may have one says so, however often it changes that, and no
@@ -2632,7 +2825,7 @@ pub(crate) mod tests {
     /// A notice is on its panel, above its middle and clear of the reticle there.
     #[test]
     fn a_notice_is_clear_of_the_reticle() {
-        let Shown { levels, boxes, .. } = notice(0, VIEWPORT, "player stopped before it showed anything");
+        let Shown { levels, boxes, .. } = notice(0.into(), VIEWPORT, "player stopped before it showed anything");
         assert!(boxes.is_empty() && !levels[0].ink.is_empty());
         for vertex in &levels[0].ink {
             let [x, y, _] = vertex.at;
@@ -2888,7 +3081,7 @@ pub(crate) mod tests {
     /// stand as any other.
     #[test]
     fn all_of_a_view_at_the_side_stands_there() {
-        for (in_window, place) in [(false, aside(0)), (true, 0)] {
+        for (in_window, place) in [(false, aside(0)), (true, Stand::default())] {
             let spinner = Spinner(Arc::new(Mutex::new(Spin { place: Some(panel::Place::Side), ..Spin::default() })));
             let steps = standing_in(spinner, in_window);
             let [(_, [from, to])] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else {
@@ -2924,9 +3117,9 @@ pub(crate) mod tests {
                 let shown = lock(&steps.viewer.shared).shown.clone();
                 let size = if place == Some(panel::Place::Side) { SIDE } else { VIEWPORT };
                 assert_eq!((shown.size(), shown.place), (Some(size), place));
-                let [from, to] = [was, place].map(|place| spot(ring_place(0, place.filter(|_| !in_window))));
+                let [from, to] = [was, place].map(|place| Stand::new(0, place.filter(|_| !in_window)));
                 let glides = shown.levels[0].glides.map(|went| went.from);
-                assert_eq!(glides, array::from_fn(|i| from[i] - to[i]), "{in_window} {place:?}");
+                assert_eq!(glides, from.off(to), "{in_window} {place:?}");
             }
         }
     }
@@ -2942,7 +3135,7 @@ pub(crate) mod tests {
             steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "p"), steps.past_deaf());
             steps.goes();
             let levels = lock(&steps.viewer.shared).shown.levels.clone();
-            let there = (ring_place(0, place), size);
+            let there = (Stand::new(0, place), size);
             assert!(levels.len() == 2 && levels.iter().all(|level| (level.panel, level.size) == there));
             let field = steps.viewer.typed_on().unwrap();
             assert!(pad::tests::is_by(steps.viewer.pad.as_ref().unwrap(), field, size));
@@ -3245,7 +3438,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent.
         fn connecting(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, Offers::default()).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -3982,6 +4175,7 @@ pub(crate) mod tests {
             shared,
             inputs,
             told: None,
+            told_behind: None,
             told_sizes: (Sizes::default(), false),
             left: false,
             ahead: false,
@@ -4591,7 +4785,7 @@ pub(crate) mod tests {
         fn pad(&self) -> Option<Level> {
             let last = lock(&self.viewer.shared).shown.levels.last().cloned()?;
             let last = Level { rising: Vec::new(), ..last };
-            (last == self.viewer.pad.as_ref()?.at_rest(0)).then_some(last)
+            (last == self.viewer.pad.as_ref()?.at_rest(0.into())).then_some(last)
         }
     }
 
@@ -5986,6 +6180,11 @@ pub(crate) mod tests {
         views.key(0, Key::Tab, false);
         views.key(0, Key::Enter, false);
         assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        // A press past the panel is one, too: this app says it again.
+        views.press_behind();
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+        mouth.tells(mouth.id, Cut);
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
         views.key(0, Key::Tab, false);
         assert_eq!(mouth.asked(), ToSpeaker::Stop);
         // For the field to have tried a few times.
@@ -5993,7 +6192,7 @@ pub(crate) mod tests {
         assert!(ear.is_asked_nothing());
         mouth.tells(mouth.id, Cut);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
-        told(&[Begun, Spoken, Cut, Refused]);
+        told(&[Begun, Spoken, Cut, Cut, Refused]);
         assert!(mouth.is_asked_nothing());
         drop(views);
         app.join().unwrap();
@@ -7468,7 +7667,7 @@ pub(crate) mod tests {
         if !down {
             steps.viewer.come_up(Instant::now() + HELD);
         }
-        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0, VIEWPORT));
+        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0.into(), VIEWPORT));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         rested(&steps)
     }

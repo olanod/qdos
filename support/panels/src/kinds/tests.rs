@@ -237,6 +237,17 @@ fn aligned_lines_are_drawn_over() {
     assert!(solid(CrossAlign::Center) < solid(CrossAlign::Start));
 }
 
+/// What is in the middle of its box begins with that where it is too high for it.
+#[test]
+fn what_is_too_high_for_the_middle_keeps_its_start() {
+    let top = |count| {
+        let column = view::column().justify(MainAlign::Center);
+        let lines = (0..count).fold(column, |column, n| column.text(format!("Bed {n}")));
+        rect_of(&laid_out(&document(lines)), "Bed 0")[0][1]
+    };
+    assert!(top(2) > top(6) && top(6) > top(20) && top(20) == top(30));
+}
+
 /// A word breaks where it is wider than its box, and in a row it leaves room for the words
 /// beside it, which stay whole; all of each is drawn, within its box.
 #[test]
