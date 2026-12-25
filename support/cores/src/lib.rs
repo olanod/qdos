@@ -1,14 +1,14 @@
-//! Which core of a device does which work, where some cores are faster than others: the shell's frames have a fast one
-//! to themselves, what hears the user has another, and the sound of a text is made on a slow one. At full speed
-//! that sound makes frames late even from another fast core, and with two of those at full load a board's power
-//! may give out.
+//! Which core of a device does which work, where some cores are faster than others: the shell's frames have a fast
+//! one, what hears the user another, and the sound of a text is made on a slow one, so none of them holds up
+//! another. At full speed that sound makes frames late even from another fast core, and with two of those at full
+//! load a board's power may give out. Nothing keeps other programs off these cores.
 //!
 //! The kernel tells how fast each core is (`cpu_capacity`). Where they are all alike, or it doesn't tell, as on
 //! most PCs, every thread stays on any.
 
 #![forbid(unsafe_code)]
 
-use std::fs;
+use std::{fs, sync::OnceLock};
 
 use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
 
@@ -20,54 +20,75 @@ pub enum Work {
     Speaking,
 }
 
+/// The cores that the thread which a process keeps to one of them had before, without that one.
+static OTHERS: OnceLock<CpuSet> = OnceLock::new();
+
 /// Keeps this thread on the core for `work`, and those that it starts from now on, but for one that
-/// [leaves](leave) it.
+/// [leaves](leave) it. A process does so with one of its threads at most.
 pub fn keep_to(work: Work) {
-    let capacity = |core| fs::read_to_string(format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity")).ok();
-    let capacities: Vec<_> = (0..CpuSet::MAX_CPU).map_while(|core| capacity(core)?.trim().parse().ok()).collect();
-    if let Some(core) = core(work, &capacities) {
-        stay_on(|other| other == core);
+    // Without those that are offline.
+    let Ok(all) = sched_getaffinity(None) else { return };
+    let capacity = |core| {
+        let capacity = fs::read_to_string(format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity")).ok()?;
+        Some((core, capacity.trim().parse().ok()?))
+    };
+    let known: Vec<_> = (0..CpuSet::MAX_CPU).filter(|&core| all.is_set(core)).filter_map(capacity).collect();
+    if let Some(core) = core(work, &known) {
+        stay_on(core, all);
     }
 }
 
-/// Has this thread leave the core that the one that started it is kept to, for any other.
+/// Has this thread leave the core that the one that started it is [kept to](keep_to), if it is to any.
 pub fn leave() {
-    let Ok(kept) = sched_getaffinity(None) else { return };
-    if kept.count() == 1 {
-        stay_on(|core| !kept.is_set(core));
+    if let Some(others) = OTHERS.get() {
+        set(others);
     }
 }
 
-fn stay_on(these: impl Fn(usize) -> bool) {
-    let mut cores = CpuSet::new();
-    (0..CpuSet::MAX_CPU).filter(|&core| these(core)).for_each(|core| cores.set(core));
-    if let Err(error) = sched_setaffinity(None, &cores) {
-        eprintln!("a thread stays on the cores it has: {error}");
+/// Keeps this thread on this one of `all` that it has.
+fn stay_on(core: usize, mut all: CpuSet) {
+    let mut one = CpuSet::new();
+    one.set(core);
+    if set(&one) {
+        all.unset(core);
+        // Only the first counts.
+        let _ = OTHERS.set(all);
     }
 }
 
-/// The core for `work`, of those with these capacities; none if they are all alike.
-fn core(work: Work, capacities: &[u32]) -> Option<usize> {
-    let (slowest, fastest) = (capacities.iter().min()?, capacities.iter().max()?);
+fn set(cores: &CpuSet) -> bool {
+    sched_setaffinity(None, cores).inspect_err(|error| eprintln!("a thread stays on the cores it has: {error}")).is_ok()
+}
+
+/// The core for `work`, of these with their capacities; none if they are all alike.
+fn core(work: Work, known: &[(usize, u32)]) -> Option<usize> {
+    let capacities = || known.iter().map(|&(_, capacity)| capacity);
+    let (slowest, fastest) = (capacities().min()?, capacities().max()?);
     if slowest == fastest {
         return None;
     }
-    let frames = capacities.iter().position(|capacity| capacity == fastest)?;
+    let of = |wanted| known.iter().filter(move |&&(_, capacity)| capacity == wanted).map(|&(core, _)| core);
+    let frames = of(fastest).next()?;
     match work {
         Work::Frames => Some(frames),
         // Of the fastest that are left, the last.
-        Work::Hearing => (0..capacities.len()).filter(|&core| core != frames).max_by_key(|&core| capacities.get(core)),
-        Work::Speaking => capacities.iter().rposition(|capacity| capacity == slowest),
+        Work::Hearing => {
+            let left = known.iter().filter(|&&(core, _)| core != frames);
+            left.max_by_key(|&&(_, capacity)| capacity).map(|&(core, _)| core)
+        }
+        Work::Speaking => of(slowest).next_back(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn each_work_has_a_core_where_some_are_faster() {
-        let cores = |capacities: &[u32]| [Work::Frames, Work::Hearing, Work::Speaking].map(|work| core(work, capacities));
+        let known = |known: &[_]| [Work::Frames, Work::Hearing, Work::Speaking].map(|work| core(work, known));
+        let cores = |capacities: &[u32]| known(&capacities.iter().copied().enumerate().collect::<Vec<_>>());
         assert_eq!(cores(&[279, 279, 279, 279, 279, 279, 1024, 1024]), [Some(6), Some(7), Some(5)]);
         assert_eq!(cores(&[1024, 1024, 279, 279]), [Some(0), Some(1), Some(3)]);
         // One fast core, which the frames have.
@@ -75,19 +96,27 @@ mod tests {
         assert_eq!(cores(&[279, 500, 500, 1024]), [Some(3), Some(2), Some(0)]);
         assert_eq!(cores(&[1024; 4]), [None; 3]);
         assert_eq!(cores(&[]), [None; 3]);
+        // Two in the middle are offline.
+        assert_eq!(known(&[(0, 279), (1, 279), (4, 279), (6, 1024), (7, 1024)]), [Some(6), Some(7), Some(4)]);
     }
 
-    /// On threads of their own, as a test's thread may do another test next.
+    /// Only a core that it was kept to by this: one that the user gave it (`taskset`) stays.
     #[test]
     fn a_thread_leaves_the_core_of_the_one_that_started_it() {
-        std::thread::spawn(|| {
-            let all = sched_getaffinity(None).unwrap();
+        let left = || thread::spawn(|| (leave(), sched_getaffinity(None).unwrap()).1).join().unwrap();
+        // On a thread of its own, as this one may do another test next.
+        let done = thread::spawn(move || {
+            let mut all = sched_getaffinity(None).unwrap();
             let on = (0..CpuSet::MAX_CPU).find(|&core| all.is_set(core)).unwrap();
-            stay_on(|core| core == on);
-            let left = std::thread::spawn(|| (leave(), sched_getaffinity(None).unwrap()).1).join().unwrap();
-            assert_eq!((left.is_set(on), left.count()), (all.count() == 1, (all.count() - 1).max(1)));
-        })
-        .join()
-        .unwrap();
+            let mut one = CpuSet::new();
+            one.set(on);
+            assert!(set(&one));
+            assert_eq!(left(), one);
+            stay_on(on, all);
+            assert_eq!(sched_getaffinity(None).unwrap(), one);
+            all.unset(on);
+            assert_eq!(left(), if all.count() == 0 { one } else { all });
+        });
+        done.join().unwrap();
     }
 }
