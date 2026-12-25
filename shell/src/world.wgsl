@@ -153,3 +153,42 @@ fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
     let falls = textureSample(light, repeated, lit.faces);
     return vec4(lit.color * falls.rgb + falls.a * lit.haze.a + lit.haze.rgb, 1.0);
 }
+
+// The ground of a view on a thing's screen, which is drawn over that.
+struct Pane {
+    clip: mat4x4<f32>,
+    // How far to the right of the screen's middle, and how far up, a place in its part is.
+    right: vec4<f32>,
+    up: vec4<f32>,
+    size: vec2<f32>,
+    // Of its corners.
+    radius: f32,
+    shows: f32,
+    color: vec4<f32>,
+}
+var<immediate> pane: Pane;
+
+struct Within {
+    @builtin(position) position: vec4<f32>,
+    // From the screen's middle.
+    @location(0) at: vec2<f32>,
+}
+
+@vertex
+fn vs_pane(point: Point, place: Place) -> Within {
+    let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
+    var position = pane.clip * vec4(at, 1.0);
+    // A thousandth nearer than the screen: over that, and under what is before it.
+    position.z *= 1.001;
+    let here = vec4(point.at, 1.0);
+    return Within(position, vec2(dot(pane.right, here), dot(pane.up, here)));
+}
+
+// In the shade of the edge, the more the nearer to it.
+@fragment
+fn fs_pane(within: Within) -> @location(0) vec4<f32> {
+    let beyond = abs(within.at) - 0.5 * pane.size + pane.radius;
+    let outside = length(max(beyond, vec2(0.0))) + min(max(beyond.x, beyond.y), 0.0) - pane.radius;
+    let shade = 0.6 * smoothstep(-0.12 * pane.radius, 0.0, outside);
+    return vec4((1.0 - shade) * pane.color.rgb, pane.shows);
+}

@@ -37,11 +37,19 @@ ends ("Health and the watchdog").
   with limits of its own: at most 1024 processes, and an equal share of the apps'
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
+- **In a network namespace of its own,** unless it has the grant `network`, which leaves it
+  in the system's. Nothing is in its own but a loopback interface that is down, so it
+  has no address, and reaches neither another's abstract sockets nor, by netlink, the
+  system's network. `/sys/class/net` still shows it the names, MAC addresses and traffic
+  counters of the system's interfaces. Without `CONFIG_NET_NS`, or in a container without
+  `CAP_SYS_ADMIN`, such an app does not start. A socket belongs to the network it was made
+  in: conduits cross, and an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
+  which are `Refused` without it; `network`, described above;
+  `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
@@ -52,8 +60,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
-  system, storage, the network and the apps reach every app. Each grant but `power`
-  and `say` has one holder at most:
+  system, storage, the network and the apps reach every app. Each grant but `power`,
+  `network` and `say` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -199,10 +207,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Nothing in the world is before it, so it shows only
-  from near by, and goes while the world does, to come back as that rests, which the app may be told too; the model's
-  own screen is beneath. The look and a press come to its buttons where they are on no panel, as the last frame had
-  it; the press is dropped if that showed other buttons than there are now. One screen in a world shows a view.
+  screen, so that each eye sees another part of it past the edge. Its ground is drawn with the world, over the model's
+  own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
+  to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
+  no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
+  a world shows a view.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -213,10 +222,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
-  leaves out a step more of the world, by what is seen least: high detail but for the nearest
-  thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
-  under the viewer's feet, such as an app's own ground, after all others; in a world seen from elsewhere that is
-  only what has the world's origin in it, not a piece of ground that lies on this. Floor and sky stay.
+  leaves out a step more of the world: first the view on a thing's screen, whose thing goes last of
+  all, then by what is seen least: high detail but for the nearest thing, the shades, that detail too,
+  then thing by thing, the heaviest first, and what is under the viewer's feet, such as an app's own
+  ground, after the others; in a world seen from elsewhere that is only what has the world's origin in it,
+  not a piece of ground that lies on this. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -749,9 +759,9 @@ An update bundle is one file, read from the start of a disk:
   after 3 s without one.
 - **The companion process** starts when the board's tty appears, with the tty (raw)
   and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, a cgroup with `pids.max` 1 and 16 MiB of memory. It reports small
-  typed messages (hello, up, down, silent, a flash's progress) and is killed for
-  anything else. It is started again after it ends, after 1 s and up to 32 s.
+  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
+  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
+  for anything else. It is started again after it ends, after 1 s and up to 32 s.
 - **Firmware updates:** the image carries the MCU's firmware
   (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
   that says another identity, or nothing for 10 s, is flashed. The system process
@@ -790,7 +800,8 @@ An update bundle is one file, read from the start of a disk:
   them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities and
-  its own cgroup with its own limits, which every kill takes whole. The apps together
-  may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
+- **Privileges:** each app and the companion has its own uid, no capabilities, no
+  network but by the grant `network`, and its own cgroup with its own limits, which every
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading, SysRq and
+  user namespaces are off;
   the A7Z's development profile turns SysRq back on for the bench.
