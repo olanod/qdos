@@ -127,7 +127,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS,
+    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -139,7 +139,7 @@ use crate::{
     keymap::Keymap,
     pad::{Does, Pad},
     pills::Pills,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, aside, go, pixels, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, VIEWPORT, Went, aside, go, pixels, placed},
     things::Stands,
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
@@ -439,7 +439,7 @@ impl AppView {
             let shown = &mut lock(&self.shared).shown;
             if let Some(size) = shown.size() {
                 let says = format!("{} · {says}", self.app);
-                *shown = Shown { at_side: shown.at_side, ..notice(panel, size, &says) };
+                *shown = Shown { place: shown.place, ..notice(panel, size, &says) };
             }
         } else if !self.inputs.give(Input::Asked(asked)) {
             return false;
@@ -459,9 +459,8 @@ impl Views {
         Views { pointer: true, wake, clipboard, ..Views::default() }
     }
 
-    /// Has a panel of this `size` at the side, for each view whose app wants to be there, or gives it
-    /// that size. Each is told at the next `gaze`. Only the views connected since the first call are
-    /// offered it.
+    /// Has a panel at the side, for each view that wants to be there, be of this `size`. Each is told at the
+    /// next `gaze`. Without any such size there is none.
     pub fn have_side(&mut self, size: Viewport) {
         self.side = Some(size);
     }
@@ -768,11 +767,12 @@ struct Viewer {
     /// and until when a layout waits for that.
     told_size: Viewport,
     answers: Option<(u64, Instant)>,
-    /// The size of a panel at the side, if the shell has one, and whether the app is named there; and
-    /// whether what shows is for that.
+    /// The size of a panel at the side, if the shell has one, and whether the app is named there.
     side: Option<Viewport>,
     named: bool,
-    at_side: bool,
+    /// Where the panel of what shows is to stand, if not as any other, and how it went there.
+    place: Option<panel::Place>,
+    glides: Went,
     may_have_world: bool,
     app: String,
     shared: Arc<Shared>,
@@ -857,7 +857,8 @@ impl Viewer {
             answers: None,
             side: None,
             named: false,
-            at_side: false,
+            place: None,
+            glides: Went::default(),
             may_have_world: false,
             app: app.into(),
             shared: Arc::new(Shared {
@@ -919,7 +920,7 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let offers = Offers { side: self.side.is_some(), world: self.may_have_world };
+        let offers = Offers { world: self.may_have_world };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
@@ -980,22 +981,23 @@ impl Viewer {
         (self.changed || is_stale()).then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
     }
 
-    /// The size of the panel that the view of `client`'s app is to be on: at the side, if it wants to.
-    fn size_on(&self, client: &Client) -> Viewport {
-        self.side.filter(|_| client.is_at_side()).unwrap_or(self.size)
+    /// Where the panel of the view of `client`'s app is to stand, and its size there.
+    fn panel_of(&self, client: &Client) -> (Option<panel::Place>, Viewport) {
+        let place = client.place().zip(self.side);
+        place.map_or((None, VIEWPORT), |(place, size)| (Some(place), size))
     }
 
     /// The size that the app is still to be told, once it has a view.
     fn owes(&self, client: &Client) -> Option<Viewport> {
-        Some(self.size_on(client)).filter(|&size| client.drawing().is_some() && size != self.told_size)
+        Some(self.panel_of(client).1).filter(|&size| client.drawing().is_some() && size != self.told_size)
     }
 
     /// Tells the app its panel's size at `now`, if it was not told that and there is room to, and
     /// takes in that it answered. Before a view shows, the line in its place goes to the panel of that
     /// size at once.
     fn resize(&mut self, client: &mut Client, now: Instant) -> Result<(), &'static str> {
-        if self.shown.is_none() && self.size != self.size_on(client) {
-            (self.size, self.at_side) = (self.size_on(client), client.is_at_side());
+        if self.shown.is_none() && (self.place, self.size) != self.panel_of(client) {
+            (self.place, self.size) = self.panel_of(client);
             self.hand_over(false);
         }
         if let Some(size) = self.owes(client)
@@ -1119,10 +1121,10 @@ impl Viewer {
     fn lay_out(&mut self, client: &mut Client, inputs: &Inputs) -> Result<(), &'static str> {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
-        let size = self.size_on(client);
+        let (place, size) = self.panel_of(client);
         let layout = Layout::kept(document, size, &self.kept);
         self.input(client, inputs.take()?, Instant::now())?;
-        (self.size, self.at_side) = (size, client.is_at_side());
+        self.goes(place, size);
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.settle(client);
         self.kept.look_at(gazed);
@@ -1270,8 +1272,8 @@ impl Viewer {
                 drawn |= self.shown.is_some();
             }
             Input::Side { size, named } => {
-                self.changed |= client.is_at_side() && self.side != Some(size);
-                drawn |= self.at_side && self.named != named;
+                self.changed |= client.place().is_some() && self.side != Some(size);
+                drawn |= self.place.is_some() && self.named != named;
                 (self.side, self.named) = (Some(size), named);
             }
         }
@@ -1823,7 +1825,17 @@ impl Viewer {
     /// Where its panel stands in the ring. A window has one at the side stand as any other, and shifts
     /// what it shows instead.
     fn ring_place(&self) -> usize {
-        if self.at_side && !self.pointer { aside(self.panel) } else { self.panel }
+        if self.place.is_some() && !self.pointer { aside(self.panel) } else { self.panel }
+    }
+
+    /// The view is to be drawn for a panel of this `size` at `place`: it glides there from where it is.
+    fn goes(&mut self, place: Option<panel::Place>, size: Viewport) {
+        let (from, now) = (scene::turned(self.ring_place()), clock(ClockId::Monotonic));
+        (self.place, self.size) = (place, size);
+        let way = from - scene::turned(self.ring_place());
+        if way != 0.0 && self.shown.is_some() {
+            self.glides = Went { from: way + self.glides.away(now), since: now };
+        }
     }
 
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or the
@@ -1835,8 +1847,8 @@ impl Viewer {
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
-                let app = Some(&*self.app).filter(|_| !self.at_side || self.named || ended);
-                let chrome = chrome(app, status, self.at_side.then_some(self.size));
+                let app = Some(&*self.app).filter(|_| self.place.is_none() || self.named || ended);
+                let chrome = chrome(app, status, self.place.map(|_| self.size));
                 let mut levels = levels(place, self.size, view, &chrome);
                 for (pill, shows, _) in levels.iter_mut().flat_map(|level| &mut level.pills) {
                     *shows = self.pills.shows(pill.scroll);
@@ -1851,9 +1863,10 @@ impl Viewer {
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
-                Shown { levels: levels.into(), boxes: drawn.boxes.into(), at_side: self.at_side }
+                levels.iter_mut().for_each(|level| level.glides = self.glides);
+                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place }
             }
-            None => Shown { at_side: self.at_side, ..waits(place, self.size, &self.app, ended) },
+            None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
@@ -2012,6 +2025,7 @@ pub(crate) mod tests {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
+        panel::stands,
         s4_protocol::{
             Document, NodeId, Route, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
@@ -2028,7 +2042,7 @@ pub(crate) mod tests {
         gpu::cube,
         pad::{self, tests::at},
         scene::{
-            Of, PAD, SIDE, Scene, Went,
+            Of, PAD, SIDE, Scene,
             tests::{on, placed},
         },
         voice::tests::Ear,
@@ -2424,14 +2438,28 @@ pub(crate) mod tests {
 
     /// A page as large as its panel, which it writes down as its app is told that.
     #[derive(Clone, Default)]
-    struct Told(Arc<Mutex<[u32; 2]>>);
+    struct Told {
+        size: Arc<Mutex<[u32; 2]>>,
+        aside: bool,
+    }
+
+    impl Told {
+        fn aside() -> Told {
+            Told { aside: true, ..Told::default() }
+        }
+    }
+
+    /// `page`, its panel at the side or not.
+    fn standing<M>(page: NodeBuilder<M>, aside: bool) -> NodeBuilder<M> {
+        if aside { page.child(stands(panel::Place::Side).unwrap()) } else { page }
+    }
 
     impl App for Told {
         type Message = ();
 
         fn view(&self, context: &ViewContext) -> s4_rui::View<()> {
-            *self.0.lock().unwrap() = [context.columns(), context.rows()];
-            s4_rui::View::new(view::text("Peas"))
+            *self.size.lock().unwrap() = [context.columns(), context.rows()];
+            s4_rui::View::new(standing(view::column().text("Peas"), self.aside))
         }
 
         fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
@@ -2445,21 +2473,21 @@ pub(crate) mod tests {
     /// that changes, and its app is told it; any other view is as without one.
     #[test]
     fn a_view_at_the_side_has_the_size_of_the_panel_there() {
-        let (mut views, [aside, other]) = (Views::default(), [Told::default(), Told::default()]);
+        let (mut views, [aside, other]) = (Views::default(), [Told::aside(), Told::default()]);
         views.have_side(ONE);
-        let mut at_side = connect(&mut views, "aside", aside.clone()).at_side();
+        let mut at_side = connect(&mut views, "aside", aside.clone());
         let mut beside = connect(&mut views, "other", other.clone());
         for side in [ONE, OTHER] {
             views.have_side(side);
             assert!(views.gaze(0, None));
             until(&views, &mut [&mut at_side, &mut beside], |shown| {
                 [(side, true), (VIEWPORT, false)].iter().zip(shown).all(|(&(size, at_side), shown)| {
-                    let drawn = |shown: &&Shown| !shown.levels[0].solid.is_empty() && shown.at_side == at_side;
+                    let drawn = |shown: &&Shown| !shown.levels[0].solid.is_empty() && shown.place.is_some() == at_side;
                     shown.as_ref().filter(drawn).and_then(Shown::size) == Some(size)
                 })
             });
             for (told, size) in [(&aside, side), (&other, VIEWPORT)] {
-                assert_eq!(*told.0.lock().unwrap(), [size.columns, size.rows]);
+                assert_eq!(*told.size.lock().unwrap(), [size.columns, size.rows]);
             }
         }
     }
@@ -2475,7 +2503,7 @@ pub(crate) mod tests {
         for has_other in [false, true] {
             let mut views = Views::default();
             views.have_side(ONE);
-            let mut peas = connect(&mut views, "peas", Told::default()).at_side();
+            let mut peas = connect(&mut views, "peas", Told::aside());
             assert!(views.gaze(0, None));
             until(&views, &mut [&mut peas], |shown| levels_on(shown, 0).is_some_and(|on| !on[0].solid.is_empty()));
             assert!(!names(&views.shown(), None));
@@ -2489,7 +2517,7 @@ pub(crate) mod tests {
             // What stands in its place as the window closes stays at the side.
             views.views[0].as_mut().unwrap().asked = Some(1);
             assert!(views.gaze(0, None));
-            assert!(views.shown()[0].as_ref().unwrap().at_side);
+            assert!(views.shown()[0].as_ref().unwrap().place.is_some());
         }
     }
 
@@ -2498,23 +2526,22 @@ pub(crate) mod tests {
     /// to tell is told once there is.
     #[test]
     fn a_view_waits_for_the_one_of_its_new_size() {
-        let told = Told::default();
-        let mut steps = Steps::connecting(0, told.clone(), true);
+        let told = Told::aside();
+        let mut steps = Steps::connecting(0, told.clone());
         // After the viewer's own, however long that took.
         let then = Instant::now() + RELAYOUT;
-        (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
+        steps.viewer.side = Some(ONE);
         steps.settle();
-        assert_eq!(*told.0.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
+        assert_eq!(*told.size.lock().unwrap(), [VIEWPORT.columns, VIEWPORT.rows]);
         steps.viewer.resize(&mut steps.client, then).unwrap();
         assert_eq!(steps.viewer.lays_out_at(), Some(then + ANSWERS));
         {
             let handed = lock(&steps.viewer.shared);
-            assert!(
-                handed.shown.at_side && handed.shown.levels[0].ink == waits(aside(0), ONE, "app", false).levels[0].ink
-            );
+            let waits = waits(aside(0), ONE, "app", false);
+            assert!(handed.shown.place.is_some() && handed.shown.levels[0].ink == waits.levels[0].ink);
         }
         steps.settle();
-        assert_eq!(*told.0.lock().unwrap(), [ONE.columns, ONE.rows]);
+        assert_eq!(*told.size.lock().unwrap(), [ONE.columns, ONE.rows]);
         steps.viewer.resize(&mut steps.client, then).unwrap();
         assert!(steps.viewer.lays_out_at().is_some_and(|at| at <= then));
         steps.lay_out();
@@ -2534,19 +2561,20 @@ pub(crate) mod tests {
             assert_eq!(steps.viewer.told_size, told);
             (0..100).for_each(|_| steps.settle());
         }
-        assert_eq!(*told.0.lock().unwrap(), [OTHER.columns, OTHER.rows]);
+        assert_eq!(*told.size.lock().unwrap(), [OTHER.columns, OTHER.rows]);
     }
 
-    /// The view of `app` at the side, laid out there, in a window or on the glasses.
+    /// The view of `app`, which stands at the side, laid out there, in a window or on the glasses.
     fn at_side(app: impl App + Send, in_window: bool) -> Steps {
-        let mut steps = Steps::connecting(0, app, true);
+        let mut steps = Steps::connecting(0, app);
         (steps.viewer.side, steps.viewer.pointer) = (Some(SIDE), in_window);
-        steps.server = steps.server.at_side();
-        steps.settle();
-        steps.viewer.resize(&mut steps.client, Instant::now()).unwrap();
-        steps.settle();
-        steps.lay_out();
+        steps.goes();
         steps
+    }
+
+    /// `Joins` at the side.
+    fn joins_aside() -> Joins {
+        Joins(Arc::new(Mutex::new(Joining { aside: true, ..Joining::default() })))
     }
 
     /// On the glasses all of a view at the side stands there, its volumes and the keys too. A window has it
@@ -2554,7 +2582,8 @@ pub(crate) mod tests {
     #[test]
     fn all_of_a_view_at_the_side_stands_there() {
         for (in_window, place) in [(false, aside(0)), (true, 0)] {
-            let steps = at_side(Spinner::default(), in_window);
+            let spinner = Spinner(Arc::new(Mutex::new(Spin { aside: true, ..Spin::default() })));
+            let steps = at_side(spinner, in_window);
             let [(_, [from, to])] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else {
                 panic!("no volume")
             };
@@ -2564,17 +2593,38 @@ pub(crate) mod tests {
             let at: f32 = [0, 2].iter().map(|&i| (box_at.model[3][i] - top_left[i]) * across[i]).sum();
             assert!((from[0]..to[0]).contains(&(at / pixel)), "{in_window}: {}", at / pixel);
 
-            let mut steps = at_side(Joins::default(), in_window);
+            let mut steps = at_side(joins_aside(), in_window);
             steps.press(0);
             let levels = lock(&steps.viewer.shared).shown.levels.clone();
             assert!(levels.len() == 2 && levels.iter().all(|level| (level.panel, level.size) == (place, SIDE)));
         }
     }
 
+    /// A panel goes where its view says, and back, once the app had time to make a view of the size there. On
+    /// the glasses it glides from where it was, and in a window the look does.
+    #[test]
+    fn a_panel_goes_where_its_view_says() {
+        for (in_window, way) in [(false, scene::turned(aside(0))), (true, 0.0)] {
+            let joins = Joins::default();
+            let mut steps = at_side(joins.clone(), in_window);
+            for (is_aside, from) in [(true, -way), (false, way)] {
+                // The last way is over.
+                steps.viewer.glides = Went::default();
+                joins.0.lock().unwrap().aside = is_aside;
+                steps.press(2);
+                steps.goes();
+                let Shown { levels, place, .. } = lock(&steps.viewer.shared).shown.clone();
+                let (level, size) = (&levels[0], if is_aside { SIDE } else { VIEWPORT });
+                assert_eq!((level.size, place), (size, is_aside.then_some(panel::Place::Side)));
+                assert_eq!(level.glides.from, from, "{in_window}");
+            }
+        }
+    }
+
     /// The view on the first panel of an app that asks for a name, at the side on the glasses or not, and
     /// once the user picked the field or not, all risen to where it rests.
     pub(crate) fn asks(aside: bool, picked: bool) -> Shown {
-        let mut steps = if aside { at_side(Joins::default(), false) } else { Steps::new(Joins::default()) };
+        let mut steps = if aside { at_side(joins_aside(), false) } else { Steps::new(Joins::default()) };
         if picked {
             steps.press(0);
         }
@@ -2585,15 +2635,15 @@ pub(crate) mod tests {
     /// typed on.
     #[test]
     fn a_key_during_a_layout_shows_where_it_was_typed() {
-        let mut steps = Steps::connecting(0, Demo::default(), true);
-        (steps.viewer.side, steps.server) = (Some(ONE), steps.server.at_side());
+        let mut steps = Steps::connecting(0, joins_aside());
+        steps.viewer.side = Some(ONE);
         steps.settle();
         steps.lay_out();
         let (shared, sizes) = (steps.viewer.shared.clone(), Arc::new(Mutex::new(Vec::new())));
         let handed = sizes.clone();
         steps.viewer.wake = Some(Arc::new(move || handed.lock().unwrap().extend(lock(&shared).shown.size())));
         steps.viewer.side = Some(OTHER);
-        steps.type_meanwhile(&[Key::Down]);
+        steps.type_meanwhile(&[Key::Tab]);
         steps.lay_out();
         assert_eq!(*sizes.lock().unwrap(), [ONE, OTHER]);
     }
@@ -2678,15 +2728,15 @@ pub(crate) mod tests {
 
         /// The view of `app` on `panel`, its document taken but not laid out.
         fn connected_on(panel: usize, app: impl App + Send) -> Steps {
-            let mut steps = Steps::connecting(panel, app, false);
+            let mut steps = Steps::connecting(panel, app);
             steps.settle();
             steps
         }
 
-        /// The view of `app` on `panel`, and its shell's hello sent, which says whether it `has_side`.
-        fn connecting(panel: usize, app: impl App + Send, has_side: bool) -> Steps {
+        /// The view of `app` on `panel`, and its shell's hello sent.
+        fn connecting(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers::default()).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -2757,6 +2807,14 @@ pub(crate) mod tests {
                 assert_eq!(self.server.turn().unwrap(), ControlFlow::Continue(()));
                 self.viewer.receive(&mut self.client).unwrap();
             }
+        }
+
+        /// Lays the view out, once the app has answered where that says it stands.
+        fn goes(&mut self) {
+            self.settle();
+            self.viewer.resize(&mut self.client, Instant::now()).unwrap();
+            self.settle();
+            self.lay_out();
         }
 
         fn lay_out(&mut self) {
@@ -3936,6 +3994,8 @@ pub(crate) mod tests {
         full: bool,
         /// Whether the name is typed as a password.
         secret: bool,
+        /// Whether its panel is at the side.
+        aside: bool,
     }
 
     #[derive(Clone)]
@@ -3949,7 +4009,7 @@ pub(crate) mod tests {
         type Message = Join;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Join> {
-            let Joining { name, password, answered, full, secret: hidden } = self.0.lock().unwrap().clone();
+            let Joining { name, password, answered, full, secret: hidden, aside } = self.0.lock().unwrap().clone();
             if full {
                 return s4_rui::View::new(
                     view::column().child(view::button("Too late", Join::Answer).with_id(Id::root("name"))),
@@ -3960,7 +4020,7 @@ pub(crate) mod tests {
             let name = view::field(name, Join::Name).with_id(Id::root("name"));
             let name = if hidden { name.password() } else { name };
             let labelled = |label, field: s4_rui::Node<Join>| view::form_field(field).label(view::text(label));
-            let form = view::column()
+            let form = standing(view::column(), aside)
                 .padding(1.0)
                 .gap(1.0)
                 .child(view::text("Join the seed library"))
@@ -6500,6 +6560,7 @@ pub(crate) mod tests {
         steps: u32,
         at: i32,
         grown: bool,
+        aside: bool,
     }
 
     #[derive(Clone)]
@@ -6551,7 +6612,7 @@ pub(crate) mod tests {
             let volume = s4_rui::spatial::volume_at(volume_id(), extent).cuboid(cube).fallback(view::text("a box"));
             let buttons = view::row().button("‹", Turn::Move(-1)).button("›", Turn::Move(1));
             let buttons = buttons.button("spin", Turn::Spin).button("grow", Turn::Grow);
-            s4_rui::View::new(view::column().child(volume).child(buttons))
+            s4_rui::View::new(standing(view::column(), self.spin().aside).child(volume).child(buttons))
         }
 
         fn start(&mut self, cx: &mut Cx<Turn>) {

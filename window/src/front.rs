@@ -293,7 +293,7 @@ impl Front {
         };
         self.open = shown.each_ref().map(|shown| shown.as_ref()?.size());
         // While nothing was shown there is nothing to go from.
-        let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.at_side);
+        let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.place.is_some());
         self.look.stands(at_side.and_then(Shown::size), self.drawn.is_none());
         (0..).zip(&mut shown).for_each(|(panel, shown)| {
             shown.take_if(|_| !self.look.sees(panel));
@@ -328,6 +328,7 @@ pub(crate) mod tests {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         CLOSE, Host, Server,
+        panel::{Place, stands},
         s4_rui::{self, App, Cx, ListItem, Subscriptions, ViewContext, view},
         world::world,
     };
@@ -360,27 +361,38 @@ pub(crate) mod tests {
     /// A list, which says which row is pressed, and all that were. In its place it has a spinner
     /// after the first, and after the fourth a switch, which counts as that row. After the sixth it
     /// has something to settle before it is closed, for good, and being asked to counts as the seventh.
-    struct Rows(Vec<u64>);
+    struct Rows {
+        pressed: Vec<u64>,
+        /// Whether its panel is at the side.
+        aside: bool,
+    }
 
     impl App for Rows {
         type Message = u64;
 
         fn view(&self, _: &ViewContext) -> s4_rui::View<u64> {
             let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
-            s4_rui::View::new(match self.0.last() {
+            let page = match self.pressed.last() {
                 Some(0) => view::column().child(view::spinner()).build(),
-                Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
+                Some(3) => {
+                    view::column().child(view::switch("Lamp", self.pressed.len().is_multiple_of(2), |_| 3)).build()
+                }
                 Some(5 | 6) => {
                     view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build()
                 }
                 Some(9) => view::column().child(view::field("", |_| 9)).build(),
                 _ => view::list(rows, std::convert::identity).build(),
+            };
+            let aside = self.aside.then(|| stands(Place::Side).unwrap());
+            s4_rui::View::new(match aside {
+                Some(aside) => view::column().child(page).child(aside).build(),
+                None => page,
             })
         }
 
         fn update(&mut self, row: u64, _: &mut Cx<u64>) {
             println!("pressed {row}");
-            self.0.push(row);
+            self.pressed.push(row);
         }
     }
 
@@ -406,8 +418,7 @@ pub(crate) mod tests {
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
             if let Ok(host) = System::connect(connection).map_err(Into::into).and_then(Host::new) {
-                let host = if then == "aside" { host.at_side() } else { host };
-                let _ = host.serve("shell", Rows(Vec::new()));
+                let _ = host.serve("shell", Rows { pressed: Vec::new(), aside: then == "aside" });
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));

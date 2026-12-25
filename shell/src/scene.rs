@@ -34,7 +34,10 @@ use panels::{
     CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
     SWING, TURN, Target, Uv,
 };
-use s4_conduit::s4_protocol::{NodeId, Viewport};
+use s4_conduit::{
+    panel,
+    s4_protocol::{NodeId, Viewport},
+};
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
 use crate::{
@@ -360,6 +363,8 @@ pub struct Level {
     /// in front of the panel.
     pub moving: Vec<(Moving, Went)>,
     pub rose: Went,
+    /// How far to the left of where its panel stands it still is, in radians, and how that came.
+    pub glides: Went,
     /// Which of its quads are on their way to where they stand out, or back, or pressed.
     pub rising: Vec<(Raised, Went)>,
     /// The pills in its ink, whether each is to be seen, and since when it comes or goes.
@@ -385,6 +390,7 @@ impl Level {
             ink: Vec::new(),
             moving: Vec::new(),
             rose: Went::default(),
+            glides: Went::default(),
             rising: Vec::new(),
             pills: Vec::new(),
             surfaces: Vec::new(),
@@ -425,7 +431,7 @@ impl Level {
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
     /// later.
     fn moves(&self, time: Duration) -> bool {
-        self.rose.away(time) != 0.0
+        [self.rose, self.glides].iter().any(|went| went.away(time) != 0.0)
             || self.rising.iter().any(|(_, went)| went.away(time) != 0.0)
             || self.pills.iter().any(|(.., went)| went.fades(time) != 0.0)
             || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
@@ -514,6 +520,11 @@ impl Level {
                     }
                 }
             }
+        }
+        let glides = self.glides.away(time);
+        if glides != 0.0 {
+            let turn = Quat::from_rotation_vector([0.0, glides, 0.0]);
+            parts.iter_mut().flat_map(|part| part.to_mut()).for_each(|vertex| vertex.at = turn.rotate(vertex.at));
         }
         parts
     }
@@ -663,13 +674,13 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
 }
 
 /// What a panel shows, an app's view or a line of the shell's own, placed in the world:
-/// its levels, the nearest the viewer last, and the boxes of the view's volumes; and whether that
-/// is for the panel at the side.
+/// its levels, the nearest the viewer last, and the boxes of the view's volumes; and where its panel
+/// is to stand, if not as any other.
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
-    pub at_side: bool,
+    pub place: Option<panel::Place>,
 }
 
 impl Shown {
@@ -752,7 +763,7 @@ pub struct Scene<'a> {
     pub shift_behind: [f32; 2],
     /// What each panel that shows anything shows.
     pub world: Vec<&'a [Level]>,
-    /// The boxes in it, in parts: each view's.
+    /// The boxes in it, in parts: each view's, once its panel is where it stands.
     pub boxes: Vec<&'a [Cuboid]>,
     /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
@@ -821,7 +832,9 @@ impl<'a> Scene<'a> {
         stereo: Option<[u32; 2]>,
         shown: &'a [Option<Shown>; PANELS],
     ) -> Scene<'a> {
-        let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
+        let glides = |shown: &Shown| shown.levels.first().is_some_and(|level| level.glides.away(time) != 0.0);
+        let boxes = |shown: &'a Shown| if glides(shown) { &[] } else { &shown.boxes[..] };
+        let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], boxes(shown))).unzip();
         Scene {
             time,
             orientation,
@@ -1063,10 +1076,15 @@ pub(crate) fn aside(panel: usize) -> usize {
     PANELS + panel
 }
 
+/// How far left of the first panel the middle of `panel` is, in radians.
+pub(crate) fn turned(panel: usize) -> f32 {
+    let turns = if panel < PANELS { panel as f32 } else { (panel - PANELS) as f32 - ASIDE };
+    turns * TAU / PANELS as f32
+}
+
 /// The way across `panel` to its right, a unit.
 fn across(panel: usize) -> [f32; 3] {
-    let turns = if panel < PANELS { panel as f32 } else { (panel - PANELS) as f32 - ASIDE };
-    let (sin, cos) = (turns * TAU / PANELS as f32).sin_cos();
+    let (sin, cos) = turned(panel).sin_cos();
     [cos, 0.0, -sin]
 }
 
@@ -1519,7 +1537,27 @@ pub(crate) mod tests {
         Quat::from_rotation_vector([0.0, degrees.to_radians(), 0.0])
     }
 
-    /// The panel at the side leaves free what `Host::at_side` says, two metres away, for either eye, and so
+    /// What glides from another place in the ring is seen there first, then on its way, and at last where its
+    /// panel is; and only then do its boxes show.
+    #[test]
+    fn a_panel_glides_from_where_it_was() {
+        let quads = [Quad { rect: [[90.0, 50.0], [300.0, 400.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] }];
+        let glides = Went { from: super::turned(aside(1)) - super::turned(1), since: GOES };
+        let level = Level { panel: 1, ink: placed(1, &quads), glides, ..Level::default() };
+        let boxes = [cuboid([0.0; 3], Quat::IDENTITY, [1.0; 3], [0; 3])].into();
+        let mut shown = [const { None }; PANELS];
+        shown[1] = Some(Shown { levels: [level].into(), boxes, ..Shown::default() });
+        let seen = |time| {
+            let scene = Scene::new(time, Quat::IDENTITY, FOV, None, &shown);
+            let [_, ink, _] = &scene.runs()[..] else { panic!("{:?}", scene.runs()) };
+            (ink.parts.concat(), scene.moves(), scene.instances().count())
+        };
+        let ((first, moves, boxes), there) = (seen(GOES), placed(aside(1), &quads));
+        assert!(moves && boxes == 0 && first.iter().zip(&there).all(|(a, b)| near(a.at, b.at)), "{first:?} {there:?}");
+        assert!(seen(GOES * 3 / 2).0 != first && seen(2 * GOES) == (placed(1, &quads), false, 1));
+    }
+
+    /// The panel at the side leaves free what `panel::Place::Side` says, two metres away, for either eye, and so
     /// does the next one to the left, at its side too; and with the head turned 5° to it, each eye has a
     /// thing there in sight, and all of the panel's surface. Who turns to its middle faces it as any other.
     #[test]
@@ -1554,7 +1592,7 @@ pub(crate) mod tests {
             let shown: [_; PANELS] = std::array::from_fn(|panel| {
                 let at_side = sides >> panel & 1 == 1;
                 let (place, size) = if at_side { (aside(panel), SIDE) } else { (panel, VIEWPORT) };
-                Some(Shown { levels: [Level::empty(place, size)].into(), at_side, ..Shown::default() })
+                Some(Shown { levels: [Level::empty(place, size)].into(), ..Shown::default() })
             });
             for look in (-180..180).map(|degrees| left(degrees as f32)) {
                 let looked: Vec<_> =
