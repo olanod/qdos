@@ -35,13 +35,15 @@ impl Quat {
         [x, y, z].map(|c| by * c)
     }
 
-    /// The shortest rotation that turns the direction `from` into `to`; about x for
-    /// opposite ones.
+    /// The shortest rotation that turns the direction `from` into `to`; for opposite ones about
+    /// what of x is across them, or of y if they are nearer to x.
     pub fn between(from: [f32; 3], to: [f32; 3]) -> Quat {
         let ([x, y, z], dot) = (cross(from, to), dot(from, to));
         let w = dot + norm(from) * norm(to);
         if w < 1e-6 * norm(from) * norm(to) {
-            return Quat { w: 0.0, x: 1.0, y: 0.0, z: 0.0 };
+            let axis = if from[0].abs() < 0.7 * norm(from) { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let [x, y, z] = cross(cross(from, axis), from);
+            return Quat { w: 0.0, x, y, z }.normalized();
         }
         Quat { w, x, y, z }.normalized()
     }
@@ -147,6 +149,9 @@ pub(crate) mod tests {
             let turned = Quat::between(from, to).rotate(from);
             assert!(near(turned.map(|c| c / norm(from)), to.map(|c| c / norm(to)), 1e-6), "{turned:?}");
         }
-        assert!(near(Quat::between([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]).rotate([0.0, 1.0, 0.0]), [0.0, -1.0, 0.0], 1e-6));
+        for from in [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [0.8, 0.6, 0.0]] {
+            let to = from.map(|c: f32| -c);
+            assert!(near(Quat::between(from, to).rotate(from), to, 1e-6), "{from:?}");
+        }
     }
 }
