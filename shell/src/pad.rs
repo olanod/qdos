@@ -144,6 +144,13 @@ impl Pad {
         Pad { page, wave, spaced, size, middle, since, aim, does, layout, kept, view, places }
     }
 
+    /// Has them stand on a panel of this `size`, by the `field` typed in, if that shows, once it is another.
+    pub fn fits(&mut self, size: Viewport, field: Option<Rect>) {
+        if self.size != size {
+            (self.size, self.middle) = (size, beside(field.unwrap_or([self.middle; 2]), size));
+        }
+    }
+
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
     /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
     /// last at once. The one to speak shows the `wave` while the user does; without a `language` they can't
@@ -487,6 +494,11 @@ pub(crate) mod tests {
     /// Where a head looks at the middle of the key `label` of `pad`.
     pub(crate) fn at(pad: &Pad, label: &str) -> Aim {
         towards(pad, middle(pad, label))
+    }
+
+    /// Whether `pad` stands by the `field` on a panel of this `size`.
+    pub(crate) fn is_by(pad: &Pad, field: Rect, size: Viewport) -> bool {
+        (pad.size, pad.middle) == (size, beside(field, size))
     }
 
     /// Whether `pad` shows `text`, on a key or over them.
