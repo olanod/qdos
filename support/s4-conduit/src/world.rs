@@ -4,7 +4,9 @@
 use std::{ops::RangeInclusive, time::Duration};
 
 use models::{Group, Model, Name, Pose, limits};
-use s4_protocol::{FILES_PROPERTY, FiniteF64, Integer, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
+use s4_protocol::{
+    FILES_PROPERTY, FiniteF64, Identifier, Integer, NodeId, TypeRef, UiEvent, Value, WidgetInstance, spatial::Transform,
+};
 use s4_rui::{BuildError, File, Key, Node, NodeBuilder, extension};
 
 use crate::LIMITS;
@@ -29,6 +31,8 @@ const HAS_FLOOR: &str = "floor";
 /// come there; and whether a haze comes in place of the way.
 const SEEN: &str = "seen";
 const FADES: &str = "fades";
+/// The world's too: whether its app is to be told once it is there, by an action of this name, with the `POSE`.
+const ARRIVES: &str = "arrives";
 
 /// How high the shell's own floor is, in metres from the eye of who sees it.
 pub const FLOOR: f32 = -0.95;
@@ -128,6 +132,42 @@ pub fn goes<M>(world: NodeBuilder<M>, way: &[(Pose, Duration)]) -> NodeBuilder<M
 /// again, in so long together, and it has the new pose from the middle of that time on.
 pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilder<M> {
     goes(world, &[(pose, time)]).prop(FADES, Value::Bool(true))
+}
+
+/// The same `world`, one that [`goes`] or [`fades`] elsewhere, but its app is told once it is there, each time that the
+/// way has another last pose than before: by the message that `map` makes of that pose, as the world rests there and no
+/// haze is before it any more. So something can begin there, or what was left behind can go, however long it took. The
+/// first pose counts too, as the world shows; and one named again before the world set out, as it is there still.
+///
+/// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
+/// never hears.
+///
+/// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
+/// may never come, as from a shell that draws no world: what the user needs should not wait for it.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use s4_conduit::{
+///     models::Pose,
+///     s4_rui::{BuildError, NodeBuilder},
+///     world::{arrives, goes, without_floor},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Arrived(Pose),
+/// }
+///
+/// fn garden(to: Pose) -> Result<NodeBuilder<Message>, BuildError> {
+///     arrives(goes(without_floor()?, &[(to, Duration::from_secs(2))]), Message::Arrived)
+/// }
+/// ```
+pub fn arrives<M>(
+    world: NodeBuilder<M>,
+    map: impl Fn(Pose) -> M + Send + 'static,
+) -> Result<NodeBuilder<M>, BuildError> {
+    world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
 }
 
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
@@ -252,7 +292,6 @@ pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
 /// The world of the view whose `root` this is, if it has one. A thing of which the document names no
 /// files has none.
 pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
-    let is = |node: &&WidgetInstance, kind| node.kind.as_str() == kind && node.kind.major() == MAJOR;
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let things = world.children.iter().filter(|child| is(child, THING)).map(named).collect();
     let seen = world.props.get(SEEN).map(|way| {
@@ -260,6 +299,20 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
         Seen { way, fades: world.props.get(FADES) == Some(&Value::Bool(true)) }
     });
     Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things })
+}
+
+/// What tells the app of the view with this `root` that its world is seen from there now, if it asks for that and has
+/// it go nowhere else since.
+pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
+    let world = root.children.iter().find(|child| is(child, WORLD))?;
+    let Some(Value::Array(way)) = world.props.get(SEEN) else { return None };
+    let is_there = way.last().is_some_and(|last| place(last).0 == Some(at));
+    let name = Identifier::new(ARRIVES).ok().filter(|_| world.props.get(ARRIVES) == Some(&Value::Bool(true)))?;
+    is_there.then(|| UiEvent::Action { node: world.id, name, value: numbers(at) })
+}
+
+fn is(node: &WidgetInstance, kind: &str) -> bool {
+    node.kind.as_str() == kind && node.kind.major() == MAJOR
 }
 
 /// One of a way.

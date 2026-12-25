@@ -279,7 +279,9 @@ impl Open {
     fn draw(&mut self, front: &mut Front) -> Result<()> {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        front.frame(|scene, world| self.gpu.draw(size, scene, world, || self.window.pre_present_notify()))
+        front.frame(|scene, world| self.gpu.draw(size, scene, world, || self.window.pre_present_notify()))?;
+        front.rests(self.gpu.rests());
+        Ok(())
     }
 }
 

@@ -120,6 +120,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use models::Pose;
 use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View, Way};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -229,12 +230,18 @@ struct Shared {
     lost: AtomicBool,
     unsettled: AtomicBool,
     world: Mutex<Option<Things>>,
+    rests: Mutex<Option<Pose>>,
     cpu: AtomicU64,
 }
 
 impl Shared {
     fn world(&self) -> MutexGuard<'_, Option<Things>> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where its world rests now, if it is the one that shows.
+    fn rests(&self) -> MutexGuard<'_, Option<Pose>> {
+        self.rests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the next keys are for the view alone or for none, or may be by what waits for its
@@ -394,9 +401,13 @@ impl Giver {
     /// for a thread that ended is lost.
     fn give(&self, input: Input) -> bool {
         let given = !matches!(self.queue.try_send(input), Err(TrySendError::Full(_)));
-        // A pipe that is full wakes the thread as well, and Rust's runtime ignores SIGPIPE.
-        let _ = rustix::io::write(&self.wake, &[0]);
+        self.wakes();
         given
+    }
+
+    /// Wakes the thread. A pipe that is full does as well, and Rust's runtime ignores SIGPIPE.
+    fn wakes(&self) {
+        let _ = rustix::io::write(&self.wake, &[0]);
     }
 }
 
@@ -559,8 +570,20 @@ impl Views {
     /// What stands in the world, if one is to show now: while an app says so that may have one, and runs,
     /// and its view goes on.
     pub fn world(&self) -> Option<Things> {
-        let mut views = self.views.iter().flatten().filter(|view| view.runs && !view.ended());
-        views.find_map(|view| view.shared.world().clone())
+        self.worlds().find_map(|view| view.shared.world().clone())
+    }
+
+    /// Takes in where the world that shows rests now, if it does: its app is told once that is the place it named last.
+    pub fn rests(&self, at: Option<Pose>) {
+        let Some(view) = self.worlds().find(|view| view.shared.world().is_some()) else { return };
+        if mem::replace(&mut *view.shared.rests(), at) != at && at.is_some() {
+            view.inputs.wakes();
+        }
+    }
+
+    /// The views whose world may show.
+    fn worlds(&self) -> impl Iterator<Item = &AppView> {
+        self.views.iter().flatten().filter(|view| view.runs && !view.ended())
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -807,6 +830,8 @@ struct Viewer {
     overfull: bool,
     /// What stands in its world.
     stands: Stands,
+    /// Where the app has it go in the end, and whether the app was told that it is there.
+    goes: (Option<Pose>, bool),
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -892,6 +917,7 @@ impl Viewer {
                 lost: AtomicBool::new(false),
                 unsettled: AtomicBool::new(false),
                 world: Mutex::default(),
+                rests: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -901,6 +927,7 @@ impl Viewer {
             pictures: Vec::new(),
             overfull: false,
             stands: Stands::default(),
+            goes: (None, false),
             kept,
             lost: false,
             says_lost: false,
@@ -953,7 +980,8 @@ impl Viewer {
             let draws = self.posed || self.kept.is_on_way();
             let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
-            let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
+            let again = (self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some())
+                .then(|| Instant::now() + RELAYOUT);
             let heard = (self.speaks.is_some() || self.is_to_listen()).then(|| Instant::now() + READS);
             let due = [self.lays_out_at(), draw, dwells, self.comes_up, self.pills.goes(), again, heard]
                 .into_iter()
@@ -1055,6 +1083,10 @@ impl Viewer {
                     let world = client.world();
                     let files: BTreeSet<_> =
                         world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
+                    let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
+                    if end != self.goes.0 {
+                        self.goes = (end, false);
+                    }
                     let things = self.stands.named(world);
                     self.shows_things(things);
                     let named = named(client);
@@ -1092,6 +1124,9 @@ impl Viewer {
 
     /// Gives the frames what stands in the world. What stood there is freed only once they can go on.
     fn shows_things(&self, things: Option<Things>) {
+        if things.is_none() {
+            *self.shared.rests() = None;
+        }
         let last = mem::replace(&mut *self.shared.world(), things);
         drop(last);
     }
@@ -1842,9 +1877,20 @@ impl Viewer {
         }
     }
 
-    /// Tells the app what it is to know of what is kept, and was not told. Whether it was
+    /// Where its world is to be in the end, once it is there and until the app is told.
+    fn is_there(&self) -> Option<Pose> {
+        let (to, is_told) = self.goes;
+        to.filter(|_| !is_told && *self.shared.rests() == to)
+    }
+
+    /// Tells the app what it is to know of its world and of what is kept, and was not told. Whether it was
     /// told all that comes before a press.
     fn report(&mut self, client: &mut Client) -> Result<bool, &'static str> {
+        if let Some(to) = self.is_there()
+            && client.arrived(to).map_err(|e| ended(&e))?
+        {
+            self.goes.1 = true;
+        }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
             let may_wait = matches!(event, UiEvent::Scrolled { .. });
@@ -2098,7 +2144,7 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
             Subscriptions, Tone, ViewContext, view,
         },
-        world::{Body, thing, world},
+        world::{Body, arrives, goes, thing, without_floor, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
@@ -2426,6 +2472,64 @@ pub(crate) mod tests {
             until(&views, &mut [], |_| views.views[1].as_ref().is_some_and(AppView::ended));
             assert!(views.world().is_none());
         }
+    }
+
+    /// Whose world goes so far to the right as it was told last, and how often it heard that this is there.
+    struct Arrives(mpsc::Receiver<f32>, f32, usize);
+
+    impl App for Arrives {
+        type Message = bool;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
+            let way = [(right(self.1), Duration::from_secs(1))];
+            let world = arrives(goes(without_floor().unwrap(), &way), |_| true).unwrap();
+            s4_rui::View::new(view::column().text(".".repeat(self.2)).child(world))
+        }
+
+        fn update(&mut self, arrived: bool, _cx: &mut Cx<bool>) {
+            self.1 = self.0.try_recv().unwrap_or(self.1);
+            self.2 += usize::from(arrived);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<bool> {
+            Subscriptions::new().timer("look", 5, |_| false)
+        }
+    }
+
+    fn right(at: f32) -> models::Pose {
+        models::Pose { at: [at, -4.3, 0.1], turn: [0.1, 0.7, -0.2, 0.6], scale: [0.17; 3] }
+    }
+
+    /// The app whose world shows hears that it is there once for each last place that it names, also if the world is
+    /// there still.
+    #[test]
+    fn an_app_hears_that_its_world_is_there() {
+        let mut views = Views::default();
+        let _other = connect(&mut views, "other", Counter::default());
+        let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, true);
+        let mut demo = Server::new(view, Arrives(told, 0.0, 0)).unwrap();
+        let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
+        let none =
+            ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
+        let mut hears = |to: Option<f32>, rests: Option<f32>| {
+            if let Some(to) = to {
+                tell.send(to).unwrap();
+                let goes = || Some(views.world()?.seen?.way.last()?.0);
+                until(&views, &mut [&mut demo], |_| goes() == Some(right(to)));
+            }
+            views.rests(rests.map(right));
+            // Long enough for a second word to come.
+            let until_then = Instant::now() + Duration::from_millis(300);
+            ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
+        };
+        assert_eq!(hears(None, None), 0);
+        let dot = hears(None, Some(0.0));
+        assert!(dot > 0);
+        assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
+        assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
+        assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
+        assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
     }
 
     /// A notice is on its panel, above its middle and clear of the reticle there.
