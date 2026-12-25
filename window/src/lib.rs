@@ -21,7 +21,7 @@ use qdos_shell::{
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
     platform::wayland::WindowAttributesExtWayland,
@@ -222,11 +222,11 @@ impl ApplicationHandler for Shell {
             return desktop.exit();
         }
         self.apps.face(|app| self.front.faces(app, Instant::now()));
+        self.looks_behind();
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
-        self.front.looks_behind(self.front.looks_past().and_then(|look| gpu.looked_on(look)));
         let due = self.front.due(gpu.again()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
@@ -252,8 +252,19 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
+    /// Tells the front where the pointer is on what a screen in the world shows, if it is on that.
+    fn looks_behind(&mut self) {
+        let Some(open) = &self.open else { return };
+        self.front.looks_behind(self.front.looks_past().and_then(|look| open.gpu.looked_on(look)));
+    }
+
     /// What the user and the desktop do that the front is told of.
     fn told(&mut self, event: WindowEvent) {
+        if let WindowEvent::Touch(_) = event {
+            // Put down and lifted between two frames, it was not told yet what is there.
+            self.looks_behind();
+        }
+        let scale = self.open.as_ref().map_or(1.0, |open| open.window.scale_factor() as f32);
         let front = &mut self.front;
         match event {
             WindowEvent::Resized(size) => front.resize(size.into()),
@@ -275,6 +286,7 @@ impl Shell {
                 (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
                 _ => {}
             },
+            WindowEvent::Touch(Touch { id, phase, location, .. }) => front.touch(id, phase, location.into(), scale),
             WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, up), .. } => front.wheel(-NOTCH * up),
             WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(by), .. } => front.swipe(by.into()),
             _ => {}
