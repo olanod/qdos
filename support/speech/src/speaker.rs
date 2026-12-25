@@ -2,12 +2,16 @@
 //! gives it a text, and hears once that is said, or why not. The sound itself never crosses.
 //!
 //! One text is said at a time: a newer one cuts the older. Each has one [`FromSpeaker`], and once that
-//! has come it is silent: the shell may then open a microphone.
+//! has come it has closed its stream to the speakers: only what the sound server and the device still hold
+//! sounds on, for a moment.
+
+use std::fmt;
 
 use conduits::{Conduit, Message};
 use serde::{Deserialize, Serialize};
 
-use crate::{LINE_MAX, Line};
+/// The most characters of a [`Text`]: about a minute.
+pub const TEXT_MAX: usize = 1000;
 
 /// The shell's end.
 pub type ShellEnd = Conduit<ToSpeaker, FromSpeaker>;
@@ -18,14 +22,40 @@ pub type SpeakerEnd = Conduit<FromSpeaker, ToSpeaker>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToSpeaker {
     /// Say this from now on. Each has an id of its own.
-    Say { id: u32, voice: Voice, text: Line },
+    Say { id: u32, voice: Voice, text: Text },
     /// Be silent. Changes nothing if it is already.
     Stop,
 }
 
 impl Message for ToSpeaker {
-    /// The longest, a `Say`: two tags, an id of five bytes, and a line with a length of two.
-    const MAX_LEN: usize = 2 + 5 + 2 + LINE_MAX;
+    /// The longest, a `Say`: two tags, an id of five bytes, and a text with a length of two.
+    const MAX_LEN: usize = 2 + 5 + 2 + 4 * TEXT_MAX;
+}
+
+/// A text to say, of at most [`TEXT_MAX`] characters: whatever an app sent, in lines or not. The one that
+/// speaks makes of it what can be said. Its `Debug` doesn't tell it, so that no log does.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Text(String);
+
+impl Text {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Text {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.chars().count() > TEXT_MAX { Err("a text that is too long") } else { Ok(Self(text)) }
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Text(..)")
+    }
 }
 
 /// What came of the text with this id.
@@ -72,7 +102,9 @@ mod tests {
 
     #[test]
     fn messages_come_back_as_they_went() {
-        let say = ToSpeaker::Say { id: u32::MAX, voice: Voice::Thin, text: Line::new(&"x".repeat(LINE_MAX)).unwrap() };
+        assert!(Text::try_from("x".repeat(TEXT_MAX + 1)).is_err());
+        let text = Text::try_from("\u{10000}".repeat(TEXT_MAX)).unwrap();
+        let say = ToSpeaker::Say { id: u32::MAX, voice: Voice::Thin, text };
         assert_eq!(encode(&say).unwrap().len(), ToSpeaker::MAX_LEN);
         for ask in [say, ToSpeaker::Stop] {
             assert_eq!(decode(&encode(&ask).unwrap()), Ok(ask));

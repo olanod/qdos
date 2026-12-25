@@ -211,7 +211,12 @@ impl Speech {
             if let Some(rest) = self.piece.get(self.played..).filter(|rest| !rest.is_empty()) {
                 let speakers = match &mut self.speakers {
                     Some(speakers) => speakers,
-                    none => none.insert(open()?),
+                    none => {
+                        let speakers = none.insert(open()?);
+                        // That may have taken long, too.
+                        self.since = Instant::now();
+                        speakers
+                    }
                 };
                 match speakers.write(rest)? {
                     0 => return Ok(false),
@@ -234,7 +239,7 @@ impl Speech {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maker::tests::{Words, line};
+    use crate::maker::tests::{Words, text};
     use qdos::{FromUser, SystemEnd, ToUser, VERSION, apps::Name};
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::speaker::{ShellEnd, Voice};
@@ -296,8 +301,8 @@ mod tests {
             Self { process, shell, speakers }
         }
 
-        fn say(&self, id: u32, text: &str) {
-            self.shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: line(text) }).unwrap();
+        fn say(&self, id: u32, words: &str) {
+            self.shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: text(words) }).unwrap();
         }
 
         /// Goes on until the speakers got so much, for as many asks.
@@ -398,7 +403,7 @@ mod tests {
         for id in [1, 2] {
             let shell = conduit(SHELL);
             assert!(matches!(conduit("notes").recv(), Err(Error::Closed)), "another app gets nothing");
-            shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: line("a try") }).unwrap();
+            shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: text("a try") }).unwrap();
             assert_eq!(shell.recv().unwrap(), FromSpeaker { id, said: Said::Refused });
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();

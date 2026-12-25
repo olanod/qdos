@@ -35,14 +35,12 @@ use english::English;
 use model::Model;
 use pinned::Pinned;
 pub use process::run;
-pub use speech::speaker::Voice;
+pub use speech::speaker::{TEXT_MAX, Voice};
 
 /// Samples a second of the sound, which is in one channel.
 pub const RATE: usize = 24_000;
 
-/// The most characters of a text: about a minute.
-pub const TEXT_MAX: usize = 1000;
-/// And the most phonemes of it, some three minutes: numbers and signs are far longer said than written.
+/// The most phonemes of a text, some three minutes: numbers and signs are far longer said than written.
 const SOUND_MAX: usize = 3000;
 
 /// The quiet between two pieces, in samples, beside the little that each has.

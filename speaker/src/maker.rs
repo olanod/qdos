@@ -13,7 +13,7 @@ use std::{
 };
 
 use rustix::event::{EventfdFlags, eventfd};
-use speech::{Line, speaker::Voice};
+use speech::speaker::{Text, Voice};
 
 use crate::Speaker;
 
@@ -42,7 +42,7 @@ struct Shared {
 }
 
 struct Ask {
-    text: Line,
+    text: Text,
     voice: Voice,
     gives: SyncSender<Piece>,
 }
@@ -67,7 +67,7 @@ impl Maker {
 
     /// The sound of `text`, in place of any other that is still to be made. It ends after the last piece,
     /// or an error. No more than two pieces are made ahead; once it is dropped, none but the one at hand.
-    pub fn sound(&self, text: Line, voice: Voice) -> Receiver<Piece> {
+    pub fn sound(&self, text: Text, voice: Voice) -> Receiver<Piece> {
         let (gives, sound) = sync_channel(1);
         *self.0.next() = Some(Ask { text, voice, gives });
         self.0.asked.notify_one();
@@ -153,20 +153,20 @@ pub mod tests {
         }
     }
 
-    pub fn line(text: &str) -> Line {
-        Line::new(text).unwrap()
+    pub fn text(text: &str) -> Text {
+        text.to_owned().try_into().unwrap()
     }
 
     #[test]
     fn it_makes_one_text_at_a_time() {
         let maker = Maker::new(|| Ok(Words), Duration::MAX).unwrap();
-        let old = maker.sound(line("one two three four five"), Voice::Plain);
+        let old = maker.sound(text("one two three four five"), Voice::Plain);
         assert_eq!(old.recv().unwrap().unwrap(), [3; 10]);
         // The old one is still wanted, so this waits.
-        let new = maker.sound(line("three"), Voice::Plain);
+        let new = maker.sound(text("three"), Voice::Plain);
         assert_eq!(old.iter().count(), 4);
         assert_eq!(new.iter().map(Result::unwrap).collect::<Vec<_>>(), [[5; 10]]);
-        assert!(maker.sound(line("no"), Voice::Plain).recv().unwrap().is_err());
+        assert!(maker.sound(text("no"), Voice::Plain).recv().unwrap().is_err());
     }
 
     #[test]
@@ -177,7 +177,7 @@ pub mod tests {
             if LOADS.fetch_add(1, Ordering::Relaxed) == 0 { Err(io::ErrorKind::NotFound.into()) } else { Ok(Words) }
         };
         let maker = Maker::new(load, Duration::from_millis(1)).unwrap();
-        let says = |text| maker.sound(line(text), Voice::Plain).iter().filter(Result::is_ok).count();
+        let says = |words| maker.sound(text(words), Voice::Plain).iter().filter(Result::is_ok).count();
         assert_eq!(LOADS.load(Ordering::Relaxed), 0);
         assert_eq!(says("one two"), 0);
         assert_eq!(says("one two"), 2);
