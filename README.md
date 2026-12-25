@@ -72,8 +72,9 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and again on a card written anew, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
-| `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation once `just hears` has fetched the models |
+| `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation and speech once `just hears` and `just says` have fetched the models |
 | `just hears` | fetch the models that hear, 286 MB, into `target/models/`, and test them on two clips |
+| `just rings` | measure, by three soft tones and the microphone, how long this desktop's speakers sound on after a cut |
 | `just says [text] [voice]` | fetch the model that speaks, 29 MB, into `target/models/`, and say the text through this desktop's speakers, `plain`, `calm`, `light`, `deep` or `thin` |
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |

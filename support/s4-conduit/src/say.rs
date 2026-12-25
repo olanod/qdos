@@ -57,12 +57,13 @@ pub(crate) const BEGUN: EffectOutput = EffectOutput::Resource { id: u64::MAX, ac
 /// }
 /// ```
 ///
-/// The text is [`Said::Refused`] if the shell doesn't let this app speak, or has nothing to speak with; if
-/// the view doesn't show, or the user has pressed nothing in it yet; while the microphone is open, or a
-/// field waits for it; and if it is of more than 1000 characters, or far longer said than written, or has
-/// nothing to say in it. So what it tells the user is to be on the view too. It is [`Said::Cut`] as soon as
-/// the user presses anything or is to be heard, or another app speaks. If the app says another text
-/// meanwhile, that one cuts it, and the app hears only of the newer.
+/// It needs no press: an app may greet the user as it starts. The text is said while the view is the one
+/// before the user, and waits up to 10 seconds until it is, as while the window opens, and for something that
+/// speaks. Then it is [`Said::Refused`]; and at once if the shell doesn't let this app speak; while the
+/// microphone is open, or a field waits for it; and if it is of more than 1000 characters, or far longer said
+/// than written, or has nothing to say in it. So what it tells the user is to be on the view too. It is
+/// [`Said::Cut`] as soon as the user presses anything, is to be heard, or turns to another view or window. If
+/// the app says another text meanwhile, that one cuts it, and the app hears only of the newer.
 pub fn say<M>(
     text: impl Into<String>,
     voice: Voice,

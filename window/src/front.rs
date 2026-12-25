@@ -20,7 +20,7 @@ use qdos_shell::{
     Result, clock,
     gpu::Things,
     scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
-    views::{Clipboard, Typed, Views, notice},
+    views::{Clipboard, May, Typed, Views, notice},
     voice::Marker,
 };
 use rustix::time::ClockId;
@@ -113,10 +113,9 @@ impl Front {
         }
     }
 
-    /// Shows the view of the app `name`, over its conduit `view`. It `may_have_world` behind the panels,
-    /// if it wants one.
-    pub fn connect(&mut self, name: &str, view: OwnedFd, may_have_world: bool) {
-        self.views.connect(name, view, may_have_world);
+    /// Shows the view of the app `name`, over its conduit `view`. It `may` do so much beside.
+    pub fn connect(&mut self, name: &str, view: OwnedFd, may: May) {
+        self.views.connect(name, view, may);
     }
 
     /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
@@ -541,7 +540,7 @@ pub(crate) mod tests {
             let (said, stdout) = pipe().unwrap();
             let mut app = app(if ["aside", "top", "cards"].contains(&name) { name } else { "ends" });
             app.stdout(stdout);
-            front.connect(name, apps.start(name, app, wake.clone()).unwrap(), false);
+            front.connect(name, apps.start(name, app, wake.clone()).unwrap(), May::default());
             let (tell, told) = channel();
             thread::spawn(move || {
                 for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
@@ -854,7 +853,7 @@ pub(crate) mod tests {
         let (wake, woken) = channel();
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("garden", shell, true);
+        front.connect("garden", shell, May { have_world: true, ..May::default() });
         let (tell, told) = channel();
         let mut server = Some(Server::new(view, Outside(told, false)).unwrap());
         let mut drawn = false;
@@ -910,7 +909,7 @@ pub(crate) mod tests {
         let (wake, woken) = channel();
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("garden", shell, false);
+        front.connect("garden", shell, May::default());
         let (tell, told) = channel();
         // Until the window is gone.
         thread::spawn(move || {
@@ -955,7 +954,7 @@ pub(crate) mod tests {
     fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
         let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
         let (shell, ear) = ShellEnd::pair().unwrap();
-        front.connect("voice", rustix::io::dup(&shell).unwrap(), false);
+        front.connect("voice", rustix::io::dup(&shell).unwrap(), May::default());
         click(&mut front, SIZE, 0, row(9.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(9));
         rest(&mut front, &woken);
@@ -1137,7 +1136,7 @@ pub(crate) mod tests {
         // No app is at the other end, of which the view's thread is to tell the window: it is
         // kept there, and takes nothing it is given.
         let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("gone", view, false);
+        front.connect("gone", view, May::default());
         let start = Instant::now();
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {

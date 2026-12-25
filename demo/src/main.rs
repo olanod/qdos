@@ -3,7 +3,7 @@
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
 //! before its window is closed over one. It asks the user for a text file, and says how long
 //! that is. A switch asks for a world behind the panels, if the demo may have one, with a globe in
-//! it that buttons move and turn.
+//! it that buttons move and turn. A button has the item selected said aloud, if the demo may speak.
 
 mod globe;
 
@@ -20,7 +20,7 @@ use qdos::{
     files::{Chosen, Endings, NoFile},
 };
 use s4_conduit::{
-    CLOSE, Error, Files, Host,
+    CLOSE, Error, Files, Host, Said, Voice,
     models::Pose,
     s4_protocol::CrossAlign,
     s4_rui::{
@@ -29,6 +29,7 @@ use s4_conduit::{
         spatial::{self, Transform},
         view,
     },
+    say,
     world::{Body, FLOOR, thing, world},
 };
 
@@ -74,6 +75,8 @@ struct Demo {
     /// What it asks for a file by, and what it says of the last.
     files: Files,
     file: String,
+    /// What came of the last text it had said.
+    said: Option<Said>,
 }
 
 #[derive(Clone)]
@@ -88,6 +91,8 @@ enum Msg {
     TurnGlobe,
     Open,
     Opened(Result<Arc<Chosen>, NoFile>),
+    Say,
+    Said(Said),
     Close,
     Stay,
     End,
@@ -130,7 +135,11 @@ impl App for Demo {
                 let list = view::list(items, Msg::Select).selected(self.selected).build();
                 row.child(list).column(|column| column.child(volume).child(moves))
             })
-            .text(format!("Selected: {selected}"))
+            .row(|row| {
+                let row = row.gap(1.0).align(CrossAlign::Center);
+                let row = row.text(format!("Selected: {selected}")).button("Say it", Msg::Say);
+                if self.said == Some(Said::Refused) { row.text("It can't be said now") } else { row }
+            })
             .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file))
             .child(view::switch("A world behind the panels", self.world, Msg::World));
         let page = if self.world {
@@ -185,6 +194,12 @@ impl App for Demo {
                     Err(NoFile::Elsewhere | NoFile::NoPicker) => "No file can be opened here".into(),
                 };
             }
+            Msg::Say => {
+                let selected = ITEMS.get(self.selected as usize).unwrap_or(&"Nothing");
+                cx.effect(say(format!("{selected} is selected."), Voice::Plain, Msg::Said).expect("valid names"));
+                self.said = None;
+            }
+            Msg::Said(said) => self.said = Some(said),
             Msg::Close => self.asks = true,
             Msg::Stay => self.asks = false,
             Msg::End => cx.exit(),
@@ -236,6 +251,7 @@ fn run() -> Result<(), Error> {
         turned: 0,
         files,
         file,
+        said: None,
     };
     host.serve("shell", demo)
 }

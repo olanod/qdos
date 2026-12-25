@@ -40,16 +40,18 @@ pictures driver="/usr/lib/libvulkan_intel.so":
     $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all a_box_hides_one_just_within_it gpu::tests::sent
     cargo test -p qdos-shell a_window_changes_its_size -- --ignored
 
-# `just hears` fetches the models. What hears is built as for a device, as a debug build reads them slowly.
-# Show the view of `app`, an app of the workspace, in a window of this desktop, with dictation if the models are there.
+# `just hears` and `just says` fetch the models. What hears and speaks is built as for a device, as a debug
+# build reads them slowly.
+# Show the view of `app`, an app of the workspace, in a window of this desktop, with dictation and speech.
 window app="qdos-demo":
     cargo build -p {{ app }}
     let built = $env.CARGO_TARGET_DIR? | default target; \
-    let voice = if ("target/models" | path exists) { \
+    let speech = if ("target/models" | path exists) { \
         cargo build --release -p qdos-voice; \
-        [--voice $"($built)/release/qdos-voice" target/models] \
+        cargo build --release -p qdos-speaker; \
+        [--voice $"($built)/release/qdos-voice" target/models --speaker $"($built)/release/qdos-speaker" target/models] \
     } else { [] }; \
-    cargo run -p qdos-window -- ...$voice $"($built)/debug/{{ app }}"
+    cargo run -p qdos-window -- ...$speech $"($built)/debug/{{ app }}"
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc. qdos and conduits are tested apart, with their
@@ -142,6 +144,11 @@ hears:
 says $text="Hello. The window is open, and it is 5 degrees outside." $voice="plain":
     cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
     cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text
+
+# It plays three soft tones, listens by the microphone, and keeps no sound.
+# Measure how long this desktop's speakers sound on after a cut, for which the shell waits before it listens.
+rings:
+    cargo run -q -p pulse --release --example rings
 
 # ── Companion firmware ───────────────────────────────────────────
 

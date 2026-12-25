@@ -9,6 +9,7 @@ mod pad;
 mod pills;
 mod rare;
 pub mod scene;
+mod speaker;
 mod things;
 pub mod views;
 pub mod voice;
