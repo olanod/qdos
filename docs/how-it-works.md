@@ -195,15 +195,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
-  origin, so that who is over a round ground stays over it. No world is made for it: each frame reckons the
-  places of the parts, and which things are near enough for high detail. If things are named with it, it goes once
-  the world with these shows.
+  origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
+  which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
+  things are near enough for that. If things are named with it, it goes once the world with these shows.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
   thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
-  under the viewer's feet, such as an app's own ground, or has the origin of a world seen from elsewhere in it,
-  after all others. Floor and sky stay.
+  under the viewer's feet, such as an app's own ground, after all others; in a world seen from elsewhere that is
+  only what has the world's origin in it, not a piece of ground that lies on this. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest

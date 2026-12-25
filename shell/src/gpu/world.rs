@@ -212,11 +212,12 @@ impl Things {
         Things { floor, each, plays: Arc::default(), seen: None, refused: Arc::default() }
     }
 
-    /// Whether they are these, and not only like them; but none are as good as none.
+    /// Whether they are these, and not only like them; but none are as good as none. A world that is to be seen from
+    /// elsewhere for the first time is another: it keeps more of its things.
     pub fn are(&self, other: &Things) -> bool {
         let none = self.is_empty() && other.is_empty();
         let same = self.floor == other.floor && self.refused == other.refused;
-        same && (none || Arc::ptr_eq(&self.each, &other.each))
+        same && (none || Arc::ptr_eq(&self.each, &other.each) && self.seen.is_some() == other.seen.is_some())
     }
 }
 

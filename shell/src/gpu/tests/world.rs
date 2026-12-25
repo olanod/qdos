@@ -613,7 +613,7 @@ fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
     a.iter().zip(b).filter(|(a, b)| !near(**a, **b)).count() < 20
 }
 
-/// A world seen from elsewhere is as one whose things stand elsewhere: near, far, small and turned, to both eyes. It
+/// A world seen from elsewhere is as one whose things stand elsewhere: near, far, small and turned. It
 /// comes there with no other world made and nothing copied, at the display's own pace, and then the window has its
 /// time again; and what is named on the way, with other things, stands where it belongs.
 #[test]

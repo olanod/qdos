@@ -287,9 +287,13 @@ mod tests {
         let last = stands.named(Some(World {
             floor: false,
             seen: Some(world::Seen { way, fades: true }),
-            things: two.into(),
+            things: two.to_vec(),
         }));
-        assert_eq!(seen(last.unwrap()), Some(vec![-4.0]));
+        let last = last.unwrap();
+        // The first way of a world has another made, which keeps what it needs for that.
+        let still = stands.named(Some(World { floor: false, seen: None, things: two.into() })).unwrap();
+        assert!(still.len() == 1 && still.seen.is_none() && !still.are(&last));
+        assert_eq!(seen(last), Some(vec![-4.0]));
     }
 
     /// They are the same things too as another clip is to play, which it does at once. But what is named with
