@@ -274,15 +274,9 @@ fn no_world_is_made_past_its_end() {
     assert_eq!(Arc::strong_count(&gpu.device), held);
 }
 
-/// A small view shows on a thing's screen, within its round edge, and not on the panel; and as the head moves by parts
-/// of a pixel it is as bright, from the front and from aside. Pictures of it for someone to look at.
-#[test]
-#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
-fn a_view_shows_on_a_things_screen() {
-    let (card, gpu) = open();
-    let (model, groups) = board();
-    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
-    let glass = Glass::of(&model, &groups, "front").unwrap();
+/// A view for the screen of a `board`, the thing of the node 0.
+fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
+    let glass = Glass::of(model, groups, "front").unwrap();
     let page = view::column()
         .gap(0.5)
         .justify(MainAlign::Center)
@@ -292,7 +286,54 @@ fn a_view_shows_on_a_things_screen() {
     let root = Box::new(View::new(page).into_protocol());
     let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
     let page = panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default());
-    let small = Arc::new(Small::new(0, glass, 0, page.levels()));
+    Arc::new(Small::new(0, glass, 0, page.levels()))
+}
+
+/// A thing that had a view is the last to go in the next world too, which is made as none shows. And a view needs its
+/// screen in the detail that its thing is drawn in.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_view_goes_with_its_screen() {
+    let (card, gpu) = open();
+    let (mut model, groups) = board();
+    let groups = groups.map(Arc::new);
+    let small = a_view(&model, &groups);
+    let pose = Pose { at: [0.0, -1.0, -2.3], ..Pose::IDENTITY };
+    let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose };
+    let all = || [on(board().0), Thing { node: 1, nth: 1, ..a_cube() }];
+    let (mut with, without) = (Things::new(true, all()), Things::new(true, all()));
+    with.small = Some(small.clone());
+    let mut backdrop = Backdrop::begin(&gpu, &with);
+    let first = made(&mut backdrop, &with);
+    let then = next(&mut backdrop, &without, &first);
+    for world in [&first, &then] {
+        let steps: Vec<_> = (1..9).map_while(|step| world.gives_way(step, Duration::ZERO)).collect();
+        let [view, .., last] = &steps[..] else { panic!("{steps:?}") };
+        assert!(view.ends_with("no thing's screen has a view") && last.contains("thing 0 is gone"), "{steps:?}");
+    }
+    // Near by it is drawn in high detail, and its screen is there in low only.
+    model.groups[1].detail = Detail::Low;
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let [bare, world] = [None, Some(small)].map(|small| {
+        let mut things = Things::new(true, [on(model.clone())]);
+        things.small = small;
+        let world = begun(&card, &gpu, &things);
+        let pixel = shown(&card, &gpu, &scene, Some(&world));
+        (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (x, y))).map(|(x, y)| pixel(x, y)).collect::<Vec<_>>()
+    });
+    assert!(bare == world);
+}
+
+/// A small view shows on a thing's screen, within its round edge, and not on the panel; and as the head moves by parts
+/// of a pixel it is as bright, from the front and from aside. Pictures of it for someone to look at.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_view_shows_on_a_things_screen() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
+    let small = a_view(&model, &groups);
     let nothing = Panels::default();
     for (name, turn) in [("on-screen", 0.0_f32), ("on-screen-aside", 0.5)] {
         let (sin, cos) = (turn / 2.0).sin_cos();
@@ -314,6 +355,10 @@ fn a_view_shows_on_a_things_screen() {
         };
         let ink = |scene: &Scene| light(&world, scene) - light(&bare, scene);
         let first = ink(&scene(0.0, 0.0));
+        // Its ground, where nothing is on it.
+        let [r, g, b, _] = Role::Panel.color();
+        let at = shown(&card, &gpu, &scene(0.0, 0.0), Some(&world))(640, 690);
+        assert!(at.iter().zip([r, g, b]).all(|(is, of)| is.abs_diff(of) < 3), "{name}: {at:?}");
         assert!(first > 1e6, "{first}");
         for n in 1..8 {
             let [up, right] = [n as f32 / 8.0, (3 * n % 8) as f32 / 8.0];
@@ -321,6 +366,9 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
+        // It is the first to give way to the panels, and the thing stays.
+        world.gives_way(1, Duration::ZERO);
+        assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
     }
 }
 
