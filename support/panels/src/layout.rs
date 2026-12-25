@@ -106,6 +106,8 @@ pub struct Layout {
     pub(crate) max_quads: usize,
     /// How far it is itself in front of the panel, if it is over another (`height.rs`).
     pub(crate) height: f32,
+    /// Whether the panel has no surface of its own.
+    pub(crate) clear: bool,
     /// How high a line is, in pixels.
     pub(crate) line: f32,
     /// Which document it is of, and the node that one puts the focus on, if any.
@@ -292,6 +294,12 @@ impl Layout {
     /// the surface and the edge of what opens over the rest.
     pub fn over(self, on: f32) -> Layout {
         Layout { height: height::MOST.min(on + height::KEYS), ..self }
+    }
+
+    /// The same, on a panel with no surface of its own: only what stands on it is drawn, and what is behind
+    /// shows between that.
+    pub fn clear(self) -> Layout {
+        Layout { clear: true, ..self }
     }
 
     /// Whether what is typed with the focus on `target` goes in it.

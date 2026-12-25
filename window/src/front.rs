@@ -21,7 +21,6 @@ use qdos_shell::{
     voice::Marker,
 };
 use rustix::time::ClockId;
-use s4_conduit::s4_protocol::Viewport;
 
 use crate::look::Look;
 
@@ -39,8 +38,8 @@ pub struct Front {
     /// What stands in the world behind the panels while no app has one: nothing, if there is one then.
     world: Option<Things>,
     look: Look,
-    /// The panels that show anything, by their sizes.
-    open: [Option<Viewport>; PANELS],
+    /// What the panels show, seen or not.
+    open: [Option<Shown>; PANELS],
     /// Where the pointer is in the window, from its top left, if it is; whether it pulls the
     /// ring; and until when a swipe holds it.
     pointer: Option<[f32; 2]>,
@@ -78,7 +77,7 @@ impl Front {
         clipboard: impl Clipboard + 'static,
     ) -> Front {
         let (mut views, look) = (Views::for_window(wake, clipboard), Look::new(size));
-        views.have_side(look.side());
+        views.have_sizes(look.sizes());
         // Until the desktop says that it is in front.
         views.marker_seen(false);
         Front {
@@ -86,7 +85,7 @@ impl Front {
             said: None,
             world: world.then(Things::default),
             look,
-            open: [None; PANELS],
+            open: [const { None }; PANELS],
             pointer: None,
             pulls: false,
             held: Instant::now(),
@@ -149,7 +148,7 @@ impl Front {
 
     pub fn resize(&mut self, size: [u32; 2]) {
         self.look.resize(size);
-        self.views.have_side(self.look.side());
+        self.views.have_sizes(self.look.sizes());
     }
 
     /// The window went out of sight, or came back.
@@ -178,7 +177,7 @@ impl Front {
 
     /// Pulls the ring round by so many of the window's pixels, right or left.
     fn pull(&mut self, right: f32) {
-        self.look.pull(right * self.look.grain(), self.open.map(|open| open.is_some()));
+        self.look.pull(right * self.look.grain(), self.open.each_ref().map(Option::is_some));
     }
 
     /// The pointer's button went down.
@@ -291,10 +290,10 @@ impl Front {
             Some((ahead, said)) => array::from_fn(|panel| (panel == *ahead).then(|| said.clone())),
             None => self.views.shown(),
         };
-        self.open = shown.each_ref().map(|shown| shown.as_ref()?.size());
+        self.open = shown.clone();
         // While nothing was shown there is nothing to go from.
-        let at_side = shown[self.look.panel].as_ref().filter(|shown| shown.place.is_some());
-        self.look.stands(at_side.and_then(Shown::size), self.drawn.is_none());
+        let place = shown[self.look.panel].as_ref().and_then(|shown| shown.place.zip(shown.size()));
+        self.look.stands(place, self.drawn.is_none());
         (0..).zip(&mut shown).for_each(|(panel, shown)| {
             shown.take_if(|_| !self.look.sees(panel));
         });
@@ -305,7 +304,11 @@ impl Front {
     fn pointed(&self) -> Option<(usize, [f32; 2])> {
         let at = self.pointer?;
         let mut seen = (0..PANELS).filter(|&panel| self.look.sees(panel));
-        seen.find_map(|panel| Some((panel, self.look.gaze(at, panel, self.open[panel]?)?)))
+        seen.find_map(|panel| {
+            let shown = self.open[panel].as_ref()?;
+            let gaze = self.look.gaze(at, panel, shown.size()?).filter(|&gaze| shown.is_on(gaze))?;
+            Some((panel, gaze))
+        })
     }
 }
 
@@ -334,7 +337,7 @@ pub(crate) mod tests {
     };
 
     use panels::Key;
-    use qdos_shell::voice::Why;
+    use qdos_shell::{scene::pixels, voice::Why};
     use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
 
     use crate::{apps::Apps, look::tests::seen};
@@ -363,8 +366,8 @@ pub(crate) mod tests {
     /// has something to settle before it is closed, for good, and being asked to counts as the seventh.
     struct Rows {
         pressed: Vec<u64>,
-        /// Whether its panel is at the side.
-        aside: bool,
+        /// Where its panel stands, if not as any other.
+        place: Option<Place>,
     }
 
     impl App for Rows {
@@ -383,9 +386,11 @@ pub(crate) mod tests {
                 Some(9) => view::column().child(view::field("", |_| 9)).build(),
                 _ => view::list(rows, std::convert::identity).build(),
             };
-            let aside = self.aside.then(|| stands(Place::Side).unwrap());
-            s4_rui::View::new(match aside {
-                Some(aside) => view::column().child(page).child(aside).build(),
+            s4_rui::View::new(match self.place.map(|place| stands(place).unwrap()) {
+                // With nothing in the last two lines.
+                Some(stands) => {
+                    view::column().child(page).child(view::column().height_units(2.0)).child(stands).build()
+                }
                 None => page,
             })
         }
@@ -418,7 +423,12 @@ pub(crate) mod tests {
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
             if let Ok(host) = System::connect(connection).map_err(Into::into).and_then(Host::new) {
-                let _ = host.serve("shell", Rows { pressed: Vec::new(), aside: then == "aside" });
+                let place = match then.to_str() {
+                    Some("aside") => Some(Place::Side),
+                    Some("top") => Some(Place::Top),
+                    _ => None,
+                };
+                let _ = host.serve("shell", Rows { pressed: Vec::new(), place });
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));
@@ -427,7 +437,8 @@ pub(crate) mod tests {
     }
 
     /// As many of the app as there are `names`, in a window of `size`, once they show, that named
-    /// "aside" at the side; when they wake the window; and the rows that each says are pressed.
+    /// "aside" at the side, and that named "top" at the top; when they wake the window; and the rows that each
+    /// says are pressed.
     pub fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
         let wake = move || {
@@ -436,7 +447,7 @@ pub(crate) mod tests {
         let (mut front, mut apps) = (Front::new(size, false, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
-            let mut app = app(if name == "aside" { name } else { "ends" });
+            let mut app = app(if ["aside", "top"].contains(&name) { name } else { "ends" });
             app.stdout(stdout);
             front.connect(name, apps.start(name, app, wake.clone()).unwrap(), false);
             let (tell, told) = channel();
@@ -450,7 +461,7 @@ pub(crate) mod tests {
             told
         });
         // Those that only start have no surface yet.
-        let shows = |shown: &&Shown| shown.levels.iter().any(|level| !level.solid.is_empty());
+        let shows = |shown: &&Shown| shown.levels.iter().any(|level| !level.surfaces.is_empty());
         while front.views.shown().iter().flatten().filter(shows).count() < N {
             woken.recv_timeout(SOON).expect("they show");
         }
@@ -510,6 +521,22 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
     }
 
+    /// An app at the top is clicked there, and the pointer goes past it where nothing is, as in the world.
+    #[test]
+    fn an_app_at_the_top_is_used_there() {
+        for size in [SIZE, [400, 850]] {
+            let (mut front, _woken, _apps, [pressed]) = rows(["top"], size);
+            let top = front.look.sizes().top;
+            for (at, on) in [(row(1.0), true), ([row(1.0)[0], pixels(top)[1] - 5.0], false)] {
+                front.point(Some(seen(&front.look, size, 0, top, at)));
+                assert_eq!(front.pointed().is_some(), on, "{size:?} {at:?}");
+                front.press();
+                front.release();
+                assert_eq!(pressed.recv_timeout(if on { SOON } else { QUIET }).ok(), on.then_some(1));
+            }
+        }
+    }
+
     /// An app that wants to be at the side is clicked there, and below once the window is high, in
     /// the panel of the size for that. The other shows once the ring is turned to it, in the middle.
     #[test]
@@ -520,9 +547,10 @@ pub(crate) mod tests {
         for (size, nth) in [(SIZE, 1), (HIGH, 2), (SIZE, 4)] {
             front.resize(size);
             rest(&mut front, &woken);
-            assert_eq!(front.open[0], Some(front.look.side()));
+            let side = front.look.sizes().side;
+            assert_eq!(front.open[0].as_ref().and_then(Shown::size), Some(side));
             assert!(front.seen()[beside].is_none(), "{size:?}");
-            front.point(Some(seen(&front.look, size, 0, front.look.side(), row(nth as f32))));
+            front.point(Some(seen(&front.look, size, 0, side, row(nth as f32))));
             front.press();
             front.release();
             assert_eq!(pressed.recv_timeout(SOON), Ok(nth));

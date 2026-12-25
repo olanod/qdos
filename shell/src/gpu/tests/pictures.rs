@@ -7,7 +7,7 @@ use std::io::BufWriter;
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
-    Bytes,
+    Bytes, panel,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
         ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Picture,
@@ -21,7 +21,7 @@ use crate::{
     scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{asks, at_rest, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
+        tests::{asks, at_rest, bar, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -225,17 +225,31 @@ fn the_keys_are_drawn_as_pictures() {
 fn a_view_at_the_side_is_drawn_as_pictures() {
     let (card, gpu) = open();
     let thing = [cuboid([0.0, 0.0, -3.0], Quat::IDENTITY, [0.7; 3], [230, 150, 40])];
-    for (name, at_side, picked, left) in [
-        ("side-not", false, false, 0.0),
-        ("side", true, false, 0.0),
-        ("side-turned", true, false, -5f32),
-        ("side-faced", true, false, -15.0),
-        ("side-typed-in", true, true, -15.0),
+    let aside = Some(panel::Place::Side);
+    for (name, place, picked, left) in [
+        ("side-not", None, false, 0.0),
+        ("side", aside, false, 0.0),
+        ("side-turned", aside, false, -5f32),
+        ("side-faced", aside, false, -15.0),
+        ("side-typed-in", aside, true, -15.0),
     ] {
-        let shown = asks(at_side, picked);
+        let shown = asks(place, picked);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         let orientation = Quat::from_rotation_vector([0.0, left.to_radians(), 0.0]);
         seen_with(&card, &gpu, name, orientation, &panels, &[&thing]);
+    }
+}
+
+/// The same thing behind a bar at the top, with a card further down in front of it, and with a menu open.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_bar_at_the_top_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let thing = [cuboid([0.0, 0.0, -3.0], Quat::IDENTITY, [0.7; 3], [230, 150, 40])];
+    for (name, pressed) in [("top-menu", 0), ("top-card", 1)] {
+        let shown = bar(pressed);
+        let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+        seen_with(&card, &gpu, name, Quat::IDENTITY, &panels, &[&thing]);
     }
 }
 
@@ -1289,7 +1303,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up(c), c, d]], rgb };
     let boxes = shown.boxes.iter().map(raised).collect();
-    let shown = Shown { levels: levels.into(), boxes, place: None };
+    let shown = Shown { levels: levels.into(), boxes, ..Shown::default() };
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let fov = 2.0 * (diagonal / 2.0 / far).atan();
     let draw = |shown: Shown| {
