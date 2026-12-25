@@ -214,7 +214,7 @@ fn cards(count: u32) -> Node<()> {
 /// The scroll in `cards`, and the cards.
 fn paged(layout: &Layout) -> (&Item, Vec<Rect>) {
     let at = layout.items.iter().position(|item| item.what == What::Scroll).unwrap();
-    (&layout.items[at], layout.pages(at).into_iter().map(|page| layout.items[page.start].rect).collect())
+    (&layout.items[at], layout.pages(at).into_iter().map(|(_, rect)| rect).collect())
 }
 
 /// A card that peeks at a scroll's side is dimmed, and one target from its top to its bottom, whose select
@@ -252,6 +252,37 @@ fn a_page_that_peeks_is_one_target() {
     }
     let one = shown(cards(1)).2;
     assert!(!dims(&one) && !ways.iter().any(|&way| one.is_page(way)));
+}
+
+/// Cards of which several show whole at once are no pages: what shows of the one that is cut can be pressed, and
+/// the pills go on by all that shows.
+#[test]
+fn small_cards_are_no_pages() {
+    let tile = |n: u32| view::card().body(view::button(format!("Bed {n}"), ()).build()).build().width_units(10.0);
+    let row = (0..10).fold(view::row().gap(1.0), |row, n| row.child(tile(n)));
+    let (layout, mut kept, view) = shown(view::scroll().axis(ScrollAxis::Horizontal).child(row));
+    let scroll = layout.items.iter().find(|item| item.what == What::Scroll).unwrap();
+    let node = scroll.node.unwrap();
+    assert!([0, 2, 3].map(|n| view.shows(around(&layout, &format!("Bed {n}")).target().unwrap())) == [true; 3]);
+    assert!(!all(&view).iter().any(|quad| quad.color == Role::Border.dimmed()));
+    layout.select(&view, &mut kept, Some(Target { node, part: Part::Scroll(Way::Down) }));
+    layout.draw(&mut kept);
+    assert_eq!(kept.scrolls[&node].past, layout.page(scroll));
+}
+
+/// Each scroll across says whether it has more to either side, for a swipe that has nothing to do there to be
+/// another's.
+#[test]
+fn a_scroll_across_says_where_it_has_more() {
+    let (layout, mut kept, mut view) = shown(cards(2));
+    let across = |view: &View| level(view).across().map(|(_, more)| more).collect::<Vec<_>>();
+    assert_eq!(across(&view), [[false, true]]);
+    let [x, y] = paged(&layout).1[0][0].map(|side| side + 2.0);
+    layout.swipe(&view, &mut kept, [x, y], Way::Down);
+    view = layout.draw(&mut kept);
+    assert_eq!(across(&view), [[true, false]]);
+    assert_eq!(across(&shown(cards(1)).2), [[false; 2]]);
+    assert_eq!(across(&shown(lines(30)).2), [[false; 2]; 0]);
 }
 
 /// While none shows whole, as after the panel's size changed, each is used as it shows, and the pill still

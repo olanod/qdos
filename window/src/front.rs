@@ -50,10 +50,11 @@ pub struct Front {
     pointer: Option<[f32; 2]>,
     pulls: bool,
     held: Instant,
-    /// What goes across that the button went down on, until it is let go or pulled `SWIPED`: its panel, where
-    /// on that, and where the pointer was. And how far right a swipe over such went, and until when it goes on.
+    /// The panel that the button went down on, until it is let go or pulled `SWIPED`, where on that, and where
+    /// the pointer was.
     pressed: Option<(usize, [f32; 2], f32)>,
-    swiped: (f32, Instant),
+    /// The last swipe that began over what goes across.
+    swiped: Option<Swiped>,
     /// How far the wheel turned since the views were told, in a panel's pixels.
     turned: f64,
     /// When the last frame was that turned the ring, unless it rests.
@@ -99,7 +100,7 @@ impl Front {
             pulls: false,
             held: Instant::now(),
             pressed: None,
-            swiped: (0.0, Instant::now()),
+            swiped: None,
             turned: 0.0,
             turning: None,
             drawn: None,
@@ -201,8 +202,7 @@ impl Front {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
                 self.views.select(panel, gaze.into(), None);
-                let across = self.pointer.filter(|_| self.goes_across(panel, gaze));
-                self.pressed = across.map(|[from, _]| (panel, gaze, from));
+                self.pressed = self.pointer.map(|[from, _]| (panel, gaze, from));
             }
             None => {
                 self.views.put_back();
@@ -226,30 +226,34 @@ impl Front {
     }
 
     /// Fingers swiped, for what is under the pointer to move by so many of the window's pixels
-    /// right and down: what goes across there goes on by one, and elsewhere the ring turns.
+    /// right and down: what goes across there goes on by one, if it has more that way, and else the ring turns.
     pub fn swipe(&mut self, [right, down]: [f32; 2]) {
         let now = Instant::now();
         // One way at a time, as fingers never go quite straight.
-        if right.abs() <= down.abs() {
+        let is_sideways = right.abs() > down.abs();
+        if !is_sideways {
             self.turned -= f64::from(down * self.look.grain());
-        } else if let Some((panel, gaze)) =
-            self.pointed().filter(|&(panel, gaze)| now >= self.held && self.goes_across(panel, gaze))
-        {
-            let (was, until) = self.swiped;
-            let was = if now < until { was } else { 0.0 };
-            self.swiped = (was + right, now + HELD);
-            if was.abs() < SWIPED && self.swiped.0.abs() >= SWIPED {
-                self.views.swipe(panel, gaze, way(self.swiped.0), false);
+        }
+        // All of a swipe is for what it began over, whatever is under the pointer by then.
+        self.swiped.take_if(|swiped| now >= swiped.until);
+        if is_sideways && self.swiped.is_none() && now >= self.held {
+            let across = |&(panel, gaze): &(usize, [f32; 2])| {
+                self.open[panel].as_ref().is_some_and(|shown| shown.goes_across(gaze, way(right)))
+            };
+            self.swiped = self.pointed().filter(across).map(|on| Swiped { on, went: Some([0.0; 2]), until: now });
+        }
+        if let Some(swiped) = &mut self.swiped {
+            swiped.until = now + HELD;
+            swiped.went = swiped.went.map(|went| [went[0] + right, went[1] + down]);
+            let is_far = |&mut [right, down]: &mut [f32; 2]| right.abs() >= SWIPED.max(2.0 * down.abs());
+            if let Some([right, _]) = swiped.went.take_if(is_far) {
+                let (panel, gaze) = swiped.on;
+                self.views.swipe(panel, gaze, way(right), false);
             }
-        } else {
+        } else if is_sideways {
             self.pull(right);
             self.held = now + HELD;
         }
-    }
-
-    /// Whether something that goes across is there on this panel.
-    fn goes_across(&self, panel: usize, gaze: [f32; 2]) -> bool {
-        self.open[panel].as_ref().is_some_and(|shown| shown.goes_across(gaze))
     }
 
     /// This was `typed` on the keyboard.
@@ -342,6 +346,16 @@ impl Front {
             Some((panel, gaze))
         })
     }
+}
+
+/// A swipe over what goes across.
+struct Swiped {
+    /// The panel it began on, and where on that.
+    on: (usize, [f32; 2]),
+    /// How far right and down it went, until what is there goes on.
+    went: Option<[f32; 2]>,
+    /// When it is over, unless it goes on.
+    until: Instant,
 }
 
 /// The way on, for what is there to move right, or left if negative.
@@ -570,11 +584,12 @@ pub(crate) mod tests {
     }
 
     /// A swipe over cards that go across turns to the next, once however far it goes, and so does a pull; one
-    /// from a button does not. A click on the card that peeks goes there too. Beside them a swipe turns the ring.
+    /// from a button does not, nor does a swipe that goes as far down. A click on the card that peeks goes there
+    /// too. Beside them, and past the last, a swipe turns the ring.
     #[test]
     fn cards_are_turned_by_a_swipe() {
         let (mut front, woken, _apps, [pressed]) = rows(["cards"], SIZE);
-        let [[left, top], [right, bottom]] = front.open[0].as_ref().unwrap().levels[0].across[0];
+        let [[left, top], [right, bottom]] = front.open[0].as_ref().unwrap().levels[0].across[0].0;
         let there = |front: &Front, at| seen(&front.look, SIZE, 0, VIEWPORT, at);
         let (button, free) = ([left + 250.0, top + 60.0], [left + 250.0, bottom - 40.0]);
         let pull = |front: &mut Front, at, right: f32| {
@@ -591,8 +606,12 @@ pub(crate) mod tests {
         };
         check(&mut front, 0);
         front.point(Some(there(&front, free)));
-        (0..9).for_each(|_| front.swipe([-30.0, 4.0]));
-        assert!(front.held <= Instant::now(), "it holds the ring");
+        for step in 0..9 {
+            front.swipe([-30.0, 4.0]);
+            // It stays with the cards, though the pointer is beside them by then.
+            front.point(Some(there(&front, if step == 0 { [free[0], top - 30.0] } else { free })));
+        }
+        assert!(front.held <= Instant::now(), "it turns the ring");
         check(&mut front, 1);
         pull(&mut front, free, 60.0);
         check(&mut front, 0);
@@ -602,10 +621,21 @@ pub(crate) mod tests {
         check(&mut front, 0);
         click(&mut front, SIZE, 0, [right - 10.0, free[1]]);
         check(&mut front, 1);
-        front.point(Some(there(&front, [left + 250.0, top - 30.0])));
-        front.swipe([90.0, 0.0]);
-        assert!(front.held > Instant::now());
+        front.point(Some(there(&front, free)));
+        for n in 0..12 {
+            front.swipe(if n % 2 == 0 { [-13.0, 12.0] } else { [-12.0, 13.0] });
+        }
         check(&mut front, 1);
+        for (at, card) in [([free[0], top - 30.0], 1), (free, 2)] {
+            if card == 2 {
+                pull(&mut front, free, -60.0);
+                check(&mut front, 2);
+            }
+            front.point(Some(there(&front, at)));
+            front.swipe([-90.0, 0.0]);
+            assert!(front.held > Instant::now(), "the ring, beside the cards and at the last");
+            check(&mut front, card);
+        }
     }
 
     /// An app at the top is clicked there, and the pointer goes past it where nothing is, as in the world.

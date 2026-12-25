@@ -2,11 +2,11 @@
 //! and down in this is left and right there, ← and → are its keys, and its pills are at its sides
 //! ([`Item::along`]). It has no collection, and a wheel goes past it.
 //!
-//! Cards side by side in one across, two at least, are its pages. It goes on until the next one shows whole:
-//! by a pill, by an arrow, or as the user swipes there ([`Layout::swipe`]). One that is cut at its side while
-//! another shows whole is there to be seen, and dimmed: all of it is the target that the pill there is, and
-//! nothing in it can be pressed. What moves the focus into one shows all of that one. The app gives each less
-//! room than the scroll has, for the next to show, and a pill to be on that.
+//! Cards side by side in one across, so wide that no two show whole at once, are its pages. It goes on until
+//! the next one shows whole: by a pill, by an arrow, or as the user swipes there ([`Layout::swipe`]). One that is
+//! cut at its side while another shows whole is there to be seen, and dimmed: all of it is the target that the
+//! pill there is, and nothing in it can be pressed. What moves the focus into one shows all of that one. The app
+//! gives each less room than the scroll has, for the next to show, and a pill to be on that.
 //!
 //! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
 //! draws the view again and again meanwhile.
@@ -47,7 +47,10 @@
 //! told of the same ones once, whatever it sends, so that a report and the slice it brings cannot
 //! follow each other for ever.
 
-use std::{collections::BTreeSet, mem, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use s4_protocol::NodeId;
 
@@ -175,8 +178,10 @@ impl Layout {
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let inside =
                 [moved, new.last().copied()].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
-            let page = inside.and_then(|at| self.pages(scroll).into_iter().find(|page| page.contains(&at)));
-            let page = page.and_then(|page| Some([self.items.get(page.start)?.rect; 2]));
+            let holds =
+                |page: usize, at: usize| self.items.get(page).is_some_and(|card| (page..card.end).contains(&at));
+            let page = inside.and_then(|at| self.pages(scroll).into_iter().find(|&(page, _)| holds(page, at)));
+            let page = page.map(|(_, rect)| [rect; 2]);
             let shown = page.or_else(|| inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept)));
             let was = were.remove(&node);
             let selected = item.value.and_then(|(_, value)| value).map(|index| index as u64);
@@ -303,33 +308,37 @@ impl Layout {
         })
     }
 
-    /// The pages of the scroll `items[scroll]`: the cards in it, each with what is in it, if it goes across
-    /// and has two at least.
-    fn pages(&self, scroll: usize) -> Vec<Range<usize>> {
+    /// The pages of the scroll `items[scroll]`, by index, and where each is laid out: the cards in it, if it goes
+    /// across and has two at least, but has no room for two whole.
+    fn pages(&self, scroll: usize) -> Vec<(usize, Rect)> {
         let Some(item) = self.items.get(scroll).filter(|item| item.across) else { return Vec::new() };
         let (mut pages, mut at) = (Vec::new(), scroll + 1);
         while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
             let end = inside.end.max(at + 1);
             let is_card = matches!(&inside.what, What::Box(surface) if surface.stands == Stands::Plate);
             if is_card && inside.over.is_none() {
-                pages.push(at..end);
+                pages.push((at, inside.rect));
             }
             let whole = is_card || inside.what == What::Scroll || inside.over.is_some();
             at = if whole { end } else { at + 1 };
         }
-        if pages.len() > 1 { pages } else { Vec::new() }
+        let room = item.rect[1][0] - item.rect[0][0] + LEAST as f32;
+        let each_alone = pages
+            .windows(2)
+            .all(|two| matches!(two, [(_, [[left, _], _]), (_, [_, [right, _]])] if right - left > room));
+        if pages.len() > 1 && each_alone { pages } else { Vec::new() }
     }
 
     /// Those that are cut at a side with the scroll where `kept` has it, while another shows whole: the way to
     /// each, and how far that is for it to show whole.
-    fn peeks(&self, scroll: usize, kept: &Kept) -> Vec<(Range<usize>, Way, f64)> {
+    fn peeks(&self, scroll: usize, kept: &Kept) -> Vec<(usize, Way, f64)> {
         let Some(item) = self.items.get(scroll) else { return Vec::new() };
         let past = item.node.and_then(|node| kept.scrolls.get(&node)).map_or(0.0, |scroll| scroll.past);
         let along = |rect: Rect| item.along(rect).map(|[_, y]| f64::from(y));
         let ([top, bottom], pages) = (along(item.rect), self.pages(scroll));
         let count = pages.len();
-        let cut = |page: Range<usize>| {
-            let [from, to] = along(self.items.get(page.start)?.rect).map(|y| y - past);
+        let cut = |(page, rect)| {
+            let [from, to] = along(rect).map(|y| y - past);
             match (top - from, to - bottom) {
                 (up, _) if up > LEAST => Some((page, Way::Up, up)),
                 (_, down) if down > LEAST => Some((page, Way::Down, down)),
@@ -341,7 +350,7 @@ impl Layout {
     }
 
     /// The same of all scrolls: the target that each such card is, to press there.
-    pub(super) fn peeking(&self, kept: &Kept) -> Vec<(Range<usize>, Target)> {
+    pub(super) fn peeking(&self, kept: &Kept) -> BTreeMap<usize, Target> {
         let scrolls = self.items.iter().enumerate().filter_map(|(at, item)| Some((at, item.node?)));
         let peeks = scrolls.flat_map(|(at, node)| {
             let target = move |way| Target { node, part: Part::Scroll(way) };
@@ -353,7 +362,7 @@ impl Layout {
     /// How far it is that `way` in `scroll` until the next of its pages shows whole, if one is to.
     pub(crate) fn to_page(&self, kept: &Kept, scroll: NodeId, way: Way) -> Option<f64> {
         let mut peeks = self.peeks(self.place(Target { node: scroll, part: Part::Scroll(way) })?, kept).into_iter();
-        let is = |(_, to, _): &(Range<usize>, Way, f64)| *to == way;
+        let is = |&(_, to, _): &(usize, Way, f64)| to == way;
         let next = if way == Way::Up { peeks.rfind(is) } else { peeks.find(is) };
         next.map(|(.., far)| far)
     }

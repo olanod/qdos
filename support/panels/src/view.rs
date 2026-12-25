@@ -28,7 +28,7 @@ mod raised;
 mod rounds;
 mod scroll;
 
-use std::{mem, ops::Range};
+use std::{collections::BTreeMap, mem, ops::Range};
 
 use s4_protocol::{NodeId, PictureRef};
 
@@ -127,8 +127,9 @@ pub struct Level {
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
-    /// Where scrolls show, each after the one it is in, and whether it goes across.
-    scrolls: Vec<(Rect, NodeId, bool)>,
+    /// Where scrolls show, each after the one it is in, and of one that goes across whether it has more to its
+    /// left and to its right.
+    scrolls: Vec<(Rect, NodeId, Option<[bool; 2]>)>,
 }
 
 impl Level {
@@ -137,14 +138,9 @@ impl Level {
         self.hits.iter().map(|&(rect, _)| rect)
     }
 
-    /// Where its scrolls across show.
-    pub fn across(&self) -> impl Iterator<Item = Rect> {
-        self.scrolls.iter().filter(|(.., across)| *across).map(|&(rect, ..)| rect)
-    }
-
-    /// The innermost of those `at` this point.
-    pub(crate) fn across_at(&self, at: [f32; 2]) -> Option<NodeId> {
-        self.scrolls.iter().rfind(|(rect, _, across)| *across && contains(rect, at)).map(|&(_, node, _)| node)
+    /// Where its scrolls across show, and whether each has more to its left and to its right.
+    pub fn across(&self) -> impl Iterator<Item = (Rect, [bool; 2])> {
+        self.scrolls.iter().filter_map(|&(rect, _, more)| Some((rect, more?)))
     }
 }
 
@@ -234,12 +230,19 @@ impl View {
     /// scrolls that is under an open menu, popover or dialog.
     pub fn scroll(&self, kept: &mut Kept, at: [f32; 2], by: f64) {
         let way = if by < 0.0 { Way::Up } else { Way::Down };
-        let goes =
-            |(rect, node, across): &&(Rect, NodeId, bool)| !across && contains(rect, at) && kept.more(*node, way);
-        let scroll = self.levels.iter().rev().find_map(|level| level.scrolls.iter().rfind(goes));
-        if let Some(&(_, node, _)) = scroll {
+        if let Some(node) = self.innermost(kept, at, way, false) {
             kept.scroll_by(node, way, by.abs());
         }
+    }
+
+    /// The innermost scroll with more that `way`, of those across or of the others, where the user looks `at`
+    /// the panel.
+    pub(crate) fn innermost(&self, kept: &Kept, at: [f32; 2], way: Way, is_across: bool) -> Option<NodeId> {
+        let goes = |&&(rect, node, across): &&(Rect, NodeId, Option<_>)| {
+            across.is_some() == is_across && contains(&rect, at) && kept.more(node, way)
+        };
+        let scroll = self.levels.iter().rev().find_map(|level| level.scrolls.iter().rfind(goes));
+        scroll.map(|&(_, node, _)| node)
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
@@ -655,7 +658,8 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
 /// How the items in an item are drawn: how far to the left and up they are moved, their clip, the
 /// room they have, past which nothing brings what is there, what the pills of those around leave free,
 /// how much of its scroll a pill in there takes at most, what is behind them, the value they go
-/// by, if any, what one presses there, if anything, and whether they are on a plate.
+/// by, if any, what one presses there, if anything, the target that the page is which they are in, if that
+/// peeks ([`scroll`]), and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
     gone: [f32; 2],
@@ -666,6 +670,7 @@ struct Inside {
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
+    peeks: Option<Target>,
     plated: bool,
 }
 
@@ -804,8 +809,8 @@ struct Drawing<'a> {
     full: bool,
     /// How what is in each item drawn is drawn.
     inside: Vec<Option<Inside>>,
-    /// The pages that do not show whole, each with the target it is (`scroll.rs`).
-    peeking: Vec<(Range<usize>, Target)>,
+    /// The pages that do not show whole, by index, each with the target it is (`scroll.rs`).
+    peeking: BTreeMap<usize, Target>,
     /// The item whose surface is drawn, and it not yet, by index.
     early: Option<usize>,
     /// The splitters whose line has moved, and by how much of their room; and whether what is drawn is of the
@@ -852,8 +857,8 @@ impl Drawing<'_> {
     /// How `item`, which is over the rest, is drawn: beside what it is in, where that
     /// shows, if it does, under it if there is room, or else above it, or else where there is.
     fn place(&self, item: &Item) -> Option<Inside> {
-        let Inside { clip, room, free, pill, target, .. } = self.on_panel();
-        let on_panel = Inside { clip, room, free, pill, target, ..self.around(item) };
+        let Inside { clip, room, free, pill, target, peeks, .. } = self.on_panel();
+        let on_panel = Inside { clip, room, free, pill, target, peeks, ..self.around(item) };
         let Some(Over::Beside(_)) = item.over else { return Some(Inside { gone: [0.0; 2], ..on_panel }) };
         let Inside { gone, clip, .. } = (*self.inside.get(item.parent?)?)?;
         let beside = shifted(self.layout.items.get(item.parent?)?.rect, gone);
@@ -881,7 +886,8 @@ impl Drawing<'_> {
         let clip = self.layout.panel;
         let pill = f32::INFINITY;
         let (_, ground) = self.layout.ground();
-        Inside { gone: [0.0; 2], clip, room: clip, free: clip, pill, ground, value: None, target: None, plated: false }
+        let (gone, room, free) = ([0.0; 2], clip, clip);
+        Inside { gone, clip, room, free, pill, ground, value: None, target: None, peeks: None, plated: false }
     }
 
     /// Draws the `part` of the items that is on `stand`, the root of either, if it has one, as `placed` says.
@@ -910,13 +916,13 @@ impl Drawing<'_> {
             let within = placed.unwrap_or_else(|| self.around(item));
             let early = self.early.take_if(|&mut early| early == i).is_some();
             let Inside { gone, clip, room, ground, .. } = within;
-            let peeks = self.peeks(i);
+            let peeks = within.peeks.or_else(|| self.peeking.get(&i).copied());
             self.pen.dimmed = stand.under || peeks.is_some();
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let value = if self.in_hand { Some(IN_HAND) } else { value };
             let here = peeks.or(target).or(within.target.filter(|_| !item.disabled));
-            let within = Inside { value, target: here, ..within };
+            let within = Inside { value, target: here, peeks, ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| shifted(rect, gone));
             // A disc and a picture are pressed where they show.
@@ -994,7 +1000,8 @@ impl Drawing<'_> {
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
                     let inside = self.layout.within(item, offset, within, self.kept);
                     let shows = visible(inside.clip).zip(item.node).filter(|_| peeks.is_none());
-                    self.pen.level.scrolls.extend(shows.map(|(rect, node)| (rect, node, item.across)));
+                    let more = |node| item.across.then(|| [Way::Up, Way::Down].map(|way| self.kept.more(node, way)));
+                    self.pen.level.scrolls.extend(shows.map(|(rect, node)| (rect, node, more(node))));
                     inside
                 }
                 (What::Clip, _) => within.cut_to(rect),
@@ -1014,11 +1021,6 @@ impl Drawing<'_> {
             }
         }
         self.close(stand, &mut open, part.end);
-    }
-
-    /// The target that the page is which the item at `at` is in, if that is only there to be seen.
-    fn peeks(&self, at: usize) -> Option<Target> {
-        self.peeking.iter().find(|(page, _)| page.contains(&at)).map(|&(_, target)| target)
     }
 
     /// How `item` is drawn if it is a line that has moved: where it is now.
@@ -1117,13 +1119,12 @@ impl Drawing<'_> {
                 continue;
             }
             self.pen.clip = within.clip;
-            let peeks = self.peeks(one).is_some();
-            self.pen.dimmed = stand.under || peeks;
+            self.pen.dimmed = stand.under || within.peeks.is_some();
             if !self.full && self.layout.bars(one, item, within, &mut self.pen).is_none() {
                 (self.full, self.view.cut) = (true, true);
             }
             // Those in a page that is only there to be seen do nothing.
-            if peeks {
+            if within.peeks.is_some() {
                 continue;
             }
             let (around, pen) = (self.around(item), &mut self.pen);

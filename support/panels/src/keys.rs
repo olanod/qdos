@@ -391,11 +391,12 @@ impl Layout {
         }
     }
 
-    /// Has the innermost scroll across, where the user swiped `at` the panel, go on that `way` as its pill
-    /// does, if it has more there. The focus stays. None does under what is open.
+    /// Has the innermost scroll across with more that `way`, where the user swiped `at` the panel, go on as its
+    /// pill there does. The focus stays. None does under what is open.
     pub fn swipe(&self, view: &View, kept: &mut Kept, at: [f32; 2], way: Way) {
-        let node = view.levels().iter().rev().find_map(|level| level.across_at(at));
-        let scroll = node.and_then(|node| self.items.get(self.place(Target { node, part: Part::Scroll(way) })?));
+        let scroll = view
+            .innermost(kept, at, way, true)
+            .and_then(|node| self.items.get(self.place(Target { node, part: Part::Scroll(way) })?));
         if let Some(scroll) = scroll {
             self.scroll(kept, scroll, way, By::Page);
         }

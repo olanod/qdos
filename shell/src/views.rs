@@ -933,6 +933,8 @@ impl Viewer {
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
             self.kept.put_back();
+            // What that has set out is there at once.
+            self.draw();
             self.kept.glides(0.0);
             self.draw();
             self.hand_over(true);
@@ -2839,7 +2841,7 @@ pub(crate) mod tests {
 
     /// Where the second card of `Benches` peeks.
     fn peeks(steps: &Steps) -> [u16; 2] {
-        let [[_, top], [right, _]] = lock(&steps.viewer.shared).shown.levels[0].across[0];
+        let [[_, top], [right, _]] = lock(&steps.viewer.shared).shown.levels[0].across[0].0;
         [right - 10.0, top + 10.0].map(|side| side as u16)
     }
 
@@ -2880,6 +2882,35 @@ pub(crate) mod tests {
             (handed, last) = (handed + 1, shown);
         }
         assert!(handed > 1, "{handed}");
+    }
+
+    /// As the app stops, what goes across is where it goes to: if it is on its way, and if it is only to set out.
+    #[test]
+    fn a_page_is_there_as_the_app_stops() {
+        for is_out in [true, false] {
+            let [ended, there] = [false, true].map(|was_there| {
+                let mut steps = standing_in(Benches, false);
+                let Viewer { shown, kept, .. } = &mut steps.viewer;
+                let Laid { layout, view, .. } = shown.as_ref().unwrap();
+                let (count, _) = view.targets()[3];
+                layout.select(view, kept, Some(count));
+                if is_out || was_there {
+                    steps.viewer.draw();
+                    assert!(steps.viewer.kept.is_on_way());
+                }
+                if was_there {
+                    steps.viewer.kept.glides(0.0);
+                    steps.viewer.draw();
+                }
+                let Steps { viewer, typing: (_giver, inputs), .. } = steps;
+                let shared = viewer.shared.clone();
+                let (shell, app) = pair(SocketType::SEQPACKET);
+                drop(app);
+                viewer.run(shell, &inputs);
+                lock(&shared).shown.levels[0].ink.clone()
+            });
+            assert!(ended == there, "{is_out}");
+        }
     }
 
     /// A pull goes on by a card, but not if it began on something to press; a swipe does wherever it is.
