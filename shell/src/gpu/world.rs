@@ -668,16 +668,12 @@ impl World {
     }
 
     /// Has the screen of one of its things show this view from the next frame on, or none a view. Whether it gives way
-    /// by other steps then: not if it is only another view on the same screen.
+    /// by other steps then.
     fn shows(&self, small: Option<Arc<Small>>) -> bool {
         let node = small.as_ref().map(|small| small.node);
-        let was = mem::replace(&mut *lock(&self.small), small).map(|small| small.node);
-        if was == node {
-            return false;
-        }
+        *lock(&self.small) = small;
         let on = lock(&self.stands).iter().position(|stands| Some(stands.node) == node);
-        *lock(&self.gives) = Gives::of(&self.weighs, on);
-        true
+        lock(&self.gives).shows(&self.weighs, on)
     }
 
     /// How many steps there are by which it can give way.
@@ -935,6 +931,8 @@ impl Weighs {
 /// from which on it leaves out what: the view on a thing's screen; high detail, but for that of the nearest thing which
 /// has both; all shades; that too; and each thing.
 struct Gives {
+    /// The thing that has a view, or had the last.
+    has_view: Option<usize>,
     says: Vec<String>,
     view: usize,
     others: usize,
@@ -944,6 +942,16 @@ struct Gives {
 }
 
 impl Gives {
+    /// Has the steps be those with a view on the screen of the thing that is `on`: whether they are others now. As a
+    /// view ends, they stay: else its thing might go with it, and come back with the next.
+    fn shows(&mut self, things: &[Weighs], on: Option<usize>) -> bool {
+        let others = on.is_some() && on != self.has_view;
+        if others {
+            *self = Gives::of(things, on);
+        }
+        others
+    }
+
     /// The steps for a world of these things, of which this one `has_view` on its screen, if one has: that goes first,
     /// and its thing last of all. Else it goes by what is seen least: high detail, but for that of the nearest thing
     /// which has both and isn't about the viewer; the shades; that too; and then thing by thing, the one of the most
@@ -958,7 +966,7 @@ impl Gives {
             says.extend(any.then_some(what));
             if any { says.len() } else { usize::MAX }
         };
-        let view = step(has_view.is_some(), "the view on a thing's screen is gone".into());
+        let view = step(has_view.is_some(), "no thing's screen has a view".into());
         let others = step(both().count() > usize::from(nearest), "only the nearest thing is in high detail".into());
         let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
         let nearest = step(nearest, "the nearest thing is in low detail too".into());
@@ -968,7 +976,7 @@ impl Gives {
         for n in by_weight {
             gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, things[n].least()[1]));
         }
-        Gives { says, view, others, shades, nearest, gone }
+        Gives { has_view, says, view, others, shades, nearest, gone }
     }
 }
 
@@ -1441,10 +1449,14 @@ pub(crate) mod tests {
         assert_eq!((gives.view, gives.others, gives.shades, gives.nearest), (usize::MAX, 1, 2, 3));
         assert_eq!(gives.gone, [6, 5, 4, 7, 8]);
         // The view on a thing's screen goes before all else, and that thing after all else.
-        let gives = Gives::of(&things, Some(2));
-        assert!(gives.says.len() == 9 && gives.says[0].starts_with("the view"), "{:?}", gives.says);
+        let mut gives = Gives::of(&things, None);
+        assert!(gives.shows(&things, Some(2)));
+        assert!(gives.says.len() == 9 && gives.says[0].ends_with("has a view"), "{:?}", gives.says);
         assert_eq!((gives.view, gives.others, gives.shades, gives.nearest), (1, 2, 3, 4));
         assert_eq!(gives.gone, [6, 5, 9, 7, 8]);
+        // It stays so with another view there, with none, and as one comes back, until another thing has one.
+        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on)) && gives.gone[2] == 9);
+        assert!(gives.shows(&things, Some(0)) && gives.gone == [9, 6, 5, 7, 8]);
         // A ground of both details is thinned with the others, not in place of what is on it.
         let gives = Gives::of(&[(5, [Some(900), Some(90)]), (0, [Some(800), Some(80)])].map(weighs), None);
         assert_eq!((gives.others, gives.nearest), (1, 3));
