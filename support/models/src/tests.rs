@@ -189,8 +189,11 @@ fn an_unknown_kind_is_refused() {
     };
     let mut bytes = written(Material::Glows);
     let differ = bytes.iter().zip(written(Material::Metal)).position(|(glows, metal)| *glows != metal).unwrap();
+    // Each keeps its number, or files written before would be read as something else.
+    let all = [Material::Satin, Material::Metal, Material::Glows, Material::Screen(0), Material::Glazed];
+    assert_eq!(all.map(|material| written(material)[differ]), [0, 1, 2, 3, 4]);
     Model::read(&bytes).unwrap();
-    bytes[differ] = 4;
+    bytes[differ] = 5;
     assert_eq!(Model::read(&bytes).unwrap_err().0, MANY);
 }
 

@@ -1057,11 +1057,12 @@ impl Thing {
                 Material::Satin => 0,
                 Material::Metal => 1,
                 Material::Glows | Material::Screen(_) => 2,
+                Material::Glazed => 3,
             };
             let place = places[usize::from(placed.part)];
             for corner in &group.corners {
                 let [r, g, b] = match placed.material {
-                    Material::Satin | Material::Metal => {
+                    Material::Satin | Material::Metal | Material::Glazed => {
                         corner.color.map(|c| (u16::from(c) * (128 + u16::from(corner.open) / 2) / 255) as u8)
                     }
                     Material::Glows => corner.color,

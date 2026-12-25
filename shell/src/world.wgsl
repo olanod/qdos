@@ -144,7 +144,7 @@ fn vs_thing(point: Point, place: Place) -> Lit {
         world.clip * vec4(at, 1.0),
         2.0 * (1.0 - haze) * point.color.rgb,
         vec4(haze * world.horizon, 1.0 - haze),
-        vec2((round(255.0 * point.color.a) + ball.x) / 3.0, ball.y),
+        vec2((round(255.0 * point.color.a) + ball.x) / 4.0, ball.y),
     );
 }
 
