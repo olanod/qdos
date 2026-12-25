@@ -18,7 +18,7 @@ use panels::Way;
 use qdos_shell::{
     Result, clock,
     gpu::Things,
-    scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
+    scene::{Aim, PANELS, Scene, Shown, Stand, VIEWPORT},
     views::{Clipboard, Typed, Views, notice},
     voice::Marker,
 };
@@ -130,7 +130,7 @@ impl Front {
     /// Shows a line of `text` ahead, in place of the views, which are let go.
     pub fn say(&mut self, text: &str) {
         self.views = Views::default();
-        self.said = Some((self.look.panel, notice(self.look.panel, VIEWPORT, text)));
+        self.said = Some((self.look.panel, notice(Stand::new(self.look.panel, None), VIEWPORT, text)));
     }
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something

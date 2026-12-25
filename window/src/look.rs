@@ -13,7 +13,7 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::MARGIN;
-use qdos_shell::scene::{self, PANELS, Sizes, VIEWPORT, pixels, sized};
+use qdos_shell::scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, sized};
 use s4_conduit::{panel::Place, s4_protocol::Viewport};
 
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
@@ -178,7 +178,7 @@ impl Look {
     pub fn gaze(&self, [x, y]: [f32; 2], panel: usize, size: Viewport) -> Option<[f32; 2]> {
         let ([middle_x, middle_y], grain) = (self.fit.middle, self.grain() * pixel());
         let look = [(x - middle_x) * grain, (middle_y - y) * grain, -1.0];
-        scene::gaze_towards(self.orientation(), look, panel, size)
+        scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
     }
 
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
@@ -235,7 +235,7 @@ impl Look {
 
 /// How large a panel's pixel is, as large as it looks from the eye that faces it, at a distance of 1.
 fn pixel() -> f32 {
-    let panel = scene::panel(0, VIEWPORT);
+    let panel = scene::panel(Stand::default(), VIEWPORT);
     panel.pixel / (NECK.to_eye[2] - panel.top_left[2])
 }
 
@@ -259,7 +259,7 @@ pub(crate) mod tests {
         let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
         let scene = Scene { shift, shift_behind, ..scene };
         let quad = Quad { rect: [at; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
-        let [x, y, z] = placed(panel, size, &[quad])[0].at;
+        let [x, y, z] = placed(Stand::new(panel, None), size, &[quad])[0].at;
         let clip = scene.eyes(window)[0].world;
         let [x, y, _, w] = [0, 1, 2, 3].map(|n| clip[0][n] * x + clip[1][n] * y + clip[2][n] * z + clip[3][n]);
         [(1.0 + x / w) / 2.0 * window[0] as f32, (1.0 - y / w) / 2.0 * window[1] as f32]

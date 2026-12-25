@@ -107,7 +107,6 @@
 //! send, `s4-conduit` and `panels`, may not panic.
 
 use std::{
-    array,
     collections::{BTreeSet, VecDeque},
     io, mem,
     os::fd::OwnedFd,
@@ -140,10 +139,7 @@ use crate::{
     keymap::Keymap,
     pad::{Does, Pad},
     pills::Pills,
-    scene::{
-        self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, VIEWPORT, Went, go, pixels, placed, ring_place,
-        spot,
-    },
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed},
     things::Stands,
     voice::{Dictation, Marker, READS, Voice, Why, Words},
 };
@@ -433,9 +429,9 @@ impl AppView {
         self.shared.unsettled.load(Ordering::Relaxed) && runs(&self.app)
     }
 
-    /// Has the app asked to close if it is to be, and `panel`, its own, say so: false if there is no
+    /// Has the app asked to close if it is to be, and its panel say so: false if there is no
     /// room to tell its thread.
-    fn tell_asked(&mut self, panel: usize) -> bool {
+    fn tell_asked(&mut self) -> bool {
         let asked = self.asked.unwrap_or(0);
         if self.told_asked == asked {
             return true;
@@ -444,7 +440,7 @@ impl AppView {
             // Its thread is no more, which would say it.
             let says = closing(asked).unwrap_or("stopped");
             let shown = &mut lock(&self.shared).shown;
-            if let Some(size) = shown.size() {
+            if let Some(&Level { panel, size, .. }) = shown.levels.first() {
                 let says = format!("{} · {says}", self.app);
                 *shown = Shown { place: shown.place, ..notice(panel, size, &says) };
             }
@@ -736,7 +732,7 @@ impl Views {
             if view.told_sizes != sizes && view.inputs.give(Input::Sizes(self.sizes, named)) {
                 view.told_sizes = sizes;
             }
-            let asked = view.tell_asked(panel);
+            let asked = view.tell_asked();
             told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
             told &= view.told_sizes == sizes && view.ahead == (panel == ahead);
         }
@@ -747,7 +743,7 @@ impl Views {
     /// over, if it has a view; and with no view at all, on the first, that there is none.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
         // One for good, for a shell that draws only what changed.
-        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, VIEWPORT, "Nothing is open yet"));
+        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(Stand::default(), VIEWPORT, "Nothing is open yet"));
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
             shown[0] = Some(NOTHING.clone());
@@ -868,7 +864,7 @@ struct Laid {
 impl Viewer {
     /// The view of `app` on `panel`, of this `size`, connecting.
     fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
-        let handover = Handover { shown: waits(panel, size, app, false), ended: false };
+        let handover = Handover { shown: waits(Stand::new(panel, None), size, app, false), ended: false };
         let mut kept = Kept::default();
         kept.glides(0.0);
         Viewer {
@@ -1882,17 +1878,19 @@ impl Viewer {
 
     /// Where its panel stands in the ring. A window has every one stand as any other, and shifts what it
     /// shows instead.
-    fn ring_place(&self) -> usize {
-        ring_place(self.panel, self.place.filter(|_| !self.pointer))
+    fn stand(&self) -> Stand {
+        Stand::new(self.panel, self.place.filter(|_| !self.pointer))
     }
 
     /// The view is to be drawn for a panel of this `size` at `place`: it glides there from where it is.
     fn goes(&mut self, place: Option<panel::Place>, size: Viewport) {
-        let (from, now) = (spot(self.ring_place()), clock(ClockId::Monotonic));
+        let (was, now) = (self.stand(), clock(ClockId::Monotonic));
         (self.place, self.size) = (place, size);
-        let to = spot(self.ring_place());
-        if from != to && self.shown.is_some() {
-            self.glides = array::from_fn(|i| Went { from: from[i] - to[i] + self.glides[i].away(now), since: now });
+        let off = was.off(self.stand());
+        if off != [0.0; 2] && self.shown.is_some() {
+            for (went, off) in self.glides.iter_mut().zip(off) {
+                *went = Went { from: off + went.away(now), since: now };
+            }
         }
     }
 
@@ -1901,7 +1899,7 @@ impl Viewer {
     fn hand_over(&mut self, ended: bool) {
         self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
-        let (cut, place) = (self.left_out(&drawn), self.ring_place());
+        let (cut, place) = (self.left_out(&drawn), self.stand());
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
@@ -1965,7 +1963,7 @@ impl Viewer {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
         let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
         let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
-        self.volumes.draw(&shown, &scene::panel(self.ring_place(), self.size))
+        self.volumes.draw(&shown, &scene::panel(self.stand(), self.size))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -1993,7 +1991,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 
 /// What `panel`, of this `size`, shows of a `view`, placed in the world, with its `chrome` on its
 /// first level.
-fn levels(panel: usize, size: Viewport, view: &View, chrome: &[Quad]) -> Vec<Level> {
+fn levels(panel: Stand, size: Viewport, view: &View, chrome: &[Quad]) -> Vec<Level> {
     let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, size, level)).collect();
     if let Some(first) = levels.first_mut() {
         first.ink.extend(placed(panel, size, chrome));
@@ -2016,7 +2014,7 @@ fn closing(asked: usize) -> Option<&'static str> {
 
 /// What `panel`, of this `size`, shows with no view drawn: a line of `text` alone, quiet, on its
 /// plate, in the panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
-pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
+pub fn notice(panel: Stand, size: Viewport, text: &str) -> Shown {
     let [width, height] = pixels(size);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
@@ -2030,7 +2028,7 @@ pub fn notice(panel: usize, size: Viewport, text: &str) -> Shown {
 
 /// What `panel`, of this `size`, shows in place of the view of `app`: that it is starting, or that
 /// it `ended`.
-fn waits(panel: usize, size: Viewport, app: &str, ended: bool) -> Shown {
+fn waits(panel: Stand, size: Viewport, app: &str, ended: bool) -> Shown {
     let how = if ended { "stopped before it showed anything" } else { "is starting…" };
     notice(panel, size, &format!("{app} {how}"))
 }
@@ -2114,7 +2112,7 @@ pub(crate) mod tests {
 
     /// `levels`, on a panel that asks for nothing.
     fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-        super::levels(panel, VIEWPORT, view, &chrome(Some(app), status, None))
+        super::levels(panel.into(), VIEWPORT, view, &chrome(Some(app), status, None))
     }
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -2324,7 +2322,7 @@ pub(crate) mod tests {
 
     /// Whether panel `panel` shows the notice `text`, and nothing else.
     fn notes(shown: &Frame, panel: usize, text: &str) -> bool {
-        levels_on(shown, panel) == Some(&notice(panel, VIEWPORT, text).levels[..])
+        levels_on(shown, panel) == Some(&notice(panel.into(), VIEWPORT, text).levels[..])
     }
 
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
@@ -2431,7 +2429,7 @@ pub(crate) mod tests {
     /// A notice is on its panel, above its middle and clear of the reticle there.
     #[test]
     fn a_notice_is_clear_of_the_reticle() {
-        let Shown { levels, boxes, .. } = notice(0, VIEWPORT, "player stopped before it showed anything");
+        let Shown { levels, boxes, .. } = notice(0.into(), VIEWPORT, "player stopped before it showed anything");
         assert!(boxes.is_empty() && !levels[0].ink.is_empty());
         for vertex in &levels[0].ink {
             let [x, y, _] = vertex.at;
@@ -2687,7 +2685,7 @@ pub(crate) mod tests {
     /// stand as any other.
     #[test]
     fn all_of_a_view_at_the_side_stands_there() {
-        for (in_window, place) in [(false, aside(0)), (true, 0)] {
+        for (in_window, place) in [(false, aside(0)), (true, Stand::default())] {
             let spinner = Spinner(Arc::new(Mutex::new(Spin { place: Some(panel::Place::Side), ..Spin::default() })));
             let steps = standing_in(spinner, in_window);
             let [(_, [from, to])] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else {
@@ -2723,9 +2721,9 @@ pub(crate) mod tests {
                 let shown = lock(&steps.viewer.shared).shown.clone();
                 let size = if place == Some(panel::Place::Side) { SIDE } else { VIEWPORT };
                 assert_eq!((shown.size(), shown.place), (Some(size), place));
-                let [from, to] = [was, place].map(|place| spot(ring_place(0, place.filter(|_| !in_window))));
+                let [from, to] = [was, place].map(|place| Stand::new(0, place.filter(|_| !in_window)));
                 let glides = shown.levels[0].glides.map(|went| went.from);
-                assert_eq!(glides, array::from_fn(|i| from[i] - to[i]), "{in_window} {place:?}");
+                assert_eq!(glides, from.off(to), "{in_window} {place:?}");
             }
         }
     }
@@ -2741,7 +2739,7 @@ pub(crate) mod tests {
             steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "p"), steps.past_deaf());
             steps.goes();
             let levels = lock(&steps.viewer.shared).shown.levels.clone();
-            let there = (ring_place(0, place), size);
+            let there = (Stand::new(0, place), size);
             assert!(levels.len() == 2 && levels.iter().all(|level| (level.panel, level.size) == there));
             let field = steps.viewer.typed_on().unwrap();
             assert!(pad::tests::is_by(steps.viewer.pad.as_ref().unwrap(), field, size));
@@ -4390,7 +4388,7 @@ pub(crate) mod tests {
         fn pad(&self) -> Option<Level> {
             let last = lock(&self.viewer.shared).shown.levels.last().cloned()?;
             let last = Level { rising: Vec::new(), ..last };
-            (last == self.viewer.pad.as_ref()?.at_rest(0)).then_some(last)
+            (last == self.viewer.pad.as_ref()?.at_rest(0.into())).then_some(last)
         }
     }
 
@@ -7180,7 +7178,7 @@ pub(crate) mod tests {
         if !down {
             steps.viewer.come_up(Instant::now() + HELD);
         }
-        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0, VIEWPORT));
+        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0.into(), VIEWPORT));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         rested(&steps)
     }

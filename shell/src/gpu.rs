@@ -1621,7 +1621,7 @@ mod tests {
             let root = Box::new(View::new(view::column().child(text)).into_protocol());
             let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
             let view = panels::Layout::new(&document, VIEWPORT).draw(&mut panels::Kept::default());
-            let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
+            let levels = view.levels().iter().map(|level| Level::new(0.into(), VIEWPORT, level)).collect();
             let mut shown = Panels::default();
             shown[0] = Some(Shown { levels, ..Shown::default() });
             drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, &shown, &[]), None).unwrap());
@@ -1715,7 +1715,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, VIEWPORT, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0.into(), VIEWPORT, level)).collect();
         shown[0] = Some(Shown { levels, ..Shown::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();

@@ -38,7 +38,7 @@ use speech::Language;
 use crate::{
     clock,
     keymap::{Keymap, shifted},
-    scene::{Aim, Counter, Level, PAD, Place, Went, go, pixels},
+    scene::{Aim, Counter, Level, PAD, Place, Stand, Went, go, pixels},
     views::Typed,
     voice::{self, Voice, Wave},
     words,
@@ -288,14 +288,14 @@ impl Pad {
 
     /// What they look like, on `panel`; those that are not as far out as they were go there from
     /// `now`.
-    pub fn level(&mut self, panel: usize, now: Duration) -> Level {
+    pub fn level(&mut self, panel: Stand, now: Duration) -> Level {
         let mut level = self.at_rest(panel);
         self.places = go(slice::from_mut(&mut level), slice::from_ref(&self.drawn()), &self.places, now);
         level
     }
 
     /// The same, with each key where it stands once it is there.
-    pub fn at_rest(&self, panel: usize) -> Level {
+    pub fn at_rest(&self, panel: Stand) -> Level {
         let drawn = self.drawn();
         let rose = Went { from: -drawn.height, since: self.since };
         Level { rose, counter: Some(self.counter()), ..Level::new(panel, self.size, &drawn) }
@@ -719,7 +719,7 @@ pub(crate) mod tests {
             let mut pad = pad(100.0);
             pad.show(Page { on, ..Page::default() });
             pad.look(Some(at(&pad, "g")));
-            let surfaces = pad.at_rest(0).surfaces;
+            let surfaces = pad.at_rest(0.into()).surfaces;
             let heights: Vec<_> = surfaces.iter().map(|&(_, height)| height).collect();
             let most = heights.iter().copied().fold(0.0, f32::max);
             assert!((heights[0] - is).abs() < 1e-4 && most <= 9.5, "{on}: {heights:?}");
