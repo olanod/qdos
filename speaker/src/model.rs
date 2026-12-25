@@ -37,8 +37,10 @@ impl Model {
     /// From its files: the network, the numbers of the phonemes, and the voices.
     pub fn new(network: Vec<u8>, sounds: &[u8], voices: &[u8]) -> io::Result<Self> {
         let mut options = ModelOptions::with_all_ops();
-        // With its optimisation the engine makes an operator of the network that it then refuses to run.
-        let model = options.prepack_weights(true).enable_optimization(false).load(network).map_err(io::Error::other)?;
+        // With its optimisation the engine makes an operator of the network that it then refuses to run. It
+        // could pack the weights ahead, too, but on threads of its own, one for each core, which then stay;
+        // and this model is no faster by that.
+        let model = options.enable_optimization(false).load(network).map_err(io::Error::other)?;
         let options = RunOptions::default().with_thread_pool(Some(Arc::new(ThreadPool::with_num_threads(THREADS))));
         let fixed = model.partial_run(vec![], model.output_ids(), Some(options.clone())).map_err(io::Error::other)?;
         let pitch = model.node_id(PITCH).map_err(io::Error::other)?;

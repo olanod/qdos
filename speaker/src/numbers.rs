@@ -43,15 +43,21 @@ pub fn number(text: &str, money: Option<char>) -> Option<(String, &str)> {
         rest = after;
     }
     if let Some((_, [one, many, cent, cents])) = money.and_then(|sign| MONEY.iter().find(|(own, _)| *own == sign)) {
-        let mut words = format!("{} {}", value(&whole), if whole == "1" { one } else { many });
-        if let Some((part, after)) = after(rest, '.').filter(|(part, _)| part.len() == 2) {
-            rest = after;
-            if part != "00" {
-                let part = part.trim_start_matches('0');
-                words += &format!(" and {} {}", value(part), if part == "1" { cent } else { cents });
-            }
+        let (part, left) = after(rest, '.').unwrap_or(("", rest));
+        let large = LARGE.iter().find_map(|(_, large)| Some((large, left.strip_prefix(' ')?.strip_prefix(large)?)));
+        let large = large.filter(|(_, left)| !left.starts_with(char::is_alphabetic));
+        // $2.5 or $2 million has its unit at the end.
+        if large.is_some() || !matches!(part.len(), 0 | 2) {
+            let point = if part.is_empty() { String::new() } else { format!(" point {}", one_by_one(part)) };
+            let (large, left) = large.map_or((String::new(), left), |(large, left)| (format!(" {large}"), left));
+            return Some((format!("{}{point}{large} {many}", value(&whole)), left));
         }
-        return Some((words, rest));
+        let mut words = format!("{} {}", value(&whole), if whole == "1" { one } else { many });
+        if !matches!(part, "" | "00") {
+            let part = part.trim_start_matches('0');
+            words += &format!(" and {} {}", value(part), if part == "1" { cent } else { cents });
+        }
+        return Some((words, left));
     }
     if whole.len() == first.len() {
         if let Some((time, rest)) = time(first, rest) {
@@ -192,7 +198,11 @@ mod tests {
             ("€5.50", "five euros and fifty cents"),
             ("£3.01", "three pounds and one penny"),
             ("$1999.00", "one thousand nine hundred ninety nine dollars"),
-            ("$1.5", "one dollar"),
+            ("$1.5", "one point five dollars"),
+            ("$2.5 million", "two point five million dollars"),
+            ("€1 million", "one million euros"),
+            ("$2.", "two dollars"),
+            ("$2 millionaire", "two dollars"),
         ];
         for (text, words) in all {
             let sign = text.chars().next().unwrap();

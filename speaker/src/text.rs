@@ -14,7 +14,8 @@ const SYMBOLS: &[(char, &str)] =
 const SHORT: &[(&str, &str)] = &[
     ("mr", "mister"),
     ("mrs", "missus"),
-    ("ms", "miss"),
+    // Only so: 5 ms are no person.
+    ("Ms", "miss"),
     ("dr", "doctor"),
     ("vs", "versus"),
     ("etc", "et cetera"),
@@ -63,7 +64,9 @@ fn as_said(text: &str) -> String {
             (word(symbol), after)
         } else if c == '#' && next.is_ascii_digit() {
             (word("number"), after)
-        } else if c == '-' && next.is_ascii_digit() && !before.is_alphanumeric() {
+        } else if c == '-' && after.trim_start_matches(is_money).starts_with(|c: char| c.is_ascii_digit())
+            && !before.is_alphanumeric()
+        {
             (word("minus"), after)
         } else if c == '.' && before.is_alphanumeric() && next.is_alphanumeric() {
             (word("dot"), after)
@@ -90,7 +93,8 @@ fn written(text: &str) -> (String, &str) {
         0 | 1 => (&word, after.strip_prefix('.')),
         _ => (&letters, Some(after_letters)),
     };
-    let long = SHORT.iter().find(|(own, _)| own.eq_ignore_ascii_case(short)).map(|(_, long)| (*long).to_owned());
+    let long = SHORT.iter().find(|(own, _)| own == short || *own == short.to_lowercase());
+    let long = long.map(|(_, long)| (*long).to_owned());
     let long = long.or_else(|| (letters.len() > 1).then(|| letters.replace('.', "").to_uppercase()));
     match (long, after_point) {
         (Some(long), Some(rest)) if rest.trim_start_matches(' ').starts_with('\n') || rest.trim().is_empty() => {
@@ -119,7 +123,7 @@ fn word(text: &str) -> (String, &str) {
 }
 
 /// The letters at the beginning of `text` that have a point each, with those between them, and what
-/// follows the last.
+/// follows the last. In `x.y.com` they are none.
 fn letters(text: &str) -> (String, &str) {
     let (mut letters, mut rest) = (Vec::new(), text);
     while let Some(c) = rest.chars().next().filter(|c| c.is_alphabetic())
@@ -128,7 +132,7 @@ fn letters(text: &str) -> (String, &str) {
         letters.push(plain(c).to_string());
         rest = after;
     }
-    (letters.join("."), rest)
+    if word(rest).0.len() > 1 { (String::new(), text) } else { (letters.join("."), rest) }
 }
 
 /// The mark that is said for `c`, between these two.
@@ -185,6 +189,8 @@ mod tests {
             ("yes - no – well-known", "yes — no — well-known"),
             ("wait...", "wait…"), ("no!!", "no!"),
             ("**bold** `code` <b>", "bold code b"),
+            ("see x.y.com, in 5 ms.", "see x dot y dot com, in five ms."),
+            ("from -$5 to $2.5 million", "from minus five dollars to two point five million dollars"),
             ("costs $5.50.", "costs five dollars and fifty cents."),
         ];
         for (text, said) in all {
