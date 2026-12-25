@@ -397,7 +397,7 @@ mod tests {
         let conduit = |app: &str| {
             let (shell, socket) = sockets();
             let app = Name::try_from(app.to_owned()).unwrap();
-            system.send(&ToUser::Update(Update::Conduit { app, world: false, socket })).unwrap();
+            system.send(&ToUser::Update(Update::Conduit { app, world: false, says: false, socket })).unwrap();
             ShellEnd::try_from(shell).unwrap()
         };
         for id in [1, 2] {

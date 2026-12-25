@@ -502,7 +502,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 8] = [
+    const ALL: [Grant; 9] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
@@ -510,6 +510,7 @@ mod tests {
         Grant::Glasses,
         Grant::Microphone,
         Grant::Speaker,
+        Grant::Say,
         Grant::World,
     ];
 

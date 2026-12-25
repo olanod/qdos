@@ -334,7 +334,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, world, socket } => {
+                Update::Conduit { app, world, socket, .. } => {
                     views.connect(&app, socket, world);
                 }
                 Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),

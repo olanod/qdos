@@ -1081,7 +1081,7 @@ fn serve_goes_on_over_a_new_conduit_until_the_shell_fails() {
     system.send(&ToUser::Hello { version: qdos::VERSION }).unwrap();
     let give = |from: &str, socket| {
         let app = from.to_string().try_into().unwrap();
-        system.send(&ToUser::Update(Update::Conduit { app, world: false, socket })).unwrap();
+        system.send(&ToUser::Update(Update::Conduit { app, world: false, says: false, socket })).unwrap();
     };
     let (other, view) = pair();
     give("other", view);
@@ -1170,7 +1170,7 @@ fn a_thread_wakes_the_app() {
     });
     let (socket, view) = pair();
     let app = "shell".to_string().try_into().unwrap();
-    system.send(&ToUser::Update(Update::Conduit { app, world: false, socket: view })).unwrap();
+    system.send(&ToUser::Update(Update::Conduit { app, world: false, says: false, socket: view })).unwrap();
     let mut client = shell(socket);
     until(&mut client, |client| client.documents().document().is_some());
     for last in [3, 5] {

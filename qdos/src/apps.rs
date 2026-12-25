@@ -155,8 +155,13 @@ pub enum Grant {
     /// ([`Update::Sound`](crate::Update::Sound)). No card's controls, which reach all of
     /// its streams: its volume and its switches are the system's.
     Microphone,
-    /// The sound streams that play, in the same way.
+    /// The sound streams that play, in the same way. What it plays the shell knows nothing of.
     Speaker,
+    /// To have the shell say texts aloud. The system gives nothing for it, but tells each app that has a
+    /// conduit to a holder ([`Update::Conduit`](crate::Update::Conduit)). It opens no sound stream: the shell
+    /// says a text only while no microphone is open. So an app is to have this one, and not
+    /// [`Speaker`](Grant::Speaker), which plays past that.
+    Say,
     /// To fill all that the user sees around the panels. The system gives nothing for it, but
     /// tells each app that has a conduit to the holder ([`Update::Conduit`](crate::Update::Conduit)):
     /// one of them draws it.
@@ -173,6 +178,7 @@ impl fmt::Display for Grant {
             Grant::Glasses => "glasses",
             Grant::Microphone => "microphone",
             Grant::Speaker => "speaker",
+            Grant::Say => "say",
             Grant::World => "world",
         };
         f.write_str(name)
