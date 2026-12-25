@@ -136,6 +136,16 @@ impl Level {
     pub fn covers(&self) -> impl Iterator<Item = Rect> {
         self.hits.iter().map(|&(rect, _)| rect)
     }
+
+    /// Where its scrolls across show.
+    pub fn across(&self) -> impl Iterator<Item = Rect> {
+        self.scrolls.iter().filter(|(.., across)| *across).map(|&(rect, ..)| rect)
+    }
+
+    /// The innermost of those `at` this point.
+    pub(crate) fn across_at(&self, at: [f32; 2]) -> Option<NodeId> {
+        self.scrolls.iter().rfind(|(rect, _, across)| *across && contains(rect, at)).map(|&(_, node, _)| node)
+    }
 }
 
 /// Quads of a level that move together, by index: solid ones, and ink. They move in the box
@@ -184,6 +194,8 @@ pub struct View {
     targets: Vec<(Target, Option<Rect>)>,
     /// The volumes that show whole, and where.
     volumes: Vec<(NodeId, Rect)>,
+    /// The targets that pages which peek are (`scroll.rs`).
+    pages: Vec<Target>,
     caret: Option<Rect>,
     cut: bool,
 }
@@ -210,6 +222,11 @@ impl View {
     pub fn target(&self, at: [f32; 2]) -> Option<Target> {
         let hit = self.levels.iter().rev().find_map(|level| level.hits.iter().rfind(|(rect, _)| contains(rect, at)));
         hit.and_then(|&(_, target)| target)
+    }
+
+    /// Whether `target` shows as more than a pill does: as all that is seen of a page at its scroll's side.
+    pub fn is_page(&self, target: Target) -> bool {
+        self.pages.contains(&target)
     }
 
     /// Scrolls the innermost scroll down with more that way, where the user looks `at` the panel, `by`
@@ -746,6 +763,7 @@ impl Layout {
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
             inside: vec![None; self.items.len()],
+            peeking: self.peeking(kept),
             early: None,
             lines: self.moved_lines(kept),
             in_hand: false,
@@ -786,6 +804,8 @@ struct Drawing<'a> {
     full: bool,
     /// How what is in each item drawn is drawn.
     inside: Vec<Option<Inside>>,
+    /// The pages that do not show whole, each with the target it is (`scroll.rs`).
+    peeking: Vec<(Range<usize>, Target)>,
     /// The item whose surface is drawn, and it not yet, by index.
     early: Option<usize>,
     /// The splitters whose line has moved, and by how much of their room; and whether what is drawn is of the
@@ -890,10 +910,13 @@ impl Drawing<'_> {
             let within = placed.unwrap_or_else(|| self.around(item));
             let early = self.early.take_if(|&mut early| early == i).is_some();
             let Inside { gone, clip, room, ground, .. } = within;
+            let peeks = self.peeks(i);
+            self.pen.dimmed = stand.under || peeks.is_some();
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let value = if self.in_hand { Some(IN_HAND) } else { value };
-            let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
+            let here = peeks.or(target).or(within.target.filter(|_| !item.disabled));
+            let within = Inside { value, target: here, ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| shifted(rect, gone));
             // A disc and a picture are pressed where they show.
@@ -946,15 +969,18 @@ impl Drawing<'_> {
                 self.moves(item, motion, drawn, within);
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
+            // Nothing in it can be pressed.
+            let shows = shown.filter(|_| peeks.is_none());
             let holds = target.is_some() || covers;
             if let Some(rect) = shown.filter(|_| holds || item.disabled) {
                 self.pen.level.hits.push((rect, within.target));
+                self.view.pages.extend(peeks);
             }
-            self.view.targets.extend(target.map(|target| (target, shown)));
+            self.view.targets.extend(target.map(|target| (target, shows)));
             let inside = match (what, item.node) {
                 (What::Volume(_), Some(node)) => {
                     let whole = |clip| visible(rect).is_some() && is_whole(rect, clip);
-                    if !item.starved && whole(clip) && stand.root.is_none() {
+                    if !item.starved && whole(clip) && stand.root.is_none() && peeks.is_none() {
                         self.view.volumes.push((node, intersect(rect, clip)));
                     } else if !whole(room) || stand.root.is_some() {
                         // Cut where no scroll brings it, or empty; or on a level that is in
@@ -967,7 +993,7 @@ impl Drawing<'_> {
                     open.push(i);
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
                     let inside = self.layout.within(item, offset, within, self.kept);
-                    let shows = visible(inside.clip).zip(item.node);
+                    let shows = visible(inside.clip).zip(item.node).filter(|_| peeks.is_none());
                     self.pen.level.scrolls.extend(shows.map(|(rect, node)| (rect, node, item.across)));
                     inside
                 }
@@ -988,6 +1014,11 @@ impl Drawing<'_> {
             }
         }
         self.close(stand, &mut open, part.end);
+    }
+
+    /// The target that the page is which the item at `at` is in, if that is only there to be seen.
+    fn peeks(&self, at: usize) -> Option<Target> {
+        self.peeking.iter().find(|(page, _)| page.contains(&at)).map(|&(_, target)| target)
     }
 
     /// How `item` is drawn if it is a line that has moved: where it is now.
@@ -1086,8 +1117,14 @@ impl Drawing<'_> {
                 continue;
             }
             self.pen.clip = within.clip;
+            let peeks = self.peeks(one).is_some();
+            self.pen.dimmed = stand.under || peeks;
             if !self.full && self.layout.bars(one, item, within, &mut self.pen).is_none() {
                 (self.full, self.view.cut) = (true, true);
+            }
+            // Those in a page that is only there to be seen do nothing.
+            if peeks {
+                continue;
             }
             let (around, pen) = (self.around(item), &mut self.pen);
             let floor = mem::take(&mut pen.floor);

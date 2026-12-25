@@ -1,7 +1,8 @@
 //! The shell as a window has it: apps' views, seen by the pointer in place of a gaze, whose
 //! button is the glasses' select. The pointer beside the panels, or its other button anywhere,
 //! pulls the ring of them round, as a swipe sideways does; it comes to rest at the nearest
-//! that shows anything, where the keys go.
+//! that shows anything, where the keys go. Over what goes across in a view, a swipe sideways, or a pull
+//! from where nothing is to press, has that go on by a page instead, once.
 //!
 //! While nothing changes, only the world behind the panels, if there is one, goes on, a few
 //! pictures a second, and none while the window is hidden. The views wake the window as they
@@ -13,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use panels::Way;
 use qdos_shell::{
     Result, clock,
     gpu::Things,
@@ -28,6 +30,9 @@ use crate::look::Look;
 const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
+/// How far a swipe goes, or what is pressed is pulled, for what goes across there to go on, in the window's
+/// pixels.
+const SWIPED: f32 = 40.0;
 /// How long until a view that could not be told where the pointer is, is told again.
 const AGAIN: Duration = Duration::from_millis(50);
 
@@ -45,6 +50,10 @@ pub struct Front {
     pointer: Option<[f32; 2]>,
     pulls: bool,
     held: Instant,
+    /// What goes across that the button went down on, until it is let go or pulled `SWIPED`: its panel, where
+    /// on that, and where the pointer was. And how far right a swipe over such went, and until when it goes on.
+    pressed: Option<(usize, [f32; 2], f32)>,
+    swiped: (f32, Instant),
     /// How far the wheel turned since the views were told, in a panel's pixels.
     turned: f64,
     /// When the last frame was that turned the ring, unless it rests.
@@ -89,6 +98,8 @@ impl Front {
             pointer: None,
             pulls: false,
             held: Instant::now(),
+            pressed: None,
+            swiped: (0.0, Instant::now()),
             turned: 0.0,
             turning: None,
             drawn: None,
@@ -173,6 +184,10 @@ impl Front {
             self.pull(is - was);
         }
         self.pointer = at;
+        let pulled = |&mut (.., from): &mut (usize, [f32; 2], f32)| at.is_some_and(|at| (at[0] - from).abs() >= SWIPED);
+        if let (Some((panel, gaze, from)), Some([is, _])) = (self.pressed.take_if(pulled), at) {
+            self.views.swipe(panel, gaze, way(is - from), true);
+        }
     }
 
     /// Pulls the ring round by so many of the window's pixels, right or left.
@@ -186,6 +201,8 @@ impl Front {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
                 self.views.select(panel, gaze.into(), None);
+                let across = self.pointer.filter(|_| self.goes_across(panel, gaze));
+                self.pressed = across.map(|[from, _]| (panel, gaze, from));
             }
             None => {
                 self.views.put_back();
@@ -200,7 +217,7 @@ impl Front {
     }
 
     pub fn release(&mut self) {
-        self.pulls = false;
+        (self.pulls, self.pressed) = (false, None);
     }
 
     /// The wheel turned by so many lines of a panel's text, down or, if negative, up.
@@ -209,15 +226,30 @@ impl Front {
     }
 
     /// Fingers swiped, for what is under the pointer to move by so many of the window's pixels
-    /// right and down.
+    /// right and down: what goes across there goes on by one, and elsewhere the ring turns.
     pub fn swipe(&mut self, [right, down]: [f32; 2]) {
+        let now = Instant::now();
         // One way at a time, as fingers never go quite straight.
         if right.abs() <= down.abs() {
             self.turned -= f64::from(down * self.look.grain());
+        } else if let Some((panel, gaze)) =
+            self.pointed().filter(|&(panel, gaze)| now >= self.held && self.goes_across(panel, gaze))
+        {
+            let (was, until) = self.swiped;
+            let was = if now < until { was } else { 0.0 };
+            self.swiped = (was + right, now + HELD);
+            if was.abs() < SWIPED && self.swiped.0.abs() >= SWIPED {
+                self.views.swipe(panel, gaze, way(self.swiped.0), false);
+            }
         } else {
             self.pull(right);
-            self.held = Instant::now() + HELD;
+            self.held = now + HELD;
         }
+    }
+
+    /// Whether something that goes across is there on this panel.
+    fn goes_across(&self, panel: usize, gaze: [f32; 2]) -> bool {
+        self.open[panel].as_ref().is_some_and(|shown| shown.goes_across(gaze))
     }
 
     /// This was `typed` on the keyboard.
@@ -312,6 +344,11 @@ impl Front {
     }
 }
 
+/// The way on, for what is there to move right, or left if negative.
+fn way(right: f32) -> Way {
+    if right > 0.0 { Way::Up } else { Way::Down }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -332,7 +369,7 @@ pub(crate) mod tests {
     use s4_conduit::{
         CLOSE, Host, Server,
         panel::{Place, stands},
-        s4_rui::{self, App, Cx, ListItem, Subscriptions, ViewContext, view},
+        s4_rui::{self, App, Cx, ListItem, ScrollAxis, Subscriptions, ViewContext, view},
         world::world,
     };
 
@@ -368,6 +405,8 @@ pub(crate) mod tests {
         pressed: Vec<u64>,
         /// Where its panel stands, if not as any other.
         place: Option<Place>,
+        /// Whether it is three cards side by side instead, each with a button.
+        in_cards: bool,
     }
 
     impl App for Rows {
@@ -375,7 +414,16 @@ pub(crate) mod tests {
 
         fn view(&self, _: &ViewContext) -> s4_rui::View<u64> {
             let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
+            let card = |n| {
+                let body = view::column().child(view::button("Sow", n).build().width_units(30.0));
+                view::card().body(body.child(view::column().height_units(4.0))).build().width_units(76.0)
+            };
             let page = match self.pressed.last() {
+                _ if self.in_cards => {
+                    let cards = view::row().gap(1.0).child(card(0)).child(card(1)).child(card(2));
+                    let cards = view::scroll().axis(ScrollAxis::Horizontal).child(cards);
+                    view::column().child(view::column().height_units(4.0)).child(cards).build()
+                }
                 Some(0) => view::column().child(view::spinner()).build(),
                 Some(3) => {
                     view::column().child(view::switch("Lamp", self.pressed.len().is_multiple_of(2), |_| 3)).build()
@@ -405,7 +453,7 @@ pub(crate) mod tests {
     const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
 
     /// This program as the app, which then `ends`, or `stays`; or which only `fails`; or which wants
-    /// to be `aside`.
+    /// to be `aside` or at the `top`, or is of `cards`.
     pub fn app(then: &str) -> Command {
         let mut app = Command::new(env::current_exe().unwrap());
         app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
@@ -428,7 +476,7 @@ pub(crate) mod tests {
                     Some("top") => Some(Place::Top),
                     _ => None,
                 };
-                let _ = host.serve("shell", Rows { pressed: Vec::new(), place });
+                let _ = host.serve("shell", Rows { pressed: Vec::new(), place, in_cards: then == "cards" });
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));
@@ -437,7 +485,7 @@ pub(crate) mod tests {
     }
 
     /// As many of the app as there are `names`, in a window of `size`, once they show, that named
-    /// "aside" at the side, and that named "top" at the top; when they wake the window; and the rows that each
+    /// "aside" at the side, that named "top" at the top, and that named "cards" with those; when they wake the window; and the rows that each
     /// says are pressed.
     pub fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
@@ -447,7 +495,7 @@ pub(crate) mod tests {
         let (mut front, mut apps) = (Front::new(size, false, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
-            let mut app = app(if ["aside", "top"].contains(&name) { name } else { "ends" });
+            let mut app = app(if ["aside", "top", "cards"].contains(&name) { name } else { "ends" });
             app.stdout(stdout);
             front.connect(name, apps.start(name, app, wake.clone()).unwrap(), false);
             let (tell, told) = channel();
@@ -519,6 +567,45 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
         drop((front, apps));
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
+    }
+
+    /// A swipe over cards that go across turns to the next, once however far it goes, and so does a pull; one
+    /// from a button does not. A click on the card that peeks goes there too. Beside them a swipe turns the ring.
+    #[test]
+    fn cards_are_turned_by_a_swipe() {
+        let (mut front, woken, _apps, [pressed]) = rows(["cards"], SIZE);
+        let [[left, top], [right, bottom]] = front.open[0].as_ref().unwrap().levels[0].across[0];
+        let there = |front: &Front, at| seen(&front.look, SIZE, 0, VIEWPORT, at);
+        let (button, free) = ([left + 250.0, top + 60.0], [left + 250.0, bottom - 40.0]);
+        let pull = |front: &mut Front, at, right: f32| {
+            let [x, y] = there(front, at);
+            front.point(Some([x, y]));
+            front.press();
+            (1..=5).for_each(|step| front.point(Some([x + right * step as f32 / 5.0, y])));
+            front.release();
+        };
+        let check = |front: &mut Front, card| {
+            rest(front, &woken);
+            click(front, SIZE, 0, button);
+            assert_eq!(pressed.recv_timeout(SOON), Ok(card));
+        };
+        check(&mut front, 0);
+        front.point(Some(there(&front, free)));
+        (0..9).for_each(|_| front.swipe([-30.0, 4.0]));
+        assert!(front.held <= Instant::now(), "it holds the ring");
+        check(&mut front, 1);
+        pull(&mut front, free, 60.0);
+        check(&mut front, 0);
+        pull(&mut front, button, -60.0);
+        assert_eq!(pressed.recv_timeout(SOON), Ok(0));
+        pull(&mut front, free, -20.0);
+        check(&mut front, 0);
+        click(&mut front, SIZE, 0, [right - 10.0, free[1]]);
+        check(&mut front, 1);
+        front.point(Some(there(&front, [left + 250.0, top - 30.0])));
+        front.swipe([90.0, 0.0]);
+        assert!(front.held > Instant::now());
+        check(&mut front, 1);
     }
 
     /// An app at the top is clicked there, and the pointer goes past it where nothing is, as in the world.

@@ -2,6 +2,15 @@
 //! and down in this is left and right there, ← and → are its keys, and its pills are at its sides
 //! ([`Item::along`]). It has no collection, and a wheel goes past it.
 //!
+//! Cards side by side in one across, two at least, are its pages. It goes on until the next one shows whole:
+//! by a pill, by an arrow, or as the user swipes there ([`Layout::swipe`]). One that is cut at its side while
+//! another shows whole is there to be seen, and dimmed: all of it is the target that the pill there is, and
+//! nothing in it can be pressed. What moves the focus into one shows all of that one. The app gives each less
+//! room than the scroll has, for the next to show, and a pill to be on that.
+//!
+//! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
+//! draws the view again and again meanwhile.
+//!
 //! A scroll with more above or below has a pill there with a chevron, over what it shows,
 //! as a target ([`Part::Scroll`]): pressing it goes on by a page, which is what shows
 //! between the two pills, less a line. One that the user looks at stays once there is no
@@ -38,7 +47,7 @@
 //! told of the same ones once, whatever it sends, so that a report and the slice it brings cannot
 //! follow each other for ever.
 
-use std::{collections::BTreeSet, mem};
+use std::{collections::BTreeSet, mem, ops::Range};
 
 use s4_protocol::NodeId;
 
@@ -47,7 +56,7 @@ use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
     kinds::CONTROL_LINES,
-    layout::{Item, Layout, Slice, Surface, What},
+    layout::{Item, Layout, Slice, Stands, Surface, What},
     over::Over,
 };
 
@@ -166,7 +175,9 @@ impl Layout {
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let inside =
                 [moved, new.last().copied()].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
-            let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept));
+            let page = inside.and_then(|at| self.pages(scroll).into_iter().find(|page| page.contains(&at)));
+            let page = page.and_then(|page| Some([self.items.get(page.start)?.rect; 2]));
+            let shown = page.or_else(|| inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept)));
             let was = were.remove(&node);
             let selected = item.value.and_then(|(_, value)| value).map(|index| index as u64);
             let row = |index| Target { node, part: Part::Item(index) };
@@ -176,9 +187,14 @@ impl Layout {
             new.extend(chosen.and_then(|index| self.place(row(index))));
             let first = || Scrolled { item: item.slice.map_or(0, |all| all.start), ..Scrolled::default() };
             let was = Scrolled { selected, ..was.unwrap_or_else(first) };
+            let past = was.past;
             let (offset, scrolled) = self.scrolled(scroll, item, was, shown, chosen);
+            // All of one across is one item, so that is how far it is.
+            if item.across && shown.is_some() && (offset - past).abs() > LEAST {
+                kept.set_out(node, past);
+            }
             if let Some(at) = offsets.get_mut(scroll) {
-                *at = offset;
+                *at = if item.across { kept.on_way(node, offset) } else { offset };
             }
             kept.scrolls.insert(node, scrolled);
         }
@@ -222,7 +238,9 @@ impl Layout {
         chosen: Option<u64>,
     ) -> (f64, Scrolled) {
         let [[_, top], [_, bottom]] = item.along(item.rect).map(|at| at.map(f64::from));
-        let (height, line, pill) = (bottom - top, f64::from(self.line), f64::from(self.pill(item)));
+        // A page comes to the edge.
+        let pill = if self.pages(scroll).is_empty() { self.pill(item) } else { 0.0 };
+        let (height, line, pill) = (bottom - top, f64::from(self.line), f64::from(pill));
         let rows = self.rows(scroll, item);
         let row = chosen.map(|at| [rows.top_of(at), rows.top_of(at.saturating_add(1))]);
         let shown = shown.map(|rects| rects.map(|rect| item.along(rect).map(|[_, y]| f64::from(y))));
@@ -283,6 +301,61 @@ impl Layout {
                 Way::Down => rows.next() < rows.total,
             }
         })
+    }
+
+    /// The pages of the scroll `items[scroll]`: the cards in it, each with what is in it, if it goes across
+    /// and has two at least.
+    fn pages(&self, scroll: usize) -> Vec<Range<usize>> {
+        let Some(item) = self.items.get(scroll).filter(|item| item.across) else { return Vec::new() };
+        let (mut pages, mut at) = (Vec::new(), scroll + 1);
+        while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
+            let end = inside.end.max(at + 1);
+            let is_card = matches!(&inside.what, What::Box(surface) if surface.stands == Stands::Plate);
+            if is_card && inside.over.is_none() {
+                pages.push(at..end);
+            }
+            let whole = is_card || inside.what == What::Scroll || inside.over.is_some();
+            at = if whole { end } else { at + 1 };
+        }
+        if pages.len() > 1 { pages } else { Vec::new() }
+    }
+
+    /// Those that are cut at a side with the scroll where `kept` has it, while another shows whole: the way to
+    /// each, and how far that is for it to show whole.
+    fn peeks(&self, scroll: usize, kept: &Kept) -> Vec<(Range<usize>, Way, f64)> {
+        let Some(item) = self.items.get(scroll) else { return Vec::new() };
+        let past = item.node.and_then(|node| kept.scrolls.get(&node)).map_or(0.0, |scroll| scroll.past);
+        let along = |rect: Rect| item.along(rect).map(|[_, y]| f64::from(y));
+        let ([top, bottom], pages) = (along(item.rect), self.pages(scroll));
+        let count = pages.len();
+        let cut = |page: Range<usize>| {
+            let [from, to] = along(self.items.get(page.start)?.rect).map(|y| y - past);
+            match (top - from, to - bottom) {
+                (up, _) if up > LEAST => Some((page, Way::Up, up)),
+                (_, down) if down > LEAST => Some((page, Way::Down, down)),
+                _ => None,
+            }
+        };
+        let peeks: Vec<_> = pages.into_iter().filter_map(cut).collect();
+        if peeks.len() < count { peeks } else { Vec::new() }
+    }
+
+    /// The same of all scrolls: the target that each such card is, to press there.
+    pub(super) fn peeking(&self, kept: &Kept) -> Vec<(Range<usize>, Target)> {
+        let scrolls = self.items.iter().enumerate().filter_map(|(at, item)| Some((at, item.node?)));
+        let peeks = scrolls.flat_map(|(at, node)| {
+            let target = move |way| Target { node, part: Part::Scroll(way) };
+            self.peeks(at, kept).into_iter().map(move |(page, way, _)| (page, target(way)))
+        });
+        peeks.collect()
+    }
+
+    /// How far it is that `way` in `scroll` until the next of its pages shows whole, if one is to.
+    pub(crate) fn to_page(&self, kept: &Kept, scroll: NodeId, way: Way) -> Option<f64> {
+        let mut peeks = self.peeks(self.place(Target { node: scroll, part: Part::Scroll(way) })?, kept).into_iter();
+        let is = |(_, to, _): &(Range<usize>, Way, f64)| *to == way;
+        let next = if way == Way::Up { peeks.rfind(is) } else { peeks.find(is) };
+        next.map(|(.., far)| far)
     }
 
     /// The bottom of what there is to see or to press in the scroll `items[scroll]`, and of all that

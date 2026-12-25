@@ -404,6 +404,8 @@ pub struct Level {
     pub rounds: Vec<usize>,
     /// Where it is, and what is on it or stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
+    /// Where what goes across in it shows, on the panel, for a pointer to swipe it.
+    pub across: Vec<Rect>,
     /// How it goes counter to the head, if it does.
     pub(crate) counter: Option<Counter>,
 }
@@ -425,6 +427,7 @@ impl Level {
             surfaces: Vec::new(),
             pictures: Vec::new(),
             rounds: Vec::new(),
+            across: Vec::new(),
             counter: None,
         }
     }
@@ -454,8 +457,8 @@ impl Level {
         let surfaces = on.chain(raised).collect();
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
         let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
-        let rounds = level.rounds.clone();
-        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, ..Level::empty(panel, size) }
+        let (rounds, across) = (level.rounds.clone(), level.across().collect());
+        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, ..Level::empty(panel, size) }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -743,6 +746,11 @@ impl Shown {
         let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))
+    }
+
+    /// Whether something that goes across is `at` this point of its panel.
+    pub fn goes_across(&self, at: [f32; 2]) -> bool {
+        self.levels.iter().flat_map(|level| &level.across).any(|rect| within(*rect, at))
     }
 
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels

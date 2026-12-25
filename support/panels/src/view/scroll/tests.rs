@@ -200,6 +200,163 @@ fn a_scroll_across_goes_to_its_sides() {
     }
 }
 
+/// So many cards in a row, each with a button and a little narrower than the scroll across that they are in,
+/// under a title.
+fn cards(count: u32) -> Node<()> {
+    let card = |n: u32| {
+        let body = view::column().child(view::text(format!("Bed {n}"))).child(view::button(format!("Sow {n}"), ()));
+        view::card().body(body.build()).build().width_units(32.0)
+    };
+    let row = (0..count).fold(view::row().gap(1.0), |row, n| row.child(card(n)));
+    view::column().text("Beds").child(view::scroll().axis(ScrollAxis::Horizontal).child(row)).into()
+}
+
+/// The scroll in `cards`, and the cards.
+fn paged(layout: &Layout) -> (&Item, Vec<Rect>) {
+    let at = layout.items.iter().position(|item| item.what == What::Scroll).unwrap();
+    (&layout.items[at], layout.pages(at).into_iter().map(|page| layout.items[page.start].rect).collect())
+}
+
+/// A card that peeks at a scroll's side is dimmed, and one target from its top to its bottom, whose select
+/// has it show whole, with the one before it peeking at the other side. What moves the focus into it does too.
+#[test]
+fn a_page_that_peeks_is_one_target() {
+    let (layout, mut kept, _) = shown(cards(2));
+    let (scroll, pages) = paged(&layout);
+    let (node, [[left, _], [right, _]]) = (scroll.node.unwrap(), scroll.rect);
+    let sow = |n: u32| around(&layout, &format!("Sow {n}")).target().unwrap();
+    let ways = [Way::Up, Way::Down].map(|way| Target { node, part: Part::Scroll(way) });
+    // Its border at least.
+    let dims = |view: &View| all(view).iter().any(|quad| quad.color == Role::Border.dimmed());
+    let check = |view: &View, at: usize, kept: &Kept| {
+        let past = kept.scrolls[&node].past as f32;
+        let [[from, top], [to, bottom]] = pages[at];
+        assert!(from - past >= left - 0.1 && to - past <= right + 0.1, "{at}: {past}");
+        for (way, x, there) in [(ways[0], left + 2.0, at > 0), (ways[1], right - 2.0, at < 1)] {
+            for y in [top + 2.0, (top + bottom) / 2.0, bottom - 2.0] {
+                assert_eq!(view.target([x, y]) == Some(way), there, "{at}: {x} {y}");
+            }
+            assert_eq!(view.is_page(way), there);
+        }
+        assert!((0..2).all(|n| view.shows(sow(n)) == (n as usize == at)) && dims(view));
+    };
+    check(&layout.draw(&mut kept), 0, &kept);
+    for (way, at) in [(1, 1), (0, 0)] {
+        let view = layout.draw(&mut kept);
+        assert_eq!(layout.select(&view, &mut kept, Some(ways[way])), None);
+        check(&layout.draw(&mut kept), at, &kept);
+    }
+    for at in [1, 0] {
+        kept.focus_on(Some(sow(at)));
+        check(&layout.draw(&mut kept), at as usize, &kept);
+    }
+    let one = shown(cards(1)).2;
+    assert!(!dims(&one) && !ways.iter().any(|&way| one.is_page(way)));
+}
+
+/// While none shows whole, as after the panel's size changed, each is used as it shows, and the pill still
+/// goes on.
+#[test]
+fn no_page_peeks_while_none_is_whole() {
+    let (layout, mut kept, _) = shown(cards(2));
+    let node = paged(&layout).0.node.unwrap();
+    let down = Target { node, part: Part::Scroll(Way::Down) };
+    kept.scrolls.get_mut(&node).unwrap().past = 250.0;
+    let view = layout.draw(&mut kept);
+    assert!(view.shows(around(&layout, "Sow 1").target().unwrap()) && !view.is_page(down));
+    layout.select(&view, &mut kept, Some(down));
+    assert!(layout.draw(&mut kept).is_page(Target { node, part: Part::Scroll(Way::Up) }));
+}
+
+/// Of three each shows whole in turn, by a pill, by an arrow, and as the focus goes into it. The one after the second is out of sight then, so its target is only the
+/// pill there.
+#[test]
+fn each_of_three_pages_shows_whole() {
+    let (layout, mut kept, mut view) = shown(cards(3));
+    let node = paged(&layout).0.node.unwrap();
+    let ways = [Way::Up, Way::Down].map(|way| Target { node, part: Part::Scroll(way) });
+    for (way, at, peek) in [(1, 1, [true, false]), (1, 2, [true, false]), (0, 1, [false, true]), (0, 0, [false, true])]
+    {
+        layout.select(&view, &mut kept, Some(ways[way]));
+        view = layout.draw(&mut kept);
+        let shows = |n: u32| view.shows(around(&layout, &format!("Sow {n}")).target().unwrap());
+        assert_eq!([0, 1, 2].map(shows), [0, 1, 2].map(|n| n == at), "{at}");
+        assert_eq!(ways.map(|way| view.is_page(way)), peek, "{at}");
+        let past = kept.scrolls[&node].past;
+        // From what is beside it, and from the other side of it.
+        kept.focus_on(Some(around(&layout, &format!("Sow {}", 2 * (way ^ 1))).target().unwrap()));
+        layout.draw(&mut kept);
+        kept.focus_on(Some(around(&layout, &format!("Sow {at}")).target().unwrap()));
+        view = layout.draw(&mut kept);
+        assert_eq!(kept.scrolls[&node].past, past, "{at}");
+        kept.focus_on(None);
+    }
+    for at in [1, 2] {
+        view = typed(&layout, &mut kept, &[Key::Right]);
+        assert!(view.shows(around(&layout, &format!("Sow {at}")).target().unwrap()), "{at}");
+    }
+}
+
+/// A swipe over the scroll goes on by a page, and does nothing at the end or beside it.
+#[test]
+fn a_swipe_goes_on_by_a_page() {
+    let (layout, mut kept, mut view) = shown(cards(2));
+    let (scroll, pages) = paged(&layout);
+    let (node, [x, y]) = (scroll.node.unwrap(), pages[0][0].map(|side| side + 2.0));
+    let end = f64::from(pages[1][1][0] - scroll.rect[1][0]);
+    for (at, way, past) in [
+        ([x, 2.0], Way::Down, 0.0),
+        ([x, y], Way::Up, 0.0),
+        ([x, y], Way::Down, end),
+        ([x, y], Way::Down, end),
+        ([x, y], Way::Up, 0.0),
+    ] {
+        layout.swipe(&view, &mut kept, at, way);
+        view = layout.draw(&mut kept);
+        assert!((kept.scrolls[&node].past - past).abs() < 0.1, "{at:?} {way:?}");
+    }
+    assert_eq!(kept.focus(), None);
+}
+
+/// One across is drawn on its way from where it was seen to where it goes, if that is asked for, also as it
+/// goes back before it was there.
+#[test]
+fn one_across_glides() {
+    let (layout, mut kept, _) = shown(cards(2));
+    let (scroll, pages) = paged(&layout);
+    let (node, [x, y]) = (scroll.node.unwrap(), pages[0][0].map(|side| side + 2.0));
+    let end = pages[1][1][0] - scroll.rect[1][0];
+    let first = Target { node, part: Part::Scroll(Way::Up) };
+    // How far it is seen to be, by where the first card ends, as that is left.
+    let seen = |kept: &mut Kept| {
+        let view = layout.draw(kept);
+        let page = level(&view).hits.iter().find(|(_, target)| *target == Some(first)).unwrap().0;
+        pages[0][1][0] - page[1][0]
+    };
+    let swipe = |kept: &mut Kept, way| layout.swipe(&layout.draw(kept), kept, [x, y], way);
+    swipe(&mut kept, Way::Down);
+    assert!(near(seen(&mut kept), end) && !kept.is_on_way() && !kept.sets_out(), "it jumps");
+    swipe(&mut kept, Way::Up);
+    layout.draw(&mut kept);
+
+    kept.glides(0.0);
+    swipe(&mut kept, Way::Down);
+    assert!(kept.sets_out() && !kept.sets_out() && kept.is_on_way() && near(seen(&mut kept), 0.0));
+    kept.glides(0.25);
+    assert!(kept.changed() && near(seen(&mut kept), 0.75 * end));
+    // Back, and on again at once, from where it is.
+    swipe(&mut kept, Way::Up);
+    layout.draw(&mut kept);
+    swipe(&mut kept, Way::Down);
+    assert!(kept.sets_out() && near(seen(&mut kept), 0.75 * end));
+    kept.glides(0.5);
+    assert!(near(seen(&mut kept), 0.875 * end));
+    kept.glides(0.0);
+    assert!(near(seen(&mut kept), end) && !kept.is_on_way());
+    kept.glides(0.0);
+    assert!(!kept.changed());
+}
+
 /// One in a scroll down goes to its sides wherever that is, and what opens in it is at what opened it,
 /// from whichever side that came into view, but no nearer to the panel's edge than anything opens.
 #[test]
