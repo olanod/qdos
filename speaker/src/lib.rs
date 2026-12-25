@@ -7,6 +7,9 @@
 //!
 //! The text may come from any app: it has a limit, and what reads it can't fail.
 //!
+//! It is an app of its own (`speaker/bin`), of which this crate is all but the start: the shell gives it
+//! texts, and its `process` plays them ([`run`]), while a thread, the `maker`, makes the sound.
+//!
 //! `just says` fetches the files and says something, and tests this on them. `just test` has only the
 //! steps that need none.
 
@@ -16,8 +19,10 @@
 mod body;
 mod english;
 mod letters;
+mod maker;
 mod model;
 mod numbers;
+mod process;
 mod text;
 
 use std::{
@@ -29,30 +34,19 @@ use body::Body;
 use english::English;
 use model::Model;
 use pinned::Pinned;
+pub use process::run;
+pub use speech::speaker::Voice;
 
 /// Samples a second of the sound, which is in one channel.
 pub const RATE: usize = 24_000;
 
 /// The most characters of a text: about a minute.
 pub const TEXT_MAX: usize = 1000;
+/// And the most phonemes of it, some three minutes: numbers and signs are far longer said than written.
+const SOUND_MAX: usize = 3000;
 
 /// The quiet between two pieces, in samples, beside the little that each has.
 const PAUSE: usize = RATE * 3 / 20;
-
-/// A voice: all are grown-ups'.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Voice {
-    /// A woman.
-    Plain,
-    /// The same, slower in her melody and lower.
-    Calm,
-    /// A man, light and quick.
-    Light,
-    /// A big body, with a second voice below its own.
-    Deep,
-    /// Not quite a human: out of a small box.
-    Thin,
-}
 
 /// The files, each by its path in the folder of the models, where `models.toml` puts it by the same pins.
 const NETWORK: (&str, Pinned) = (
@@ -92,8 +86,13 @@ impl Speaker {
     }
 
     /// The sound of `text`, in pieces that are made one by one as they are asked for. Fails as
-    /// [`ErrorKind::InvalidInput`] if the text is longer than [`TEXT_MAX`], or there is nothing to say in it.
-    pub fn say(&self, text: &str, voice: Voice) -> io::Result<impl Iterator<Item = io::Result<Vec<i16>>>> {
+    /// [`ErrorKind::InvalidInput`] if there is nothing to say in it, or too much, as in more characters than
+    /// [`TEXT_MAX`].
+    pub fn say<'a>(
+        &'a self,
+        text: &str,
+        voice: Voice,
+    ) -> io::Result<impl Iterator<Item = io::Result<Vec<i16>>> + use<'a>> {
         let refused = |why| io::Error::new(ErrorKind::InvalidInput, why);
         if text.chars().nth(TEXT_MAX).is_some() {
             return Err(refused("a text that is too long"));
@@ -101,6 +100,9 @@ impl Speaker {
         let pieces = self.english.pieces(text);
         if pieces.is_empty() {
             return Err(refused("a text with nothing to say"));
+        }
+        if pieces.iter().map(|piece| piece.chars().count()).sum::<usize>() > SOUND_MAX {
+            return Err(refused("a text that takes too long to say"));
         }
         let last = pieces.len() - 1;
         Ok(pieces.into_iter().enumerate().map(move |(i, piece)| {
@@ -145,7 +147,7 @@ mod tests {
         }
         let two = "It is open, and it is cold outside. Shall I close it?";
         assert_eq!(speaker.say(two, Voice::Plain).unwrap().count(), 2);
-        for refused in ["", "…", &"a".repeat(TEXT_MAX + 1)] {
+        for refused in ["", "…", &"a".repeat(TEXT_MAX + 1), &"%".repeat(TEXT_MAX)] {
             assert_eq!(speaker.say(refused, Voice::Plain).err().unwrap().kind(), ErrorKind::InvalidInput);
         }
     }
