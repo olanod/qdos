@@ -390,6 +390,12 @@ impl Backdrop {
         self.world.as_ref().filter(|_| things.is_some())
     }
 
+    /// Where the world that shows is seen from, if its app has it go to places and it rests at one.
+    pub fn rests(&self) -> Option<Pose> {
+        let world = self.world.as_ref().filter(|world| world.is_there())?;
+        lock(&world.ground.sight).rests()
+    }
+
     /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
     fn becomes(&mut self, world: World) {
         let (step, steps) = (self.watch.step(), world.steps.len());

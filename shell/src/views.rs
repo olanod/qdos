@@ -120,7 +120,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View};
+use models::Pose;
+use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View, Way};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -128,7 +129,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
+    AHEAD_BYTES, AHEAD_FILES, Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -229,12 +230,18 @@ struct Shared {
     lost: AtomicBool,
     unsettled: AtomicBool,
     world: Mutex<Option<Things>>,
+    rests: Mutex<Option<Pose>>,
     cpu: AtomicU64,
 }
 
 impl Shared {
     fn world(&self) -> MutexGuard<'_, Option<Things>> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where its world rests now, if it is the one that shows.
+    fn rests(&self) -> MutexGuard<'_, Option<Pose>> {
+        self.rests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the next keys are for the view alone or for none, or may be by what waits for its
@@ -343,6 +350,8 @@ enum Input {
     PutBack,
     /// Whether the user sees the marker, and with it the view, which is another now.
     Seen(bool),
+    /// What goes across there is to go on that way (`Views::swipe`).
+    Swipe { gaze: [f32; 2], way: Way, pressed: bool },
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -392,9 +401,13 @@ impl Giver {
     /// for a thread that ended is lost.
     fn give(&self, input: Input) -> bool {
         let given = !matches!(self.queue.try_send(input), Err(TrySendError::Full(_)));
-        // A pipe that is full wakes the thread as well, and Rust's runtime ignores SIGPIPE.
-        let _ = rustix::io::write(&self.wake, &[0]);
+        self.wakes();
         given
+    }
+
+    /// Wakes the thread. A pipe that is full does as well, and Rust's runtime ignores SIGPIPE.
+    fn wakes(&self) {
+        let _ = rustix::io::write(&self.wake, &[0]);
     }
 }
 
@@ -557,8 +570,20 @@ impl Views {
     /// What stands in the world, if one is to show now: while an app says so that may have one, and runs,
     /// and its view goes on.
     pub fn world(&self) -> Option<Things> {
-        let mut views = self.views.iter().flatten().filter(|view| view.runs && !view.ended());
-        views.find_map(|view| view.shared.world().clone())
+        self.worlds().find_map(|view| view.shared.world().clone())
+    }
+
+    /// Takes in where the world that shows rests now, if it does: its app is told once that is the place it named last.
+    pub fn rests(&self, at: Option<Pose>) {
+        let Some(view) = self.worlds().find(|view| view.shared.world().is_some()) else { return };
+        if mem::replace(&mut *view.shared.rests(), at) != at && at.is_some() {
+            view.inputs.wakes();
+        }
+    }
+
+    /// The views whose world may show.
+    fn worlds(&self) -> impl Iterator<Item = &AppView> {
+        self.views.iter().flatten().filter(|view| view.runs && !view.ended())
     }
 
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
@@ -692,6 +717,15 @@ impl Views {
         }
     }
 
+    /// Has what goes across at the `gaze` in the view on the panel `ahead` go on that `way`: the user swiped
+    /// it there, or if `pressed`, pulled at it since the select before, which does nothing if that was on
+    /// something to press.
+    pub fn swipe(&mut self, ahead: usize, gaze: [f32; 2], way: Way, pressed: bool) {
+        if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
+            view.inputs.give(Input::Swipe { gaze, way, pressed });
+        }
+    }
+
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
     /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. A line in hand in one goes
@@ -777,6 +811,10 @@ struct Viewer {
     /// Where the panel of what shows is to stand, if not as any other, and how it went there.
     place: Option<panel::Place>,
     glides: [Went; 2],
+    /// How what goes across in it went to where it shows, as a part of that way.
+    slides: Went,
+    /// Whether the last select was on something to press.
+    pressed: bool,
     may_have_world: bool,
     app: String,
     shared: Arc<Shared>,
@@ -790,8 +828,12 @@ struct Viewer {
     pictures: Vec<Arc<Picture>>,
     /// Whether the log says that it has more of them than there is room for.
     overfull: bool,
+    /// And whether that it names more ahead than there is room for.
+    ahead_overfull: bool,
     /// What stands in its world.
     stands: Stands,
+    /// Where the app has it go in the end, and whether the app was told that it is there.
+    goes: (Option<Pose>, bool),
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
@@ -854,6 +896,8 @@ impl Viewer {
     /// The view of `app` on `panel`, of this `size`, connecting.
     fn new(panel: usize, size: Viewport, app: &str) -> Viewer {
         let handover = Handover { shown: waits(panel, size, app, false), ended: false };
+        let mut kept = Kept::default();
+        kept.glides(0.0);
         Viewer {
             panel,
             size,
@@ -864,6 +908,8 @@ impl Viewer {
             named: false,
             place: None,
             glides: Default::default(),
+            slides: Went::default(),
+            pressed: false,
             may_have_world: false,
             app: app.into(),
             shared: Arc::new(Shared {
@@ -873,6 +919,7 @@ impl Viewer {
                 lost: AtomicBool::new(false),
                 unsettled: AtomicBool::new(false),
                 world: Mutex::default(),
+                rests: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -881,8 +928,10 @@ impl Viewer {
             shown: None,
             pictures: Vec::new(),
             overfull: false,
+            ahead_overfull: false,
             stands: Stands::default(),
-            kept: Kept::default(),
+            goes: (None, false),
+            kept,
             lost: false,
             says_lost: false,
             asked: 0,
@@ -914,6 +963,9 @@ impl Viewer {
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
             self.kept.put_back();
+            // What that has set out is there at once.
+            self.draw();
+            self.kept.glides(0.0);
             self.draw();
             self.hand_over(true);
             eprintln!("App {}: its view ended: {why}", self.app);
@@ -928,9 +980,11 @@ impl Viewer {
         let offers = Offers { world: self.may_have_world };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
-            let (draw, dwells) = (self.posed.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
+            let draws = self.posed || self.kept.is_on_way();
+            let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report or a size there was no room for.
-            let again = (self.kept.is_due() || self.owes(&client).is_some()).then(|| Instant::now() + RELAYOUT);
+            let again = (self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some())
+                .then(|| Instant::now() + RELAYOUT);
             let heard = (self.speaks.is_some() || self.is_to_listen()).then(|| Instant::now() + READS);
             let due = [self.lays_out_at(), draw, dwells, self.comes_up, self.pills.goes(), again, heard]
                 .into_iter()
@@ -967,6 +1021,7 @@ impl Viewer {
             if self.holds_until.is_some() {
                 self.input(&mut client, [], Instant::now())?;
             }
+            self.slide();
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
@@ -1029,8 +1084,11 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
-                    let files: BTreeSet<_> =
-                        world.iter().flat_map(|world| &world.things).flat_map(|thing| &thing.files).copied().collect();
+                    let files: BTreeSet<_> = world.iter().flat_map(|world| world.bodies()).flatten().copied().collect();
+                    let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
+                    if end != self.goes.0 {
+                        self.goes = (end, false);
+                    }
                     let things = self.stands.named(world);
                     self.shows_things(things);
                     let named = named(client);
@@ -1055,6 +1113,14 @@ impl Viewer {
                     let things = self.stands.came(name, &bytes);
                     self.shows_things(things);
                 }
+                Some(Received::NoRoom(name)) => {
+                    if !mem::replace(&mut self.ahead_overfull, true) {
+                        let mib = AHEAD_BYTES >> 20;
+                        eprintln!("{}: its world names more ahead than {AHEAD_FILES} files or {mib} MiB", self.app);
+                    }
+                    let things = self.stands.no_room(name);
+                    self.shows_things(things);
+                }
             }
         }
         if !self.changed {
@@ -1068,6 +1134,9 @@ impl Viewer {
 
     /// Gives the frames what stands in the world. What stood there is freed only once they can go on.
     fn shows_things(&self, things: Option<Things>) {
+        if things.is_none() {
+            *self.shared.rests() = None;
+        }
         let last = mem::replace(&mut *self.shared.world(), things);
         drop(last);
     }
@@ -1231,11 +1300,12 @@ impl Viewer {
                     return Ok(true);
                 }
                 let (on, typed_in) = (self.gazed(), self.typed_in());
+                self.pressed = on.is_some();
                 // One that they are in already is picked anew.
                 if on.is_some() && on == self.kept.focus() {
                     self.pick(now);
                 }
-                let taken = on.filter(|&on| self.pills.takes(on, at));
+                let taken = on.filter(|&on| self.takes(on, at));
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
@@ -1260,6 +1330,14 @@ impl Viewer {
                 self.dwell = None;
                 if let Some(shown) = &self.shown {
                     shown.view.scroll(&mut self.kept, gaze, by);
+                }
+                drawn |= self.draw();
+            }
+            Input::Swipe { gaze, way, pressed } => {
+                // One that waits may be on something to press.
+                let is_pull = !pressed || !self.pressed && self.held.is_empty();
+                if let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| is_pull) {
+                    layout.swipe(view, &mut self.kept, gaze, way);
                 }
                 drawn |= self.draw();
             }
@@ -1300,7 +1378,7 @@ impl Viewer {
                     // Done, which keeps what was said.
                     Aimed::Pad(Some(Does::Types(Key::Escape))) => true,
                     Aimed::Pad(does) => matches!(does, Some(Does::Types(key)) if leaves(key)),
-                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.pills.takes(on, at)),
+                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.takes(on, at)),
                 },
                 Input::StopTyping => true,
                 _ => false,
@@ -1365,6 +1443,13 @@ impl Viewer {
             Some(pad) => Aimed::Pad(pad.does_at(aim)),
             None => Aimed::View(self.shown.as_ref().and_then(|shown| shown.view.target(aim.gaze))),
         }
+    }
+
+    /// Whether the select, made `at` a time, was of `target` as far as the user saw: a pill comes and goes, but
+    /// not the page that peeks there.
+    fn takes(&self, target: Target, at: Instant) -> bool {
+        let is_page = self.shown.as_ref().is_some_and(|shown| shown.view.is_page(target));
+        is_page || self.pills.takes(target, at)
     }
 
     /// Takes it that this `input` was for nothing; but where the user left, they type no more.
@@ -1764,6 +1849,16 @@ impl Viewer {
         }
     }
 
+    /// Draws what goes across where it is by now, if it is on its way, at most once in `REDRAW`.
+    fn slide(&mut self) {
+        if self.kept.is_on_way() && Instant::now() >= self.next_draw {
+            self.kept.glides(self.slides.away(clock(ClockId::Monotonic)));
+            if self.draw() {
+                self.hand_over(false);
+            }
+        }
+    }
+
     /// Where the user looks on the view, if they do, and not at the keys on the screen.
     fn looks_at(&self) -> Option<[f32; 2]> {
         let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
@@ -1792,9 +1887,20 @@ impl Viewer {
         }
     }
 
-    /// Tells the app what it is to know of what is kept, and was not told. Whether it was
+    /// Where its world is to be in the end, once it is there and until the app is told.
+    fn is_there(&self) -> Option<Pose> {
+        let (to, is_told) = self.goes;
+        to.filter(|_| !is_told && *self.shared.rests() == to)
+    }
+
+    /// Tells the app what it is to know of its world and of what is kept, and was not told. Whether it was
     /// told all that comes before a press.
     fn report(&mut self, client: &mut Client) -> Result<bool, &'static str> {
+        if let Some(to) = self.is_there()
+            && client.arrived(to).map_err(|e| ended(&e))?
+        {
+            self.goes.1 = true;
+        }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
             let may_wait = matches!(event, UiEvent::Scrolled { .. });
@@ -1878,6 +1984,9 @@ impl Viewer {
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
+        if self.kept.sets_out() {
+            self.slides = Went { from: 1.0, since: clock(ClockId::Monotonic) };
+        }
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
@@ -2032,7 +2141,7 @@ pub(crate) mod tests {
 
     use glasses::Quat;
     use models::{Detail, Material};
-    use panels::{DIP, Part, Way};
+    use panels::{DIP, Part};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -2042,10 +2151,10 @@ pub(crate) mod tests {
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{
-            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, Subscriptions, Tone,
-            ViewContext, view,
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
+            Subscriptions, Tone, ViewContext, view,
         },
-        world::{Body, thing, world},
+        world::{Body, arrives, goes, thing, without_floor, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
@@ -2373,6 +2482,64 @@ pub(crate) mod tests {
             until(&views, &mut [], |_| views.views[1].as_ref().is_some_and(AppView::ended));
             assert!(views.world().is_none());
         }
+    }
+
+    /// Whose world goes so far to the right as it was told last, and how often it heard that this is there.
+    struct Arrives(mpsc::Receiver<f32>, f32, usize);
+
+    impl App for Arrives {
+        type Message = bool;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
+            let way = [(right(self.1), Duration::from_secs(1))];
+            let world = arrives(goes(without_floor().unwrap(), &way), |_| true).unwrap();
+            s4_rui::View::new(view::column().text(".".repeat(self.2)).child(world))
+        }
+
+        fn update(&mut self, arrived: bool, _cx: &mut Cx<bool>) {
+            self.1 = self.0.try_recv().unwrap_or(self.1);
+            self.2 += usize::from(arrived);
+        }
+
+        fn subscriptions(&self) -> Subscriptions<bool> {
+            Subscriptions::new().timer("look", 5, |_| false)
+        }
+    }
+
+    fn right(at: f32) -> models::Pose {
+        models::Pose { at: [at, -4.3, 0.1], turn: [0.1, 0.7, -0.2, 0.6], scale: [0.17; 3] }
+    }
+
+    /// The app whose world shows hears that it is there once for each last place that it names, also if the world is
+    /// there still.
+    #[test]
+    fn an_app_hears_that_its_world_is_there() {
+        let mut views = Views::default();
+        let _other = connect(&mut views, "other", Counter::default());
+        let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, true);
+        let mut demo = Server::new(view, Arrives(told, 0.0, 0)).unwrap();
+        let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
+        let none =
+            ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
+        let mut hears = |to: Option<f32>, rests: Option<f32>| {
+            if let Some(to) = to {
+                tell.send(to).unwrap();
+                let goes = || Some(views.world()?.seen?.way.last()?.0);
+                until(&views, &mut [&mut demo], |_| goes() == Some(right(to)));
+            }
+            views.rests(rests.map(right));
+            // Long enough for a second word to come.
+            let until_then = Instant::now() + Duration::from_millis(300);
+            ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
+        };
+        assert_eq!(hears(None, None), 0);
+        let dot = hears(None, Some(0.0));
+        assert!(dot > 0);
+        assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
+        assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
+        assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
+        assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
     }
 
     /// A notice is on its panel, above its middle and clear of the reticle there.
@@ -2758,6 +2925,122 @@ pub(crate) mod tests {
         assert!(held[0] > x + 100 && is_on(&steps));
         steps.select(beside);
         assert!(steps.target(0).1 == held && !is_on(&steps));
+    }
+
+    /// A bar at the top, and two cards further down, of which the second peeks from beside the first.
+    struct Benches;
+
+    impl App for Benches {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let middle = |node: s4_rui::Node<()>| view::row().justify(MainAlign::Center).child(node);
+            let card = |title, text, does| {
+                let body = view::column().gap(1.0).child(view::text(text)).child(view::row().button(does, ()));
+                view::card().header(view::text(title)).body(body).build().width_units(44.0)
+            };
+            let cards = view::row().gap(1.0).child(card("Orders", "Two chairs, by Friday", "Begin")).child(card(
+                "Stock",
+                "Oak for one table",
+                "Count",
+            ));
+            let cards = view::scroll().axis(ScrollAxis::Horizontal).child(cards).build().width_units(52.0);
+            let bar = view::card().body(view::row().gap(1.0).button("Plane", ()).button("Saw", ())).build();
+            let page = view::column().child(stands(panel::Place::Top).unwrap()).child(middle(bar));
+            s4_rui::View::new(page.child(view::column().height_units(9.0)).child(middle(cards)))
+        }
+
+        fn update(&mut self, _done: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// Where the second card of `Benches` peeks.
+    fn peeks(steps: &Steps) -> [u16; 2] {
+        let [[_, top], [right, _]] = lock(&steps.viewer.shared).shown.levels[0].across[0].0;
+        [right - 10.0, top + 10.0].map(|side| side as u16)
+    }
+
+    /// The view of `Benches` as it opens, or with this part of the way `left` to the second card, all risen to
+    /// where it rests.
+    pub(crate) fn benches(left: Option<f32>) -> Shown {
+        let mut steps = standing_in(Benches, false);
+        if let Some(left) = left {
+            steps.select(peeks(&steps));
+            steps.viewer.kept.glides(left);
+            steps.viewer.draw();
+            steps.viewer.hand_over(false);
+        }
+        rested(&steps)
+    }
+
+    /// The card that peeks takes a press though its pill has gone, as it is there to be seen; and the view then
+    /// goes there in steps, each handed over, until it is there.
+    #[test]
+    fn a_page_glides_in_as_it_is_pressed() {
+        let mut steps = standing_in(Benches, false);
+        let start = Instant::now();
+        let [x, y] = peeks(&steps);
+        steps.gaze(Some([x - 200, y]), start);
+        steps.viewer.watch(start);
+        steps.gaze(None, start);
+        steps.viewer.watch(start);
+        steps.viewer.watch(start + Duration::from_secs(9));
+        assert!(!lock(&steps.viewer.shared).shown.levels[0].pills[0].1);
+        steps.select([x, y]);
+        assert!(steps.viewer.kept.is_on_way());
+        let (mut handed, mut last) = (0, lock(&steps.viewer.shared).shown.clone());
+        while steps.viewer.kept.is_on_way() {
+            thread::sleep(steps.viewer.next_draw.saturating_duration_since(Instant::now()));
+            steps.viewer.slide();
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink);
+            (handed, last) = (handed + 1, shown);
+        }
+        assert!(handed > 1, "{handed}");
+    }
+
+    /// As the app stops, what goes across is where it goes to: if it is on its way, and if it is only to set out.
+    #[test]
+    fn a_page_is_there_as_the_app_stops() {
+        for is_out in [true, false] {
+            let [ended, there] = [false, true].map(|was_there| {
+                let mut steps = standing_in(Benches, false);
+                let Viewer { shown, kept, .. } = &mut steps.viewer;
+                let Laid { layout, view, .. } = shown.as_ref().unwrap();
+                let (count, _) = view.targets()[3];
+                layout.select(view, kept, Some(count));
+                if is_out || was_there {
+                    steps.viewer.draw();
+                    assert!(steps.viewer.kept.is_on_way());
+                }
+                if was_there {
+                    steps.viewer.kept.glides(0.0);
+                    steps.viewer.draw();
+                }
+                let Steps { viewer, typing: (_giver, inputs), .. } = steps;
+                let shared = viewer.shared.clone();
+                let (shell, app) = pair(SocketType::SEQPACKET);
+                drop(app);
+                viewer.run(shell, &inputs);
+                lock(&shared).shown.levels[0].ink.clone()
+            });
+            assert!(ended == there, "{is_out}");
+        }
+    }
+
+    /// A pull goes on by a card, but not if it began on something to press; a swipe does wherever it is.
+    #[test]
+    fn a_pull_from_a_button_turns_no_page() {
+        let mut steps = standing_in(Benches, false);
+        let ([x, y], button) = (peeks(&steps), steps.target(2).1);
+        for (at, pressed, goes) in [(button, true, false), ([x - 200, y], true, true), (button, false, true)] {
+            steps.select(at);
+            let swipe = |way| Input::Swipe { gaze: at.map(f32::from), way, pressed };
+            steps.viewer.input(&mut steps.client, [swipe(Way::Down)], Instant::now()).unwrap();
+            assert_eq!(steps.viewer.kept.is_on_way(), goes, "{at:?} {pressed}");
+            steps.viewer.kept.glides(0.0);
+            steps.viewer.input(&mut steps.client, [swipe(Way::Up)], Instant::now()).unwrap();
+            steps.viewer.kept.glides(0.0);
+        }
     }
 
     /// The view on the first panel of an app that asks for a name, at `place` on the glasses, and once the

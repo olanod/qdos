@@ -96,6 +96,11 @@ impl Sight {
         self.way.as_ref().is_some_and(|way| !way.is_over()) || self.then.is_some() || self.haze > 0.0
     }
 
+    /// Where it rests, if it does and no haze is before it: where it was to be in the end.
+    pub fn rests(&self) -> Option<Pose> {
+        self.to.filter(|_| !self.goes_on())
+    }
+
     /// Where the world is from the eye, and where it will be in the end.
     pub fn now(&self) -> [Pose; 2] {
         let now = self.way.as_ref().map_or(Pose::IDENTITY, Way::now);
@@ -583,6 +588,19 @@ mod tests {
         goes(&mut sight, 40 * FRAME);
         sight.0.becomes(None);
         assert!((sight.0.now(), sight.0.haze()) == ([Pose::IDENTITY; 2], 0.0) && !sight.0.goes_on());
+    }
+
+    /// It rests where it was to be in the end, once no haze is before it, and nowhere on the way.
+    #[test]
+    fn it_rests_where_it_was_to_be() {
+        let mut sight = at(ON_TOP);
+        assert_eq!((sight.0.rests(), Sight::default().rests()), (Some(ON_TOP), None));
+        for (to, fades) in [(AFAR, false), (ON_TOP, true)] {
+            sight.0.becomes(Some(&Seen { fades, ..moves(to, SECOND) }));
+            let rests: Vec<_> = (0..150).map(|_| (goes(&mut sight, FRAME), sight.0.rests()).1).collect();
+            let first = rests.iter().position(Option::is_some).unwrap();
+            assert!((99..=102).contains(&first) && rests[first..].iter().all(|rests| *rests == Some(to)), "{first}");
+        }
     }
 
     #[test]

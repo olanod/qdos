@@ -4,7 +4,9 @@
 use std::{ops::RangeInclusive, time::Duration};
 
 use models::{Group, Model, Name, Pose, limits};
-use s4_protocol::{FILES_PROPERTY, FiniteF64, Integer, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
+use s4_protocol::{
+    FILES_PROPERTY, FiniteF64, Identifier, Integer, NodeId, TypeRef, UiEvent, Value, WidgetInstance, spatial::Transform,
+};
 use s4_rui::{BuildError, File, Key, Node, NodeBuilder, extension};
 
 use crate::LIMITS;
@@ -29,6 +31,8 @@ const HAS_FLOOR: &str = "floor";
 /// come there; and whether a haze comes in place of the way.
 const SEEN: &str = "seen";
 const FADES: &str = "fades";
+/// The world's too: whether its app is to be told once it is there, by an action of this name, with the `POSE`.
+const ARRIVES: &str = "arrives";
 
 /// How high the shell's own floor is, in metres from the eye of who sees it.
 pub const FLOOR: f32 = -0.95;
@@ -93,8 +97,8 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// [`models::limits::SCALE`] is refused as a whole: it stays where it is, and the shell's log says why.
 ///
 /// The panels stay where they are, and no file is sent again. The way begins once all things that are named with it
-/// are there. Someone who sits still with glasses on may feel ill as the world goes about them: [`fades`] spares
-/// them that.
+/// are there: at once, if their files came [`ahead`]. Someone who sits still with glasses on may feel ill as the world
+/// goes about them: [`fades`] spares them that.
 ///
 /// A small `scale` is how to see all of a large ground. One of 25 m to its middle would be hidden by haze from 80 m
 /// away; but at a quarter it looks the same from 20 m, and clear. In the glasses it then is a small one nearby, like a
@@ -130,6 +134,42 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
     goes(world, &[(pose, time)]).prop(FADES, Value::Bool(true))
 }
 
+/// The same `world`, one that [`goes`] or [`fades`] elsewhere, but its app is told once it is there, each time that the
+/// way has another last pose than before: by the message that `map` makes of that pose, as the world rests there and no
+/// haze is before it any more. So something can begin there, or what was left behind can go, however long it took. The
+/// first pose counts too, as the world shows; and one named again before the world set out, as it is there still.
+///
+/// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
+/// never hears.
+///
+/// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
+/// may never come, as from a shell that draws no world: what the user needs should not wait for it.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use s4_conduit::{
+///     models::Pose,
+///     s4_rui::{BuildError, NodeBuilder},
+///     world::{arrives, goes, without_floor},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Arrived(Pose),
+/// }
+///
+/// fn garden(to: Pose) -> Result<NodeBuilder<Message>, BuildError> {
+///     arrives(goes(without_floor()?, &[(to, Duration::from_secs(2))]), Message::Arrived)
+/// }
+/// ```
+pub fn arrives<M>(
+    world: NodeBuilder<M>,
+    map: impl Fn(Pose) -> M + Send + 'static,
+) -> Result<NodeBuilder<M>, BuildError> {
+    world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
+}
+
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
 /// eye of who looks straight ahead, with x to the right, y up, and what is ahead towards -z.
 ///
@@ -140,6 +180,25 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
 pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
     let node = extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned());
     Ok(Thing(node.prop(POSE, numbers(pose))))
+}
+
+/// The files of a `body` that a [`world`] will soon need, as its child: they come ahead, and nothing shows of them. A
+/// [`thing`] that has this body later shows at once, and a way that is named with it begins at once.
+///
+/// Name these after all things, as files come in the order of the document. Go on naming one until the document has
+/// a thing of that body, or the files are dropped.
+///
+/// There is room for less of what comes ahead, so that it leaves some to what things need: for
+/// [`AHEAD_FILES`](crate::AHEAD_FILES) files, and [`AHEAD_BYTES`](crate::AHEAD_BYTES) in all. A file past that doesn't
+/// come, and the log says so. Nor does it once a thing has that body, which then isn't drawn: only after a view that
+/// names it neither ahead nor in a thing.
+///
+/// What a thing had and is named ahead now is there already, and counts too. Stay within the
+/// [`VIEW_FILES`](crate::VIEW_FILES) with all files that a view names, or those of new things wait, and its way with
+/// them, until it names fewer. And stay within the [`WORLD_BYTES`](crate::WORLD_BYTES) and those of what comes ahead
+/// together, or all that is only ahead goes as a file of a thing comes, and is as one that didn't come.
+pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
+    Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()))
 }
 
 /// The pose as a property. One that is no number is no place to be at: the shell is told of none.
@@ -214,6 +273,15 @@ pub struct World {
     /// From where it is seen, if the app says that.
     pub seen: Option<Seen>,
     pub things: Vec<Named>,
+    /// The files of each body that it names [`ahead`]: its model's, then those of the model's groups.
+    pub ahead: Vec<Vec<Name>>,
+}
+
+impl World {
+    /// The files of each body that it names, of its things and ahead.
+    pub fn bodies(&self) -> impl Iterator<Item = &Vec<Name>> {
+        self.things.iter().map(|thing| &thing.files).chain(&self.ahead)
+    }
 }
 
 /// From where a world is seen as the document has it: as [`goes`] and [`fades`] say.
@@ -252,14 +320,29 @@ pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
 /// The world of the view whose `root` this is, if it has one. A thing of which the document names no
 /// files has none.
 pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
-    let is = |node: &&WidgetInstance, kind| node.kind.as_str() == kind && node.kind.major() == MAJOR;
     let world = root.children.iter().find(|child| is(child, WORLD))?;
-    let things = world.children.iter().filter(|child| is(child, THING)).map(named).collect();
+    let things = world.children.iter().filter(|child| is(child, THING));
+    let (things, ahead): (Vec<_>, Vec<_>) = things.partition(|thing| thing.props.contains_key(POSE));
+    let (things, ahead) = (things.into_iter().map(named).collect(), ahead.into_iter().map(files).collect());
     let seen = world.props.get(SEEN).map(|way| {
         let way = if let Value::Array(way) = way { way.iter().take(WAY + 1).map(place).collect() } else { vec![] };
         Seen { way, fades: world.props.get(FADES) == Some(&Value::Bool(true)) }
     });
-    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things })
+    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things, ahead })
+}
+
+/// What tells the app of the view with this `root` that its world is seen from there now, if it asks for that and has
+/// it go nowhere else since.
+pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
+    let world = root.children.iter().find(|child| is(child, WORLD))?;
+    let Some(Value::Array(way)) = world.props.get(SEEN) else { return None };
+    let is_there = way.last().is_some_and(|last| place(last).0 == Some(at));
+    let name = Identifier::new(ARRIVES).ok().filter(|_| world.props.get(ARRIVES) == Some(&Value::Bool(true)))?;
+    is_there.then(|| UiEvent::Action { node: world.id, name, value: numbers(at) })
+}
+
+fn is(node: &WidgetInstance, kind: &str) -> bool {
+    node.kind.as_str() == kind && node.kind.major() == MAJOR
 }
 
 /// One of a way.
@@ -274,17 +357,18 @@ fn place(value: &Value) -> (Option<Pose>, Duration) {
     (at, Duration::from_millis(millis).clamp(*TIMES.start(), *TIMES.end()))
 }
 
+fn files(node: &WidgetInstance) -> Vec<Name> {
+    let files = if let Some(Value::Array(files)) = node.props.get(FILES_PROPERTY) { files } else { return vec![] };
+    files.iter().map(name).collect::<Option<_>>().unwrap_or_default()
+}
+
 fn named(node: &WidgetInstance) -> Named {
-    let files = match node.props.get(FILES_PROPERTY) {
-        Some(Value::Array(files)) => files.iter().map(name).collect(),
-        _ => None,
-    };
     // Of a name that is too long for a clip there is so much that it is still none's.
     let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
     let plays = Plays { clip: text(CLIP), then: text(THEN), again };
-    Named { node: node.id, files: files.unwrap_or_default(), pose: node.props.get(POSE).and_then(pose), plays }
+    Named { node: node.id, files: files(node), pose: node.props.get(POSE).and_then(pose), plays }
 }
 
 fn name(file: &Value) -> Option<Name> {

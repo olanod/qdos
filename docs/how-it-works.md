@@ -197,7 +197,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
   origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
-  things are near enough for that. If things are named with it, it goes once the world with these shows.
+  things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
+  is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
+  An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
@@ -365,7 +367,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, and ← and → go along it. Of a long
+  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
+  dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
@@ -467,7 +471,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **In a window:** `just window` shows the demo's view in a window of a desktop
   (`window/`). The views, the panels and the drawing are the shell's, as a library. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
-  under it; a drag beside the panels turns them, and they come to rest with one ahead
+  under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
+  one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that

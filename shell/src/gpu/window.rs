@@ -8,6 +8,7 @@ use std::{
 };
 
 use ash::{khr, vk};
+use models::Pose;
 use panels::Atlas;
 
 use super::{Backdrop, Canvas, FORMAT, Gpu, Target, Things};
@@ -112,6 +113,11 @@ impl Window {
     /// goes on by itself.
     pub fn again(&self) -> Option<Duration> {
         self.backdrop.as_ref().filter(|_| self.has_world)?.again()
+    }
+
+    /// Where the world rests, as `Backdrop::rests` says.
+    pub fn rests(&self) -> Option<Pose> {
+        self.backdrop.as_ref().filter(|_| self.has_world)?.rests()
     }
 
     /// Draws `scene`, with a `world` of these things behind it or its background alone, into the window, now of

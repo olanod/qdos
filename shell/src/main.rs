@@ -220,6 +220,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 backdrop.world(things.as_ref())
             });
             display.show(&gpu, &frame, world)?;
+            views.rests(backdrop.as_ref().and_then(Backdrop::rests));
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
                 None => {

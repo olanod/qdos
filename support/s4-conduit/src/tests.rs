@@ -25,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 use super::*;
 use crate::{
     panel::{Place, stands},
-    world::{Body, Plays, Seen, WAY, fades, goes, thing, without_floor},
+    world::{Body, Plays, Seen, WAY, ahead, arrives, fades, goes, thing, without_floor},
 };
 
 mod blobs;
@@ -283,6 +283,11 @@ impl Garden {
         (Model { parts: vec![part], groups: placed.into(), screens: vec![], clips: vec![] }, groups)
     }
 
+    fn larger(mut model: Model) -> Model {
+        model.parts[0].rest.scale = [2.0; 3];
+        model
+    }
+
     const POSE: Pose = Pose { at: [1.0, -1.2, -3.0], turn: [0.0, 1.0, 0.0, 0.0], scale: [0.5; 3] };
     /// From where its world is seen.
     const SEEN: Pose = Pose { at: [0.0, -2.0, 0.5], scale: [0.25; 3], ..Garden::POSE };
@@ -295,6 +300,8 @@ impl App for Garden {
         let page = view::column().text(format!("outside: {}", self.0)).button("go", ());
         let (model, groups) = Garden::tree();
         let tree = Body::new(&model, &groups.each_ref()).unwrap();
+        // It has the same groups.
+        let later = ahead(&Body::new(&Garden::larger(model), &groups.each_ref()).unwrap()).unwrap();
         // The second is nowhere, and says nothing of a clip.
         let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
         let [tree, nowhere] = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
@@ -303,7 +310,7 @@ impl App for Garden {
         View::new(if self.0 {
             // Longer than it may take.
             let world = fades(without_floor().unwrap(), Garden::SEEN, Duration::from_secs(9));
-            page.child(things.into_iter().fold(world, |world, thing| world.child(thing)))
+            page.child(things.into_iter().fold(world.child(later), |world, thing| world.child(thing)))
         } else {
             page
         })
@@ -637,20 +644,24 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
         assert!(client.world().is_none());
         let (model, groups) = Garden::tree();
         let files = model.files(&groups.each_ref()).unwrap();
+        let later = Garden::larger(model).files(&groups.each_ref()).unwrap();
+        let names = |files: &[Vec<u8>]| files.iter().map(|file| models::name(file)).collect::<Vec<_>>();
         for outside in [true, false, true] {
             press(&mut client, "go");
             turn(&mut server);
             until(&mut client, |client| node(client, "text", &format!("outside: {outside}")).is_some());
             assert_eq!(client.world().is_some(), may && outside);
-            if let Some(world::World { floor, seen, things }) = client.world() {
+            if let Some(world::World { floor, seen, things, ahead: bodies }) = client.world() {
                 let way = vec![(Some(Garden::SEEN), Duration::from_secs(5))];
                 assert!(!floor && seen == Some(Seen { way, fades: true }));
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
-                assert_eq!(tree.files, files.iter().map(|file| models::name(file)).collect::<Vec<_>>());
+                assert_eq!((&tree.files, bodies), (&names(&files), vec![names(&later)]));
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
                 let [clip, then] = ["bow", &("sway".repeat(8) + "s")].map(|name| Some(name.to_owned()));
                 assert_eq!([&tree.plays, &nowhere.plays], [&Plays { clip, then, again: 7 }, &Plays::default()]);
-                assert!(blobs::files(&mut client, &mut server) == files[..3]);
+                // In the order of the document, and each once.
+                let all = [&later[..3], &files[..1]].concat();
+                assert!(blobs::files(&mut client, &mut server) == all);
             }
         }
     }
@@ -718,13 +729,56 @@ fn a_world_goes_by_a_way() {
     assert!(seen(&[]).way.is_empty());
 }
 
+/// Whose world goes to two places, of which the first is not the last; where it heard that this is; and whether it asks.
+struct Arrives(Vec<Pose>, bool);
+
+impl App for Arrives {
+    type Message = Pose;
+
+    fn view(&self, _context: &ViewContext) -> View<Pose> {
+        let way = [Garden::SEEN, Garden::POSE].map(|pose| (pose, Duration::from_secs(1)));
+        let world = goes(without_floor().unwrap(), &way);
+        let world = if self.1 { arrives(world, |at| at).unwrap() } else { world };
+        View::new(view::column().text(format!("{:?}", self.0)).child(world))
+    }
+
+    fn update(&mut self, at: Pose, _cx: &mut Cx<Pose>) {
+        self.0.push(at);
+    }
+}
+
+/// An app hears that its world is at the last place of its way, and at no other, and only if it asks for that.
+#[test]
+fn an_app_hears_that_its_world_is_there() {
+    for asks in [true, false] {
+        let (shell, view) = pair();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+        assert!(client.arrived(Garden::POSE).unwrap(), "it has no world yet");
+        let mut server = Server::new(view, Arrives(vec![], asks)).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.world().is_some());
+        for at in [Garden::SEEN, Garden::POSE] {
+            assert!(client.arrived(at).unwrap());
+        }
+        let focus = send(&mut client, UiEvent::Focus { node: None });
+        assert_eq!(focus, if asks { 2 } else { 1 });
+        (0..focus).for_each(|_| turn(&mut server));
+        until(&mut client, |client| client.acknowledged() == focus);
+        let heard = if asks { vec![Garden::POSE] } else { vec![] };
+        assert!(node(&client, "text", &format!("{heard:?}")).is_some());
+    }
+}
+
 /// Deeper in the view it says nothing.
 #[test]
 fn a_world_is_only_in_the_root() {
     let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
     let column = |inside| node(kind("s4.column", 1).unwrap(), vec![inside]);
     let world = || node(world::kinds().next().unwrap(), Vec::new());
-    assert_eq!(world::of(&column(world())), Some(world::World { floor: true, seen: None, things: vec![] }));
+    assert_eq!(
+        world::of(&column(world())),
+        Some(world::World { floor: true, seen: None, things: vec![], ahead: vec![] })
+    );
     assert!(world::of(&column(column(world()))).is_none() && world::of(&world()).is_none());
 }
 

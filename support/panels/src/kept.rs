@@ -51,6 +51,11 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
+    /// The scroll across that is on its way, if any, and from where; how much of the way is left, if they are
+    /// to glide; and whether one set out, until that was asked for.
+    way: Option<(NodeId, f64)>,
+    left: Option<f32>,
+    sets_out: bool,
     /// The scroll a key last scrolled, until it was asked for.
     pub(crate) scrolled_by_key: Option<NodeId>,
     /// What was pressed, until it is let go.
@@ -391,6 +396,38 @@ impl Kept {
             }
             self.redraw = true;
         }
+    }
+
+    /// Has a scroll across glide to where it goes, not jump, with this part of the way `left`. To be called
+    /// before the view is drawn: once with 0, and once one [`sets out`](Self::sets_out) with ever less, down to 0.
+    pub fn glides(&mut self, left: f32) {
+        self.left = Some(left);
+        self.redraw |= self.way.is_some();
+        self.way.take_if(|_| left <= 0.0);
+    }
+
+    /// Whether one is on its way.
+    pub fn is_on_way(&self) -> bool {
+        self.way.is_some()
+    }
+
+    /// Whether one set out since this was last asked, with all of the way left.
+    pub fn sets_out(&mut self) -> bool {
+        mem::take(&mut self.sets_out)
+    }
+
+    /// Takes it that the scroll across `node`, which was `at` so far, goes elsewhere.
+    pub(crate) fn set_out(&mut self, node: NodeId, at: f64) {
+        if self.left.is_some() {
+            self.way = Some((node, self.on_way(node, at)));
+            (self.left, self.sets_out) = (Some(1.0), true);
+        }
+    }
+
+    /// How far the scroll across `node` is seen to be, which goes to `to`.
+    pub(crate) fn on_way(&self, node: NodeId, to: f64) -> f64 {
+        let from = self.way.filter(|&(on_way, _)| on_way == node).map_or(to, |(_, from)| from);
+        to + f64::from(self.left.unwrap_or_default()) * (from - to)
     }
 
     /// Takes it that the app's newest document is `documents`'. One that has the node of a
