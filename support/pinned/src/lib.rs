@@ -3,6 +3,9 @@
 //! way, as there are too many for a second copy, but nothing comes of them unless the hash
 //! is right at the end.
 
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::{
     fs::File,
     io::{self, Read},
@@ -92,14 +95,14 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake;
     use std::{fs, io::Write};
 
     #[test]
     fn a_file_that_grows_is_read_no_further() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("grows");
-        let pinned = fake::pinned(&path, b"eight by");
+        fs::write(&path, b"eight by").unwrap();
+        let pinned = Pinned { len: 8, sha256: hex(&Sha256::digest(b"eight by")).leak() };
         let mut reader = pinned.open(&path).unwrap();
         fs::File::options().append(true).open(&path).unwrap().write_all(&[0; 1000]).unwrap();
         reader.fill(&mut [0; 6]).unwrap();

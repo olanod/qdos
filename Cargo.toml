@@ -22,6 +22,7 @@ members = [
   "support/glasses",
   "support/panels",
   "support/portal",
+  "support/pinned",
   "support/pulse",
   "support/spatial",
   "support/scenery",
@@ -38,6 +39,7 @@ members = [
   "user-test",
   "voice",
   "voice/bin",
+  "speaker",
   "demo",
   "stress",
   "shell",
@@ -104,6 +106,31 @@ opt-level = 3
 # Nor this, as a panel waits for its pictures: they are read in a fifth of the time. Built so too,
 # miniz_oxide, which inflates them, would take off only a tenth or a quarter more.
 [profile.release.package.pictures]
+opt-level = 3
+
+# Nor what speaks, with all of its engine that computes: the sound would take over thirty times as long.
+[profile.release.package.speaker]
+opt-level = 3
+
+[profile.release.package.rten]
+opt-level = 3
+
+[profile.release.package.rten-base]
+opt-level = 3
+
+[profile.release.package.rten-gemm]
+opt-level = 3
+
+[profile.release.package.rten-parallel]
+opt-level = 3
+
+[profile.release.package.rten-simd]
+opt-level = 3
+
+[profile.release.package.rten-tensor]
+opt-level = 3
+
+[profile.release.package.rten-vecmath]
 opt-level = 3
 
 # Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").

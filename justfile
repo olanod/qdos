@@ -98,9 +98,11 @@ test:
     cargo clippy -p panels -- -D warnings
     cargo clippy -p panels -F taffy/default -- -D warnings
     cargo clippy -p portal -- -D warnings
+    cargo clippy -p pinned -- -D warnings
     cargo clippy -p pulse -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
+    cargo clippy -p speaker -- -D warnings
     cargo clippy -p speech -- -D warnings
     cargo clippy -p voice -- -D warnings
     cargo clippy -p qdos-voice -- -D warnings
@@ -133,6 +135,12 @@ words:
 hears:
     cargo run -q -p qdboot --release -- fetch voice/models.toml target/models
     cargo test -p voice -- --ignored
+
+# Fetch the model that speaks and its words, 29 MB, unless they are there, and say `text` through this
+# desktop's speakers. `voice`: plain | calm | light | deep | thin.
+says $text="Hello. The window is open, and it is 5 degrees outside." $voice="plain":
+    cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
+    cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text
 
 # ── Companion firmware ───────────────────────────────────────────
 
