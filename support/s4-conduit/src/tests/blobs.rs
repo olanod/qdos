@@ -445,6 +445,17 @@ fn so_many_files_come_ahead() {
     assert!(came[2].is_empty() && came[4] == late);
 }
 
+/// What things had counts as it is named ahead, and none of it goes: past the files of a view those of new things wait
+/// until it names fewer.
+#[test]
+fn what_went_leaves_its_room_once_it_is_named_no_longer() {
+    let all: Vec<_> = (0..usize::from(VIEW_FILES) + 9).map(|nth| nth.to_le_bytes().to_vec()).collect();
+    let (had, new) = all.split_at(200);
+    let room = usize::from(VIEW_FILES) - had.len();
+    let came = come([[had, &[]], [new, had], [new, &[]]]);
+    assert!(came[0] == had && came[1] == new[..room] && came[2] == new[room..]);
+}
+
 /// And so many bytes, which take nothing from what things need.
 #[test]
 fn so_many_bytes_come_ahead() {
