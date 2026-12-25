@@ -1,5 +1,5 @@
-//! The world gives way to the panels: by how long the GPU took for the frames, the watch says how much
-//! of the world the next ones leave out.
+//! The world gives way to the panels: by how long the GPU took for the frames, and which came late, the
+//! watch says how much of the world the next ones leave out.
 
 use std::{collections::VecDeque, mem, time::Duration};
 
@@ -11,6 +11,14 @@ const ROOM: Duration = Duration::from_millis(11);
 /// It is too much if so many of the last frames are over the bound, of this many. One alone isn't.
 const OVER: usize = 4;
 const LAST: usize = 8;
+/// It is too much too if so many frames came late within this time: the GPU has less than the bound if the
+/// frames take their thread longer.
+const LATE: usize = 3;
+const WITHIN: Duration = Duration::from_secs(1);
+/// A frame is late if it shows so long after the last: a sixtieth of a second, and half of one.
+const APART: Duration = Duration::from_millis(25);
+/// It isn't the world that made it late if the GPU took no longer than this for it.
+const LIGHT: Duration = Duration::from_millis(10);
 /// How long there must be room; and at first, how long after a step it can be taken back.
 const WAIT: Duration = Duration::from_secs(5);
 /// The longest that this wait becomes: it doubles each time that a step taken back has to be taken again
@@ -26,6 +34,9 @@ pub struct Watch {
     /// How long the last frames since the step took, but for the first, which may be from before it.
     last: VecDeque<Duration>,
     first: bool,
+    /// When the last frame was shown, and those since the step that came late as the GPU took long.
+    shown: Option<Duration>,
+    late: VecDeque<Duration>,
     /// How long the longest of those before a step down took, until it is known of those after it.
     before: Option<Duration>,
     /// When the last step was taken, and whether up; and how long the next up has to wait.
@@ -51,6 +62,8 @@ impl Watch {
             saved: vec![Duration::ZERO; steps],
             last: VecDeque::with_capacity(LAST),
             first: true,
+            shown: None,
+            late: VecDeque::with_capacity(LATE),
             before: None,
             taken: None,
             wait: WAIT,
@@ -73,9 +86,10 @@ impl Watch {
         self.before = None;
     }
 
-    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known. If it takes a step
-    /// then, it says how long the longest `OVER` of the last frames took on average.
+    /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known. If it takes a
+    /// step then, it says how long the longest `OVER` of the last frames took on average.
     pub fn frame(&mut self, now: Duration, took: Option<Duration>) -> Option<Duration> {
+        let apart = self.shown.replace(now).map(|last| now.saturating_sub(last));
         if mem::take(&mut self.first) {
             return None;
         }
@@ -102,13 +116,21 @@ impl Watch {
         longest.truncate(OVER);
         // The newest too, as the others may be of another world.
         let over = longest.len() == OVER && longest.iter().chain(self.last.back()).all(|&took| took > BOUND);
+        let is_late = apart > Some(APART) && took > Some(LIGHT);
+        if is_late {
+            self.late.push_back(now);
+        }
+        while self.late.front().is_some_and(|&first| now.saturating_sub(first) > WITHIN) {
+            self.late.pop_front();
+        }
+        let too_much = over || is_late && self.late.len() >= LATE;
         let mean = longest.iter().sum::<Duration>() / longest.len().max(1) as u32;
-        if (over || self.last.len() == LAST)
+        if (too_much || self.last.len() == LAST)
             && let Some(before) = self.before.take()
         {
             self.saved[self.step - 1] = before.saturating_sub(mean);
         }
-        if over && self.step < self.saved.len() {
+        if too_much && self.step < self.saved.len() {
             if up && !held {
                 self.wait = (2 * self.wait).min(LONGEST);
             }
@@ -135,6 +157,7 @@ impl Watch {
         self.taken = Some((now, step < self.step));
         self.step = step;
         self.last.clear();
+        self.late.clear();
         self.first = true;
         self.before = None;
         self.room = Room::default();
@@ -189,6 +212,30 @@ mod tests {
         assert!(steps[2].0 < 400, "{steps:?}");
         // Nor below its last step.
         assert_eq!(Row::new(2).goes(60.0, |_, _| Some(20.0)).len(), 2);
+    }
+
+    /// Three late frames within a second are too much though the GPU took less than the bound: it goes down until
+    /// they are fewer. They don't count if the GPU took little, as then the world has no part in it.
+    #[test]
+    fn late_frames_are_too_much_too() {
+        // Of 10 s of frames, one of so many is late, but for a light world: how many steps it goes down, and after
+        // how many ms at first.
+        let goes = |every: u32, took: [f32; 3]| {
+            let (mut watch, begun, mut first) = (Watch::new(2), Duration::from_secs(1000), None);
+            let mut now = begun;
+            for nth in 1..600 {
+                let took = took[watch.step()];
+                now += if nth % every == 0 && took > 9.0 { 2 * FRAME } else { FRAME };
+                if watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0))).is_some() {
+                    first = first.or(Some((now - begun).as_millis()));
+                }
+            }
+            (watch.step(), first)
+        };
+        let (steps, first) = goes(20, [11.7, 10.8, 9.0]);
+        assert!(steps == 2 && first.is_some_and(|first| (900..1100).contains(&first)), "{steps}, {first:?}");
+        assert_eq!(goes(20, [9.9; 3]), (0, None));
+        assert_eq!(goes(40, [11.7; 3]), (0, None));
     }
 
     /// Single frames that take long change nothing, nor do three of eight.
