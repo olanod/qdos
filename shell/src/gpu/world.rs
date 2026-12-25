@@ -83,8 +83,8 @@ const MOST: [usize; 3] = [32, 40_000, 50_000];
 const KEPT: [usize; 2] = [160_000, 200_000];
 /// The most parts of all of them together: the thread of the frames reckons where each is, for every frame.
 const PARTS: usize = 256;
-/// The places for them, each an instance's. Nothing is at the first: Mesa's PowerVR driver has instance 0 read its place
-/// from anywhere if another was drawn before it, and the GPU faults (26.3.2, `pvr_update_draw_state`).
+/// The places for them, each an instance's. Nothing is at the first: Mesa's PowerVR driver has instance 0 read its
+/// place from anywhere if another was drawn before it, and the GPU faults (26.3.2, `pvr_update_draw_state`).
 pub(super) const PLACES: usize = 1 + PARTS;
 /// How many of the things that an app names in its world are looked at.
 pub(crate) const GIVEN: usize = 64;
@@ -1184,6 +1184,13 @@ pub(crate) mod tests {
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
         let groups = vec![Placed { group: name(&group.write().unwrap()), part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
+    }
+
+    /// The instance that each part is which it draws, thing by thing.
+    pub fn instances(world: &World) -> Vec<u32> {
+        let stands = lock(&world.stands);
+        let drawn = stands.iter().flat_map(|stands| [&stands.meshes.high, &stands.meshes.low]).flatten();
+        drawn.flat_map(|drawn| &drawn.parts).map(|&(instance, _)| instance).collect()
     }
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
