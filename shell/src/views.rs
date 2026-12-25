@@ -153,7 +153,8 @@ const RELAYOUT: Duration = Duration::from_millis(33);
 const REDRAW: Duration = Duration::from_millis(17);
 /// How long a view that is to have another size stays as it is, or is not shown yet, for its app to
 /// answer with one of that size. Each view at the side starts so, as its app is told the usual size
-/// first.
+/// first. No app is told another before: one that goes by its size in where it wants to stand answers
+/// each with the other place, for ever.
 const ANSWERS: Duration = Duration::from_millis(250);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
@@ -763,10 +764,11 @@ struct Viewer {
     panel: usize,
     /// The panel's size, as of what shows.
     size: Viewport,
-    /// The size that the app was told last; and until its answer comes, the event it was told that by,
-    /// and until when a layout waits for that.
+    /// The size that the app was told last; until its answer comes, the event it was told that by; and
+    /// until when a layout waits for that, and the app is told no other.
     told_size: Viewport,
-    answers: Option<(u64, Instant)>,
+    answers: Option<u64>,
+    answers_by: Instant,
     /// The size of a panel at the side, if the shell has one, and whether the app is named there.
     side: Option<Viewport>,
     named: bool,
@@ -855,6 +857,7 @@ impl Viewer {
             size,
             told_size: size,
             answers: None,
+            answers_by: Instant::now(),
             side: None,
             named: false,
             place: None,
@@ -978,7 +981,7 @@ impl Viewer {
     fn lays_out_at(&self) -> Option<Instant> {
         let from = self.next_layout.max(self.lays_out_from);
         let is_stale = || self.shown.as_ref().is_some_and(|shown| shown.layout.is_stale(&self.kept));
-        (self.changed || is_stale()).then_some(self.answers.map_or(from, |(_, until)| from.max(until)))
+        (self.changed || is_stale()).then_some(self.answers.map_or(from, |_| from.max(self.answers_by)))
     }
 
     /// Where the panel of the view of `client`'s app is to stand, and its size there.
@@ -1000,12 +1003,13 @@ impl Viewer {
             (self.place, self.size) = self.panel_of(client);
             self.hand_over(false);
         }
-        if let Some(size) = self.owes(client)
+        if now >= self.answers_by
+            && let Some(size) = self.owes(client)
             && let Some(sequence) = client.resize(size).map_err(|e| ended(&e))?
         {
-            (self.told_size, self.answers) = (size, Some((sequence, now + ANSWERS)));
+            (self.told_size, self.answers, self.answers_by) = (size, Some(sequence), now + ANSWERS);
         }
-        self.answers.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
+        self.answers.take_if(|sequence| client.acknowledged() >= *sequence);
         Ok(())
     }
 
@@ -1644,6 +1648,7 @@ impl Viewer {
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
         let typed = self.kept.before_caret(&shown.layout);
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
+        pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
     }
 
@@ -2481,14 +2486,15 @@ pub(crate) mod tests {
             views.have_side(side);
             assert!(views.gaze(0, None));
             until(&views, &mut [&mut at_side, &mut beside], |shown| {
-                [(side, true), (VIEWPORT, false)].iter().zip(shown).all(|(&(size, at_side), shown)| {
-                    let drawn = |shown: &&Shown| !shown.levels[0].solid.is_empty() && shown.place.is_some() == at_side;
-                    shown.as_ref().filter(drawn).and_then(Shown::size) == Some(size)
-                })
+                [(&aside, side, true), (&other, VIEWPORT, false)].iter().zip(shown).all(
+                    |(&(app, size, at_side), shown)| {
+                        let drawn =
+                            |shown: &&Shown| !shown.levels[0].solid.is_empty() && shown.place.is_some() == at_side;
+                        let told = *app.size.lock().unwrap() == [size.columns, size.rows];
+                        told && shown.as_ref().filter(drawn).and_then(Shown::size) == Some(size)
+                    },
+                )
             });
-            for (told, size) in [(&aside, side), (&other, VIEWPORT)] {
-                assert_eq!(*told.size.lock().unwrap(), [size.columns, size.rows]);
-            }
         }
     }
 
@@ -2557,11 +2563,44 @@ pub(crate) mod tests {
         steps.lay_out();
         assert!(steps.viewer.lays_out_at().is_some());
         for told in [ONE, OTHER] {
-            steps.viewer.resize(&mut steps.client, then).unwrap();
+            steps.viewer.resize(&mut steps.client, then + ANSWERS).unwrap();
             assert_eq!(steps.viewer.told_size, told);
             (0..100).for_each(|_| steps.settle());
         }
         assert_eq!(*told.size.lock().unwrap(), [OTHER.columns, OTHER.rows]);
+    }
+
+    /// A page that wants to be at the side if it is wide.
+    struct Turns;
+
+    impl App for Turns {
+        type Message = ();
+
+        fn view(&self, context: &ViewContext) -> s4_rui::View<()> {
+            s4_rui::View::new(standing(view::column().text("Peas"), context.columns() >= VIEWPORT.columns))
+        }
+
+        fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// An app whose answer to each size is one that asks for the other still shows, and is told a size, for
+    /// its panel to go there, no more often than any app has time to answer.
+    #[test]
+    fn a_view_that_goes_by_its_size_shows() {
+        let mut steps = Steps::connecting(0, Turns);
+        steps.viewer.side = Some(ONE);
+        steps.settle();
+        let (start, mut told) = (Instant::now() + RELAYOUT, Vec::new());
+        for n in 0..100 {
+            steps.viewer.resize(&mut steps.client, start + n * ANSWERS / 20).unwrap();
+            assert!(steps.viewer.lays_out_at().is_some_and(|at| at <= start + (n / 20 + 1) * ANSWERS), "{n}");
+            told.push(steps.viewer.told_size);
+            steps.settle();
+            steps.viewer.resize(&mut steps.client, start + n * ANSWERS / 20).unwrap();
+            assert!(steps.viewer.lays_out_at().is_some_and(|at| at <= start), "{n}");
+        }
+        told.dedup();
+        assert_eq!(told, [ONE, VIEWPORT, ONE, VIEWPORT, ONE]);
     }
 
     /// The view of `app`, which stands at the side, laid out there, in a window or on the glasses.
@@ -2618,6 +2657,25 @@ pub(crate) mod tests {
                 assert_eq!((level.size, place), (size, is_aside.then_some(panel::Place::Side)));
                 assert_eq!(level.glides.from, from, "{in_window}");
             }
+        }
+    }
+
+    /// The keys on the screen go with the panel to one of another size, by the field there, and back.
+    #[test]
+    fn the_keys_go_with_their_panel() {
+        let joins = Joins::default();
+        let mut steps = at_side(joins.clone(), false);
+        steps.press(0);
+        for (is_aside, place, size, name) in [(true, aside(0), SIDE, "pg"), (false, 0, VIEWPORT, "pgpg")] {
+            joins.0.lock().unwrap().aside = is_aside;
+            steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "p"), steps.past_deaf());
+            steps.goes();
+            let levels = lock(&steps.viewer.shared).shown.levels.clone();
+            assert!(levels.len() == 2 && levels.iter().all(|level| (level.panel, level.size) == (place, size)));
+            let field = steps.viewer.typed_on().unwrap();
+            assert!(pad::tests::is_by(steps.viewer.pad.as_ref().unwrap(), field, size));
+            steps.tap(&["g"]);
+            assert_eq!(joins.0.lock().unwrap().name, name);
         }
     }
 
