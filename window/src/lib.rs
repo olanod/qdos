@@ -39,6 +39,8 @@ use apps::Apps;
 use front::Front;
 #[cfg(target_os = "android")]
 pub use phone::{AndroidApp, run};
+#[cfg(target_os = "android")]
+use winit::keyboard::{Key, NamedKey};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -215,6 +217,12 @@ impl ApplicationHandler for Shell {
                     && let Err(e) = open.draw(&mut self.front)
                 {
                     self.fail(desktop, e);
+                }
+            }
+            #[cfg(target_os = "android")]
+            WindowEvent::KeyboardInput { event, .. } if event.logical_key == Key::Named(NamedKey::BrowserBack) => {
+                if event.state == ElementState::Released {
+                    phone::leave(desktop);
                 }
             }
             event => self.told(event),
