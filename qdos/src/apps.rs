@@ -33,7 +33,7 @@
 //!   last message.
 //! - `SO_PEERCRED` on a conduit names the system, which made it, not the other app.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +84,8 @@ pub enum Invalid {
     UnknownConduit(Name, Name),
     /// The app names a conduit to itself.
     OwnConduit(Name),
+    /// The two would run as one user ([`Name::id`]).
+    SameUser(Name, Name),
 }
 
 impl fmt::Display for Invalid {
@@ -96,6 +98,9 @@ impl fmt::Display for Invalid {
             }
             Invalid::UnknownConduit(app, other) => write!(f, "app {app} names a conduit to {other}, which is no app"),
             Invalid::OwnConduit(app) => write!(f, "app {app} names a conduit to itself"),
+            Invalid::SameUser(one, other) => {
+                write!(f, "apps {one} and {other} would both run as user {}: rename one", one.id())
+            }
         }
     }
 }
@@ -103,13 +108,20 @@ impl fmt::Display for Invalid {
 impl std::error::Error for Invalid {}
 
 /// Whether `apps` are ones a system runs: in strict name order, so each named
-/// once, each of `EXCLUSIVE` held by one at most, and each conduit to another app.
+/// once, each a user of its own, each of `EXCLUSIVE` held by one at most, and each
+/// conduit to another app.
 pub fn check(apps: &[App]) -> Result<(), Invalid> {
     for pair in apps.windows(2) {
         if let [before, app] = pair
             && before.name >= app.name
         {
             return Err(Invalid::Unordered(app.name.clone()));
+        }
+    }
+    let mut users = BTreeMap::new();
+    for app in apps {
+        if let Some(other) = users.insert(app.name.id(), &app.name) {
+            return Err(Invalid::SameUser(other.clone(), app.name.clone()));
         }
     }
     for grant in EXCLUSIVE {
@@ -166,6 +178,9 @@ pub enum Grant {
     /// tells each app that has a conduit to the holder ([`Update::Conduit`](crate::Update::Conduit)):
     /// one of them draws it.
     World,
+    /// A folder of the app's own on the root, for its files from one start to the next
+    /// ([`Update::Folder`](crate::Update::Folder)).
+    Keep,
 }
 
 impl fmt::Display for Grant {
@@ -180,6 +195,7 @@ impl fmt::Display for Grant {
             Grant::Speaker => "speaker",
             Grant::Say => "say",
             Grant::World => "world",
+            Grant::Keep => "keep",
         };
         f.write_str(name)
     }
@@ -188,11 +204,22 @@ impl fmt::Display for Grant {
 /// An app's name: one to `MAX_NAME` lowercase ASCII letters, digits and dashes,
 /// starting with a letter. It names a file and a cgroup, so it is never a path
 /// of more than one component, nor one of a cgroup's own files, which have a dot.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Name(String);
 
 pub const MAX_NAME: usize = 32;
+
+impl Name {
+    /// The app's uid and gid, 10000 to 59999: above the system's own, and among the 65536 that a
+    /// container has. It follows from the name alone (FNV-1a), as what the app keeps on the root
+    /// is this user's: it stays the same whatever apps come and go, and may never be made
+    /// another way. [`check`] refuses two apps with one number.
+    pub fn id(&self) -> u32 {
+        let hash = self.bytes().fold(0x811c_9dc5, |hash: u32, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        10_000 + hash % 50_000
+    }
+}
 
 impl TryFrom<String> for Name {
     type Error = String;
@@ -292,6 +319,16 @@ mod tests {
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");
         }
+    }
+
+    /// The numbers are for good: a card holds files by them.
+    #[test]
+    fn an_apps_user_follows_from_its_name_and_is_its_own() {
+        let name = |name: &str| Name(name.into());
+        assert_eq!(["shell", "voice", "speaker"].map(|app| name(app).id()), [32785, 26217, 17154]);
+        let app = |app: &str| App { name: name(app), grants: vec![], optional: false, conduits: vec![] };
+        let apps = ["glides", "ui", "world"].map(app);
+        assert_eq!(check(&apps), Err(Invalid::SameUser(name("glides"), name("world"))));
     }
 
     /// Each conduit is to another app, named from either side or both; the first
