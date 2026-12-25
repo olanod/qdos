@@ -118,7 +118,8 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
-    /// The depth buffers' format.
+    /// The format of what it draws into, and that of the depth buffers.
+    format: vk::Format,
     depth_format: vk::Format,
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.
@@ -273,12 +274,12 @@ impl Gpu {
                 .iter()
                 .position(|family| family.queue_flags.contains(vk::QueueFlags::GRAPHICS))
                 .ok_or("the GPU lacks a graphics queue")? as u32;
-            Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)
+            Gpu::new(&instance, physical, family, &EXTENSIONS, FORMAT, atlas)
         }
     }
 
     /// `physical`, a GPU of `instance`, with its `extensions`, ready to draw on a queue of
-    /// `family`, `atlas` and the unit cube uploaded.
+    /// `family` into images of `format`, `atlas` and the unit cube uploaded.
     ///
     /// # Safety
     /// They are valid, and the family's queues draw.
@@ -287,6 +288,7 @@ impl Gpu {
         physical: vk::PhysicalDevice,
         family: u32,
         extensions: &[&CStr],
+        format: vk::Format,
         atlas: &Atlas,
     ) -> Result<Gpu> {
         // SAFETY: as in `open`.
@@ -312,7 +314,7 @@ impl Gpu {
             let (texture_layout, _) = set_layout(&device, 1, &sampler)?;
             let atlas = ManuallyDrop::new(images(&device, texture_layout, vec![texture])?);
             let depth_format = depth_format(instance, physical);
-            let render_pass = render_pass(&device, depth_format)?;
+            let render_pass = render_pass(&device, format, depth_format)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
             // A box's model is read by its columns. Its 7 attributes, from 2 bindings,
@@ -376,6 +378,7 @@ impl Gpu {
                 memory,
                 memory_fd,
                 semaphore_fd,
+                format,
                 depth_format,
                 render_pass,
                 boxes,
@@ -472,7 +475,7 @@ impl Gpu {
         }
     }
 
-    /// `image`, of `extent` and `FORMAT`, to draw into, with a new depth buffer.
+    /// `image`, of `extent` and the `format`, to draw into, with a new depth buffer.
     ///
     /// # Safety
     /// `image` is of `device`, and bound to memory.
@@ -486,7 +489,7 @@ impl Gpu {
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
             let depth = local(device, &self.memory, self.depth_format, extent.into(), 1, usage)
                 .map_err(failed("a depth buffer"))?;
-            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, self.depth_format, DEPTH)?];
+            let views = [view(device, image, self.format, COLOR)?, view(device, depth.0, self.depth_format, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
@@ -1335,14 +1338,14 @@ unsafe fn depth_format(instance: &ash::Instance, physical: vk::PhysicalDevice) -
 ///
 /// # Safety
 /// `device` is valid.
-unsafe fn render_pass(device: &ash::Device, depth_format: vk::Format) -> Result<vk::RenderPass> {
+unsafe fn render_pass(device: &ash::Device, format: vk::Format, depth_format: vk::Format) -> Result<vk::RenderPass> {
     use vk::{
         AccessFlags as Access, AttachmentLoadOp as Load, AttachmentStoreOp as Store, PipelineStageFlags as Stage,
     };
     let depth_layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     let attachments = [
         vk::AttachmentDescription::default()
-            .format(FORMAT)
+            .format(format)
             .samples(vk::SampleCountFlags::TYPE_1)
             .load_op(Load::CLEAR)
             .store_op(Store::STORE)
