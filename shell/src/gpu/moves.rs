@@ -182,12 +182,17 @@ impl Place {
         ],
     };
 
-    /// Those of a model's `parts` in these `poses`, as it stands at `pose`.
-    pub fn all(pose: &Pose, parts: &[Part], poses: impl IntoIterator<Item = Pose>) -> Vec<Place> {
-        let world = Place { origin: [0.0; 3], axes: Quat::IDENTITY.columns() }.of(pose);
+    /// That of what has this pose in the first frame.
+    pub fn new(pose: &Pose) -> Place {
+        Place { origin: [0.0; 3], axes: Quat::IDENTITY.columns() }.of(pose)
+    }
+
+    /// Those of a model's `parts` in these `poses`, as it stands at `pose` here.
+    pub fn all(&self, pose: &Pose, parts: &[Part], poses: impl IntoIterator<Item = Pose>) -> Vec<Place> {
+        let stands = self.of(pose);
         let mut places: Vec<Place> = Vec::with_capacity(parts.len());
         for (part, pose) in parts.iter().zip(poses) {
-            let under = part.parent.map_or(world, |parent| places[usize::from(parent)]);
+            let under = part.parent.map_or(stands, |parent| places[usize::from(parent)]);
             places.push(under.of(&pose));
         }
         places
@@ -410,7 +415,11 @@ pub(crate) mod tests {
         let stands = Pose { at: [3.0, 0.0, -5.0], turn, scale: [2.0; 3] };
         let model = model();
         let own = Pose { at: [0.0, 1.0, 0.0], scale: [1.0, 3.0, 1.0], ..Pose::IDENTITY };
-        let places = Place::all(&stands, &model.parts, [Pose { at: [1.0, 0.0, 0.0], ..Pose::IDENTITY }, own]);
+        let places = Place::new(&Pose::IDENTITY).all(
+            &stands,
+            &model.parts,
+            [Pose { at: [1.0, 0.0, 0.0], ..Pose::IDENTITY }, own],
+        );
         for (place, at) in places.iter().zip([[3.2, 0.2, -7.2], [3.2, 2.6, -7.2]]) {
             assert!(place.at([0.1; 3]).iter().zip(at).all(|(a, b)| near(*a, b)), "{:?}", place.at([0.1; 3]));
         }
