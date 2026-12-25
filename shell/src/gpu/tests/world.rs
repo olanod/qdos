@@ -308,7 +308,7 @@ fn a_view_goes_with_its_screen() {
     let then = next(&mut backdrop, &without, &first);
     for world in [&first, &then] {
         let steps: Vec<_> = (1..9).map_while(|step| world.gives_way(step, Duration::ZERO)).collect();
-        let [_, view, .., last] = &steps[..] else { panic!("{steps:?}") };
+        let [_, _, view, .., last] = &steps[..] else { panic!("{steps:?}") };
         assert!(view.ends_with("no thing's screen has a view") && last.contains("thing 0 is gone"), "{steps:?}");
     }
     // Near by it is drawn in high detail, and its screen is there in low only.
@@ -366,8 +366,8 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
-        // It gives way to the panels after the shade, and the thing stays.
-        let [_, view] = [1, 2].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
+        // It gives way to the panels after the thing's sharpness and the shade, and the thing stays.
+        let [.., view] = [1, 2, 3].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
         assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
         assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
     }
@@ -853,4 +853,66 @@ fn a_world_is_seen_from_elsewhere() {
     let last = backdrop.world(Some(&goes(&two, &[globe], false))).unwrap().clone();
     let world = next(&mut backdrop, &goes(&two, &[globe], false), &last);
     assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
+}
+
+/// The thing whose screen shows a view is as sharp as the panels, on their plane, before and behind others as in one
+/// frame, but for a pixel or two where these end. As the world gives way it is behind them with the others.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_sharp_one_shows_as_in_one_frame() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let groups = groups.map(Arc::new);
+    let small = a_view(&model, &groups);
+    let thing = |node, at, material| {
+        let (model, group) = cube(material, Detail::High);
+        let turn = Quat::from_rotation_vector([0.4, 0.6, 0.0]);
+        let pose = Pose { at, turn: [turn.x, turn.y, turn.z, turn.w], scale: [0.5; 3] };
+        Thing { node, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    };
+    // Before the sharp one, through it, behind it, and where it is not.
+    let all = [
+        Thing { model: Arc::new(model), groups: groups.to_vec(), ..thing(0, [0.0, -0.4, -2.6], Material::Metal) },
+        thing(2, [0.35, -0.5, -2.0], Material::Glows),
+        thing(3, [-0.3, -0.35, -2.7], Material::Satin),
+        thing(4, [0.1, 0.0, -3.6], Material::Glows),
+        thing(5, [1.6, -0.4, -2.6], Material::Satin),
+    ];
+    let mut things = Things::new(true, all);
+    things.small = Some(small);
+    let world = begun(&card, &gpu, &things);
+    let [width, height] = [2560, 720];
+    let nothing = Panels::default();
+    let scene =
+        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, Some([width, height]), &nothing) };
+    let (dmabuf, frame, shows) = dumb(&card, width, height);
+    let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let all = || (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+    let whole: Vec<_> = all().map(|(x, y)| rgb(shows(x, y))).collect();
+    let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
+    gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let is_sharp = |x, y| shows(x, y)[3] == 255;
+    let is = |x, y| rgb(if is_sharp(x, y) { shows(x, y) } else { behind(x / 2, y / 2) });
+    write("sharp", [width, height], is);
+    let one = |x: u32, y: u32| whole[(y * width + x) as usize];
+    let sharp: Vec<_> = all().filter(|&(x, y)| is_sharp(x, y)).collect();
+    let wrong = sharp.iter().filter(|&&(x, y)| !near(is(x, y), one(x, y))).count();
+    assert!(sharp.len() > 20_000 && wrong == 0, "{wrong} of {}", sharp.len());
+    // What else differs is at an edge.
+    let far = |a: [u8; 3], b: [u8; 3]| (0..3).any(|n| a[n].abs_diff(b[n]) > 40);
+    let is_edge = |x: u32, y: u32| {
+        let about = |at: u32, end: u32| at.saturating_sub(2)..(at + 3).min(end);
+        about(y, height).any(|v| about(x, width).any(|u| far(one(u, v), one(x, y)) || is_sharp(u, v)))
+    };
+    let odd: Vec<_> = all().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
+    assert!(odd.is_empty(), "{odd:?}");
+    // Behind the panels it is missing, until the world gives way.
+    let before = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    world.gives_way(1, Duration::ZERO);
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let after = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    assert!(after < before / 2, "{after}, {before}");
 }

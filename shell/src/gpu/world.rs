@@ -33,6 +33,7 @@ use super::{
     pipeline,
     screen::{Looked, Opening, Pane, Small},
     set_layout,
+    sharp::{Ball, Block, Covers},
     sight::{Seen, Sight, shows},
     staged,
 };
@@ -532,6 +533,7 @@ impl Ground {
                     blended: true,
                     ..draws(c"vs_pane", c"fs_pane")
                 },
+                Draws { bindings: &[Corner::BINDING, Place::BINDING], closed: true, ..draws(c"vs_thing", c"fs_hole") },
             ] {
                 ground.pipelines.push(pipeline(&ground.device, render_pass, &Draws { sets, ..draws })?);
             }
@@ -567,9 +569,10 @@ impl Ground {
         let shade = shade.map(|shade| unsafe { mesh(device, memory, &shade, &grid(1, 1)) });
         let [high, low] = shapes.map(|shape| {
             shape.map(|Shape { corners, triangles, parts, screens, .. }| -> Result<Drawn> {
+                let blocks = Block::all(&parts, |n| corners[usize::from(triangles[n as usize])].at);
                 // SAFETY: as above.
                 let mesh = unsafe { mesh(device, memory, &corners, &triangles)? };
-                Ok(Drawn { mesh, parts, screens })
+                Ok(Drawn { mesh, parts, screens, blocks })
             })
         });
         Ok((
@@ -578,6 +581,12 @@ impl Ground {
         ))
     }
 }
+
+/// Which of the `pipelines` of a `Ground` draw things, the ground of a view on a screen, and what cuts out what is
+/// behind it. Those before are of what `World::record` draws first.
+const THINGS: usize = 3;
+const VIEWS: usize = 4;
+const HOLES: usize = 5;
 
 /// What a world has room for still.
 #[derive(Clone)]
@@ -646,7 +655,7 @@ impl World {
                         let screens = drawn.screens.iter_mut().map(|(_, instance, _)| instance);
                         parts.chain(screens).for_each(|instance| *instance += first as u32);
                     }
-                    stands.push(Stands::new(thing, meshes));
+                    stands.push(Stands::new(thing, meshes, first as u32));
                 }
                 Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
@@ -774,18 +783,18 @@ impl World {
         let each = gives.gone.iter().zip(high);
         for (stands, (&gone, high)) in lock(&self.stands).iter_mut().zip(each) {
             stands.high = high;
-            let Stands { node, model, pose, plays, moves, .. } = stands;
+            let Stands { node, model, pose, plays, moves, places, .. } = stands;
             let (to, rest) = left.split_at_mut(model.parts.len());
             left = rest;
             if step < gone {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
-                let places = from.all(pose, &model.parts, poses);
-                to.copy_from_slice(&places);
+                *places = from.all(pose, &model.parts, poses);
+                to.copy_from_slice(places);
                 if let Some(small) = small.as_ref().filter(|small| small.node == stands.node) {
                     // One without the screen in this detail would have no ground for it.
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
-                    opening = screen.and_then(|_| small.at(&places, calm));
+                    opening = screen.and_then(|_| small.at(&stands.places, calm));
                 }
             }
             stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
@@ -795,8 +804,15 @@ impl World {
         opening
     }
 
+    /// Which of its things is drawn on the panels' plane if the world has one of its own: that with the view, as long
+    /// as there is room for it.
+    fn sharp(&self, gives: &Gives) -> Option<usize> {
+        gives.has_view.filter(|_| self.step.load(Ordering::Relaxed) < gives.sharp && lock(&self.small).is_some())
+    }
+
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts
-    /// in this buffer from there on: without the things that are wholly out of its view.
+    /// in this buffer from there on: without the things that are wholly out of its view, and without the sharp one if
+    /// it is `apart` from the panels, as that comes on their plane then.
     ///
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass; the buffer is one of
@@ -807,49 +823,133 @@ impl World {
         eye: &Eye,
         time: Duration,
         places: (vk::Buffer, u64),
+        apart: bool,
     ) {
-        let Ground { device, pipelines, sky, floor, pictures, .. } = &*self.ground;
+        let Ground { sky, floor, .. } = &*self.ground;
         let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
         let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
         let shown = || stands.iter().zip(&gives.gone).filter(|&(_, &gone)| step < gone).map(|(stands, _)| stands);
-        let in_view = shown().filter(|&&Stands { ball: (middle, radius), .. }| shows(&told.clip, middle, radius));
+        let sharp = self.sharp(&gives).filter(|_| apart).map(|nth| stands[nth].node);
+        let here = shown().filter(|stands| Some(stands.node) != sharp);
+        let in_view = here.filter(|&&Stands { ball: (middle, radius), .. }| shows(&told.clip, middle, radius));
         let layers = [
             vec![sky],
             Vec::from_iter(self.floor.then_some(floor)),
             shown().filter(|_| step < gives.shades).filter_map(|stands| stands.meshes.shade.as_ref()).collect(),
             in_view.filter_map(Stands::detail).collect(),
         ];
-        for (&Pipeline { layout, handle }, all) in pipelines.iter().zip(layers) {
+        for (nth, all) in layers.into_iter().enumerate() {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
-                let graphics = vk::PipelineBindPoint::GRAPHICS;
-                device.cmd_bind_pipeline(commands, graphics, handle);
-                device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[pictures.set], &[]);
-                device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&told));
-                device.cmd_bind_vertex_buffers(commands, 1, &[places.0], &[places.1]);
-                for Drawn { mesh, parts, .. } in all {
-                    mesh.bind(commands);
-                    for &(instance, Range { start, end }) in parts {
-                        device.cmd_draw_indexed(commands, end - start, 1, start, 0, instance);
-                    }
-                }
+                self.binds(commands, nth, &told, places);
+                all.into_iter().for_each(|drawn| self.draws(commands, drawn, drawn.parts.iter().cloned()));
             }
         }
-        // Then the ground of the view, over the screen that has one.
+        if sharp.is_none() {
+            // SAFETY: as above.
+            unsafe { self.ground_of_view(commands, eye, places, &stands) };
+        }
+    }
+
+    /// Records the sharp thing in the same way, on the panels' plane, whose part for `eye` has this `height`, and what
+    /// others hide of it cut out: where it did, if it is in view, so that no panel is behind it.
+    ///
+    /// # Safety
+    /// As that of [`World::record`].
+    pub(super) unsafe fn record_sharp(
+        &self,
+        commands: vk::CommandBuffer,
+        eye: &Eye,
+        time: Duration,
+        places: (vk::Buffer, u64),
+        height: u32,
+    ) -> Option<vk::Rect2D> {
+        let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
+        let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
+        let sharp = &stands[self.sharp(&gives)?];
+        let drawn = sharp.detail()?;
+        let covers = Covers::of(&told.clip, sharp.blocks().map(|(_, ball)| ball))?;
+        let on = covers.on([eye.x, eye.width, height]);
+        // SAFETY: as the caller ensures; what it is told is floats only.
+        unsafe {
+            self.ground.device.cmd_set_scissor(commands, 0, &[on]);
+            self.binds(commands, THINGS, &told, places);
+            self.draws(commands, drawn, drawn.parts.iter().cloned());
+            self.binds(commands, HOLES, &told, places);
+            for (other, &gone) in stands.iter().zip(&gives.gone) {
+                if other.node != sharp.node
+                    && step < gone
+                    && covers.is_behind(other.ball)
+                    && let Some(drawn) = other.detail()
+                {
+                    let before = other.blocks().filter(|&(_, ball)| covers.is_behind(ball));
+                    let before = before.map(|(block, _)| (other.first + block.part, block.indices.clone()));
+                    self.draws(commands, drawn, before);
+                }
+            }
+            self.ground_of_view(commands, eye, places, &stands);
+        }
+        Some(on)
+    }
+
+    /// Has what is drawn next be so by this one of the pipelines, which is `told` this.
+    ///
+    /// # Safety
+    /// As that of [`World::record`], and what it is told is of floats, as many as the pipeline takes.
+    unsafe fn binds<T>(&self, commands: vk::CommandBuffer, nth: usize, told: &T, places: (vk::Buffer, u64)) {
+        let Ground { device, pipelines, pictures, .. } = &*self.ground;
+        let (&Pipeline { layout, handle }, graphics) = (&pipelines[nth], vk::PipelineBindPoint::GRAPHICS);
+        // SAFETY: as the caller ensures.
+        unsafe {
+            device.cmd_bind_pipeline(commands, graphics, handle);
+            device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[pictures.set], &[]);
+            device.cmd_push_constants(commands, layout, STAGES, 0, bytes(told));
+            device.cmd_bind_vertex_buffers(commands, 1, &[places.0], &[places.1]);
+        }
+    }
+
+    /// Draws these of its instances and indices, those that follow each other at once.
+    ///
+    /// # Safety
+    /// As that of [`World::record`], with a pipeline for it bound.
+    unsafe fn draws(&self, commands: vk::CommandBuffer, drawn: &Drawn, all: impl Iterator<Item = (u32, Range<u32>)>) {
+        let device = &self.ground.device;
+        let mut all = all.peekable();
+        // SAFETY: as the caller ensures.
+        unsafe {
+            if all.peek().is_some() {
+                drawn.mesh.bind(commands);
+            }
+            while let Some((instance, Range { start, mut end })) = all.next() {
+                while let Some((_, next)) = all.next_if(|(other, next)| *other == instance && next.start == end) {
+                    end = next.end;
+                }
+                device.cmd_draw_indexed(commands, end - start, 1, start, 0, instance);
+            }
+        }
+    }
+
+    /// Records the ground of the view, over the screen that has one.
+    ///
+    /// # Safety
+    /// As that of [`World::record`].
+    unsafe fn ground_of_view(
+        &self,
+        commands: vk::CommandBuffer,
+        eye: &Eye,
+        places: (vk::Buffer, u64),
+        stands: &[Stands],
+    ) {
         let opening = lock(&self.opening);
         let Some((opening, pane)) = opening.as_ref().and_then(|opening| Some((opening, opening.pane(eye)?))) else {
             return;
         };
-        let ((node, screen), &Pipeline { layout, handle }) = (opening.screen(), &pipelines[4]);
+        let (node, screen) = opening.screen();
         let Some(drawn) = stands.iter().find(|stands| stands.node == node).and_then(Stands::detail) else { return };
-        // SAFETY: as above.
+        // SAFETY: as the caller ensures.
         unsafe {
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, handle);
-            device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&pane));
-            drawn.mesh.bind(commands);
-            for (_, instance, Range { start, end }) in drawn.screen(screen) {
-                device.cmd_draw_indexed(commands, end - start, 1, *start, 0, *instance);
-            }
+            self.binds(commands, VIEWS, &pane, places);
+            self.draws(commands, drawn, drawn.screen(screen).map(|(_, instance, of)| (*instance, of.clone())));
         }
     }
 }
@@ -884,11 +984,12 @@ fn in_a_line(faults: &[String]) -> Option<String> {
 }
 
 /// A mesh, and which of its indices are of which instance: that is where they are, if it is a thing's. And which of
-/// these are its screens', by their numbers.
+/// these are its screens', by their numbers; and a thing's triangles by where they are.
 struct Drawn {
     mesh: Mesh,
     parts: Parts,
     screens: Screens,
+    blocks: Vec<Block>,
 }
 
 type Parts = Vec<(u32, Range<u32>)>;
@@ -897,7 +998,7 @@ type Screens = Vec<(u8, u32, Range<u32>)>;
 impl Drawn {
     fn whole(mesh: Mesh) -> Drawn {
         let parts = vec![(0, 0..mesh.indices)];
-        Drawn { mesh, parts, screens: Screens::new() }
+        Drawn { mesh, parts, screens: Screens::new(), blocks: Vec::new() }
     }
 
     /// What of it is the screen of this number.
@@ -918,16 +1019,26 @@ struct Stands {
     /// How far from where it stands it may reach.
     reach: f32,
     /// As seen from the eye in the frame that is drawn: a ball that has all of it, and whether it is in high detail.
-    ball: ([f32; 3], f32),
+    ball: Ball,
     high: bool,
+    /// Where its parts are then, and which instance the first is.
+    places: Vec<Place>,
+    first: u32,
 }
 
 impl Stands {
     /// At rest, until it is told what it plays.
-    fn new(thing: &Thing, meshes: Meshes) -> Stands {
+    fn new(thing: &Thing, meshes: Meshes, first: u32) -> Stands {
         let &Thing { node, nth, ref model, pose, .. } = thing;
         let (model, plays, moves, reach) = (model.clone(), Plays::default(), Moves::default(), thing.reach());
-        Stands { node, nth, model, pose, plays, moves, meshes, reach, ball: ([0.0; 3], 0.0), high: false }
+        let (ball, high, places) = (([0.0; 3], 0.0), false, Vec::new());
+        Stands { node, nth, model, pose, plays, moves, meshes, reach, ball, high, places, first }
+    }
+
+    /// The blocks of what is drawn of it, each with its ball as seen from the eye.
+    fn blocks(&self) -> impl Iterator<Item = (&Block, Ball)> {
+        let blocks = self.detail().into_iter().flat_map(|drawn| &drawn.blocks);
+        blocks.filter_map(|block| Some((block, block.ball(self.places.get(block.part as usize)?))))
     }
 
     fn detail(&self) -> Option<&Drawn> {
@@ -980,12 +1091,14 @@ impl Weighs {
 }
 
 /// The steps by which a world gives way to the panels: what the log says that each leaves out more than the last, and
-/// from which on it leaves out what: high detail, but for that of the nearest thing which has both; all shades; the
-/// view on a thing's screen; the last high detail too; and each thing.
+/// from which on it leaves out what: that the thing with the view is as sharp as the panels; high detail, but for that
+/// of the nearest thing which has both; all shades; the view on a thing's screen; the last high detail too; and each
+/// thing.
 struct Gives {
     /// The thing that has a view, or had the last.
     has_view: Option<usize>,
     says: Vec<String>,
+    sharp: usize,
     others: usize,
     shades: usize,
     view: usize,
@@ -1005,10 +1118,10 @@ impl Gives {
     }
 
     /// The steps for a world of these things, of which this one `has_view` on its screen, if one has. It goes by what
-    /// is seen least: high detail, but for that of the nearest thing which has both and isn't about the viewer; the
-    /// shades; the view, without which the GPU has little less to do; the nearest's high detail; and then thing by
-    /// thing, the one of the most triangles first, but what is about the viewer after the others, and the thing that
-    /// has the view last.
+    /// is seen least: that this thing is as sharp as the panels; high detail, but for that of the nearest thing which
+    /// has both and isn't about the viewer; the shades; the view, without which the GPU has little less to do; the
+    /// nearest's high detail; and then thing by thing, the one of the most triangles first, but what is about the
+    /// viewer after the others, and the thing that has the view last.
     fn of(things: &[Weighs], has_view: Option<usize>) -> Gives {
         let both = || things.iter().filter(|thing| thing.more().is_some());
         // A ground of both is not what one looks at, near as it is.
@@ -1019,6 +1132,7 @@ impl Gives {
             says.extend(any.then_some(what));
             if any { says.len() } else { usize::MAX }
         };
+        let sharp = step(has_view.is_some(), "the thing whose screen has a view is no sharper than the others".into());
         let others = step(both().count() > usize::from(nearest), "only the nearest thing is in high detail".into());
         let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
         let view = step(has_view.is_some(), "no thing's screen has a view".into());
@@ -1029,7 +1143,7 @@ impl Gives {
         for n in by_weight {
             gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, things[n].least()[1]));
         }
-        Gives { has_view, says, others, shades, view, nearest, gone }
+        Gives { has_view, says, sharp, others, shades, view, nearest, gone }
     }
 }
 
@@ -1504,15 +1618,16 @@ pub(crate) mod tests {
         assert!(says.len() == 8 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
         assert_eq!((gives.others, gives.shades, gives.view, gives.nearest), (1, 2, usize::MAX, 3));
         assert_eq!(gives.gone, [6, 5, 4, 7, 8]);
-        // The view on a thing's screen goes before the nearest's detail, and that thing after all else.
+        // The thing with the view is no sharper first, the view goes before the nearest's detail, and that thing after
+        // all else.
         let mut gives = Gives::of(&things, None);
         assert!(gives.shows(&things, Some(2)));
-        assert!(gives.says.len() == 9 && gives.says[2].ends_with("has a view"), "{:?}", gives.says);
-        assert_eq!((gives.others, gives.shades, gives.view, gives.nearest), (1, 2, 3, 4));
-        assert_eq!(gives.gone, [6, 5, 9, 7, 8]);
+        assert!(gives.says.len() == 10 && gives.says[3].ends_with("has a view"), "{:?}", gives.says);
+        assert_eq!((gives.sharp, gives.others, gives.shades, gives.view, gives.nearest), (1, 2, 3, 4, 5));
+        assert_eq!(gives.gone, [7, 6, 10, 8, 9]);
         // It stays so with another view there, with none, and as one comes back, until another thing has one.
-        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on)) && gives.gone[2] == 9);
-        assert!(gives.shows(&things, Some(0)) && gives.gone == [9, 6, 5, 7, 8]);
+        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on)) && gives.gone[2] == 10);
+        assert!(gives.shows(&things, Some(0)) && gives.gone == [10, 7, 6, 8, 9]);
         // A ground of both details is thinned with the others, not in place of what is on it.
         let gives = Gives::of(&[(5, [Some(900), Some(90)]), (0, [Some(800), Some(80)])].map(weighs), None);
         assert_eq!((gives.others, gives.nearest), (1, 3));

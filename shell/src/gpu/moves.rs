@@ -212,6 +212,17 @@ impl Place {
         [0, 1, 2].map(|n| self.origin[n] + from[n])
     }
 
+    /// How much longer what is in it is here, at the most.
+    pub fn scale(&self) -> f32 {
+        // Exact while the axes are square to each other; no less than it is if they are askew.
+        let along = |[a, b, c]: [f32; 3], [x, y, z]: [f32; 3]| (a * x + b * y + c * z).abs();
+        self.axes
+            .map(|axis| self.axes.map(|other| along(axis, other)).iter().sum::<f32>())
+            .into_iter()
+            .fold(0.0, f32::max)
+            .sqrt()
+    }
+
     pub fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
         [0, 1, 2].map(|n| x * self.axes[0][n] + y * self.axes[1][n] + z * self.axes[2][n])
     }

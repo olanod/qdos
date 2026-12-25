@@ -203,6 +203,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
   a world shows a view.
+  Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
+  the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -214,11 +217,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
-  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
-  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
-  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
-  all. Floor and sky stay.
+  seen least: that the thing with the view is as sharp as the panels, high detail but for the nearest thing,
+  the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
+  and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
+  elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing
+  that has the view goes last of all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest

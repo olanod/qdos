@@ -154,6 +154,12 @@ fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
     return vec4(lit.color * falls.rgb + falls.a * lit.haze.a + lit.haze.rgb, 1.0);
 }
 
+// Nothing: what is on the plane behind shows there.
+@fragment
+fn fs_hole() -> @location(0) vec4<f32> {
+    return vec4(0.0);
+}
+
 // The ground of a view on a thing's screen, which is drawn over that.
 struct Pane {
     clip: mat4x4<f32>,
