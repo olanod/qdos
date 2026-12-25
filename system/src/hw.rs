@@ -3,7 +3,7 @@ use qdos::network::LinkState;
 use crate::{
     app::{Essential, Readiness},
     bus::Bus,
-    network::{Iface, read_iface},
+    network::{Iface, RESOLV_CONF, read_iface},
 };
 use bootstate::Slot;
 use rustix::{
@@ -711,7 +711,7 @@ async fn mount_essential() -> io::Result<()> {
     trace!("mounting essential");
     // /qdos and /models are only mount points here: the root filesystem goes to the one, and the
     // partition with the models to the other.
-    for dir in ["/proc", "/sys", "/run", "/qdos", "/models"] {
+    for dir in ["/etc", "/proc", "/sys", "/run", "/qdos", "/models"] {
         fs::create_dir(dir).await.or_else(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 Ok(())
@@ -740,6 +740,10 @@ async fn mount_essential() -> io::Result<()> {
     // Nothing needs user namespaces, and in one of its own any process is root.
     if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
         warn!("Disabling user namespaces failed: {e}");
+    }
+
+    if let Err(e) = fs::symlink(RESOLV_CONF, "/etc/resolv.conf").await {
+        warn!("Linking /etc/resolv.conf failed: {e}");
     }
 
     // Rootfs is the initramfs — remount read-only now that the

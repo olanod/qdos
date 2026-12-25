@@ -15,12 +15,15 @@ mod mcu;
 mod esp_image;
 
 use common::Vm;
+use etherparse::PacketBuilder;
 use mcu::Mcu;
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    os::unix::net::UnixDatagram,
+    path::{Path, PathBuf},
     process::Command,
+    sync::mpsc,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -178,7 +181,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn each_app_gets_only_what_it_was_granted() {
-    let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
+    let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "", &[]);
     let ready = "Essential app granted is ready";
     let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(e));
     let conduit = |log: &str| {
@@ -192,6 +195,8 @@ fn each_app_gets_only_what_it_was_granted() {
         ("granted", format!("host: {refused}")),
         ("other", "netlink lists 1 interface(s)".into()),
         ("other", format!("host: {no_route}")),
+        // QEMU's.
+        ("granted", "resolv.conf: [\"nameserver 10.0.2.3\"]".into()),
         // Each listens, and only for its own namespace.
         ("granted", "abstract socket of granted: connected".into()),
         ("other", "abstract socket of other: connected".into()),
@@ -228,6 +233,124 @@ fn each_app_gets_only_what_it_was_granted() {
     vm.check_board(&[BOOT_MARKERS, &seen, &network].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 
+/// A DHCP server that leaves the first round of DISCOVERs unanswered, as a slow switch's
+/// port does, then gives a lease of 6 s. The interface is configured all the same, and its
+/// lease renewed at half its length, once: then the server is silent until the client
+/// starts over, and gets a lease of an hour. In between, the address and the routes are gone, and the apps are told.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
+    let test = "a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped";
+    // A socket's path is short: not under `target/`.
+    let dir = tempfile::tempdir().unwrap();
+    let requests = dhcp_server(&dir.path().join("dhcp"));
+    let (at, to) = (dir.path().join("vm"), dir.path().join("dhcp"));
+    let link = format!(
+        "dgram,id=net0,local.type=unix,local.path={},remote.type=unix,remote.path={}",
+        at.display(),
+        to.display()
+    );
+    let mut vm = boot_two_apps(test, "", &["-netdev", &link]);
+    let steps = [
+        "eth0 is not configured: DHCP timeout; tried again in 1 s",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+        "eth0 is not configured: the lease ended; tried again in 2 s",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+    ];
+    let told = [
+        r#"granted: read: network: resolv.conf: ["nameserver 10.0.2.3"]"#,
+        "granted: got: connected eth0",
+        "granted: read: network: resolv.conf: []",
+        "granted: read: network: host: Network unreachable (os error 101)",
+        "granted: got: disconnected eth0",
+        "granted: got: connected eth0",
+    ];
+    if vm.booted() {
+        // 12 s without load.
+        vm.wait_until(USER_TIMEOUT * 6, |log| log.matches(told[5]).count() == 2);
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
+    vm.check(&[], &told);
+
+    let requests: Vec<_> = requests.try_iter().collect();
+    // Whether each has our address in the header, or asks for one in an option.
+    let kinds: Vec<_> = requests.iter().map(|r| (r.kind, r.source == ADDRESS, r.held == ADDRESS, r.asks)).collect();
+    let (discover, request, renew) = ((1, false, false, false), (3, false, false, true), (3, true, true, false));
+    let first = [discover, discover, discover, discover, discover, request, renew, renew];
+    assert!(kinds.starts_with(&first) && kinds.ends_with(&[renew, discover, request]), "{kinds:?}");
+    let after = requests[6].at - requests[5].at;
+    assert!(after >= Duration::from_millis(2500), "renewed after {after:?}, before half of 6 s");
+}
+
+const ADDRESS: [u8; 4] = [10, 0, 2, 15];
+
+/// A request that the DHCP server got: its type, the address that it comes from, the one
+/// it says its sender holds, and whether it asks for one in an option.
+struct Request {
+    at: Instant,
+    kind: u8,
+    source: [u8; 4],
+    held: [u8; 4],
+    asks: bool,
+}
+
+/// Serves DHCP on the Ethernet frames sent to the socket `path`, from 10.0.2.2, and tells
+/// each request. It leaves the first four DISCOVERs unanswered, and every renewal but the first.
+fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
+    let socket = UnixDatagram::bind(path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let answer = move || {
+        let (mut frame, mut discovers, mut renewals) = ([0; 2048], 0, 0);
+        loop {
+            let (len, from) = socket.recv_from(&mut frame).unwrap();
+            // Ethernet, IPv4 without options, UDP to the server's port, then the message.
+            let Some((head, message)) = frame[..len].split_first_chunk::<42>() else { continue };
+            if head[12..14] != [8, 0] || head[23] != 17 || head[36..38] != [0, 67] {
+                continue;
+            }
+            let options = &message[240..];
+            let (source, held) = (head[26..30].try_into().unwrap(), message[12..16].try_into().unwrap());
+            // Our client's first option is the type; the requested address is its second.
+            let request = Request { at: Instant::now(), kind: options[2], source, held, asks: options[3] == 50 };
+            let answered = match (request.kind, held == ADDRESS) {
+                (1, _) => {
+                    discovers += 1;
+                    discovers > 4
+                }
+                (_, true) => {
+                    renewals += 1;
+                    renewals == 1
+                }
+                _ => true,
+            };
+            let kind = if request.kind == 1 { 2 } else { 5 };
+            if tx.send(request).is_err() {
+                return;
+            }
+            if !answered {
+                continue;
+            }
+            let mut reply = message[..240].to_vec();
+            reply[0] = 2;
+            reply[16..20].copy_from_slice(&ADDRESS);
+            let lease = if renewals > 1 { 3600u32 } else { 6 };
+            reply.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 51, 4]);
+            reply.extend(lease.to_be_bytes());
+            reply.extend([1, 4, 255, 255, 255, 0]);
+            reply.extend([3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 3, 255]);
+            let ethernet = PacketBuilder::ethernet2([2, 0, 0, 0, 0, 2], [255; 6]);
+            let packet = ethernet.ipv4([10, 0, 2, 2], [255; 4], 64).udp(67, 68);
+            let mut frame = vec![];
+            packet.write(&mut frame, &reply).unwrap();
+            // Fails once QEMU has ended.
+            _ = socket.send_to_addr(&frame, &from);
+        }
+    };
+    std::thread::spawn(answer);
+    rx
+}
+
 /// In the two-app image `granted` forks a child and exits once it has the state, at
 /// each of its runs. The daemon starts it again after a second, afresh: the new
 /// process gets its Hello, the state, and its lease and keyboard again. `other` is
@@ -235,7 +358,7 @@ fn each_app_gets_only_what_it_was_granted() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
-    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit");
+    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit", &[]);
     let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
     let other = " INFO app: other: got: app granted";
     let told = |log: &str| after(log, &format!("{other} ended"), &format!("{other} running"));
@@ -266,7 +389,7 @@ fn an_app_that_exits_is_started_again() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_ends_gets_a_new_conduit() {
-    let mut vm = boot_two_apps("an_app_that_ends_gets_a_new_conduit", "qd.user-test=other:exit");
+    let mut vm = boot_two_apps("an_app_that_ends_gets_a_new_conduit", "qd.user-test=other:exit", &[]);
     let read = " INFO app: granted: read: conduit other: ";
     let (name, closed) = (format!(r#"{read}"other""#), format!("{read}the other end closed"));
     // Its own name it sends after `other` may have exited.
@@ -292,11 +415,11 @@ fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
 
 /// Boots the image of the tests' two-app distro, which `just smoke` packs into
 /// `out/two-apps`, with `words` on the kernel command line.
-fn boot_two_apps(test: &str, words: &str) -> Vm {
+fn boot_two_apps(test: &str, words: &str, extra: &[&str]) -> Vm {
     let out = common::root().join("out/two-apps");
     let media = Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true };
     let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
-    Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &["-no-reboot"], &media)
+    Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &[&["-no-reboot"], extra].concat(), &media)
 }
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
@@ -935,7 +1058,7 @@ impl Vm {
     }
 
     /// Boots `media` with `panic=-1` and `cmdline` added to the kernel command line,
-    /// and `extra` arguments for QEMU.
+    /// and `extra` arguments for QEMU, which may have a `-netdev` with the id `net0`.
     fn boot_from(test: &str, cmdline: &str, extra: &[&str], media: &Media) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
@@ -961,7 +1084,8 @@ impl Vm {
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
             .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on,cache=unsafe", image.display()))
-            .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
+            .args(if extra.contains(&"-netdev") { &[][..] } else { &["-netdev", "user,id=net0"] })
+            .args(["-device", "virtio-net-pci,netdev=net0"])
             .args(extra)
             .arg("-append")
             // `quiet`, as the boards have it: the kernel's lines would cut into ours.

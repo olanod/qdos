@@ -743,6 +743,20 @@ An update bundle is one file, read from the start of a disk:
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
 
+## The network
+
+Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
+the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
+switch needs no restart. From half the lease on it asks for the lease again. If none is
+given by its end, or a server refuses, the address goes, and with it the routes, and it
+starts over. An interface that has an address already, as in a container, is left as it is.
+
+The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
+there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
+the link state given is that of before the system brought the interface up. The name
+servers are in `/etc/resolv.conf`. Our own programs cannot look names up through the
+standard library: eyra's `getaddrinfo` runs `getent`, which no image has.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -798,6 +812,5 @@ An update bundle is one file, read from the start of a disk:
   S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities, no
   network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading, SysRq and
-  user namespaces are off;
-  the A7Z's development profile turns SysRq back on for the bench.
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.
