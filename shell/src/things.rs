@@ -11,7 +11,7 @@ use s4_conduit::{
     world::{Named, World},
 };
 
-use crate::gpu::{GIVEN, Thing, Things};
+use crate::gpu::{GIVEN, Seen, Thing, Things};
 
 /// The world of a view, as far as its files came.
 #[derive(Default)]
@@ -75,10 +75,11 @@ impl Stands {
 
     /// The things to show: each as it is named once all its files are there, and until then as its node
     /// showed last and in what it played, but where it is to be now. They are those given last, unless
-    /// something differs but what they play.
+    /// something differs but what they play and from where they are seen. That is as before too until all are whole.
     fn things(&mut self) -> Option<Things> {
-        let World { floor, things } = self.named.as_ref()?;
+        let World { floor, seen, things } = self.named.as_ref()?;
         let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
+        let mut waits = false;
         if things.len() > GIVEN {
             refused.push(format!("the world has {} things: none past {GIVEN} is drawn", things.len()));
         }
@@ -87,6 +88,7 @@ impl Stands {
                 Some(Ok(thing)) => shows.push((named.clone(), thing)),
                 Some(Err(e)) => refused.push(format!("thing {nth} of the world is not drawn: {e}")),
                 None => {
+                    waits = true;
                     let last = self.shows.iter().find(|(shown, _)| shown.node == named.node);
                     let there = |((shown, last), pose): (&(Named, Thing), _)| {
                         (shown.clone(), Thing { nth, pose, ..last.clone() })
@@ -95,6 +97,19 @@ impl Stands {
                 }
             }
         }
+        let last = || self.given.as_ref().and_then(|given| given.seen.clone());
+        let seen = match seen.as_ref().map(Seen::checked) {
+            Some(_) if floor => {
+                refused.push("the world is not seen from elsewhere: the shell's floor is in it".into());
+                None
+            }
+            Some(Err(why)) => {
+                refused.push(format!("the world is not seen from elsewhere: {why}"));
+                last()
+            }
+            Some(Ok(seen)) if waits => last().or(Some(seen)),
+            seen => seen.and_then(Result::ok),
+        };
         self.shows = shows;
         let used: BTreeSet<_> =
             things.iter().chain(self.shows.iter().map(|(shown, _)| shown)).flat_map(|t| &t.files).collect();
@@ -114,6 +129,7 @@ impl Stands {
         if *given.plays != plays {
             given.plays = plays.into();
         }
+        given.seen = seen;
         Some(given.clone())
     }
 
@@ -143,7 +159,11 @@ impl Stands {
 #[cfg(test)]
 mod tests {
     use models::{Clip, Detail, Material, Pose, name};
-    use s4_conduit::{s4_protocol::NodeId, world::Plays};
+    use s4_conduit::{
+        s4_protocol::NodeId,
+        world::{self, Plays},
+    };
+    use std::time::Duration;
 
     use super::*;
     use crate::gpu::cube;
@@ -170,7 +190,7 @@ mod tests {
     }
 
     fn world(things: Vec<Named>) -> Option<World> {
-        Some(World { floor: true, things })
+        Some(World { floor: true, seen: None, things })
     }
 
     fn came(stands: &mut Stands, file: &[u8]) -> Vec<(usize, Material, f32)> {
@@ -228,6 +248,48 @@ mod tests {
         assert!(!first.are(&stands.named(named(0.1)).unwrap()));
         let without = named(0.1).map(|world| World { floor: false, ..world });
         assert!(!stands.named(without).unwrap().floor);
+    }
+
+    /// They are the same things too as they are seen from elsewhere, once all are there. It has to be a way of places,
+    /// and a world without the shell's floor: else it is seen as before, and that is said.
+    #[test]
+    fn things_are_the_same_from_everywhere() {
+        let satin = files(Material::Satin);
+        let mut stands = Stands::default();
+        let to = |up| (Some(Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }), Duration::from_secs(1));
+        let seen =
+            |things: Things| things.seen.map(|seen| seen.way.iter().map(|(pose, _)| pose.at[1]).collect::<Vec<_>>());
+        let mut named = |floor, way: &[_], things: &[Named]| {
+            let seen = Some(world::Seen { way: way.to_vec(), fades: false });
+            stands.named(Some(World { floor, seen, things: things.to_vec() })).unwrap()
+        };
+        let one = [thing(7, &[], 0.0)];
+        let first = named(false, &[to(-1.0)], &one);
+        let second = named(false, &[to(-3.0), to(-2.0)], &one);
+        assert!(second.are(&first) && seen(first) == Some(vec![-1.0]) && seen(second) == Some(vec![-3.0, -2.0]));
+        // One whose files are to come.
+        let two = [one[0].clone(), thing(8, &satin, 0.0)];
+        assert_eq!(seen(named(false, &[to(-4.0)], &two)), Some(vec![-3.0, -2.0]));
+        for (way, why) in [
+            (vec![], "no place"),
+            (vec![to(-1.0), (None, Duration::ZERO), to(-1.0)], "no number"),
+            (vec![to(-1.0), to(-1e3), to(-1.0)], "too far"),
+            (vec![to(-1.0); 9], "too many"),
+        ] {
+            let things = named(false, &way, &one);
+            assert!(things.refused.iter().any(|refused| refused.contains(why)), "{:?}", things.refused);
+            assert_eq!(seen(things), Some(vec![-3.0, -2.0]));
+        }
+        let floor = named(true, &[to(-1.0)], &one);
+        assert!(floor.seen.is_none() && floor.refused.iter().any(|refused| refused.contains("floor")));
+        satin.iter().for_each(|file| _ = came(&mut stands, file));
+        let way = vec![to(-4.0)];
+        let last = stands.named(Some(World {
+            floor: false,
+            seen: Some(world::Seen { way, fades: true }),
+            things: two.into(),
+        }));
+        assert_eq!(seen(last.unwrap()), Some(vec![-4.0]));
     }
 
     /// They are the same things too as another clip is to play, which it does at once. But what is named with

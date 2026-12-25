@@ -13,6 +13,7 @@ use super::{pictures::write, *};
 use crate::{
     gpu::{
         moves::tests::clip,
+        sight::Seen,
         world::{
             Thing,
             tests::{RED, cube},
@@ -610,4 +611,104 @@ fn a_world_has_so_many_parts() {
 
 fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
     a.iter().zip(b).filter(|(a, b)| !near(**a, **b)).count() < 20
+}
+
+/// A world seen from elsewhere is as one whose things stand elsewhere: near, far, small and turned, to both eyes. It
+/// comes there with no other world made and nothing copied, at the display's own pace, and then the window has its
+/// time again; and what is named on the way, with other things, stands where it belongs.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_is_seen_from_elsewhere() {
+    let (card, gpu) = open();
+    let (ground, on_it) = (ball(10.0, PI), cube(Material::Glows, Detail::High));
+    let thing = |nth: usize, (model, group): &(Model, Group), pose| {
+        let (model, groups) = (Arc::new(model.clone()), vec![Arc::new(group.clone())]);
+        Thing { node: nth as u64, nth, model, groups, pose }
+    };
+    // The ball's origin is its top: of a ground of 25 m round the world's origin, with a cube on it 3 m ahead, and a
+    // second on its other side.
+    let quarter = Quat::from_rotation_vector([-0.12, 0.0, 0.0]);
+    let places = [
+        Pose { at: [0.0, 25.0, 0.0], scale: [2.5; 3], ..Pose::IDENTITY },
+        Pose { at: quarter.rotate([0.0, 24.8, 0.0]), scale: [0.5; 3], ..Pose::IDENTITY },
+        Pose { at: [0.0, -25.8, 0.0], scale: [0.9; 3], ..Pose::IDENTITY },
+    ];
+    let bodies = [&ground, &on_it, &on_it];
+    let things = |seen: Option<&Pose>, n: usize| {
+        let each = bodies.iter().zip(places).take(n).enumerate().map(|(nth, (body, pose))| {
+            let pose = seen.map_or(pose, |seen| {
+                let turn = |[x, y, z, w]: [f32; 4]| Quat { w, x, y, z };
+                let Quat { w, x, y, z } = turn(seen.turn) * turn(pose.turn);
+                let at = turn(seen.turn).rotate(pose.at);
+                Pose {
+                    at: [0, 1, 2].map(|n| seen.at[n] + seen.scale[n] * at[n]),
+                    turn: [x, y, z, w],
+                    scale: pose.scale.map(|scale| seen.scale[0] * scale),
+                }
+            });
+            thing(nth, body, pose)
+        });
+        Things::new(false, each)
+    };
+    let millis = Duration::from_millis;
+    let goes = |things: &Things, way: &[Pose], fades| {
+        let way = way.iter().map(|&pose| (pose, millis(if fades { 2000 } else { 1000 }))).collect();
+        let mut things = things.clone();
+        things.seen = Some(Seen { way, fades });
+        things
+    };
+    let nothing = Panels::default();
+    // Down at the ground.
+    let head = turned(0.2) * Quat::from_rotation_vector([-0.35, 0.0, 0.0]);
+    let scene = |time| Scene { reticle: None, ..Scene::new(millis(time), head, FOV, None, &nothing) };
+    let shows = |world: &Arc<World>, time| seen(&card, &gpu, &scene(time), world);
+    let on_top = Pose { at: [0.0, -26.2, 0.0], ..Pose::IDENTITY };
+    let globe = Pose { at: [0.0, 1.0, -20.0], turn: [0.6, 0.0, 0.0, 0.8], scale: [0.25; 3] };
+    let below = Pose { at: [0.0, -26.5, -1.0], turn: [0.96, 0.0, 0.0, 0.28], ..Pose::IDENTITY };
+    let of = |pose: &Pose, n, time| shows(&begun(&card, &gpu, &things(Some(pose), n)), time);
+    let two = things(None, 2);
+    let bare = begun(&card, &gpu, &things(None, 0));
+    let mut backdrop = Backdrop::begin(&gpu, &goes(&two, &[on_top], false));
+    let world = there(&card, &gpu, made(&mut backdrop, &goes(&two, &[on_top], false)));
+    assert!(near_all(&shows(&world, 10_000), &of(&on_top, 2, 10_000)));
+    assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
+    // There, by a way, and then through the haze.
+    let mut time = 10_000;
+    for (to, fades) in [(globe, false), (below, false), (on_top, true)] {
+        let named = goes(&two, &[on_top, to][usize::from(fades)..], fades);
+        for frame in 0..=10 {
+            assert!(Arc::ptr_eq(backdrop.world(Some(&named)).unwrap(), &world));
+            assert_eq!(backdrop.again(), Some(Duration::ZERO));
+            let shown = shows(&world, time);
+            if fades && frame == 5 {
+                let haze = scenery::HORIZON.map(|c| (255.0 * c).round() as u8);
+                assert!(shown.iter().all(|&pixel| near(pixel, haze)), "all is haze");
+            }
+            time += 200;
+        }
+        assert!(near_all(&shows(&world, time), &of(&to, 2, time)));
+        assert_eq!(backdrop.again(), Some(Duration::from_millis(100)));
+        assert!(!near_all(&shows(&world, time), &shows(&bare, time)), "nothing is in view");
+    }
+    // With a third thing it goes once that is there, and not before; and the last world shows until then.
+    let three = goes(&things(None, 3), &[below], false);
+    let last = backdrop.world(Some(&three)).unwrap().clone();
+    assert!(Arc::ptr_eq(&last, &world) && backdrop.again() == Some(Duration::from_millis(100)));
+    let world = next(&mut backdrop, &three, &last);
+    assert_eq!(backdrop.again(), Some(Duration::ZERO));
+    assert!(near_all(&shows(&world, 90_000), &of(&on_top, 3, 90_000)));
+    shows(&world, 90_500);
+    // Those that are named on the way are in the world that shows then, which goes on from there.
+    let on_the_way = shows(&world, 90_600);
+    let back = goes(&things(None, 2), &[below], false);
+    let world = next(&mut backdrop, &back, &world);
+    assert_eq!(backdrop.again(), Some(Duration::ZERO));
+    assert!(near_all(&shows(&world, 90_600), &on_the_way));
+    assert!(near_all(&shows(&world, 91_000), &of(&below, 2, 91_000)));
+    // Once there is no world, the next begins where it is.
+    assert!(backdrop.world(None).is_none());
+    backdrop.world(Some(&goes(&two, &[globe], false)));
+    let last = backdrop.world(Some(&goes(&two, &[globe], false))).unwrap().clone();
+    let world = next(&mut backdrop, &goes(&two, &[globe], false), &last);
+    assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
 }

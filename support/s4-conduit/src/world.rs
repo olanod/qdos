@@ -1,6 +1,8 @@
 //! What an app says of the world behind the panels: that there is to be one, and what stands in it. S4
 //! has no words for a world yet, so these are qdos's own. They are named here alone.
 
+use std::{ops::RangeInclusive, time::Duration};
+
 use models::{Group, Model, Name, Pose, limits};
 use s4_protocol::{FILES_PROPERTY, FiniteF64, Integer, NodeId, TypeRef, Value, WidgetInstance, spatial::Transform};
 use s4_rui::{BuildError, File, Key, Node, NodeBuilder, extension};
@@ -23,13 +25,24 @@ const AGAIN: &str = "again";
 
 /// The world's, if it says so: whether the shell's floor is there.
 const HAS_FLOOR: &str = "floor";
+/// The world's too: from where it is seen, as a way of places, each a `POSE` and how many milliseconds it takes to
+/// come there; and whether a haze comes in place of the way.
+const SEEN: &str = "seen";
+const FADES: &str = "fades";
 
 /// How high the shell's own floor is, in metres from the eye of who sees it.
 pub const FLOOR: f32 = -0.95;
 
-/// How far from the eye a thing may reach, in metres. Haze hides what is far, but lies low: at the height
-/// of the floor hardly anything is seen past 60 m, high in the sky almost all.
+/// How far from the eye a thing may reach, in metres, or from the origin of a world that [`goes`] elsewhere, in its
+/// own; and how far away that origin may be. Haze hides what is far, but lies low: at the height of the floor hardly
+/// anything is seen past 60 m, high in the sky almost all.
 pub const REACH: f32 = 200.0;
+
+/// How many places a way may have on which a world [`goes`].
+pub const WAY: usize = 8;
+
+/// How long it may take to each: a shorter or a longer time is as the nearest of these.
+pub const TIMES: RangeInclusive<Duration> = Duration::from_millis(300)..=Duration::from_secs(5);
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
 /// floor and sky, and on it each [`thing`] that is its child. It takes no room in the view.
@@ -68,6 +81,53 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
     Ok(world()?.prop(HAS_FLOOR, Value::Bool(false)))
 }
 
+/// The same `world`, one [`without_floor`], but seen from elsewhere: its origin is at a pose from the eye, turned and
+/// scaled so, evenly, with all things that stand in it. Without this its origin is at the eye.
+///
+/// It has the last pose of the `way`. If that is another than it had, it goes there softly, by all the poses before,
+/// passes these without a stop, and takes so long to each from the one before. It turns about its origin, so
+/// that who is over a round ground stays over it. A way named meanwhile goes on from where it is, as fast as it was.
+/// The first pose is there at once. A way with a pose that is none, too far away, or scaled beyond
+/// [`models::limits::SCALE`] is refused as a whole: it stays where it is, and the shell's log says why.
+///
+/// The panels stay where they are, and no file is sent again. The way begins once all things that are named with it
+/// are there. Someone who sits still with glasses on may feel ill as the world goes about them: [`fades`] spares
+/// them that.
+///
+/// A small `scale` is how to see all of a large ground. One of 25 m to its middle would be hidden by haze from 80 m
+/// away; but at a quarter it looks the same from 20 m, and clear. In the glasses it then is a small one nearby, like a
+/// globe, as the user's two eyes are as far apart as ever.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use s4_conduit::{
+///     models::Pose,
+///     s4_rui::{BuildError, NodeBuilder},
+///     world::{goes, without_floor},
+/// };
+///
+/// /// A round ground, whose middle is the world's origin, from its top or from afar.
+/// fn round<M>(afar: bool) -> Result<NodeBuilder<M>, BuildError> {
+///     let on_top = Pose { at: [0.0, -26.5, 0.0], ..Pose::IDENTITY };
+///     let globe = Pose { at: [0.0, 0.0, -20.0], scale: [0.25; 3], ..Pose::IDENTITY };
+///     Ok(goes(without_floor()?, &[(if afar { globe } else { on_top }, Duration::from_secs(2))]))
+/// }
+/// ```
+pub fn goes<M>(world: NodeBuilder<M>, way: &[(Pose, Duration)]) -> NodeBuilder<M> {
+    let to = |&(pose, time): &(Pose, Duration)| {
+        let millis = time.clamp(*TIMES.start(), *TIMES.end()).as_millis() as u64;
+        Value::Array(vec![numbers(pose), Value::Integer(millis.into())])
+    };
+    world.prop(SEEN, Value::Array(way.iter().map(to).collect()))
+}
+
+/// The same as a [`world`] that [`goes`] to this pose, but without the way: a haze comes before all of it and goes
+/// again, in so long together, and it has the new pose from the middle of that time on.
+pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilder<M> {
+    goes(world, &[(pose, time)]).prop(FADES, Value::Bool(true))
+}
+
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
 /// eye of who looks straight ahead, with x to the right, y up, and what is ahead towards -z.
 ///
@@ -76,13 +136,15 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// doesn't draw one that is out of the bounds of [`models::limits`], reaches further than [`REACH`],
 /// or is too much beside the others, and its log says why.
 pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
-    let Pose { at, turn, scale } = pose;
-    let numbers = Transform { translation: at, rotation: turn, scale }.to_array();
-    // One that is no number is no place to stand at: the shell is told of none.
-    let numbers = numbers.map(|number| FiniteF64::new(number.into()).map(Value::Float));
-    let pose = numbers.into_iter().collect::<Result<_, _>>().unwrap_or_default();
     let node = extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned());
-    Ok(Thing(node.prop(POSE, Value::Array(pose))))
+    Ok(Thing(node.prop(POSE, numbers(pose))))
+}
+
+/// The pose as a property. One that is no number is no place to be at: the shell is told of none.
+fn numbers(Pose { at, turn, scale }: Pose) -> Value {
+    let numbers = Transform { translation: at, rotation: turn, scale }.to_array();
+    let numbers = numbers.map(|number| FiniteF64::new(number.into()).map(Value::Float));
+    Value::Array(numbers.into_iter().collect::<Result<_, _>>().unwrap_or_default())
 }
 
 /// A [`thing`], to be a child of its [`world`]. It rests unless it plays a clip of its model.
@@ -147,7 +209,17 @@ impl Body {
 pub struct World {
     /// Whether the shell's floor is there.
     pub floor: bool,
+    /// From where it is seen, if the app says that.
+    pub seen: Option<Seen>,
     pub things: Vec<Named>,
+}
+
+/// From where a world is seen as the document has it: as [`goes`] and [`fades`] say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    /// The places, each if it is a pose, and how long it takes to come there: at most one more than a [`WAY`] has.
+    pub way: Vec<(Option<Pose>, Duration)>,
+    pub fades: bool,
 }
 
 /// A thing as the document names it.
@@ -181,7 +253,23 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
     let is = |node: &&WidgetInstance, kind| node.kind.as_str() == kind && node.kind.major() == MAJOR;
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let things = world.children.iter().filter(|child| is(child, THING)).map(named).collect();
-    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), things })
+    let seen = world.props.get(SEEN).map(|way| {
+        let way = if let Value::Array(way) = way { way.iter().take(WAY + 1).map(place).collect() } else { vec![] };
+        Seen { way, fades: world.props.get(FADES) == Some(&Value::Bool(true)) }
+    });
+    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things })
+}
+
+/// One of a way.
+fn place(value: &Value) -> (Option<Pose>, Duration) {
+    let (at, millis) = match value {
+        Value::Array(place) => match &place[..] {
+            [at, Value::Integer(Integer::Unsigned(millis))] => (pose(at), *millis),
+            _ => (None, 0),
+        },
+        _ => (None, 0),
+    };
+    (at, Duration::from_millis(millis).clamp(*TIMES.start(), *TIMES.end()))
 }
 
 fn named(node: &WidgetInstance) -> Named {
@@ -194,15 +282,15 @@ fn named(node: &WidgetInstance) -> Named {
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
     let plays = Plays { clip: text(CLIP), then: text(THEN), again };
-    Named { node: node.id, files: files.unwrap_or_default(), pose: pose(node), plays }
+    Named { node: node.id, files: files.unwrap_or_default(), pose: node.props.get(POSE).and_then(pose), plays }
 }
 
 fn name(file: &Value) -> Option<Name> {
     if let Value::Bytes(name) = file { name.as_slice().try_into().ok() } else { None }
 }
 
-fn pose(node: &WidgetInstance) -> Option<Pose> {
-    let Some(Value::Array(numbers)) = node.props.get(POSE) else { return None };
+fn pose(value: &Value) -> Option<Pose> {
+    let Value::Array(numbers) = value else { return None };
     let number = |number: &Value| if let Value::Float(number) = number { Some(number.get() as f32) } else { None };
     let numbers: Vec<_> = numbers.iter().map(number).collect::<Option<_>>()?;
     let Transform { translation, rotation, scale } = Transform::from_array(numbers.try_into().ok()?);
