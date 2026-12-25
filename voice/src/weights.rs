@@ -6,13 +6,11 @@
 
 use std::{collections::HashMap, io};
 
+use pinned::{Reader, wrong};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{
-    maths::{Attention, HEADS, Linear, Norm, Rows},
-    pinned::{Reader, wrong},
-};
+use crate::maths::{Attention, HEADS, Linear, Norm, Rows};
 
 /// The longest header read: those of the models have 20 KB.
 const HEADER_MAX: u64 = 1 << 20;
