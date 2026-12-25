@@ -7,6 +7,7 @@ use std::{
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
 use s4_conduit::world::{FLOOR, Plays};
+use scenery::Textures;
 use speech::Language;
 
 use super::{pictures::write, *};
@@ -516,6 +517,30 @@ fn a_part_is_lit_as_it_faces() {
     let deep = shows(&model, small);
     let differ = flat.iter().zip(&deep).filter(|(a, b)| !near(**a, **b)).count();
     assert!(differ < 20, "{differ}");
+}
+
+/// What faces the eye is lit as the middle of its material's own ball in the light's picture.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn each_material_is_lit_from_its_own_ball() {
+    let (card, gpu) = open();
+    let light = Textures::compute().light;
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let materials = [Material::Satin, Material::Metal, Material::Glows, Material::Glazed];
+    for (ball, material) in materials.into_iter().enumerate() {
+        let (model, group) = cube(material, Detail::High);
+        let pose = Pose { at: [0.0, -1.0, -2.0], ..Pose::IDENTITY };
+        let thing = Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose };
+        let world = begun(&card, &gpu, &Things::new(true, [thing]));
+        // The middle is where four of the picture's pixels meet.
+        let texel = |[x, y]: [usize; 2]| light.levels[0][y * light.size[0] as usize + 128 * ball + x].map(f32::from);
+        let four = [[63, 63], [64, 63], [63, 64], [64, 64]].map(texel);
+        let falls = |c: usize| four.iter().map(|texel| texel[c]).sum::<f32>() / 4.0;
+        let lit = [0, 1, 2].map(|c| (2.0 * falls(c) * f32::from(RED[c]) / 255.0 + falls(3)).round() as u8);
+        let is = shown(&card, &gpu, &scene, Some(&world))(SIZE[0] / 2, SIZE[1] / 2);
+        assert!(near(is, lit), "{material:?}: {is:?}, not {lit:?}");
+    }
 }
 
 /// A thing moves in the world that is there, from when that shows: no other is made for it. As its app names
