@@ -139,6 +139,9 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
 /// haze is before it any more. So something can begin there, or what was left behind can go, however long it took. The
 /// first pose counts too, as the world shows; and one named again before the world set out, as it is there still.
 ///
+/// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
+/// never hears.
+///
 /// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
 /// may never come, as from a shell that draws no world: what the user needs should not wait for it.
 ///
