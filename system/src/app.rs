@@ -1,8 +1,9 @@
 //! The apps: the less-privileged processes the daemon starts, those the image's
 //! manifest declares (B5). Each gets one end of a socket pair as fd 3, its
-//! connection, and nothing else of the daemon's, and its stderr is logged. Each runs
-//! as a user of its own, in a cgroup of its own, and is killed with whatever it
-//! started. One that ends is started again afresh, after a wait ([`Backoff`]).
+//! connection, and nothing else of the daemon's, nor its network unless it is granted
+//! `network`, and its stderr is logged. Each runs as a user of its own, in a cgroup of its
+//! own, and is killed with whatever it started. One that ends is started again afresh,
+//! after a wait ([`Backoff`]).
 //! The apps the distro names get a conduit between them ([`Mailboxes`]).
 
 use std::{
@@ -28,6 +29,7 @@ use qdos::{
 use rustix::{
     fs::{Mode, OFlags, openat},
     process::Signal,
+    thread::UnshareFlags,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
@@ -337,7 +339,7 @@ impl Drop for Process {
 /// there is one, with `stderr` as its stderr, and returns it with its connection,
 /// which tells `essential` when it is ready and takes the app's mailbox among
 /// `mailboxes` at its Hello. Fails, and the program never runs, if it cannot join
-/// the cgroup or any privilege cannot be dropped.
+/// the cgroup, have a network of its own if it is not granted ours, or drop any privilege.
 fn spawn(
     app: &App,
     id: u32,
@@ -354,7 +356,8 @@ fn spawn(
     give_gpu(app, Path::new(DRI), id)?;
     let mut command = Command::new(format!("{}/{}", apps::DIR, app.name));
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
-    let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION_FD)])?;
+    let own = if app.grants.contains(&Grant::Network) { UnshareFlags::empty() } else { UnshareFlags::NEWNET };
+    let child = Child::spawn(&mut command, id, cgroup.as_ref(), own, &[(theirs.as_fd(), CONNECTION_FD)])?;
     info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
     Ok((Process { name: app.name.clone(), child, memory_events }, connection))
 }
