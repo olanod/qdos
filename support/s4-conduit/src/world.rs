@@ -86,9 +86,11 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 ///
 /// It has the last pose of the `way`. If that is another than it had, it goes there softly, by all the poses before,
 /// passes these without a stop, and takes so long to each from the one before. It turns about its origin, so
-/// that who is over a round ground stays over it. A way named meanwhile goes on from where it is, as fast as it was.
-/// The first pose is there at once. A way with a pose that is none, too far away, or scaled beyond
-/// [`models::limits::SCALE`] is refused as a whole: it stays where it is, and the shell's log says why.
+/// that who is over a round ground stays over it: what is to stay in view on the way, though it is not at the origin,
+/// needs some poses in between. A way named meanwhile goes on from where it is, as fast as it was. The first pose is
+/// there at once: name one from the first view of the world on, as another is made for it later. A way with a pose
+/// that is none, too far away, or scaled beyond [`models::limits::SCALE`] is refused as a whole: it stays where it is,
+/// and the shell's log says why.
 ///
 /// The panels stay where they are, and no file is sent again. The way begins once all things that are named with it
 /// are there. Someone who sits still with glasses on may feel ill as the world goes about them: [`fades`] spares

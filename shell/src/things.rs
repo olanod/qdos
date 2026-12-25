@@ -282,6 +282,7 @@ mod tests {
         }
         let floor = named(true, &[to(-1.0)], &one);
         assert!(floor.seen.is_none() && floor.refused.iter().any(|refused| refused.contains("floor")));
+        named(false, &[to(-3.0)], &two);
         satin.iter().for_each(|file| _ = came(&mut stands, file));
         let way = vec![to(-4.0)];
         let last = stands.named(Some(World {
