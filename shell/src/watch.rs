@@ -135,7 +135,8 @@ impl Watch {
                 self.wait = (2 * self.wait).min(LONGEST);
             }
             self.goes(now, self.step + 1);
-            self.before = Some(mean);
+            // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with more room.
+            self.before = Some(mean.max(BOUND));
             return Some(mean);
         }
         let since = *self.room.since.get_or_insert(now);
@@ -236,6 +237,21 @@ mod tests {
         assert!(steps == 2 && first.is_some_and(|first| (900..1100).contains(&first)), "{steps}, {first:?}");
         assert_eq!(goes(20, [9.9; 3]), (0, None));
         assert_eq!(goes(40, [11.7; 3]), (0, None));
+    }
+
+    /// Where frames come late though the GPU takes less than there must be room for, it doesn't go up into that again,
+    /// but as after any step each 5 minutes.
+    #[test]
+    fn it_does_not_go_back_to_late_frames() {
+        let (mut watch, mut now, mut steps) = (Watch::new(1), Duration::from_secs(1000), Vec::new());
+        for nth in 0..20 * 60 * 60 {
+            let took = [10.6, 10.1][watch.step()];
+            now += if watch.step() == 0 && nth % 15 == 0 { 2 * FRAME } else { FRAME };
+            if watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0))).is_some() {
+                steps.push(watch.step());
+            }
+        }
+        assert!((7..=9).contains(&steps.len()), "{steps:?}");
     }
 
     /// Single frames that take long change nothing, nor do three of eight.
