@@ -198,8 +198,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
   screen, so that each eye sees another part of it past the edge. Nothing in the world is before it, so it shows only
   from near by, and goes while the world does, to come back as that rests, which the app may be told too; the model's
-  own screen is beneath. The look and a press come to it where they are on no panel, as the last frame had it. One
-  screen in a world shows a view.
+  own screen is beneath. The look and a press come to its buttons where they are on no panel, as the last frame had
+  it; the press is dropped if that showed other buttons than there are now. One screen in a world shows a view.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its

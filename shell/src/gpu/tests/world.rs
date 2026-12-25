@@ -292,7 +292,7 @@ fn a_view_shows_on_a_things_screen() {
     let root = Box::new(View::new(page).into_protocol());
     let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
     let page = panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default());
-    let small = Arc::new(Small::new(0, glass, page.levels()));
+    let small = Arc::new(Small::new(0, glass, 0, page.levels()));
     let nothing = Panels::default();
     for (name, turn) in [("on-screen", 0.0_f32), ("on-screen-aside", 0.5)] {
         let (sin, cos) = (turn / 2.0).sin_cos();

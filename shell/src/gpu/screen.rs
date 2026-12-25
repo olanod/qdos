@@ -84,19 +84,28 @@ impl Glass {
     }
 }
 
+/// Where someone looks on the view on a screen: in its pixels, and on which one ([`Small::nth`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Looked {
+    pub at: [f32; 2],
+    pub nth: u64,
+}
+
 /// What shows on the screen of a thing.
 #[derive(Clone)]
 pub struct Small {
     /// The thing's.
     pub node: NodeId,
     pub glass: Glass,
+    /// Which of all there were it is, by what there is to press: a frame may show the last one for a while.
+    pub nth: u64,
     /// As on a panel straight ahead.
     levels: Arc<[Level]>,
 }
 
 impl Small {
-    /// The view of these `levels`, which are on none's plate, on the `glass` of the thing of this `node`.
-    pub fn new(node: NodeId, glass: Glass, levels: &[panels::Level]) -> Small {
+    /// The `nth` view, of these `levels`, which are on none's plate, on the `glass` of the thing of this `node`.
+    pub fn new(node: NodeId, glass: Glass, nth: u64, levels: &[panels::Level]) -> Small {
         let (ahead, room) = (Stand::default(), glass.room());
         // Wider than the opening, for who looks in from aside.
         let [x, y] = glass.size.map(|side| (side / glass.pixel() / 2.0 + 4.0 * BEHIND) * PIXEL);
@@ -110,7 +119,7 @@ impl Small {
             let rising = down.map(|raised| (raised.clone(), Went::default())).collect();
             Level { rising, ..Level::new(ahead, room, &soft(level)) }
         });
-        Small { node, glass, levels: iter::once(back).chain(levels).collect() }
+        Small { node, glass, nth, levels: iter::once(back).chain(levels).collect() }
     }
 
     /// Where it is, on the part of the thing's model that is at this place.
@@ -122,6 +131,7 @@ impl Small {
         let [right, up, out] = axes;
         let origin = array::from_fn(|n| middle[n] - out[n] * scale * FLAT * Opening::AT);
         Some(Opening {
+            nth: self.nth,
             levels: self.levels.clone(),
             origin: place.at(origin),
             axes: [(right, 1.0), (up, 1.0), (out, FLAT)].map(|(axis, by)| place.along(axis.map(|c| c * scale * by))),
@@ -149,6 +159,7 @@ fn soft(level: &panels::Level) -> panels::Level {
 /// size is in that space.
 #[derive(Clone)]
 pub(super) struct Opening {
+    nth: u64,
     pub levels: Arc<[Level]>,
     origin: [f32; 3],
     axes: [[f32; 3]; 3],
@@ -181,9 +192,9 @@ impl Opening {
         self.shows * share(em, READS) * share(from[2] / away, ASIDE)
     }
 
-    /// Where who looks from a place in the world this way, as long as 1, looks on the view, in its pixels, and how far
-    /// away that is; if they look through the opening, and it shows.
-    pub fn looked_on(&self, [from, towards]: [[f32; 3]; 2]) -> Option<([f32; 2], f32)> {
+    /// Where who looks from a place in the world this way, as long as 1, looks on the view, and how far away that is;
+    /// if they look through the opening, and it shows.
+    pub fn looked_on(&self, [from, towards]: [[f32; 3]; 2]) -> Option<(Looked, f32)> {
         let eye = self.within(from);
         let ahead = self.within(array::from_fn(|n| from[n] + towards[n]));
         let way: [f32; 3] = array::from_fn(|n| ahead[n] - eye[n]);
@@ -197,7 +208,8 @@ impl Opening {
         let room = self.levels.first()?.size;
         let ([x, y], far) = to(-RADIUS);
         let middle = [room.pixel_width, room.pixel_height].map(|side| side as f32 / 2.0);
-        is_in.then_some(([middle[0] + x / PIXEL, middle[1] - y / PIXEL], far))
+        let at = [middle[0] + x / PIXEL, middle[1] - y / PIXEL];
+        is_in.then_some((Looked { at, nth: self.nth }, far))
     }
 
     /// What `quads.wgsl` is told of it for `eye`, if that can read it.
@@ -279,13 +291,15 @@ pub(crate) mod tests {
         let middle = Pose { at: [0.0, 0.0, -away], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
         let on = Pose { at: glass.middle.map(|c| -c), ..Pose::IDENTITY };
         let place = Place::new(&middle).of(&on);
-        Small::new(7, glass, view.levels()).at(&[place, place], 1.0).unwrap()
+        Small::new(7, glass, 3, view.levels()).at(&[place, place], 1.0).unwrap()
     }
 
     /// Where the eye looks on it, towards what is so far to the right and up there.
     fn looks(opening: &Opening, away: f32, [right, up]: [f32; 2]) -> Option<([f32; 2], f32)> {
         let long = (right * right + up * up + away * away).sqrt();
-        opening.looked_on([[0.0; 3], [right, up, -away].map(|c| c / long)])
+        let (looked, far) = opening.looked_on([[0.0; 3], [right, up, -away].map(|c| c / long)])?;
+        assert_eq!(looked.nth, 3);
+        Some((looked.at, far))
     }
 
     /// A model's screen is found by its name, with its size and how round it is; and a view on it has as much room as
@@ -340,13 +354,13 @@ pub(crate) mod tests {
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let (layout, mut kept) = (Layout::new(&document, glass.room()).clear(), Kept::default());
         let rests = |view: &panels::View| {
-            let small = Small::new(7, glass.clone(), view.levels());
+            let small = Small::new(7, glass.clone(), 3, view.levels());
             let runs = runs(&[&small.levels], Duration::ZERO, Quat::IDENTITY);
             let mut vertices = runs.iter().flat_map(|run| &run.parts).flat_map(|part| part.iter());
             vertices.any(|vertex| vertex.color == Role::Raised.color())
         };
-        let (view, button) = (layout.draw(&mut kept), layout.first(&kept));
-        layout.select(&view, &mut kept, button);
+        let view = layout.draw(&mut kept);
+        layout.select(&view, &mut kept, Some(view.targets()[0].0));
         assert!(rests(&view) && !rests(&layout.draw(&mut kept)));
     }
 

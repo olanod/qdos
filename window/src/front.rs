@@ -18,7 +18,7 @@ use models::Pose;
 use panels::Way;
 use qdos_shell::{
     Result, clock,
-    gpu::Things,
+    gpu::{Looked, Things},
     scene::{Aim, PANELS, Scene, Shown, Stand, VIEWPORT},
     views::{Clipboard, Typed, Views, notice},
     voice::Marker,
@@ -55,7 +55,7 @@ pub struct Front {
     pulls: bool,
     held: Instant,
     /// Where it is on what a screen in the world shows, if it is on that.
-    behind: Option<[f32; 2]>,
+    behind: Option<Looked>,
     /// The panel that the button went down on, until it is let go or pulled `SWIPED`, where on that, and where
     /// the pointer was.
     pressed: Option<(usize, [f32; 2], f32)>,
@@ -210,7 +210,7 @@ impl Front {
     }
 
     /// It is there on what a screen in the world shows, if it is on that.
-    pub fn looks_behind(&mut self, at: Option<[f32; 2]>) {
+    pub fn looks_behind(&mut self, at: Option<Looked>) {
         self.behind = at;
         self.views.looks_behind(at);
     }
@@ -738,7 +738,7 @@ pub(crate) mod tests {
             assert_eq!(front.looks_past().is_some(), is_past, "{at:?}");
         }
         front.point(Some([200.0, 300.0]));
-        for (behind, pulls) in [(Some([5.0; 2]), false), (None, true)] {
+        for (behind, pulls) in [(Some(Looked { at: [5.0; 2], nth: 0 }), false), (None, true)] {
             front.looks_behind(behind);
             front.press();
             assert!(front.pulls == pulls && front.looks_past().is_none() == pulls);

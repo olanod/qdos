@@ -31,7 +31,7 @@ use super::{
     moves::{Moves, Place},
     picture::{PART, lock},
     pipeline,
-    screen::{Opening, Small},
+    screen::{Looked, Opening, Small},
     set_layout,
     sight::{Seen, Sight, shows},
     staged,
@@ -321,9 +321,9 @@ impl Backdrop {
         }
     }
 
-    /// Where who looks from a place this way, as long as 1, looks on the view on a screen in it, in that one's
-    /// pixels, and how far away that is, as the last frame had it.
-    pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<([f32; 2], f32)> {
+    /// Where who looks from a place this way, as long as 1, looks on the view on a screen in it, and how far away that
+    /// is, as the last frame had it.
+    pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<(Looked, f32)> {
         lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
     }
 

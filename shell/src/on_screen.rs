@@ -1,9 +1,16 @@
-//! The small view that an app shows on the screen of a thing in its world: laid out by itself, with a focus of its own,
-//! which only a look and a press reach.
+//! The small view that an app shows on the screen of a thing in its world: laid out by itself. Only its buttons can be
+//! pressed, by a look and a press.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    mem,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
-use panels::{Kept, Layout, Target, View};
+use panels::{Kept, Layout, Rect, Target, View};
 use s4_conduit::{
     Client, Drawing,
     s4_protocol::{
@@ -13,7 +20,7 @@ use s4_conduit::{
 };
 
 use crate::{
-    gpu::{Glass, Small},
+    gpu::{Glass, Looked, Small},
     things::Stands,
     views::HELD,
 };
@@ -30,8 +37,8 @@ pub struct OnScreen {
     /// That, as the frames have it.
     pub small: Arc<Small>,
     kept: Kept,
-    /// Where the user looks on it, in its pixels, if they do.
-    looks: Option<[f32; 2]>,
+    /// Where the user looks on it, if they do: on this one, or on another that a frame showed.
+    looks: Option<Looked>,
     /// When what is pressed comes up.
     pub comes_up: Option<Instant>,
 }
@@ -51,42 +58,41 @@ impl OnScreen {
             children: vec![view.clone()],
             ..WidgetInstance::leaf(app.root.id, column)
         });
-        let looks = last.as_ref().and_then(|last| last.looks);
-        let (mut kept, comes_up) = match last.filter(|last| last.node == node && last.glass == *glass) {
-            Some(last) if last.document.root == root => return Some(OnScreen { drawing, ..last }),
-            Some(last) => (last.kept, last.comes_up),
-            None => Default::default(),
-        };
+        let mut last = last.filter(|last| last.is_on(stands));
+        if let Some(last) = last.take_if(|last| last.document.root == root) {
+            return Some(OnScreen { drawing, ..last });
+        }
         let document = Document { root, focus: None, ..app.clone() };
-        kept.settle(client.documents());
-        let layout = Layout::kept(&document, glass.room(), &kept).clear();
+        let layout = Layout::new(&document, glass.room()).clear();
+        let mut kept = last.as_mut().map(|last| mem::take(&mut last.kept)).unwrap_or_default();
         let view = layout.draw(&mut kept);
-        let (glass, small) = (glass.clone(), Arc::new(Small::new(node, glass.clone(), view.levels())));
-        let mut screen = OnScreen { node, glass, document, drawing, layout, view, small, kept, looks, comes_up };
-        screen.looks_on();
-        screen.draws();
-        Some(screen)
+        // Who presses may see the last one yet. That is as good if it has the same buttons at the same places.
+        let last = last.as_ref();
+        let same = last.filter(|last| last.buttons().eq(buttons(&document, &layout, &view)));
+        static ALL: AtomicU64 = AtomicU64::new(0);
+        let nth = same.map_or_else(|| ALL.fetch_add(1, Ordering::Relaxed), |last| last.small.nth);
+        let small = Arc::new(Small::new(node, glass.clone(), nth, view.levels()));
+        let (looks, comes_up) = last.map_or((None, None), |last| (last.looks, last.comes_up));
+        Some(OnScreen { node, glass: glass.clone(), document, drawing, layout, view, small, kept, looks, comes_up })
     }
 
-    /// The user looks there on it, or no more: whether that changes how it looks.
-    pub fn look(&mut self, at: Option<[f32; 2]>) -> bool {
+    /// Whether it is on the screen that is to show a view, of these things.
+    pub fn is_on(&self, stands: &Stands) -> bool {
+        stands.screen().is_some_and(|(node, glass, _)| (node, glass) == (self.node, &self.glass))
+    }
+
+    /// The user looks there, or no more.
+    pub fn look(&mut self, at: Option<Looked>) {
         self.looks = at;
-        self.looks_on();
-        self.draws()
     }
 
-    /// Presses what the user looks at by `now`: what to send the app, and of which drawing that is.
+    /// Presses the button that the user looks at by `now`: what to send the app, and of which drawing that is.
     pub fn press(&mut self, now: Instant) -> Option<(UiEvent, Drawing)> {
-        self.kept.release();
         let on = self.on()?;
+        self.kept.release();
         let event = self.layout.select(&self.view, &mut self.kept, Some(on));
         self.comes_up = self.kept.pressed().map(|_| now + HELD);
         Some((event?, self.drawing))
-    }
-
-    /// Takes it that `event` was sent, as this one.
-    pub fn sent(&mut self, event: &UiEvent, sequence: u64) {
-        self.kept.sent(event, sequence, &self.layout);
     }
 
     /// Lets what was pressed come up again.
@@ -101,19 +107,24 @@ impl OnScreen {
         let changed = self.kept.changed();
         if changed {
             self.view = self.layout.draw(&mut self.kept);
-            self.small = Arc::new(Small::new(self.node, self.glass.clone(), self.view.levels()));
+            self.small = Arc::new(Small::new(self.node, self.glass.clone(), self.small.nth, self.view.levels()));
         }
         changed
     }
 
-    /// What a press is for: under the look, or else the first there is.
+    /// The button that a press is for: the one looked at, or the only one if the user looks beside all there is to
+    /// press.
     fn on(&self) -> Option<Target> {
-        let under = self.view.target(self.looks?).filter(|&target| !self.layout.is_field(target));
-        under.or_else(|| self.layout.first(&self.kept))
+        let looks = self.looks.filter(|looks| looks.nth == self.small.nth)?;
+        if let Some(target) = self.view.target(looks.at) {
+            return Some(target).filter(|&target| self.layout.is_button(target));
+        }
+        let mut buttons = self.buttons();
+        buttons.next().filter(|_| buttons.next().is_none()).map(|(button, ..)| button)
     }
 
-    fn looks_on(&mut self) {
-        self.kept.look_at(self.on());
+    fn buttons(&self) -> impl Iterator<Item = (Target, Rect, Option<&WidgetInstance>)> {
+        buttons(&self.document, &self.layout, &self.view)
     }
 
     /// The middles of what there is to look on.
@@ -122,4 +133,18 @@ impl OnScreen {
         let shown = self.view.targets().iter().filter_map(|&(_, shown)| shown);
         shown.map(|[from, to]| [0, 1].map(|n| (from[n] + to[n]) / 2.0)).collect()
     }
+}
+
+/// The buttons that show in the `view` of this `document`: where, and what the app says of each.
+fn buttons<'a>(
+    document: &'a Document,
+    layout: &'a Layout,
+    view: &'a View,
+) -> impl Iterator<Item = (Target, Rect, Option<&'a WidgetInstance>)> {
+    fn find(node: &WidgetInstance, id: NodeId) -> Option<&WidgetInstance> {
+        if node.id == id { Some(node) } else { node.children.iter().find_map(|child| find(child, id)) }
+    }
+    let shown = view.targets().iter().filter_map(|&(target, shown)| Some((target, shown?)));
+    let shown = shown.filter(|&(target, _)| layout.is_button(target));
+    shown.map(|(target, rect)| (target, rect, find(&document.root, target.node)))
 }

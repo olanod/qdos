@@ -214,9 +214,10 @@ impl<M> Thing<M> {
     /// cut off. The user reads it only from near by: from further off, or far aside, and while the world goes
     /// elsewhere, the model's own screen shows.
     ///
-    /// A look at the screen and a press are for the button under the look, or else for the first in the view. Name what
-    /// it does on a panel too, as neither the keys nor the voice come to a screen: nobody can write in a field there.
-    /// Pictures and volumes don't show.
+    /// Buttons and links can be pressed there, and nothing else: a switch, a field or a choice only shows. A look at
+    /// the screen and a press are for the button under the look; beside all, for the only one, if there is just one.
+    /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Pictures and volumes
+    /// don't show.
     ///
     /// One screen in a world shows a view: that of the first thing which names one. With a name that its model
     /// doesn't have, the shell's log says so.

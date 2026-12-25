@@ -136,7 +136,7 @@ use speech::Language;
 
 use crate::{
     clock,
-    gpu::{Picture, Things},
+    gpu::{Looked, Picture, Things},
     keymap::Keymap,
     on_screen::OnScreen,
     pad::{Does, Pad},
@@ -307,7 +307,7 @@ struct AppView {
     /// Where the gaze is on its panel, as its thread was told last.
     told: Option<Aim>,
     /// Where it is on the view on a screen in its world, likewise.
-    told_behind: Option<[f32; 2]>,
+    told_behind: Option<Looked>,
     /// The sizes of the panels that stand elsewhere, and whether its app is named there, as its thread was
     /// told last.
     told_sizes: (Sizes, bool),
@@ -352,7 +352,7 @@ enum Input {
     /// What goes across there is to go on that way (`Views::swipe`).
     Swipe { gaze: [f32; 2], way: Way, pressed: bool },
     /// Where the user looks on the view that shows on a screen in its world; none once they left.
-    Behind(Option<[f32; 2]>),
+    Behind(Option<Looked>),
     /// A press of what they look at there.
     PressBehind,
     /// The user types no more in the view, as after a select in another.
@@ -598,13 +598,14 @@ impl Views {
         self.views.iter().flatten().filter(|view| view.runs && !view.ended())
     }
 
-    /// Tells the view whose world shows where the user looks on what a screen in that shows, `at` this pixel of it,
-    /// if they do.
-    pub fn looks_behind(&mut self, mut at: Option<[f32; 2]>) {
+    /// Tells the view whose world shows where the user looks on what a screen in that shows, if they do.
+    pub fn looks_behind(&mut self, mut at: Option<Looked>) {
         for view in self.views.iter_mut().flatten() {
             let has_world = view.runs && !view.ended() && view.shared.world().is_some();
             let at = if has_world { at.take() } else { None };
-            if moved(view.told_behind, at) && view.inputs.give(Input::Behind(at)) {
+            let part = |of: Option<Looked>| (of.map(|of| of.nth), of.map(|of| of.at));
+            let ((was_on, was), (on, now)) = (part(view.told_behind), part(at));
+            if (was_on != on || moved(was, now)) && view.inputs.give(Input::Behind(at)) {
                 view.told_behind = at;
             }
         }
@@ -1118,7 +1119,7 @@ impl Viewer {
                         self.goes = (end, false);
                     }
                     let things = self.stands.named(world);
-                    self.shows_things(client, things);
+                    self.shows_things(things);
                     let named = named(client);
                     // For the log. Each counts once.
                     let each: BTreeSet<_> = named.iter().map(|of| (of.digest, of.width, of.height)).collect();
@@ -1139,7 +1140,7 @@ impl Viewer {
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
                 Some(Received::File { name, bytes }) => {
                     let things = self.stands.came(name, &bytes);
-                    self.shows_things(client, things);
+                    self.shows_things(things);
                 }
             }
         }
@@ -1152,12 +1153,14 @@ impl Viewer {
         Ok(())
     }
 
-    /// Gives the frames what stands in the world of `client`'s app, with the view on a screen there. What stood there
+    /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
     /// is freed only once they can go on.
-    fn shows_things(&mut self, client: &Client, mut things: Option<Things>) {
-        self.on_screen = OnScreen::of(self.on_screen.take(), client, &self.stands);
+    fn shows_things(&mut self, mut things: Option<Things>) {
+        let screen = self.on_screen.as_ref().filter(|screen| screen.is_on(&self.stands));
+        // One on another screen is laid out with the panel, though the document may be the same.
+        self.changed |= screen.is_none() && self.stands.screen().is_some();
         if let Some(things) = &mut things {
-            things.small = self.on_screen.as_ref().map(|screen| screen.small.clone());
+            things.small = screen.map(|screen| screen.small.clone());
         } else {
             *self.shared.rests() = None;
         }
@@ -1167,8 +1170,8 @@ impl Viewer {
 
     /// Gives them the view on a screen as last drawn.
     fn shows_on_screen(&self) {
-        if let (Some(screen), Some(things)) = (&self.on_screen, &mut *self.shared.world()) {
-            things.small = Some(screen.small.clone());
+        if let Some(things) = &mut *self.shared.world() {
+            things.small = self.on_screen.as_ref().map(|screen| screen.small.clone());
         }
         self.wakes();
     }
@@ -1242,6 +1245,8 @@ impl Viewer {
         }
         self.shown = Some(Laid { layout, drawing, view });
         self.draw();
+        self.on_screen = OnScreen::of(self.on_screen.take(), client, &self.stands);
+        self.shows_on_screen();
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
@@ -1374,8 +1379,8 @@ impl Viewer {
                 drawn |= self.draw();
             }
             Input::Behind(at) => {
-                if self.on_screen.as_mut().is_some_and(|screen| screen.look(at)) {
-                    self.shows_on_screen();
+                if let Some(screen) = &mut self.on_screen {
+                    screen.look(at);
                 }
             }
             Input::PressBehind => {
@@ -1384,10 +1389,9 @@ impl Viewer {
                 if let Some((event, drawing)) = pressed
                     && self.report(client)?
                 {
-                    match (client.try_send(event.clone(), drawing), &mut self.on_screen) {
-                        (Ok(Some(sequence)), Some(screen)) => screen.sent(&event, sequence),
-                        (Ok(_) | Err(Error::Stale), _) => {}
-                        (Err(e), _) => return Err(ended(&e)),
+                    match client.try_send(event, drawing) {
+                        Ok(_) | Err(Error::Stale) => {}
+                        Err(e) => return Err(ended(&e)),
                     }
                 }
                 if self.on_screen.as_mut().is_some_and(OnScreen::draws) {
@@ -2511,8 +2515,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Counts the presses of the second button on the screen of a thing in its world, and of the only one on its panel;
-    /// the screen has the count, and has a field first.
+    /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
+    /// "Back", which goes with the second press of the other, and one that is called something else after its third.
     #[derive(Default)]
     struct Sign([usize; 2]);
 
@@ -2522,10 +2526,14 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
             let (model, groups) = board();
             let body = Body::new(&model, &groups.each_ref()).unwrap();
+            let [back, next] = self.0;
+            // As wide.
+            let row = view::row().button(if next < 3 { "Spot" } else { "Stop" }, 1);
             let sign = view::column()
                 .child(view::field("beans", |_| 9))
-                .text(format!("{} of 5", self.0[1]))
-                .child(view::row().button("Next", 1).button("Back", 0));
+                .child(view::switch("Hose", false, |_| 9))
+                .text(format!("{} of 5, {back} back", next % 3))
+                .child(if next < 2 { row.button("Back", 0) } else { row });
             let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
             s4_rui::View::new(view::column().button("Next", 0).child(world().unwrap().child(thing)))
         }
@@ -2535,42 +2543,65 @@ pub(crate) mod tests {
         }
     }
 
-    /// What an app says on a screen in its world is not on its panel. The look there is on the button under it, or else
-    /// on the first, and a press is of that: it is down at once, and comes up. It changes without another world, and
-    /// nothing is pressed once the look has left it.
+    /// What an app says on a screen in its world is not on its panel. A press is for the button that the user looks at,
+    /// or for the only one if they look beside all: it is down at once, and comes up. A switch or a field takes none,
+    /// nor does a view that is gone but for the frames, unless the buttons are the same. It is laid out with the panel,
+    /// and changes without another world.
     #[test]
-    fn a_screen_in_the_world_is_looked_on_and_pressed() {
-        let mut steps = Steps::new(Sign::default());
+    fn a_screen_in_the_world_is_pressed() {
+        let mut steps = Steps::connecting(0, Sign::default());
+        while !steps.viewer.changed {
+            assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
+            steps.viewer.receive(&mut steps.client).unwrap();
+        }
+        steps.lay_out();
+        assert!(steps.viewer.on_screen.is_none() && !steps.viewer.changed);
+        // Now the files of the thing come, and nothing else.
         steps.settle();
+        assert!(steps.viewer.lays_out_at().is_some());
+        steps.lay_out();
         assert_eq!(steps.viewer.shown.as_ref().unwrap().view.targets().len(), 1);
         let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
         let small = |steps: &Steps| world(steps).small.unwrap();
-        let gives = |steps: &mut Steps, input, now| steps.viewer.input(&mut steps.client, [input], now).unwrap();
         let (first, now) = (world(&steps), Instant::now());
-        gives(&mut steps, Input::PressBehind, now);
-        assert!(Arc::ptr_eq(&small(&steps), first.small.as_ref().unwrap()));
-        // Beside all, on the field, on the second button, and beside all again.
-        let targets = steps.viewer.on_screen.as_ref().unwrap().targets();
-        let [field, next, back] = &targets[..] else { panic!("{targets:?}") };
-        for (at, texts) in [([1.0, 1.0], "1 of 5"), (*field, "2 of 5"), (*back, "2 of 5"), (*next, "3 of 5")] {
-            gives(&mut steps, Input::Behind(Some(at)), now);
-            let looked = small(&steps);
-            gives(&mut steps, Input::PressBehind, now);
-            let pressed = small(&steps);
-            assert!(!Arc::ptr_eq(&looked, &pressed));
+        let old = small(&steps).nth;
+        // Whether a press with the look there is of something; and what the app says then.
+        let press = |steps: &mut Steps, looks: Option<([f32; 2], u64)>| {
+            let looked = small(steps);
+            let looks = looks.map(|(at, nth)| Looked { at, nth });
+            steps.viewer.input(&mut steps.client, [Input::Behind(looks), Input::PressBehind], now).unwrap();
+            let pressed = small(steps);
             steps.viewer.come_up(now + HELD / 2);
-            assert!(Arc::ptr_eq(&small(&steps), &pressed));
+            assert!(Arc::ptr_eq(&small(steps), &pressed));
             steps.viewer.come_up(now + HELD);
-            assert!(!Arc::ptr_eq(&small(&steps), &pressed));
+            let up = small(steps);
             steps.settle();
-            let root = &steps.client.documents().document().unwrap().root;
-            assert!(format!("{root:?}").contains(texts), "{at:?}");
+            assert!(Arc::ptr_eq(&small(steps), &up), "it is laid out for each document");
+            steps.lay_out();
+            let is_down = !Arc::ptr_eq(&looked, &pressed);
+            assert_eq!(is_down, !Arc::ptr_eq(&pressed, &up), "{looks:?}");
+            let root = format!("{:?}", steps.client.documents().document().unwrap().root);
+            let says = (0..9).find(|n| root.contains(&format!("{} of 5, {} back", n % 3, n / 3)));
+            (is_down, says.unwrap())
+        };
+        let targets = steps.viewer.on_screen.as_ref().unwrap().targets();
+        let [field, switch, next, back] = targets[..] else { panic!("{targets:?}") };
+        // On the text between them.
+        let beside = [next[0], (switch[1] + next[1]) / 2.0 + 8.0];
+        for (at, is) in [(beside, (false, 0)), (field, (false, 0)), (switch, (false, 0)), (back, (true, 3))] {
+            assert_eq!(press(&mut steps, Some((at, old))), is, "{at:?}");
         }
+        // It says something else now, over the same buttons.
+        assert_eq!(press(&mut steps, Some((next, old))), (true, 4));
+        assert_eq!(press(&mut steps, Some((next, old))), (true, 5));
+        // Now one button is gone.
+        let new = small(&steps).nth;
+        assert!(new != old);
+        assert_eq!(press(&mut steps, Some((next, old))), (false, 5));
+        assert_eq!([press(&mut steps, None), press(&mut steps, Some((switch, new)))], [(false, 5); 2]);
+        assert_eq!(press(&mut steps, Some((beside, new))), (true, 3));
+        assert!(small(&steps).nth != new, "the button says something else");
         assert!(world(&steps).are(&first));
-        gives(&mut steps, Input::Behind(None), now);
-        let left = small(&steps);
-        gives(&mut steps, Input::PressBehind, now);
-        assert!(Arc::ptr_eq(&small(&steps), &left));
     }
 
     /// The look and a press on a screen in the world are for the app whose world shows.
@@ -2581,14 +2612,16 @@ pub(crate) mod tests {
         views.views[2] = Some(unserved(2, two.0));
         *views.views[2].as_ref().unwrap().shared.world() = Some(Things::default());
         views.press_behind();
-        for at in [Some([5.0; 2]), Some([5.2; 2]), Some([9.0; 2]), None] {
-            views.looks_behind(at);
+        let at = |at, nth| Some(Looked { at: [at; 2], nth });
+        for looks in [at(5.0, 0), at(5.2, 0), at(9.0, 0), at(9.0, 1), None] {
+            views.looks_behind(looks);
             views.press_behind();
         }
         assert_eq!(one.1.take().unwrap(), []);
-        let [looks, looks_on] = [5.0, 9.0].map(|at| Input::Behind(Some([at; 2])));
+        let [first, further, other] = [at(5.0, 0), at(9.0, 0), at(9.0, 1)].map(Input::Behind);
         let press = Input::PressBehind;
-        assert_eq!(two.1.take().unwrap(), [looks, press, press, looks_on, press, Input::Behind(None)]);
+        let told = [first, press, press, further, press, other, press, Input::Behind(None)];
+        assert_eq!(two.1.take().unwrap(), told);
     }
 
     /// A world shows while an app that may have one says so, however often it changes that, and no

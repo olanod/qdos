@@ -265,9 +265,11 @@ impl Layout {
         self.live(&self.stands(kept).0).into_iter().filter_map(|item| item.press.as_ref()).collect()
     }
 
-    /// The first that the user can press, as `kept` has it, and that is no field.
-    pub fn first(&self, kept: &Kept) -> Option<Target> {
-        self.presses(kept).into_iter().map(|press| press.target).find(|&target| !self.is_field(target))
+    /// Whether pressing `target` only tells the app of that, as a button does: it gives no value, opens nothing, and
+    /// is no field.
+    pub fn is_button(&self, target: Target) -> bool {
+        let does = self.press(target).map(|press| &press.does);
+        matches!(does, Some(Does::Activate | Does::Run { .. } | Does::Follow(_))) && !self.is_field(target)
     }
 
     /// What there is to press in `items`, by index, whether the user can get at it or not.

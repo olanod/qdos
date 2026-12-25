@@ -42,6 +42,7 @@ pub mod window;
 mod world;
 
 pub use picture::Picture;
+pub use screen::Looked;
 pub(crate) use screen::{Glass, MOST, Small};
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
