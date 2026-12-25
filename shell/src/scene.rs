@@ -720,6 +720,8 @@ pub struct Shown {
     pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
     pub place: Option<panel::Place>,
+    /// Whether the line of a splitter there goes with the look.
+    pub holds_line: bool,
 }
 
 impl Shown {
@@ -735,9 +737,10 @@ impl Shown {
     }
 
     /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one at
-    /// the top where nothing stands, unless something is open there: a press beside that closes it.
+    /// the top where nothing stands, unless something is open there, which a press beside it closes, or the
+    /// user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
-        let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1;
+        let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))
     }
@@ -1218,12 +1221,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// `placed`, on a panel that asks for nothing.
     /// The place in the ring of `panel` at the side.
     pub(crate) fn aside(panel: usize) -> usize {
         ring_place(panel, Some(panel::Place::Side))
     }
 
+    /// `placed`, on a panel that asks for nothing.
     pub(crate) fn placed(panel: usize, quads: &[Quad]) -> Vec<Vertex> {
         super::placed(panel, VIEWPORT, quads)
     }

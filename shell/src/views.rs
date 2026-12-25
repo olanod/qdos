@@ -1872,7 +1872,8 @@ impl Viewer {
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
-                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place }
+                let holds_line = self.kept.holds_line();
+                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place, holds_line }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
@@ -2741,6 +2742,24 @@ pub(crate) mod tests {
         assert!(orders.levels[0].solid.iter().all(|vertex| vertex.color != ground));
     }
 
+    /// While the line of a splitter is in hand it goes with the look wherever that is, so at the top the look
+    /// does not go past beside it then; it does again once a press has set the line.
+    #[test]
+    fn the_look_that_holds_a_line_goes_past_nothing() {
+        let mut steps = standing_in(Halves(0.5, true, Some(panel::Place::Top)), false);
+        let (_, [x, y]) = steps.target(0);
+        let beside = [x + 200, y + 100];
+        let is_on = |steps: &Steps| lock(&steps.viewer.shared).shown.is_on(beside.map(f32::from));
+        assert!(!is_on(&steps));
+        steps.select([x, y]);
+        assert!(is_on(&steps));
+        steps.gaze(Some(beside), Instant::now());
+        let held = steps.target(0).1;
+        assert!(held[0] > x + 100 && is_on(&steps));
+        steps.select(beside);
+        assert!(steps.target(0).1 == held && !is_on(&steps));
+    }
+
     /// The view on the first panel of an app that asks for a name, at `place` on the glasses, and once the
     /// user picked the field or not, all risen to where it rests.
     pub(crate) fn asks(place: Option<panel::Place>, picked: bool) -> Shown {
@@ -3309,16 +3328,20 @@ pub(crate) mod tests {
         assert!(shown(&steps));
     }
 
-    /// Two halves of a page, and the share of the first, which it takes from the user or not.
+    /// Two halves of a page, the share of the first, which it takes from the user or not, and where it stands.
     #[derive(Clone)]
-    struct Halves(f64, bool);
+    struct Halves(f64, bool, Option<panel::Place>);
 
     impl App for Halves {
         type Message = f64;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<f64> {
             let [beds, notes] = ["Beds", "Notes"].map(view::text);
-            s4_rui::View::new(view::splitter(beds, notes, self.0, 0.1, |ratio| ratio).build())
+            let halves = view::splitter(beds, notes, self.0, 0.1, |ratio| ratio).build();
+            s4_rui::View::new(match self.2 {
+                Some(_) => standing(view::column().child(halves), self.2).build(),
+                None => halves,
+            })
         }
 
         fn update(&mut self, ratio: f64, _cx: &mut Cx<f64>) {
@@ -3334,7 +3357,7 @@ pub(crate) mod tests {
     #[test]
     fn a_line_moves_at_once() {
         for takes in [true, false] {
-            let mut steps = Steps::new(Halves(0.5, takes));
+            let mut steps = Steps::new(Halves(0.5, takes, None));
             let left = |steps: &Steps| steps.target(0).1[0];
             let is_due = |steps: &Steps| steps.viewer.lays_out_at().is_some();
             let was = left(&steps);
@@ -3362,7 +3385,7 @@ pub(crate) mod tests {
     fn a_line_in_hand_goes_with_the_look() {
         let ends = [None, Some(Input::PutBack), Some(Input::Seen(false)), Some(faced(Key::Escape))];
         for end in ends {
-            let mut steps = Steps::new(Halves(0.5, true));
+            let mut steps = Steps::new(Halves(0.5, true, None));
             let (grip, [x, y]) = steps.target(0);
             let told = steps.acknowledged();
             steps.select([x, y]);
@@ -3394,7 +3417,7 @@ pub(crate) mod tests {
     /// The line in hand of a view whose app stopped is back where it was in what the view shows then.
     #[test]
     fn a_line_in_hand_is_back_as_the_app_stops() {
-        let mut steps = Steps::new(Halves(0.5, true));
+        let mut steps = Steps::new(Halves(0.5, true, None));
         let shown = |shared: &Shared| lock(shared).shown.levels[0].solid.clone();
         steps.keys(&[Key::Tab]);
         let was = shown(&steps.viewer.shared);
