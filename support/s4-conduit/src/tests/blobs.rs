@@ -1,14 +1,16 @@
 //! The files of an app's pictures over a conduit: those its document names, each once, as fast as
 //! the shell takes them.
 
+use std::collections::VecDeque;
+
 use s4_protocol::{
     Close, Direction, Document, FlowCredit, FlowData, FlowId, FlowOffer, FlowSpec, Framing, LaneOffer, Ordering,
     Reliability, ResourceOffer, Route,
 };
-use s4_rui::Picture;
+use s4_rui::{File, NodeBuilder, Picture, extension};
 
 use super::*;
-use crate::{VIEW_FILES, VIEW_PIXELS};
+use crate::{AHEAD_BYTES, AHEAD_FILES, VIEW_FILES, VIEW_PIXELS};
 
 /// A PNG's start, which says how large it is, and bytes up to `length`, as `seed` has them.
 fn file([width, height]: [u32; 2], length: usize, seed: u8) -> Vec<u8> {
@@ -394,4 +396,61 @@ fn arbitrary_datagrams_with_files_never_panic() {
     session.step();
     hostile_at_the_shell(&session.from_app);
     hostile_at_the_app(&session.from_shell, || album.clone());
+}
+
+/// What its world names, as a button goes on: things of a file each, and bodies of a file each ahead.
+struct Ahead(VecDeque<[Vec<File>; 2]>);
+
+impl App for Ahead {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let body = |file: &File| extension::node("qdos.thing", 1).unwrap().optional().files([file.clone()]);
+        let [things, ahead] = &self.0[0];
+        let things = things.iter().map(|file| body(file).prop("pose", Value::Null));
+        let world = things.chain(ahead.iter().map(body)).fold(without_floor().unwrap(), NodeBuilder::child);
+        View::new(view::column().button("next", ()).child(world))
+    }
+
+    fn update(&mut self, _next: (), _cx: &mut Cx<()>) {
+        self.0.pop_front();
+    }
+}
+
+/// The files that come as an app's world names one after the other of `all`.
+fn come<const N: usize>(all: [[&[Vec<u8>]; 2]; N]) -> [Vec<Vec<u8>>; N] {
+    let named = |files: &[Vec<u8>]| files.iter().map(|file| File::new(file.clone(), "")).collect();
+    let (shell, view) = pair();
+    let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+    let mut server = Server::new(view, Ahead(all.map(|both| both.map(named)).into())).unwrap();
+    std::array::from_fn(|nth| {
+        if nth > 0 {
+            press(&mut client, "next");
+        }
+        files(&mut client, &mut server)
+    })
+}
+
+/// Of what is named ahead so many files come at the most, and the others leave their room to what things need. One that
+/// did not come does so only after a view without it, whatever needs it.
+#[test]
+fn so_many_files_come_ahead() {
+    let most = usize::from(AHEAD_FILES);
+    let others = usize::from(VIEW_FILES) - most;
+    let all: Vec<_> = (0..others + most + 9).map(|nth| nth.to_le_bytes().to_vec()).collect();
+    let (things, ahead) = all.split_at(others);
+    let late = &ahead[most..=most];
+    let came = come([[&things[..1], ahead], [things, ahead], [late, ahead], [things, &[]], [late, &[]]]);
+    assert!(came[0] == [&things[..1], &ahead[..most]].concat() && came[1] == things[1..]);
+    assert!(came[2].is_empty() && came[4] == late);
+}
+
+/// And so many bytes, which take nothing from what things need.
+#[test]
+fn so_many_bytes_come_ahead() {
+    let all: Vec<_> = (0..19).map(|nth| vec![nth; 1 << 20]).collect();
+    let (things, ahead) = all.split_at(2);
+    let most = (AHEAD_BYTES >> 20) as usize;
+    let came = come([[&things[..1], ahead], [things, ahead]]);
+    assert!(came[0] == [&things[..1], &ahead[..most]].concat() && came[1] == things[1..]);
 }

@@ -186,7 +186,12 @@ pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
 /// [`thing`] that has this body later shows at once, and a way that is named with it begins at once.
 ///
 /// Name these after all things, as files come in the order of the document. Go on naming one until the document has
-/// a thing of that body, or the files are dropped. They take of the room for files, but of nothing else.
+/// a thing of that body, or the files are dropped.
+///
+/// What comes ahead never keeps out what a thing needs, so there is room for less of it: for
+/// [`AHEAD_FILES`](crate::AHEAD_FILES) files, and [`AHEAD_BYTES`](crate::AHEAD_BYTES) in all. A file past that doesn't
+/// come, and the log says so. Nor does it once a thing has that body, which then isn't drawn: only after a view that
+/// names it neither ahead nor in a thing.
 pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
     Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()))
 }
