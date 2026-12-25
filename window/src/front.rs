@@ -285,6 +285,7 @@ impl Front {
     pub fn due(&mut self, world: Option<Duration>) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
+        self.views.faces(self.look.panel);
         let told = self.views.gaze(panel, gaze.map(Aim::from));
         let turned = mem::take(&mut self.turned);
         if let Some(gaze) = gaze.filter(|_| turned != 0.0) {
@@ -418,7 +419,10 @@ pub(crate) mod tests {
 
     use panels::Key;
     use qdos_shell::{scene::pixels, voice::Why};
-    use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
+    use speech::{
+        FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd,
+        speaker::{self, ToSpeaker},
+    };
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -934,6 +938,58 @@ pub(crate) mod tests {
             let share = told.recv_timeout(if sets { SOON } else { QUIET }).ok();
             assert_eq!(share.map(|share| (share * 100.0).round()), sets.then_some(70.0));
         }
+    }
+
+    /// Says a text as it starts.
+    struct Greets;
+
+    impl App for Greets {
+        type Message = ();
+
+        fn view(&self, _: &ViewContext) -> s4_rui::View<()> {
+            s4_rui::View::new(view::text("Good morning"))
+        }
+
+        fn start(&mut self, cx: &mut Cx<()>) {
+            cx.effect(s4_conduit::say("Good morning", s4_conduit::Voice::Calm, |_| ()).unwrap());
+        }
+
+        fn update(&mut self, (): (), _: &mut Cx<()>) {}
+    }
+
+    /// An app speaks as its panel has the keys, and until another has them: wherever the pointer is.
+    #[test]
+    fn an_app_speaks_while_it_is_faced() {
+        let (mut front, woken, _apps, _) = rows(["other"], WIDE);
+        let (shell, mouth) = speaker::ShellEnd::pair().unwrap();
+        front.connect("speaker", rustix::io::dup(&shell).unwrap(), May::default());
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("greets", shell, May { speak: true, ..May::default() });
+        // Until the window is gone.
+        thread::spawn(move || {
+            let mut server = Server::new(view, Greets).unwrap();
+            while server.turn().is_ok_and(|turn| turn.is_continue()) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        front.focused(true);
+        rest(&mut front, &woken);
+        let greets = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
+        let points = |front: &mut Front, panel| {
+            front.point(Some(seen(&front.look, WIDE, panel, VIEWPORT, row(1.0))));
+            assert_eq!(front.pointed().map(|(panel, _)| panel), Some(panel));
+            rest(front, &woken);
+        };
+        points(&mut front, greets);
+        assert_eq!(mouth.try_recv().unwrap(), None);
+        front.look.panel = greets;
+        front.due(None);
+        assert!(matches!(mouth.recv().unwrap(), ToSpeaker::Say { .. }));
+        points(&mut front, 0);
+        assert_eq!(mouth.try_recv().unwrap(), None);
+        front.look.panel = 0;
+        front.due(None);
+        assert_eq!(mouth.recv().unwrap(), ToSpeaker::Stop);
     }
 
     /// With no app, that is drawn once.

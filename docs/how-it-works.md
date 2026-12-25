@@ -413,14 +413,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   its own say it, [`speaker`](../speaker/src/process.rs), one text at a time. It needs no press: an app may greet
   the user as it starts. A text is said only while the app's panel is the one before them; until it is, and
   something is there to speak, it waits up to 10 seconds, and is then refused. Any press cuts what is said, as
-  does a newer text, and the user's turn to another panel or window.
+  does a newer text, and the user's turn to another panel or window; but none cuts a text that still waits.
   Speech and the microphone take turns, which [voice.rs](../shell/src/voice.rs) sees to: from the ask for
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
   the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
-  the glasses that is an app with the grant `say`, though nothing speaks there yet.
+  the glasses that is an app with the grant `say`; nothing speaks there yet, so each text is refused after
+  those 10 seconds.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

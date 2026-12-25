@@ -200,6 +200,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
             let shown = views.shown();
+            views.faces(ahead);
             views.gaze(ahead, gaze(glasses, shown[ahead].as_ref()));
             let mut frame = scene(glasses, &shown);
             frame.reticle = Some(reticle.at(&frame, ahead, &shown));

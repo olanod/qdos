@@ -63,7 +63,8 @@ pub(crate) const BEGUN: EffectOutput = EffectOutput::Resource { id: u64::MAX, ac
 /// microphone is open, or a field waits for it; and if it is of more than 1000 characters, or far longer said
 /// than written, or has nothing to say in it. So what it tells the user is to be on the view too. It is
 /// [`Said::Cut`] as soon as the user presses anything, is to be heard, or turns to another view or window. If
-/// the app says another text meanwhile, that one cuts it, and the app hears only of the newer.
+/// the app says another text meanwhile, that one cuts it, and the app hears only of the newer. A press cuts
+/// no text that still waits: it is said once it can be.
 pub fn say<M>(
     text: impl Into<String>,
     voice: Voice,

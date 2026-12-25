@@ -760,6 +760,11 @@ impl Views {
         }
     }
 
+    /// The user has the `panel` before them: only its app is to speak. A pointer may be on another.
+    pub fn faces(&self, panel: usize) {
+        self.voice.faces(panel, Instant::now());
+    }
+
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
     /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. A line in hand in one goes
@@ -768,7 +773,6 @@ impl Views {
     /// unless no other has a view. A view whose thread has many inputs waiting is told later, as it is that
     /// the user left, or closes the window: at the next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
-        self.voice.faces(ahead, Instant::now());
         let mut told = true;
         let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
         let named = self.views.iter().flatten().count() > 1;
@@ -5959,10 +5963,10 @@ pub(crate) mod tests {
             }
         };
         until(&views, &mut [], |shown| levels_on(shown, 0).is_some_and(|levels| levels[0].ink.len() > 100));
-        views.gaze(1, None);
+        views.faces(1);
         thread::sleep(READS * 2);
         assert!(mouth.is_asked_nothing());
-        views.gaze(0, None);
+        views.faces(0);
         assert!(matches!(mouth.asked(), ToSpeaker::Say { voice: speaker::Voice::Calm, .. }));
         mouth.tells(mouth.id, Begun);
         told(&[Begun]);
