@@ -82,7 +82,10 @@ const MOST: [usize; 3] = [32, 40_000, 50_000];
 /// The most corners and triangles of high detail that a world keeps besides, to draw what comes near in that.
 const KEPT: [usize; 2] = [160_000, 200_000];
 /// The most parts of all of them together: the thread of the frames reckons where each is, for every frame.
-pub(super) const PARTS: usize = 256;
+const PARTS: usize = 256;
+/// The places for them, each an instance's. Nothing is at the first: Mesa's PowerVR driver has instance 0 read its
+/// place from anywhere if another was drawn before it, and the GPU faults (26.3.2, `pvr_update_draw_state`).
+pub(super) const PLACES: usize = 1 + PARTS;
 /// How many of the things that an app names in its world are looked at.
 pub(crate) const GIVEN: usize = 64;
 /// How many of a world's faults a line of the log has.
@@ -601,8 +604,8 @@ impl World {
         let (mut weighs, mut stands) = (Vec::new(), Vec::<Stands>::new());
         for thing in things.iter() {
             let mut less = room.clone();
-            let first: usize = stands.iter().map(|stands| stands.model.parts.len()).sum();
-            let made = if first + thing.model.parts.len() > PARTS {
+            let first = 1 + stands.iter().map(|stands| stands.model.parts.len()).sum::<usize>();
+            let made = if first + thing.model.parts.len() > PLACES {
                 Err("there is no room for its parts".into())
             } else {
                 ground.meshes(thing, things, &mut faults, &mut less)
@@ -697,7 +700,7 @@ impl World {
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
     /// its instance's place, and finds which of them are near enough for high detail.
     pub(super) fn places(&self, time: Duration, to: &mut [Place]) {
-        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, to);
+        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, &mut to[1..]);
         let seen = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
@@ -726,7 +729,7 @@ impl World {
     ///
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass; the buffer is one of
-    /// vertices of that device, and has the `PARTS` there.
+    /// vertices of that device, and has the `PLACES` there.
     pub(super) unsafe fn record(
         &self,
         commands: vk::CommandBuffer,
@@ -1187,6 +1190,13 @@ pub(crate) mod tests {
         let parts = vec![part(None, 0.0), part(Some(0), 1.0)];
         let groups = vec![Placed { group: name(&group.write().unwrap()), part: 1, material, detail }];
         (Model { parts, groups, screens: vec![], clips: vec![] }, group)
+    }
+
+    /// The instance that each part is which it draws, thing by thing.
+    pub fn instances(world: &World) -> Vec<u32> {
+        let stands = lock(&world.stands);
+        let drawn = stands.iter().flat_map(|stands| [&stands.meshes.high, &stands.meshes.low]).flatten();
+        drawn.flat_map(|drawn| &drawn.parts).map(|&(instance, _)| instance).collect()
     }
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
