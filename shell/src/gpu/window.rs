@@ -114,6 +114,11 @@ impl Window {
         self.backdrop.as_ref().filter(|_| self.has_world)?.again()
     }
 
+    /// Where who looks from a place in the world this way looks on what a screen in it shows ([`Backdrop::looked_on`]).
+    pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<[f32; 2]> {
+        Some(self.backdrop.as_ref().filter(|_| self.has_world)?.looked_on(look)?.0)
+    }
+
     /// Draws `scene`, with a `world` of these things behind it or its background alone, into the window, now of
     /// `size`, for its next refresh, and calls `shows` just before the desktop is given it. False if it
     /// did not show, as in a window that is minimised: whoever draws only what changed is to draw it

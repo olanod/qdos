@@ -193,6 +193,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
+        self.front.looks_behind(self.front.looks_past().and_then(|look| gpu.looked_on(look)));
         let due = self.front.due(gpu.again()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {

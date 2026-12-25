@@ -30,7 +30,9 @@ use super::{
     Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Staging, bytes, images, linear, mesh,
     moves::{Moves, Place},
     picture::{PART, lock},
-    pipeline, set_layout,
+    pipeline,
+    screen::{Opening, Small},
+    set_layout,
     sight::{Seen, Sight, shows},
     staged,
 };
@@ -202,6 +204,8 @@ pub struct Things {
     pub plays: Arc<[(NodeId, Plays)]>,
     /// Where their world's origin is to be from the eye, if not at it. They are the same things as this changes.
     pub seen: Option<Seen>,
+    /// The view on the screen of one of them. They are the same things as it changes.
+    pub small: Option<Arc<Small>>,
     /// Why others are not among them, for the log.
     pub refused: Arc<[String]>,
 }
@@ -209,7 +213,7 @@ pub struct Things {
 impl Things {
     pub fn new(floor: bool, each: impl IntoIterator<Item = Thing>) -> Things {
         let each = each.into_iter().collect();
-        Things { floor, each, plays: Arc::default(), seen: None, refused: Arc::default() }
+        Things { floor, each, plays: Arc::default(), seen: None, small: None, refused: Arc::default() }
     }
 
     /// Whether they are these, and not only like them; but none are as good as none. A world that is to be seen from
@@ -317,6 +321,12 @@ impl Backdrop {
         }
     }
 
+    /// Where who looks from a place this way, as long as 1, looks on the view on a screen in it, in that one's
+    /// pixels, and how far away that is, as the last frame had it.
+    pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<([f32; 2], f32)> {
+        lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
+    }
+
     /// Told, at `now`, how long the GPU `took` for the last frame, if that is known: the world gives way to
     /// the panels if it took too long, and comes back as there is room.
     pub fn took(&mut self, now: Duration, took: Option<Duration>) {
@@ -374,9 +384,11 @@ impl Backdrop {
             Some(things) if things.are(&self.things) => {
                 let plays = !Arc::ptr_eq(&things.plays, &self.things.plays);
                 (self.things.plays, self.things.seen) = (things.plays.clone(), things.seen.clone());
+                self.things.small = things.small.clone();
                 // The next is told as it comes: those that show may still have other clips, and be elsewhere.
                 if self.made.is_none() {
                     lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+                    *lock(&world.small) = self.things.small.clone();
                     if plays {
                         self.asks(Asked::Plays(world.plays(&self.things.plays)));
                     }
@@ -401,6 +413,7 @@ impl Backdrop {
             world.goes_on_from(last);
         }
         lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+        *lock(&world.small) = self.things.small.clone();
         self.asks(Asked::Plays(world.plays(&self.things.plays)));
         let last = self.world.replace(Arc::new(world));
         self.asks(Asked::Free(Box::new(last)));
@@ -575,6 +588,10 @@ pub struct World {
     floor: bool,
     /// Its things, and what these do: the parts of one after the other are the instances.
     stands: Mutex<Vec<Stands>>,
+    /// The view on the screen of one of them.
+    small: Mutex<Option<Arc<Small>>>,
+    /// Where that was in the last frame, if it showed.
+    opening: Mutex<Option<Opening>>,
     /// The same as the GPU's time goes to them, and which steps leave out what of them.
     weighs: Vec<Weighs>,
     gives: Gives,
@@ -615,7 +632,8 @@ impl World {
         }
         let (steps, gives) = steps(&weighs);
         let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
-        (World { ground, floor, stands, weighs, gives, goes_on, steps, step }, faults)
+        let (small, opening) = (Mutex::default(), Mutex::default());
+        (World { ground, floor, stands, small, opening, weighs, gives, goes_on, steps, step }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -685,18 +703,22 @@ impl World {
 
     /// Whether the next frame has something in it elsewhere.
     fn goes_on(&self) -> bool {
-        self.goes_on.load(Ordering::Relaxed) || lock(&self.ground.sight).goes_on()
+        let comes = lock(&self.small).is_some();
+        let sight = lock(&self.ground.sight);
+        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.rests() < 1.0
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
-    /// its instance's place, and finds which of them are near enough for high detail.
-    pub(super) fn places(&self, time: Duration, to: &mut [Place]) {
+    /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
+    /// shows then, if one does.
+    pub(super) fn places(&self, time: Duration, to: &mut [Place]) -> Option<Opening> {
         let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, to);
-        let seen = {
+        let (seen, rests) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
-            sight.now()
+            (sight.now(), sight.rests())
         };
+        let (small, mut opening) = (lock(&self.small).clone(), None);
         let high = in_high(&self.weighs, &self.gives, step, &seen);
         let ([seen, _], from) = (seen, Place::new(&seen[0]));
         let each = self.gives.gone.iter().zip(high);
@@ -707,12 +729,18 @@ impl World {
             if step < gone {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
-                to.copy_from_slice(&from.all(pose, &model.parts, poses));
+                let places = from.all(pose, &model.parts, poses);
+                if let Some(small) = small.as_ref().filter(|small| small.node == *node) {
+                    opening = small.at(&places, rests);
+                }
+                to.copy_from_slice(&places);
             }
             stands.ball = (from.at(pose.at), seen.scale[0] * stands.reach);
             stands.high = high;
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
+        lock(&self.opening).clone_from(&opening);
+        opening
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts

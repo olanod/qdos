@@ -17,6 +17,8 @@ const THING: &str = "qdos.thing";
 const MAJOR: u16 = 1;
 /// A thing's property, as a `Transform` of S4 is written. Its files are in S4's own.
 const POSE: &str = "pose";
+/// The name of the screen of its model that its child shows on.
+const SCREEN: &str = "screen";
 /// The clip that it plays, and the one after that, by their names; and a number, which changes for the clip to
 /// play again.
 const CLIP: &str = "clip";
@@ -161,6 +163,32 @@ impl<M> Thing<M> {
         Self(self.0.key(key))
     }
 
+    /// Its model's screen of this name shows `view`: a few short lines, or a button. It fills that, cut by its outline,
+    /// with some 18 characters across, and stands in its middle, up and down; if it is too high for that, its end is
+    /// cut off. The user reads it only from near by: from further off, or far aside, and while the world goes
+    /// elsewhere, the model's own screen shows.
+    ///
+    /// A look at the screen and a press are for the button under the look, or else for the first in the view. Name what
+    /// it does on a panel too, as neither the keys nor the voice come to a screen: nobody can write in a field there.
+    /// Pictures and volumes don't show.
+    ///
+    /// One screen in a world shows a view: that of the first thing which names one. With a name that its model
+    /// doesn't have, the shell's log says so.
+    ///
+    /// ```
+    /// use s4_conduit::{
+    ///     s4_rui::view,
+    ///     world::Thing,
+    /// };
+    ///
+    /// fn waters<M: Clone + 'static>(can: Thing<M>, open: M) -> Thing<M> {
+    ///     can.screen("front", view::column().text("2 of 5 beds").child(view::button("The plan", open)))
+    /// }
+    /// ```
+    pub fn screen(self, name: &str, view: impl Into<Node<M>>) -> Self {
+        Self(self.0.prop(SCREEN, Value::Text(name.into())).child(view))
+    }
+
     /// It plays the clip of this name, from when it first shows. One that repeats goes on, and begins
     /// anywhere in it, so that things which play the same don't move as one; any other holds its last pose.
     /// With a name that its model doesn't have it rests, and the shell's log says so.
@@ -233,6 +261,8 @@ pub struct Named {
     /// Where it stands, if the app says a place.
     pub pose: Option<Pose>,
     pub plays: Plays,
+    /// The name of the screen that shows a view, and that.
+    pub screen: Option<(String, WidgetInstance)>,
 }
 
 /// What a [`Thing`] plays: the names of its clip and of the one after that, and the number that changes for
@@ -284,7 +314,8 @@ fn named(node: &WidgetInstance) -> Named {
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
     let plays = Plays { clip: text(CLIP), then: text(THEN), again };
-    Named { node: node.id, files: files.unwrap_or_default(), pose: node.props.get(POSE).and_then(pose), plays }
+    let screen = text(SCREEN).zip(node.children.first().cloned());
+    Named { node: node.id, files: files.unwrap_or_default(), pose: node.props.get(POSE).and_then(pose), plays, screen }
 }
 
 fn name(file: &Value) -> Option<Name> {

@@ -181,6 +181,12 @@ impl Look {
         scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
     }
 
+    /// From where in the world the eye looks, and which way, through the point `at` of the window.
+    pub fn past(&self, [x, y]: [f32; 2]) -> [[f32; 3]; 2] {
+        let ([middle_x, middle_y], grain) = (self.fit.world, self.grain() * pixel());
+        scene::looks(self.orientation(), [(x - middle_x) * grain, (middle_y - y) * grain, -1.0])
+    }
+
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
     /// the nearest that is `open`.
     pub fn pull(&mut self, right: f32, open: [bool; PANELS]) {
@@ -326,6 +332,26 @@ pub(crate) mod tests {
             for at in [[1.0, 1.0], [across - 1.0, down - 1.0]] {
                 let gaze = look.gaze(seen(&look, size, 0, side, at), 0, side).unwrap();
                 assert!(gaze.iter().zip(at).all(|(is, at)| (is - at).abs() < 0.1), "{size:?} {at:?}: {gaze:?}");
+            }
+        }
+    }
+
+    /// The pointer looks into the world where that is drawn under it, though the panels are elsewhere.
+    #[test]
+    fn the_pointer_looks_past_the_panels() {
+        for size in SIZES {
+            let mut look = Look::new(size);
+            look.stands(Some((Place::Side, look.sizes().side)), true);
+            let nothing = [const { None }; PANELS];
+            let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
+            let clip = Scene { shift_behind: look.shifts()[1], ..scene }.eyes(size)[0].world_behind;
+            for at in [[3.0, 5.0], [200.0, 300.0]] {
+                let [from, way] = look.past(at);
+                let there: [f32; 3] = array::from_fn(|n| from[n] + 4.0 * way[n]);
+                let [x, y, w] =
+                    [0, 1, 3].map(|n| (0..3).map(|axis| clip[axis][n] * there[axis]).sum::<f32>() + clip[3][n]);
+                let seen = [(1.0 + x / w) / 2.0 * size[0] as f32, (1.0 - y / w) / 2.0 * size[1] as f32];
+                assert!((0..2).all(|n| (seen[n] - at[n]).abs() < 0.1), "{size:?} {at:?}: {seen:?}");
             }
         }
     }
