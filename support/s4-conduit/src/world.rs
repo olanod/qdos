@@ -195,7 +195,8 @@ pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
 ///
 /// What a thing had and is named ahead now is there already, and counts too. Stay within the
 /// [`VIEW_FILES`](crate::VIEW_FILES) with all files that a view names, or those of new things wait, and its way with
-/// them, until it names fewer.
+/// them, until it names fewer. And stay within the [`WORLD_BYTES`](crate::WORLD_BYTES) and those of what comes ahead
+/// together, or all that is only ahead goes as a file of a thing comes, and is as one that didn't come.
 pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
     Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()))
 }

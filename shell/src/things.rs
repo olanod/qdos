@@ -67,7 +67,7 @@ impl Stands {
                 self.files.retain(|name, _| stays(name));
             }
             let all: usize = self.files.values().map(|(_, bytes)| bytes).sum();
-            if !is_ahead && all + bytes.len() > (WORLD_BYTES + AHEAD_BYTES) as usize {
+            if !is_ahead && has_room(&self.files) && all + bytes.len() > (WORLD_BYTES + AHEAD_BYTES) as usize {
                 // More than comes ahead: things that went, and may come back.
                 self.files.extend(ahead.iter().map(|name| (*name, (File::Refused(NO_ROOM.into()), 0))));
             }
@@ -330,6 +330,10 @@ mod tests {
             assert_eq!(came(&mut stands, &metal[0]), [(0, Material::Satin, 0.0)]);
             stands.files.get_mut(&name(&metal[0])).unwrap().1 = ahead;
             assert_eq!(came(&mut stands, &glazed[0]), [(0, Material::Glazed, 0.0)]);
+            // One that there is no room for takes none from what is ahead.
+            let other = [vec![9; 10]];
+            stands.named(with_ahead(vec![thing(7, &glazed, 0.0), thing(9, &other, 0.0)], &[&metal], 0.0));
+            assert_eq!(came(&mut stands, &other[0]), [(0, Material::Glazed, 0.0)]);
             let both = vec![thing(7, &glazed, 0.0), thing(8, &metal, 0.0)];
             assert_eq!(stands.named(with_ahead(both, &[], 0.0)).unwrap().len(), 1 + usize::from(stays));
         }
