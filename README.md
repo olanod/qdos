@@ -31,8 +31,8 @@ resolver 3).
   on a partition of their own. `just hears` fetches them into `target/models/`, and
   `just window` hears with them, if they are there, by the desktop's microphone:
   Ctrl+Space in a text field.
-- **`speaker`** — says a text, in English and one of five voices, on the processor. No image has
-  it yet. `just says` fetches its model and its lists of words, which are pinned too, and
+- **`speaker`** — says a text for the shell, in English and one of five voices, on the processor,
+  until the shell cuts it. Neither an image nor the window has it yet. `just says` fetches its model and its lists of words, which are pinned too, and
   says something through the desktop's speakers.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
@@ -48,7 +48,7 @@ resolver 3).
   link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `pinned` (files that are known by their hash),
-  `speech` (what the shell and the process that hears say to each other),
+  `speech` (what the shell and the processes that hear and speak say to each other),
   `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers), `pulse` (a
   desktop's microphone and speakers, from its sound server).
 

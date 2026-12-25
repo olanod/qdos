@@ -1,5 +1,5 @@
-//! What the shell and the process that hears, `voice`, say to each other over a
-//! conduit: the shell asks it to listen, and gets what was said as text. The sound
+//! What the shell and the process that hears, `voice`, say to each other over a conduit ([`speaker`]
+//! has what it says to the one that speaks): the shell asks it to listen, and gets what was said as text. The sound
 //! itself never crosses.
 //!
 //! The shell gives each [`ToVoice::Listen`] an id, and every answer carries it. It goes on over any
@@ -15,6 +15,8 @@
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod speaker;
 
 use std::{fmt, time::Duration};
 

@@ -33,7 +33,8 @@ const ACCENTS: [(char, &str, &str); 5] = [
 ];
 
 /// The sentences of `text`, with numbers, symbols and what is written short in words, and one sign for each mark:
-/// `,;:.!?…—()“”`. What nobody says is left out.
+/// `,;:.!?…—()“”`. A line is one too, and ends with a point if it has no mark there, as a title. What nobody
+/// says is left out.
 pub fn sentences(text: &str) -> Vec<String> {
     // All in capitals is no text of letters that are said by their names.
     let said = as_said(&composed(if text.contains(char::is_lowercase) { text.into() } else { text.to_lowercase() }));
@@ -44,6 +45,12 @@ pub fn sentences(text: &str) -> Vec<String> {
             sentence.push(c);
         }
         ended = ENDS.contains(&c) || (ended && matches!(c, '”' | ')' | ' '));
+        if c == '\n'
+            && let Some(line) = sentences.last_mut()
+            && line.trim_end().ends_with(char::is_alphanumeric)
+        {
+            line.insert(line.trim_end().len(), '.');
+        }
         if c == '\n' || (ended && c == ' ') {
             sentences.push(String::new());
             ended = false;
@@ -227,7 +234,7 @@ mod tests {
 
     #[test]
     fn sentences_are_apart() {
-        assert_eq!(sentences("One. Two? \"Three!\" Four\nfive"), ["One.", "Two?", "“Three!”", "Four", "five"]);
+        assert_eq!(sentences("One. Two? \"Three!\" Four\nfive"), ["One.", "Two?", "“Three!”", "Four.", "five"]);
         assert_eq!(sentences("ALL IN CAPITALS."), ["all in capitals."]);
         assert!(sentences(" … \n - 🙂").is_empty());
     }
