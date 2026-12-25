@@ -138,7 +138,8 @@ on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
 beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
-hears for it ("Dictation"), and the stand-in with `power`; `stress` runs it with eight
+hears for it ("Dictation"), `speaker` with the grant of that name, which speaks for it ("Speech"),
+and the stand-in with `power`; `stress` runs it with eight
 stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
@@ -428,8 +429,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
   the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
-  the glasses that is an app with the grant `say`; nothing speaks there yet, so each text is refused after
-  those 10 seconds.
+  the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
+  the glasses' first. Once they go the text is cut, and each is refused until there are others.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

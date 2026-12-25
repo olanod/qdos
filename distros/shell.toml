@@ -3,8 +3,8 @@
 # panel, and the keyboards' keys go to the shell. The stand-in keeps power.
 [app.demo]
 package = "qdos-demo"
-# It may have a world behind the panels: a switch of its own asks for one.
-grants = ["world"]
+# It may have a world behind the panels, which a switch of its own asks for, and texts said aloud.
+grants = ["world", "say"]
 conduits = ["shell"]
 # A demo: its failure does not roll an update back.
 optional = true
@@ -36,6 +36,18 @@ optional = true
 licences = ["voice/src/finder.LICENSE"]
 # What it hears with, a partition of its own in the image.
 models = "voice/models.toml"
+
+# What says the apps' texts for the shell, which knows it by this name, too.
+[app.speaker]
+package = "qdos-speaker"
+grants = ["speaker"]
+conduits = ["shell"]
+# Without it each text is refused, and stays to be read.
+optional = true
+# It says words by rules after misaki's, under Apache 2.0.
+licences = ["speaker/apache-2.0.LICENSE"]
+# Its model and its lists of words, beside the others.
+models = "speaker/models.toml"
 
 [app.test]
 package = "qdos-user-test"

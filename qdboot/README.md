@@ -183,7 +183,7 @@ image has them on a partition of their own of 512 MiB, which every app can read 
 A build downloads what the cache lacks. An update doesn't bring models: `write` does, and
 keeps `data`. The board's kernel needs FAT: `vfat`, `nls_cp437` and `nls_utf8` in `modules`,
 unless it has them built in. A distro that packs `voice` without this line builds, but
-dictation says that speech isn't set up.
+dictation says that speech isn't set up; without that of `speaker` no text is said aloud.
 
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
 `bare` runs the base system alone. `shell` runs the shell, linked against musl to load
