@@ -7,7 +7,10 @@ use std::{collections::HashMap, io, iter};
 
 use serde::Deserialize;
 
-use crate::text::sentences;
+use crate::{
+    letters::pronounced,
+    text::{plain, sentences},
+};
 
 /// The phonemes of a piece that the model says in one go, at most: about 10 s of speech.
 const PIECE: usize = 160;
@@ -22,6 +25,14 @@ const FLAPS: &str = "AIOWYiuæɑəɛɪɹʊʌ";
 
 /// The letters of a word that others are made of, at least: `red` is no `re` with a `d`.
 const STEM: usize = 3;
+
+/// So many capitals at most are short for something, as `HDMI` is, and so many small letters, as `ui`.
+const CAPITALS: usize = 4;
+const SMALL: usize = 2;
+/// And so many small ones as of the capitals, if they begin with two consonants as no word does, for in a line
+/// that is all in capitals they are small here. These are what words and names begin with.
+const BEGINNINGS: &str = "bh bl br ch cl cr cz dh dr dw dz fl fr gh gl gn gr gw kh kl kn kr kw ll ng ph pl pr ps qu \
+    rh sc sh sk sl sm sn sp sr st sv sw sz th tr ts tw tz vl wh wr zh";
 
 /// The words before one that is a verb, if it is said in another way then: a record, but to record.
 const BEFORE_VERB: &[&str] = &[
@@ -138,6 +149,7 @@ impl English {
     /// How `word` is said after the word or mark `before`. `next` is whether the next one begins with a
     /// vowel, and none at the end of a phrase.
     fn word(&self, word: &str, before: &str, next: Option<bool>) -> String {
+        let (name, word) = (word, &*word.chars().map(plain).collect::<String>());
         let small = word.to_lowercase();
         let own = match (&*small, next) {
             ("a", Some(_)) => "ɐ",
@@ -158,7 +170,8 @@ impl English {
         let last = || self.last.get(&small).filter(|_| next.is_none());
         let said = verb.or_else(last).cloned();
         let said = said.or_else(|| self.known(&self.words, word)).or_else(|| self.known(&self.more, word));
-        let said = said.unwrap_or_else(|| self.unknown(word));
+        let said = said.filter(|said| means(said, name));
+        let said = said.unwrap_or_else(|| self.unknown(name));
         // One with a capital is never without any stress.
         if small == word { said } else { stressed(said) }
     }
@@ -186,11 +199,7 @@ impl English {
         };
         let s = stem("'s", "").or_else(|| stem("s", "")).or_else(|| stem("es", "")).or_else(|| stem("ies", "y"));
         if let Some(said) = s.or_else(|| letters("'s")).or_else(|| letters("s")) {
-            return Some(match said.chars().next_back()? {
-                'p' | 't' | 'k' | 'f' | 'θ' => said + "s",
-                's' | 'z' | 'ʃ' | 'ʒ' | 'ʧ' | 'ʤ' => said + "ᵻz",
-                _ => said + "z",
-            });
+            return Some(with_s(said));
         }
         let ed = stem("d", "").or_else(|| stem("ed", "")).or_else(|| stem("ied", "y"));
         if let Some(said) = ed.or_else(|| doubled("ed")) {
@@ -205,16 +214,26 @@ impl English {
         ing.map(|said| stressed(flapped(said) + "ɪŋ"))
     }
 
-    /// A word with hyphens by its parts, one of two known words by these, and any other by its letters.
+    /// A word with hyphens by its parts, one of two known words by these, and any other by its letters: as
+    /// a name that one reads for the first time, or each by its own if one can't, or it is short for something.
     fn unknown(&self, word: &str) -> String {
         if word.contains('-') {
             return word.split('-').map(|part| self.word(part, "", Some(false))).collect::<Vec<_>>().join(" ");
         }
-        let two = (STEM..word.len()).rev().filter_map(|at| word.split_at_checked(at)).find_map(|(one, other)| {
-            let other = self.known(&self.words, other).filter(|_| other.len() >= STEM)?;
+        if let Some(name) = word.strip_suffix("'s") {
+            return with_s(self.word(name, "", Some(false)));
+        }
+        let (name, word) = (word, &*word.chars().map(plain).collect::<String>());
+        // Of two of three letters each it is rather a name, such as `Ayelet`.
+        let two = (STEM..word.len()).rev().filter(|_| word.len() > 2 * STEM).filter_map(|at| word.split_at_checked(at));
+        let two = two.filter(|(_, other)| other.len() >= STEM).find_map(|(one, other)| {
+            let other = self.known(&self.words, other)?;
             Some(self.known(&self.words, one)? + &other.replace('ˈ', "ˌ"))
         });
-        two.unwrap_or_else(|| self.spelled(word))
+        let (small, length) = (word.chars().all(char::is_lowercase), word.len());
+        let short = length <= CAPITALS && (word.chars().all(char::is_uppercase) || small && begins_oddly(word))
+            || length <= SMALL && small;
+        two.or_else(|| pronounced(name).filter(|_| !short)).unwrap_or_else(|| self.spelled(word))
     }
 
     /// The letters by their names, with the stress on the last.
@@ -226,6 +245,38 @@ impl English {
             None => said,
         }
     }
+}
+
+/// Whether a word in small letters begins with two consonants as none does.
+fn begins_oddly(word: &str) -> bool {
+    let two = word.get(..2).filter(|two| !two.contains(['a', 'e', 'i', 'o', 'u', 'y']));
+    two.is_some_and(|two| !BEGINNINGS.split(' ').any(|own| own == two))
+}
+
+/// Whether what is `said` for a word without accents is this `name`, too: `Nicolás` is not `Nicolas`, as its
+/// accent tells where the stress is. An `é` does only as the last vowel: not in `Céline`.
+fn means(said: &str, name: &str) -> bool {
+    let small = name.to_lowercase();
+    let last = small.rsplit_once('é').is_some_and(|(_, end)| !end.contains(|c| "aeiouy".contains(plain(c))));
+    let marked = name.starts_with(char::is_uppercase) && (last || small.contains(['á', 'í', 'ó', 'ú', 'ñ']));
+    // Whether the first vowel has the stress, and how many follow the one that has.
+    let place = |said: &str| {
+        let is_vowel = |c| VOWELS.contains(c) || c == 'ᵊ';
+        let (before, after) = said.split_once('ˈ')?;
+        Some((!before.contains(is_vowel), after.chars().filter(|c| is_vowel(*c)).count()))
+    };
+    let own = pronounced(name).filter(|_| marked);
+    own.is_none_or(|own| place(said) == place(&own) && (!small.contains('ñ') || said.contains("nj")))
+}
+
+/// Of more than one, or of whose something is.
+fn with_s(said: String) -> String {
+    let ending = match said.chars().next_back() {
+        Some('p' | 't' | 'k' | 'f' | 'θ') => "s",
+        Some('s' | 'z' | 'ʃ' | 'ʒ' | 'ʧ' | 'ʤ') => "ᵻz",
+        _ => "z",
+    };
+    said + ending
 }
 
 /// Before an ending with a vowel.
@@ -277,6 +328,7 @@ mod tests {
             "IT": { "DEFAULT": "ɪt", "NOUN": null }, "it": "ɪt", "and": "ænd", "Mia": "mˈiə", "for": "fɔɹ",
             "record": { "DEFAULT": "ɹˈɛkəɹd", "VERB": "ɹəkˈɔɹd" }, "by": { "DEFAULT": "bI", "None": "bˈI" },
             "wait": "wˈAt", "run": "ɹˈʌn", "use": "jˈuz", "box": "bˈɑks", "city": "sˈɪɾi", "go": "ɡˌO", "hour": "ˈWəɹ",
+            "nicolas": "nˈɪkləs", "sofia": "sOfˈiə",
             "carry": "kˈæɹi", "day": "dˈA", "light": "lˈIt", "to": "tu", "stop": "stˈɑp", "end": "ˈɛnd"
         }"#;
         English::new(words.as_bytes(), r#"{ "olga": "ˈOlɡə", "days": "no" }"#.as_bytes()).unwrap()
@@ -323,6 +375,11 @@ mod tests {
         assert_eq!(said("daylight"), "dˈAlˌIt");
         assert_eq!(said("day-light"), "dˈA lˈIt");
         assert_eq!(said("pfft"), "pˌiˌɛfˌɛftˈi");
+        assert_eq!(said("PITU and Pitu"), "pˌiˌItˌijˈu ænd pˈitu", "by its letters if it is short for something");
+        assert_eq!(said("spud tipu fudi"), "spˈud tˈipu fˈudi");
+        assert_eq!(said("TPUD AND IT"), "tˌipˌijˌudˈi ænd ɪt", "small there, and no beginning of a word");
+        assert_eq!(said("Nicolas and Nicolás and Sofía"), "nˈɪkləs ænd nˌikOlˈɑs ænd sOfˈiə");
+        assert_eq!(said("Nuño's and Stoplight"), "nˈunjOz ænd stˈɑplˌIt");
     }
 
     #[test]
@@ -347,7 +404,7 @@ mod tests {
     fn no_text_makes_it_fail() {
         let signs = [
             "", " ", "\n", ".", "…", "'", "’", "-", "a", "É", "ß",
-            "İ", "ŉ", "中", "🙂", "\u{301}", "\0", "$", "9", ",", ":", "th", "“", "IT",
+            "İ", "ŉ", "中", "🙂", "\u{301}", "\0", "$", "9", "ñ", "ł", ",", ":", "th", "“", "IT",
         ];
         let english = english();
         let mut seed = 1u64;

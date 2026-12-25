@@ -399,6 +399,12 @@ impl Backdrop {
         self.world.as_ref().filter(|_| things.is_some())
     }
 
+    /// Where the world that shows is seen from, if its app has it go to places and it rests at one.
+    pub fn rests(&self) -> Option<Pose> {
+        let world = self.world.as_ref().filter(|world| world.is_there())?;
+        lock(&world.ground.sight).rests()
+    }
+
     /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
     fn becomes(&mut self, world: World) {
         let (step, steps) = (self.watch.step(), world.steps.len());
@@ -705,7 +711,7 @@ impl World {
     fn goes_on(&self) -> bool {
         let comes = lock(&self.small).is_some();
         let sight = lock(&self.ground.sight);
-        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.rests() < 1.0
+        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.calm() < 1.0
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
@@ -713,10 +719,10 @@ impl World {
     /// shows then, if one does.
     pub(super) fn places(&self, time: Duration, to: &mut [Place]) -> Option<Opening> {
         let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, to);
-        let (seen, rests) = {
+        let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
-            (sight.now(), sight.rests())
+            (sight.now(), sight.calm())
         };
         let (small, mut opening) = (lock(&self.small).clone(), None);
         let high = in_high(&self.weighs, &self.gives, step, &seen);
@@ -731,7 +737,7 @@ impl World {
                 goes_on |= moves.goes_on(model);
                 let places = from.all(pose, &model.parts, poses);
                 if let Some(small) = small.as_ref().filter(|small| small.node == *node) {
-                    opening = small.at(&places, rests);
+                    opening = small.at(&places, calm);
                 }
                 to.copy_from_slice(&places);
             }

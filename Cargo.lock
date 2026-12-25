@@ -2762,6 +2762,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qdos-speaker"
+version = "0.1.0"
+dependencies = [
+ "eyra",
+ "qdos",
+ "rustix 1.1.4",
+ "speaker",
+]
+
+[[package]]
 name = "qdos-stress"
 version = "0.1.0"
 dependencies = [
@@ -2849,6 +2859,7 @@ dependencies = [
  "ash-window",
  "copypasta",
  "glasses",
+ "models",
  "panels",
  "portal",
  "qdos",
@@ -3826,13 +3837,16 @@ dependencies = [
 name = "speaker"
 version = "0.1.0"
 dependencies = [
+ "conduits",
  "pinned",
  "pulse",
+ "qdos",
  "rten",
  "rten-tensor",
  "rustix 1.1.4",
  "serde",
  "serde_json",
+ "speech",
  "toml",
 ]
 

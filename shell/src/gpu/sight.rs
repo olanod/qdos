@@ -34,7 +34,7 @@ impl Seen {
 }
 
 /// How long what is to be read in a world takes to go as that sets out, and to come as it is at rest.
-const RESTS: Duration = Duration::from_millis(250);
+const CALMS: Duration = Duration::from_millis(250);
 
 /// How a world is seen now.
 #[derive(Default)]
@@ -51,7 +51,7 @@ pub struct Sight {
     fades: Duration,
     /// When it was drawn last, if it was on its way then.
     at: Option<Duration>,
-    /// How far from rest it is, from 0 to 1.
+    /// How far from calm it is, from 0 to 1.
     stirs: f32,
 }
 
@@ -84,7 +84,7 @@ impl Sight {
     /// Goes on until `time`.
     pub fn goes(&mut self, time: Duration) {
         let past = self.at.replace(time).map_or(Duration::ZERO, |at| time.saturating_sub(at));
-        let part = past.div_duration_f32(RESTS);
+        let part = past.div_duration_f32(CALMS);
         self.stirs = (self.stirs + if self.goes_on() { part } else { -part }).clamp(0.0, 1.0);
         let Some(way) = &mut self.way else { return };
         way.goes(past, &mut self.after);
@@ -104,9 +104,15 @@ impl Sight {
         self.way.as_ref().is_some_and(|way| !way.is_over()) || self.then.is_some() || self.haze > 0.0
     }
 
-    /// How far it is at rest: what is to be read in it comes and goes by this.
-    pub fn rests(&self) -> f32 {
+    /// How calm it is, from 0 to 1: that begins as it `rests`, and is all a moment later. What is to be read in it
+    /// comes and goes by this.
+    pub fn calm(&self) -> f32 {
         1.0 - self.stirs
+    }
+
+    /// Where it rests, if it does and no haze is before it: where it was to be in the end.
+    pub fn rests(&self) -> Option<Pose> {
+        self.to.filter(|_| !self.goes_on())
     }
 
     /// Where the world is from the eye, and where it will be in the end.
@@ -358,16 +364,16 @@ mod tests {
     #[test]
     fn it_comes_to_rest_after_its_way() {
         let mut sight = at(ON_TOP);
-        assert_eq!(sight.0.rests(), 1.0);
+        assert_eq!(sight.0.calm(), 1.0);
         sight.0.becomes(Some(&moves(AFAR, SECOND)));
-        goes(&mut sight, RESTS / 2);
-        assert!((0.3..0.7).contains(&sight.0.rests()));
+        goes(&mut sight, CALMS / 2);
+        assert!((0.3..0.7).contains(&sight.0.calm()));
         goes(&mut sight, SECOND / 2);
-        assert_eq!(sight.0.rests(), 0.0);
+        assert_eq!(sight.0.calm(), 0.0);
         goes(&mut sight, SECOND * 2 / 5);
-        assert!(!sight.0.goes_on() && sight.0.rests() < 0.2);
-        goes(&mut sight, RESTS + FRAME);
-        assert_eq!(sight.0.rests(), 1.0);
+        assert!(!sight.0.goes_on() && sight.0.calm() < 0.2);
+        goes(&mut sight, CALMS + FRAME);
+        assert_eq!(sight.0.calm(), 1.0);
     }
 
     /// How far the eye is from the origin, in the world's own metres.
@@ -612,6 +618,22 @@ mod tests {
         goes(&mut sight, 40 * FRAME);
         sight.0.becomes(None);
         assert!((sight.0.now(), sight.0.haze()) == ([Pose::IDENTITY; 2], 0.0) && !sight.0.goes_on());
+    }
+
+    /// It rests where it was to be in the end, once no haze is before it, and nowhere on the way.
+    #[test]
+    fn it_rests_where_it_was_to_be() {
+        let mut sight = at(ON_TOP);
+        assert_eq!((sight.0.rests(), Sight::default().rests()), (Some(ON_TOP), None));
+        for (to, fades) in [(AFAR, false), (ON_TOP, true)] {
+            sight.0.becomes(Some(&Seen { fades, ..moves(to, SECOND) }));
+            let went = (0..150).map(|_| (goes(&mut sight, FRAME), sight.0.rests(), sight.0.calm()));
+            let (rests, calm): (Vec<_>, Vec<_>) = went.map(|(_, rests, calm)| (rests, calm)).unzip();
+            let first = rests.iter().position(Option::is_some).unwrap();
+            assert!((99..=102).contains(&first) && rests[first..].iter().all(|rests| *rests == Some(to)), "{first}");
+            // What is to be read comes from then on.
+            assert!(calm[first] == 0.0 && calm[first + 1] > 0.0, "{calm:?}");
+        }
     }
 
     #[test]

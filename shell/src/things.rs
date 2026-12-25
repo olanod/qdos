@@ -47,14 +47,13 @@ impl Stands {
 
     /// Takes in the file called `name`, if the document names it still: the things to show.
     pub fn came(&mut self, name: Name, Bytes(bytes): &Bytes) -> Option<Things> {
-        let mut named = self.named.iter().flat_map(|world| &world.things);
-        let is_model = named.clone().any(|thing| thing.files.first() == Some(&name));
-        let is_named = is_model || named.any(|thing| thing.files.contains(&name));
+        let named: Vec<_> = self.named.iter().flat_map(World::bodies).collect();
+        let is_model = named.iter().any(|files| files.first() == Some(&name));
+        let is_named = named.iter().any(|files| files.contains(&name));
         if is_named && matches!(self.files.get(&name), None | Some((File::Refused(_), _))) {
             if !self.has_room(bytes.len()) {
                 // What shows only until another body has come goes first.
-                let named: BTreeSet<_> =
-                    self.named.iter().flat_map(|world| &world.things).flat_map(|t| &t.files).collect();
+                let named: BTreeSet<_> = self.named.iter().flat_map(World::bodies).flatten().collect();
                 self.shows.retain(|(shown, _)| shown.files.iter().all(|file| named.contains(file)));
                 self.files.retain(|name, _| named.contains(name));
             }
@@ -88,7 +87,7 @@ impl Stands {
     /// showed last and in what it played, but where it is to be now. They are those given last, unless
     /// something differs but what they play and from where they are seen. That is as before too until all are whole.
     fn things(&mut self) -> Option<Things> {
-        let World { floor, seen, things } = self.named.as_ref()?;
+        let world @ World { floor, seen, things, ahead } = self.named.as_ref()?;
         let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
         let mut waits = false;
         if things.len() > GIVEN {
@@ -106,6 +105,11 @@ impl Stands {
                     };
                     shows.extend(last.zip(named.pose).map(there));
                 }
+            }
+        }
+        for name in ahead.iter().flatten() {
+            if let Some((File::Refused(why), _)) = self.files.get(name) {
+                refused.push(format!("a body that the world names ahead is not there: {why}"));
             }
         }
         let last = || self.given.as_ref().and_then(|given| given.seen.clone());
@@ -133,7 +137,7 @@ impl Stands {
         }
         self.shows = shows;
         let used: BTreeSet<_> =
-            things.iter().chain(self.shows.iter().map(|(shown, _)| shown)).flat_map(|t| &t.files).collect();
+            world.bodies().chain(self.shows.iter().map(|(shown, _)| &shown.files)).flatten().collect();
         self.files.retain(|name, _| used.contains(name));
         let same = |given: &Things| {
             let as_many = given.floor == floor && given.len() == self.shows.len() && *given.refused == refused;
@@ -217,11 +221,16 @@ mod tests {
     }
 
     fn world(things: Vec<Named>) -> Option<World> {
-        Some(World { floor: true, seen: None, things })
+        Some(World { floor: true, seen: None, things, ahead: vec![] })
     }
 
     fn came(stands: &mut Stands, file: &[u8]) -> Vec<(usize, Material, f32)> {
         shows(stands.came(name(file), &Bytes(file.to_vec())))
+    }
+
+    /// A place so high up.
+    fn to(up: f32) -> Pose {
+        Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }
     }
 
     /// A thing shows once all its files are there, in whatever order they come. As it is to look
@@ -260,6 +269,36 @@ mod tests {
         }
     }
 
+    /// The files of a body that is named ahead come and stay, and nothing else comes of that until a thing has it,
+    /// which then shows at once and holds up no way.
+    #[test]
+    fn a_body_named_ahead_is_there_as_a_thing_needs_it() {
+        let [satin, metal] = [Material::Satin, Material::Metal].map(files);
+        let mut stands = Stands::default();
+        let of = |things, ahead: &[&[Vec<u8>]], up| {
+            let seen = world::Seen { way: vec![(Some(to(up)), Duration::from_secs(1))], fades: false };
+            let ahead = ahead.iter().map(|files| files.iter().map(|file| name(file)).collect()).collect();
+            Some(World { floor: false, seen: Some(seen), things, ahead })
+        };
+        let is_seen = |things: &Things| things.seen.as_ref().unwrap().way[0].0;
+        stands.named(of(vec![thing(7, &satin, 0.0)], &[], 0.0));
+        satin.iter().for_each(|file| _ = came(&mut stands, file));
+        let first = stands.named(of(vec![thing(7, &satin, 0.0)], &[&metal], 1.0)).unwrap();
+        assert_eq!(is_seen(&first), to(1.0));
+        for file in &metal {
+            let still = stands.came(name(file), &Bytes(file.clone())).unwrap();
+            assert!(first.are(&still) && still.refused.is_empty());
+        }
+        let both = vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)];
+        let next = stands.named(of(both, &[], 2.0)).unwrap();
+        assert_eq!((next.len(), is_seen(&next)), (2, to(2.0)));
+        // One that can't be read is said, and one named no longer is gone.
+        stands.named(of(vec![thing(7, &satin, 0.0)], &[&[vec![9; 10]]], 2.0));
+        assert_eq!(stands.files.len(), 2);
+        came(&mut stands, &[9; 10]);
+        assert!(matches!(&refused(&stands)[..], [why] if why.starts_with("a body that the world names ahead")));
+    }
+
     /// They are the same things, for which no other world is made, unless something differs.
     #[test]
     fn things_that_stay_are_the_same() {
@@ -283,12 +322,12 @@ mod tests {
     fn things_are_the_same_from_everywhere() {
         let satin = files(Material::Satin);
         let mut stands = Stands::default();
-        let to = |up| (Some(Pose { at: [0.0, up, 0.0], ..Pose::IDENTITY }), Duration::from_secs(1));
+        let to = |up| (Some(to(up)), Duration::from_secs(1));
         let seen =
             |things: Things| things.seen.map(|seen| seen.way.iter().map(|(pose, _)| pose.at[1]).collect::<Vec<_>>());
         let mut named = |floor, way: &[_], things: &[Named]| {
             let seen = Some(world::Seen { way: way.to_vec(), fades: false });
-            stands.named(Some(World { floor, seen, things: things.to_vec() })).unwrap()
+            stands.named(Some(World { floor, seen, things: things.to_vec(), ahead: vec![] })).unwrap()
         };
         let one = [thing(7, &[], 0.0)];
         let first = named(false, &[to(-1.0)], &one);
@@ -316,10 +355,11 @@ mod tests {
             floor: false,
             seen: Some(world::Seen { way, fades: true }),
             things: two.to_vec(),
+            ahead: vec![],
         }));
         let last = last.unwrap();
         // The first way of a world has another made, which keeps what it needs for that.
-        let still = stands.named(Some(World { floor: false, seen: None, things: two.into() })).unwrap();
+        let still = stands.named(Some(World { floor: false, seen: None, things: two.into(), ahead: vec![] })).unwrap();
         assert!(still.len() == 1 && still.seen.is_none() && !still.are(&last));
         assert_eq!(seen(last), Some(vec![-4.0]));
     }

@@ -8,6 +8,7 @@ use std::{
 };
 
 use ash::{khr, vk};
+use models::Pose;
 use panels::Atlas;
 
 use super::{Backdrop, Canvas, FORMAT, Gpu, Target, Things};
@@ -117,6 +118,11 @@ impl Window {
     /// Where who looks from a place in the world this way looks on what a screen in it shows ([`Backdrop::looked_on`]).
     pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<[f32; 2]> {
         Some(self.backdrop.as_ref().filter(|_| self.has_world)?.looked_on(look)?.0)
+    }
+
+    /// Where the world rests, as `Backdrop::rests` says.
+    pub fn rests(&self) -> Option<Pose> {
+        self.backdrop.as_ref().filter(|_| self.has_world)?.rests()
     }
 
     /// Draws `scene`, with a `world` of these things behind it or its background alone, into the window, now of

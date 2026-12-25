@@ -8,13 +8,17 @@ publish = false
 description = "Says a text"
 
 [dependencies]
+conduits = { path = "../support/conduits" }
 pinned = { path = "../support/pinned" }
+pulse = { path = "../support/pulse" }
+qdos = { path = "../qdos" }
 rten = { version = "0.28", features = ["random"] }
 rten-tensor = "0.28"
+rustix = { workspace = true, features = ["event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+speech = { path = "../support/speech" }
 
 [dev-dependencies]
-pulse = { path = "../support/pulse" }
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["net"] }
 toml = "1"
