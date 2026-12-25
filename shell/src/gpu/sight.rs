@@ -1,7 +1,13 @@
 //! From where a world is seen, as its app says. It goes from one place to the next softly, or a haze comes before
 //! all of it, in which it changes place.
 
-use std::{array, collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    array,
+    collections::VecDeque,
+    f32::consts::{PI, TAU},
+    sync::Arc,
+    time::Duration,
+};
 
 use glasses::Quat;
 use models::{Pose, limits};
@@ -101,8 +107,12 @@ impl Sight {
         self.haze * self.haze * (3.0 - 2.0 * self.haze)
     }
 }
+
 /// The way to a place. It goes there turned about the world's origin, and by even parts nearer to it or away from
 /// it, so that who is over a round ground stays over it, and larger or smaller likewise.
+///
+/// Named anew as it is turned nearly half round from the new end, there is no telling which way round is shorter: then
+/// it may swing aside for a moment, by a quarter at the most.
 struct Way {
     to: Pose,
     /// Where the origin is from the eye there, or was if it is at the eye.
@@ -110,10 +120,12 @@ struct Way {
     /// How far off it was as it began: how it is turned, and in which direction the origin is, each as a turn about an
     /// axis; how `high` it is, and its scale's logarithm.
     off: [f32; 8],
-    /// How fast that changes as it begins and as it ends, in the time of the whole way.
-    speeds: [[f32; 8]; 2],
-    /// The least that it was `high` at any end since it last came to rest.
-    least: f32,
+    /// How fast that changes as it begins, in the time of the whole way, and by which part of it that speed is gone.
+    begins: [(f32, f32); 8],
+    /// How fast it changes as it ends.
+    ends: [f32; 8],
+    /// The least and the most of how high it is and of its scale, as in `off`, at any end since it last came to rest.
+    within: [[f32; 2]; 2],
     /// How long it takes, and has taken.
     time: Duration,
     past: Duration,
@@ -123,7 +135,8 @@ impl Way {
     /// There already.
     fn at(to: Pose) -> Way {
         let (ahead, off) = (direction(to.at).unwrap_or(AHEAD), [0.0; 8]);
-        Way { to, ahead, off, speeds: [off; 2], least: high(&to), time: Duration::MAX, past: Duration::MAX }
+        let within = sized(&to).map(|is| [is; 2]);
+        Way { to, ahead, off, begins: [(0.0, 1.0); 8], ends: off, within, time: Duration::MAX, past: Duration::MAX }
     }
 
     /// Goes on for so long, and by the places `after` it.
@@ -152,9 +165,11 @@ impl Way {
         let mut way = Way { time, past: Duration::ZERO, ..Way::at(to) };
         way.ahead = direction(to.at).or(direction(now.at)).unwrap_or(AHEAD);
         way.off = way.off_at(&now);
-        way.least = self.least.min(way.least);
+        for ([least, most], [low, high]) in way.within.iter_mut().zip(self.within) {
+            (*least, *most) = (least.min(low), most.max(high));
+        }
         // By where it is a little before now and a little after.
-        const STEP: f32 = 0.01;
+        const STEP: f32 = 0.002;
         let [before, after_it] = [-STEP, STEP].map(|by| {
             let [a, b, c, d, e, f, up, larger] = way.off_at(&self.pose(self.past.div_duration_f32(self.time) + by));
             let [u, v, w, x, y, z, ..] = way.off;
@@ -167,18 +182,25 @@ impl Way {
         if high(&now) < 0.1 {
             begins[3..HIGH].fill(0.0);
         }
-        // No faster down than it can stop above the lowest end: a cubic that is so steep just touches it.
-        begins[HIGH] = begins[HIGH].max(-3.0 * (high(&now) - way.least));
+        // It brakes in time to stay between the least and the most of any end: what it began with takes it no further than
+        // the `room` up to there if it is gone in the time for three times that. Turned, it goes on by a quarter at most.
+        let brakes = |speed: f32, room: f32| (3.0 * room / speed.abs().max(1e-6)).clamp(1e-6, 1.0);
+        for (n, (is, [least, most])) in (HIGH..).zip(sized(&now).into_iter().zip(way.within)) {
+            way.begins[n] = (begins[n], brakes(begins[n], if begins[n] > 0.0 { most - is } else { is - least }));
+        }
+        for turn in [0..3, 3..HIGH] {
+            let by = brakes(length(array::from_fn(|n| begins[turn.start + n])), PI);
+            turn.for_each(|n| way.begins[n] = (begins[n], by));
+        }
         // It passes a place at the speed between those before and after it, so that it never turns back on the way: at
         // none if it is the last, or as it does turn back there.
-        let ends = after.front().map_or([0.0; 8], |(next, then)| {
+        way.ends = after.front().map_or([0.0; 8], |(next, then)| {
             let (off, as_long) = (way.off_at(next), time.div_duration_f32(*then));
             array::from_fn(|n| {
                 let [before, after] = [-way.off[n], as_long * off[n]];
                 if before * after > 0.0 { 2.0 * before * after / (before + after) } else { 0.0 }
             })
         });
-        way.speeds = [begins, ends];
         *self = way;
     }
 
@@ -188,10 +210,12 @@ impl Way {
 
     /// Where the world is so far through.
     fn pose(&self, through: f32) -> Pose {
-        let (left, [begins, ends]) = (1.0 - through, self.speeds);
+        let left = 1.0 - through;
         let [a, b, c, d, e, f, up, larger] = array::from_fn(|n| {
-            left * left * ((1.0 + 2.0 * through) * self.off[n] + through * begins[n])
-                - through * through * left * ends[n]
+            let (begins, gone) = self.begins[n];
+            let still = 1.0 - (through / gone).clamp(0.0, 1.0);
+            left * left * (1.0 + 2.0 * through) * self.off[n] + through * still * still * begins
+                - through * through * left * self.ends[n]
         });
         let Quat { w, x, y, z } = Quat::from_rotation_vector([a, b, c]) * turn(&self.to);
         let scale = self.to.scale[0] * larger.exp();
@@ -205,7 +229,8 @@ impl Way {
         let [a, b, c] = (turn(pose) * turn(&self.to).conjugate()).rotation_vector();
         let from = direction(pose.at).unwrap_or(self.ahead);
         let [d, e, f] = Quat::between(self.ahead, from).rotation_vector();
-        [a, b, c, d, e, f, high(pose) - high(&self.to), (pose.scale[0] / self.to.scale[0]).ln()]
+        let ([up, larger], [high, large]) = (sized(pose), sized(&self.to));
+        [a, b, c, d, e, f, up - high, larger - large]
     }
 }
 
@@ -218,6 +243,11 @@ const AHEAD: [f32; 3] = [0.0, 0.0, -1.0];
 /// far away.
 fn high(pose: &Pose) -> f32 {
     (length(pose.at) / pose.scale[0]).asinh()
+}
+
+/// How high it is, and its scale's logarithm.
+fn sized(pose: &Pose) -> [f32; 2] {
+    [high(pose), pose.scale[0].ln()]
 }
 
 fn turn(&Pose { turn: [x, y, z, w], .. }: &Pose) -> Quat {
@@ -237,7 +267,7 @@ fn direction(at: [f32; 3]) -> Option<[f32; 3]> {
 /// The same `turn` about its axis, the one way or the other round: that which is nearer to the `last`.
 fn near(last: [f32; 3], turn: [f32; 3]) -> [f32; 3] {
     let angle = length(turn).max(1e-6);
-    let other = turn.map(|c| c * (1.0 - std::f32::consts::TAU / angle));
+    let other = turn.map(|c| c * (1.0 - TAU / angle));
     let off = |turn: [f32; 3]| length([0, 1, 2].map(|n| turn[n] - last[n]));
     if off(other) < off(turn) { other } else { turn }
 }
@@ -273,8 +303,6 @@ pub fn shows(clip: &Matrix, middle: [f32; 3], radius: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{array, f32::consts::PI};
-
     use super::*;
     use crate::scene::{PANELS, Scene};
 
@@ -448,6 +476,63 @@ mod tests {
             }
             goes(&mut sight, SECOND);
             assert!(!sight.0.goes_on() && ends.contains(&sight.0.now()[0]));
+        }
+    }
+
+    /// Whatever ways are named and whenever, it is somewhere, no lower or higher, smaller or larger than at the ends
+    /// named, and goes no faster than its cubics may; and it comes to the last end.
+    #[test]
+    fn it_stays_within_what_is_named() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1 << 24) as f32
+        };
+        for nth in 0..300 {
+            let mut place = || {
+                // Each third time along an axis or half round one: opposite ends too.
+                let mut way = [0; 3].map(|_| random() - 0.5);
+                if random() < 0.3 {
+                    way = array::from_fn(|n| if n == nth % 3 { way[n].signum() } else { 0.0 });
+                }
+                let (scale, away) = (0.01 * 1e4f32.powf(random()), 0.03 * 1e4f32.powf(random()));
+                let pose = Pose { at: way.map(|c| away * c / length(way)), scale: [scale; 3], ..Pose::IDENTITY };
+                turned(pose, way.map(|c| PI * c))
+            };
+            let begins = place();
+            let ways: Vec<Vec<_>> = (0..6).map(|nth| (0..=nth % 3).map(|_| place()).collect()).collect();
+            let (mut sight, mut last) = (at(begins), begins);
+            let mut within = sized(&begins).map(|is| [is; 2]);
+            for way in ways {
+                let way: Arc<[_]> =
+                    way.into_iter().map(|to| (to, SECOND.mul_f32(0.3 * 16f32.powf(random())))).collect();
+                for (to, _) in &*way {
+                    within = array::from_fn(|n| [within[n][0].min(sized(to)[n]), within[n][1].max(sized(to)[n])]);
+                }
+                sight.0.becomes(Some(&Seen { way, fades: false }));
+                for (pose, _) in goes(&mut sight, FRAME * (200.0 * random()) as u32) {
+                    // The shortest way is of 30 frames.
+                    const SHARE: f32 = 3.0 / 30.0;
+                    for ((is, was), [least, most]) in sized(&pose).into_iter().zip(sized(&last)).zip(within) {
+                        assert!((least - 1e-2..=most + 1e-2).contains(&is), "{nth}: {is} of {least} to {most}");
+                        assert!((is - was).abs() <= SHARE * (most - least) + 1e-2, "{nth}: from {was} to {is}");
+                    }
+                    let turns = length((turn(&pose) * turn(&last).conjugate()).rotation_vector());
+                    let round =
+                        direction(last.at).zip(direction(pose.at)).filter(|_| high(&last).min(high(&pose)) > 0.2);
+                    let round = round.map_or(0.0, |(was, is)| length(Quat::between(was, is).rotation_vector()));
+                    assert!(
+                        turns.max(round) < SHARE * 8.0 / 3.0 * PI,
+                        "{nth}: turned by {turns}, gone round by {round}"
+                    );
+                    last = pose;
+                }
+            }
+            let to = sight.0.now()[1];
+            goes(&mut sight, 15 * SECOND);
+            assert!(sight.0.now() == [to; 2] && !sight.0.goes_on(), "{nth}");
         }
     }
 
