@@ -22,7 +22,7 @@ use crate::{
         sight::Seen,
         world::{
             Thing,
-            tests::{RED, cube},
+            tests::{RED, cube, instances},
         },
     },
     scene::MARKER_UP,
@@ -687,6 +687,18 @@ fn a_world_has_so_many_parts() {
     let nine = shows(eight().chain([stands(9, 8)]).collect());
     assert!(nine == shows(eight().chain([stands(8, 9), stands(9, 8)]).collect()));
     assert!(nine != shows(eight().collect()));
+}
+
+/// The parts of its things are numbered from 1 on, also the first of the first thing.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn no_part_is_instance_0() {
+    let (card, gpu) = open();
+    let (mut model, group) = cube(Material::Satin, Detail::High);
+    model.groups[0].part = 0;
+    let first = Thing { model: Arc::new(model), groups: vec![Arc::new(group)], ..a_cube() };
+    let world = begun(&card, &gpu, &Things::new(true, [first, a_cube()]));
+    assert_eq!(instances(&world), [1, 4]);
 }
 
 fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {

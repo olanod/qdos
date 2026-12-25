@@ -52,7 +52,7 @@ pub(crate) use {screen::tests::board, world::tests::cube};
 
 use moves::Place;
 use picture::{PART, Reader, Used};
-use world::PARTS;
+use world::PLACES;
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -500,14 +500,14 @@ impl Gpu {
             let drawn = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
             let drawn = device.create_fence(&drawn, None).map_err(failed("creating a fence"))?;
             let shown = device.create_semaphore(shown, None).map_err(failed("creating a semaphore"))?;
-            let (size, usage) = (PLACES_AT + size_of::<[Place; PARTS]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
+            let (size, usage) = (PLACES_AT + size_of::<[Place; PLACES]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
             let (buffer, _, at) = mapped(device, &self.memory, size, usage)?;
             // Mapped for good, as its memory is never freed, and aligned to at least
             // 64 bytes; the vertices after the boxes, and the places after these, aligned to
             // theirs. Any bytes in it are boxes, vertices or places.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            let places = slice::from_raw_parts_mut(at.add(PLACES_AT).cast::<Place>(), PARTS);
+            let places = slice::from_raw_parts_mut(at.add(PLACES_AT).cast::<Place>(), PLACES);
             let used = Used {
                 device: device.clone(),
                 drawn,
