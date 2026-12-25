@@ -2444,7 +2444,7 @@ pub(crate) mod tests {
     }
 
     fn right(at: f32) -> models::Pose {
-        models::Pose { at: [at, 0.0, 0.0], ..models::Pose::IDENTITY }
+        models::Pose { at: [at, -4.3, 0.1], turn: [0.1, 0.7, -0.2, 0.6], scale: [0.17; 3] }
     }
 
     /// The app whose world shows hears once that it is there each time that it has it go elsewhere, also if that is where
