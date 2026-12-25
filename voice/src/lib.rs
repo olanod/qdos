@@ -49,7 +49,6 @@ mod finder;
 mod maths;
 mod microphone;
 mod pause;
-mod pinned;
 mod process;
 mod weights;
 

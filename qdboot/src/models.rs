@@ -41,11 +41,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_list_of_what_hears_loads() {
+    fn the_lists_load() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let path = root.join("voice/models.toml");
-        let list = List::load(&path).unwrap();
-        assert_eq!(list.files.len(), 4);
-        assert_eq!(crate::licences::read(&list.licences, &path, &root).unwrap().len(), 1);
+        for (list, files, licences) in [("voice/models.toml", 4, 1), ("speaker/models.toml", 5, 2)] {
+            let path = root.join(list);
+            let list = List::load(&path).unwrap();
+            assert_eq!(list.files.len(), files);
+            assert_eq!(crate::licences::read(&list.licences, &path, &root).unwrap().len(), licences);
+        }
     }
 }

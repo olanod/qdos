@@ -23,7 +23,10 @@ use s4_protocol::{
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
-use crate::world::{Body, Plays, Seen, WAY, fades, goes, thing, without_floor};
+use crate::{
+    panel::{Place, stands},
+    world::{Body, Plays, Seen, WAY, fades, goes, thing, without_floor},
+};
 
 mod blobs;
 mod files;
@@ -580,27 +583,44 @@ fn an_app_is_told_a_new_size_of_its_view() {
     assert!(node(&client, "text", "40 by 12").is_some());
 }
 
-/// An app's view stands at the side if it wants to and the shell has such a place, over each conduit.
-#[test]
-fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
-    for (has_side, wants, is) in [(true, true, true), (true, false, false), (false, true, false)] {
-        let connect =
-            |socket| Client::connect(socket, VIEWPORT, Offers { side: has_side, ..Offers::default() }).unwrap();
-        let (shell, view) = pair();
-        let (mut client, mut server) = (connect(shell), Server::new(view, Size).unwrap());
-        if wants {
-            server = server.at_side();
-        }
-        for _ in 0..2 {
-            turn(&mut server);
-            assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
-            assert_eq!(client.is_at_side(), is, "{has_side} {wants}");
-            assert!(client.link.state.negotiated_grants().facilities.is_empty());
-            let (shell, view) = pair();
-            client = connect(shell);
-            server.reconnect(view).unwrap();
-        }
+/// Whether its panel stands at the side, and a button that changes that.
+struct Aside(bool);
+
+impl App for Aside {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let page = view::column().text(format!("aside: {}", self.0)).button("go", ());
+        View::new(if self.0 { page.child(stands(Place::Side).unwrap()) } else { page })
     }
+
+    fn update(&mut self, _go: (), _cx: &mut Cx<()>) {
+        self.0 = !self.0;
+    }
+}
+
+/// A panel stands where its view says, as long as that does; and a place that there is not is none.
+#[test]
+fn a_panel_stands_where_its_view_says() {
+    let (mut client, mut server) = connect(Aside(true));
+    assert_eq!(client.place(), None);
+    hello(&mut client, &mut server);
+    for aside in [true, false, true] {
+        assert!(node(&client, "text", &format!("aside: {aside}")).is_some());
+        assert_eq!(client.place(), aside.then_some(Place::Side));
+        press(&mut client, "go");
+        turn(&mut server);
+        patch(&mut client);
+    }
+    let says = |place: Value| {
+        let place = vec![("place".to_string(), place)].into();
+        let stands = WidgetInstance { props: place, ..WidgetInstance::leaf(2, panel::kind().unwrap()) };
+        let column = kind("s4.column", 1).unwrap();
+        panel::of(&WidgetInstance { children: vec![stands], ..WidgetInstance::leaf(1, column) })
+    };
+    let places = ["side", "top", "under"].map(|place| says(Value::Text(place.into())));
+    assert_eq!(places, [Some(Place::Side), Some(Place::Top), None]);
+    assert_eq!(says(Value::Bool(true)), None);
 }
 
 /// A world is there as an app's view says so and only if the app may have one: without it the view is as
@@ -610,7 +630,7 @@ fn a_view_stands_at_the_side_if_both_sides_have_it_so() {
 fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
     for may in [true, false] {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may, ..Offers::default() }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may }).unwrap();
         let mut server = Server::new(view, Garden(false)).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.drawing().is_some());
@@ -686,7 +706,7 @@ fn a_world_goes_by_a_way() {
     let way = [(Garden::SEEN, Duration::ZERO), (nowhere, Duration::from_secs(1)), (Garden::POSE, Duration::MAX)];
     let seen = |way: &[(Pose, Duration)]| {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
         turn(&mut Server::new(view, Goes(way.to_vec())).unwrap());
         until(&mut client, |client| client.world().is_some());
         client.world().unwrap().seen.unwrap()

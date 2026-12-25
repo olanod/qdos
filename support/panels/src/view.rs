@@ -131,6 +131,13 @@ pub struct Level {
     scrolls: Vec<(Rect, NodeId, bool)>,
 }
 
+impl Level {
+    /// Where the look comes on something, in no matter which order: on what it could press, or on a surface.
+    pub fn covers(&self) -> impl Iterator<Item = Rect> {
+        self.hits.iter().map(|&(rect, _)| rect)
+    }
+}
+
 /// Quads of a level that move together, by index: solid ones, and ink. They move in the box
 /// they are in, which shows whole: they are drawn where they rest.
 #[derive(Clone, Debug, PartialEq)]
@@ -755,9 +762,14 @@ impl Layout {
         drawing.view
     }
 
-    /// The surface that all is on, and what that is filled with: the ground of what is on it.
+    /// The surface that all is on, and what that is filled with: the ground of what is on it, which one
+    /// that is clear has only for the gap in the focus's ring.
     fn ground(&self) -> (&'static Surface, Role) {
-        if self.height > 0.0 { (&PANEL_OVER, Role::Surface) } else { (&PANEL, Role::Panel) }
+        match self.height > 0.0 {
+            true => (&PANEL_OVER, Role::Surface),
+            false if self.clear => (&Surface::NONE, Role::Panel),
+            false => (&PANEL, Role::Panel),
+        }
     }
 }
 
