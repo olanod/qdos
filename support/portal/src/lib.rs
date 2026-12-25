@@ -1,5 +1,6 @@
 //! A file that the user chooses in their desktop's own dialog, which its portal opens
-//! (`org.freedesktop.portal.FileChooser`), over the bus of the user's session.
+//! (`org.freedesktop.portal.FileChooser`), and a notice that their desktop shows, over the bus of
+//! the user's session.
 //!
 //! The bus is the user's own, and is believed. But any program of the session may send to this one
 //! over it, so what comes is read only as far as this:
@@ -24,7 +25,14 @@
 mod bus;
 mod wire;
 
-use std::{env, error::Error, ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+use std::{
+    env,
+    error::Error,
+    ffi::OsString,
+    os::unix::ffi::OsStringExt,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use percent_encoding::percent_decode_str;
 
@@ -33,6 +41,10 @@ use wire::{Message, Reader};
 
 /// The portal's name on the bus.
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
+/// What shows notices, by its name on the bus.
+const NOTICES: &str = "org.freedesktop.Notifications";
+/// How long it may take to do so. It may have to start first.
+const SHOWS: Duration = Duration::from_secs(5);
 
 pub type Failure = Box<dyn Error + Send + Sync>;
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -42,8 +54,45 @@ pub type Result<T, E = Failure> = std::result::Result<T, E>;
 /// long as the file is `wanted`; after that, within a second, the dialog closes and this fails.
 /// It fails too where there is no portal, or it has no such dialog.
 pub fn choose(title: &str, endings: &[String], wanted: impl Fn() -> bool) -> Result<Option<PathBuf>> {
-    let addresses = env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
-    choose_on(&addresses, title, endings, wanted)
+    choose_on(&addresses(), title, endings, wanted)
+}
+
+/// Has the desktop show a notice by the `program`, as when it can't open its window and nobody sees
+/// what it prints. In the `text` a `<` or `&` may begin markup. It fails if nothing has shown it
+/// within 5 s.
+pub fn notice(program: &str, text: &str) -> Result<()> {
+    let until = Instant::now() + SHOWS;
+    notice_on(&addresses(), program, text, || Instant::now() < until)
+}
+
+/// Where the bus of the user's session is.
+fn addresses() -> String {
+    env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default()
+}
+
+fn notice_on(addresses: &str, program: &str, text: &str, wanted: impl Fn() -> bool) -> Result<()> {
+    let mut bus = Bus::connect(addresses, wanted)?;
+    bus.ask("Hello", "", |_| {})?;
+    let to = [NOTICES, "/org/freedesktop/Notifications", NOTICES];
+    let call = bus.call(to, "Notify", "susssasa{sv}i", |call| {
+        call.text(program);
+        // In place of no other, and without an icon.
+        call.number(0);
+        call.text("");
+        call.text(program);
+        call.text(text);
+        // Nothing to press, nothing more to tell, and it stays until the user closes it.
+        call.number(0);
+        call.array(|_| {});
+        call.number(0);
+    })?;
+    // Whoever says so: nothing hangs on it but whether this is over.
+    bus.wait(|message| match message.kind {
+        _ if message.answers != Some(call) => None,
+        wire::REPLY => Some(Ok(())),
+        wire::ERROR => Some(Err(message.failed())),
+        _ => None,
+    })?
 }
 
 /// Chooses it by the portal on the bus at one of the `addresses`. As the connection ends, the portal
@@ -273,14 +322,9 @@ pub(crate) mod tests {
         Some(call)
     }
 
-    /// A user who chooses, on a bus of their own that is in this process: as the portal is called
-    /// it sends what `calls` gives for that call. If that is nothing, there is no portal. The file is
-    /// wanted for 20 s at most.
-    fn chosen_on(
-        endings: &[&str],
-        calls: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
-        wanted: impl Fn() -> bool,
-    ) -> Result<Option<PathBuf>> {
+    /// The addresses of a bus that is in this process: as the portal is called, or what shows notices,
+    /// it sends what `calls` gives for that call. If that is nothing, there is no portal.
+    fn a_bus(calls: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static) -> String {
         static BUSES: AtomicU32 = AtomicU32::new(0);
         let name = format!("qdos-portal-{}-{}", process::id(), BUSES.fetch_add(1, Relaxed));
         let bus = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
@@ -295,7 +339,7 @@ pub(crate) mod tests {
             while let Some(call) = receive(&mut app) {
                 let (method, id) = (Message::of(&call).unwrap().member.unwrap(), number(&call));
                 let replies = match method {
-                    "OpenFile" => calls(&call),
+                    "OpenFile" | "Notify" => calls(&call),
                     "StartServiceByName" => vec![fails(id, BUS)],
                     "GetNameOwner" if calls(&call).is_empty() => vec![fails(id, BUS)],
                     // Neither a stranger's word counts, nor what the bus says to another call.
@@ -313,10 +357,18 @@ pub(crate) mod tests {
                 let _ = replies.iter().try_for_each(|reply| app.write_all(reply));
             }
         });
-        let addresses = format!("tcp:host=localhost;unix:path=/none;unix:guid=1,abstract={}", name.replace('-', "%2d"));
+        format!("tcp:host=localhost;unix:path=/none;unix:guid=1,abstract={}", name.replace('-', "%2d"))
+    }
+
+    /// What a user chooses on such a bus. The file is wanted for 20 s at most.
+    fn chosen_on(
+        endings: &[&str],
+        calls: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<PathBuf>> {
         let endings: Vec<_> = endings.iter().map(|ending| ending.to_string()).collect();
         let until = Instant::now() + Duration::from_secs(20);
-        choose_on(&addresses, "A file for the notes", &endings, || Instant::now() < until && wanted())
+        choose_on(&a_bus(calls), "A file for the notes", &endings, || Instant::now() < until && wanted())
     }
 
     /// As the portal is called, it answers so.
@@ -449,6 +501,28 @@ pub(crate) mod tests {
         };
         let ended = chosen_on(&[], answers, || !OPENS.load(Relaxed));
         assert_eq!(ended.unwrap_err().to_string(), "it is no longer wanted");
+    }
+
+    /// It says whose it is and what the matter is, and stays; and one that isn't shown is an error.
+    #[test]
+    fn a_notice_is_shown_until_it_is_closed() {
+        let shown = |answers: fn(u32) -> Vec<u8>| {
+            let calls = move |call: &[u8]| {
+                let Message { types, mut body, .. } = Message::of(call).unwrap();
+                assert!(call.windows(NOTICES.len()).any(|name| name == NOTICES.as_bytes()));
+                assert_eq!(types, "susssasa{sv}i");
+                assert_eq!((body.text(), body.number(), body.text()), (Some("Notes"), Some(0), Some("")));
+                assert_eq!([body.text(), body.text()], [Some("Notes"), Some("No screen")]);
+                assert!(body.array(4).unwrap().is_read() && body.array(8).unwrap().is_read());
+                assert_eq!((body.number(), body.is_read()), (Some(0), true));
+                vec![reply(number(call) + 1, STRANGER, None, None), answers(number(call))]
+            };
+            let until = Instant::now() + SHOWS;
+            notice_on(&a_bus(calls), "Notes", "No screen", || Instant::now() < until).map_err(|e| e.to_string())
+        };
+        assert_eq!(shown(|call| reply(call, STRANGER, None, None)), Ok(()));
+        assert_eq!(shown(|call| fails(call, BUS)), Err("org.example.No".into()));
+        assert!(notice_on("", "Notes", "No screen", || true).is_err(), "no bus");
     }
 
     /// What an answer with this body, said to be of these `types`, comes to.
