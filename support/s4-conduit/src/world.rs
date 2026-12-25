@@ -141,6 +141,9 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
 /// haze is before it any more. So something can begin there, or what was left behind can go, however long it took. The
 /// first pose counts too, as the world shows; and one named again before the world set out, as it is there still.
 ///
+/// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
+/// never hears.
+///
 /// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
 /// may never come, as from a shell that draws no world: what the user needs should not wait for it.
 ///
@@ -185,7 +188,12 @@ pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
 /// [`thing`] that has this body later shows at once, and a way that is named with it begins at once.
 ///
 /// Name these after all things, as files come in the order of the document. Go on naming one until the document has
-/// a thing of that body, or the files are dropped. They take of the room for files, but of nothing else.
+/// a thing of that body, or the files are dropped.
+///
+/// What comes ahead never keeps out what a thing needs, so there is room for less of it: for
+/// [`AHEAD_FILES`](crate::AHEAD_FILES) files, and [`AHEAD_BYTES`](crate::AHEAD_BYTES) in all. A file past that doesn't
+/// come, and the log says so. Nor does it once a thing has that body, which then isn't drawn: only after a view that
+/// names it neither ahead nor in a thing.
 pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
     Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()))
 }

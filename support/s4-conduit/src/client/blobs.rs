@@ -8,7 +8,7 @@ use models::Name;
 use s4_protocol::{Close, FlowCredit, FlowData, FlowId, FlowOffer, PictureRef, ResourceId, ResourceOffer, Value};
 
 use super::{Bytes, Received};
-use crate::{MAX_SIDE, VIEW_PIXELS};
+use crate::{AHEAD_BYTES, AHEAD_FILES, MAX_SIDE, VIEW_PIXELS, WORLD_BYTES};
 
 /// The most bytes of a file that an app may have under way: so many come before a page that the
 /// app sends meanwhile, and are written before it takes the next press.
@@ -56,15 +56,23 @@ struct Coming {
 impl Blobs {
     /// Whether to take what is offered, of at most `longest` bytes: one of these
     /// `pictures`, a PNG of at most [`MAX_SIDE`] that has room in the view's [`VIEW_PIXELS`]; or one of
-    /// these `files` of its world, which is not looked at.
+    /// these `files` of the things in its world, or of those that it only names `ahead`, as far as there is room for
+    /// them. What a file is isn't looked at.
     ///
     /// Of two offers of one file the last counts: the app's document named it no longer, and then again,
     /// before the app was told that the first is taken, which it then closes.
-    pub fn offered(&mut self, offer: &ResourceOffer, pictures: &[PictureRef], files: &[Name], longest: u32) -> bool {
+    pub fn offered(
+        &mut self,
+        offer: &ResourceOffer,
+        pictures: &[PictureRef],
+        [files, ahead]: [&[Name]; 2],
+        longest: u32,
+    ) -> bool {
         let Some(name) = offer.digest else { return false };
         let picture = pictures.iter().find(|picture| picture.digest == name).copied().map(Is::Picture);
-        let Some(is) = picture.or(files.contains(&name).then_some(Is::File(name))) else { return false };
-        let Some(length) = offer.length.and_then(|length| u32::try_from(length).ok()) else { return false };
+        let is_file = files.contains(&name) || ahead.contains(&name);
+        let Some(is) = picture.or(is_file.then_some(Is::File(name))) else { return false };
+        let Some(offered) = offer.length.and_then(|length| u32::try_from(length).ok()) else { return false };
         self.taken.retain(|_, blob| blob.is.name() != name);
         let fits = match is {
             Is::Picture(picture) => {
@@ -77,11 +85,19 @@ impl Blobs {
                     && picture.width.max(picture.height) <= MAX_SIDE
                     && held + pixels(is) <= VIEW_PIXELS
             }
-            Is::File(_) => true,
+            Is::File(_) if files.contains(&name) => true,
+            Is::File(_) => {
+                let length = |blob: &Blob| u64::from(blob.length);
+                let all = self.taken.values().filter(|blob| matches!(blob.is, Is::File(_)));
+                let ahead = all.clone().filter(|blob| !files.contains(&blob.is.name()));
+                ahead.clone().count() < AHEAD_FILES.into()
+                    && ahead.map(length).sum::<u64>() + u64::from(offered) <= AHEAD_BYTES
+                    && all.map(length).sum::<u64>() + u64::from(offered) <= WORLD_BYTES + AHEAD_BYTES
+            }
         };
-        let taken = fits && length <= longest;
+        let taken = fits && offered <= longest;
         if taken {
-            self.taken.insert(offer.resource, Blob { is, length });
+            self.taken.insert(offer.resource, Blob { is, length: offered });
         }
         taken
     }

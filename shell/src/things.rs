@@ -7,12 +7,15 @@ use std::{
 
 use models::{Group, Model, Name};
 use s4_conduit::{
-    Bytes, WORLD_BYTES,
+    AHEAD_BYTES, Bytes, WORLD_BYTES,
     s4_protocol::{NodeId, WidgetInstance},
     world::{Named, World},
 };
 
 use crate::gpu::{GIVEN, Glass, Seen, Thing, Things};
+
+/// Why a thing is not drawn whose files were to come before it.
+const NO_ROOM: &str = "its files were named ahead, and there was no room for them";
 
 /// The world of a view, as far as its files came.
 #[derive(Default)]
@@ -47,17 +50,31 @@ impl Stands {
 
     /// Takes in the file called `name`, if the document names it still: the things to show.
     pub fn came(&mut self, name: Name, Bytes(bytes): &Bytes) -> Option<Things> {
-        let named: Vec<_> = self.named.iter().flat_map(World::bodies).collect();
-        let is_model = named.iter().any(|files| files.first() == Some(&name));
-        let is_named = named.iter().any(|files| files.contains(&name));
-        if is_named && matches!(self.files.get(&name), None | Some((File::Refused(_), _))) {
-            if !self.has_room(bytes.len()) {
+        let Some(world) = &self.named else { return None };
+        let is_model = world.bodies().any(|files| files.first() == Some(&name));
+        let mut ahead: BTreeSet<_> = world.ahead.iter().flatten().copied().collect();
+        let needed: BTreeSet<_> = world.things.iter().flat_map(|thing| &thing.files).copied().collect();
+        ahead.retain(|name| !needed.contains(name));
+        let is_ahead = ahead.contains(&name);
+        let is_new = matches!(self.files.get(&name), None | Some((File::Refused(_), _)));
+        if is_new && (is_ahead || needed.contains(&name)) {
+            // The conduit keeps what comes ahead to its own room, and it takes none of the things'.
+            let has_room = |files: &BTreeMap<Name, (File, usize)>| {
+                let others = files.iter().filter(|(name, _)| !ahead.contains(*name));
+                is_ahead || others.map(|(_, (_, bytes))| bytes).sum::<usize>() + bytes.len() <= WORLD_BYTES as usize
+            };
+            if !has_room(&self.files) {
                 // What shows only until another body has come goes first.
-                let named: BTreeSet<_> = self.named.iter().flat_map(World::bodies).flatten().collect();
-                self.shows.retain(|(shown, _)| shown.files.iter().all(|file| named.contains(file)));
-                self.files.retain(|name, _| named.contains(name));
+                let stays = |name: &Name| needed.contains(name) || ahead.contains(name);
+                self.shows.retain(|(shown, _)| shown.files.iter().all(stays));
+                self.files.retain(|name, _| stays(name));
             }
-            let file = if !self.has_room(bytes.len()) {
+            let all: usize = self.files.values().map(|(_, bytes)| bytes).sum();
+            if !is_ahead && all + bytes.len() > (WORLD_BYTES + AHEAD_BYTES) as usize {
+                // More than comes ahead: things that went, and may come back.
+                self.files.extend(ahead.iter().map(|name| (*name, (File::Refused(NO_ROOM.into()), 0))));
+            }
+            let file = if !has_room(&self.files) {
                 Err(format!("the world has files of over {WORLD_BYTES} bytes"))
             } else if is_model {
                 Model::read(bytes).map(|model| File::Model(Arc::new(model))).map_err(|e| e.to_string())
@@ -78,16 +95,17 @@ impl Stands {
         Some((*node, glass, view))
     }
 
-    /// Whether there is room for a file of so many `bytes`.
-    fn has_room(&self, bytes: usize) -> bool {
-        self.files.values().map(|(_, bytes)| bytes).sum::<usize>() + bytes <= WORLD_BYTES as usize
+    /// Takes in that the file called `name`, of a body that is named ahead, does not come: the things to show.
+    pub fn no_room(&mut self, name: Name) -> Option<Things> {
+        self.files.entry(name).or_insert_with(|| (File::Refused(NO_ROOM.into()), 0));
+        self.things()
     }
 
     /// The things to show: each as it is named once all its files are there, and until then as its node
     /// showed last and in what it played, but where it is to be now. They are those given last, unless
     /// something differs but what they play and from where they are seen. That is as before too until all are whole.
     fn things(&mut self) -> Option<Things> {
-        let world @ World { floor, seen, things, ahead } = self.named.as_ref()?;
+        let world @ World { floor, seen, things, .. } = self.named.as_ref()?;
         let (floor, mut shows, mut refused) = (*floor, Vec::new(), Vec::new());
         let mut waits = false;
         if things.len() > GIVEN {
@@ -105,11 +123,6 @@ impl Stands {
                     };
                     shows.extend(last.zip(named.pose).map(there));
                 }
-            }
-        }
-        for name in ahead.iter().flatten() {
-            if let Some((File::Refused(why), _)) = self.files.get(name) {
-                refused.push(format!("a body that the world names ahead is not there: {why}"));
             }
         }
         let last = || self.given.as_ref().and_then(|given| given.seen.clone());
@@ -269,34 +282,84 @@ mod tests {
         }
     }
 
+    /// A world without the shell's floor, seen from so high up, that names the bodies of these files ahead.
+    fn with_ahead(things: Vec<Named>, ahead: &[&[Vec<u8>]], up: f32) -> Option<World> {
+        let seen = world::Seen { way: vec![(Some(to(up)), Duration::from_secs(1))], fades: false };
+        let ahead = ahead.iter().map(|files| files.iter().map(|file| name(file)).collect()).collect();
+        Some(World { floor: false, seen: Some(seen), things, ahead })
+    }
+
+    fn is_seen(things: &Things) -> Pose {
+        things.seen.as_ref().unwrap().way[0].0
+    }
+
     /// The files of a body that is named ahead come and stay, and nothing else comes of that until a thing has it,
     /// which then shows at once and holds up no way.
     #[test]
     fn a_body_named_ahead_is_there_as_a_thing_needs_it() {
         let [satin, metal] = [Material::Satin, Material::Metal].map(files);
         let mut stands = Stands::default();
-        let of = |things, ahead: &[&[Vec<u8>]], up| {
-            let seen = world::Seen { way: vec![(Some(to(up)), Duration::from_secs(1))], fades: false };
-            let ahead = ahead.iter().map(|files| files.iter().map(|file| name(file)).collect()).collect();
-            Some(World { floor: false, seen: Some(seen), things, ahead })
-        };
-        let is_seen = |things: &Things| things.seen.as_ref().unwrap().way[0].0;
-        stands.named(of(vec![thing(7, &satin, 0.0)], &[], 0.0));
+        let one = || vec![thing(7, &satin, 0.0)];
+        stands.named(with_ahead(one(), &[], 0.0));
         satin.iter().for_each(|file| _ = came(&mut stands, file));
-        let first = stands.named(of(vec![thing(7, &satin, 0.0)], &[&metal], 1.0)).unwrap();
+        let first = stands.named(with_ahead(one(), &[&metal], 1.0)).unwrap();
         assert_eq!(is_seen(&first), to(1.0));
         for file in &metal {
-            let still = stands.came(name(file), &Bytes(file.clone())).unwrap();
-            assert!(first.are(&still) && still.refused.is_empty());
+            assert!(first.are(&stands.came(name(file), &Bytes(file.clone())).unwrap()));
         }
         let both = vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)];
-        let next = stands.named(of(both, &[], 2.0)).unwrap();
+        let next = stands.named(with_ahead(both, &[], 2.0)).unwrap();
         assert_eq!((next.len(), is_seen(&next)), (2, to(2.0)));
-        // One that can't be read is said, and one named no longer is gone.
-        stands.named(of(vec![thing(7, &satin, 0.0)], &[&[vec![9; 10]]], 2.0));
-        assert_eq!(stands.files.len(), 2);
-        came(&mut stands, &[9; 10]);
-        assert!(matches!(&refused(&stands)[..], [why] if why.starts_with("a body that the world names ahead")));
+        stands.named(with_ahead(one(), &[], 2.0));
+        assert_eq!(stands.files.len(), 2, "nothing is kept of what is named no longer");
+    }
+
+    /// One for which there is no room, or that can't be read, makes no other world. A thing that has it is not drawn,
+    /// which is said, and holds up no way. It is once the files came after all.
+    #[test]
+    fn a_body_named_ahead_may_not_come() {
+        let [satin, metal] = [Material::Satin, Material::Metal].map(files);
+        let mut stands = Stands::default();
+        let one = || vec![thing(7, &satin, 0.0)];
+        stands.named(with_ahead(one(), &[], 0.0));
+        satin.iter().for_each(|file| _ = came(&mut stands, file));
+        let first = stands.named(with_ahead(one(), &[&metal, &[vec![9; 10]]], 0.0)).unwrap();
+        assert!(first.are(&stands.came(name(&[9; 10]), &Bytes(vec![9; 10])).unwrap()));
+        for file in &metal {
+            assert!(first.are(&stands.no_room(name(file)).unwrap()));
+        }
+        let both = || vec![thing(7, &satin, 0.0), thing(8, &metal, 1.0)];
+        let next = stands.named(with_ahead(both(), &[], 1.0)).unwrap();
+        assert_eq!((next.len(), is_seen(&next)), (1, to(1.0)));
+        assert_eq!(refused(&stands), [format!("thing 1 of the world is not drawn: {NO_ROOM}")]);
+        stands.named(with_ahead(one(), &[], 1.0));
+        stands.named(with_ahead(both(), &[], 1.0));
+        metal.iter().for_each(|file| _ = came(&mut stands, file));
+        assert_eq!(stands.given.as_ref().unwrap().len(), 2);
+    }
+
+    /// The things have as much room beside what is ahead as without it, and none goes for that. Of things that went
+    /// more may be ahead than what comes so, and that makes room for others.
+    #[test]
+    fn what_is_ahead_keeps_nothing_out() {
+        let [satin, metal, glazed] = [Material::Satin, Material::Metal, Material::Glazed].map(files);
+        let [room, more] = [WORLD_BYTES, AHEAD_BYTES].map(|bytes| bytes as usize);
+        for (ahead, stays) in [(more, true), (more + 1, false)] {
+            let mut stands = Stands::default();
+            stands.named(with_ahead(vec![thing(7, &satin, 0.0)], &[], 0.0));
+            satin.iter().for_each(|file| _ = came(&mut stands, file));
+            // The group, which all have, takes all the room of the things but for one model, and that shows until another
+            // has come.
+            let model = glazed[0].len();
+            stands.files.get_mut(&name(&satin[1])).unwrap().1 = room - model;
+            stands.files.get_mut(&name(&satin[0])).unwrap().1 = model;
+            stands.named(with_ahead(vec![thing(7, &glazed, 0.0)], &[&metal], 0.0));
+            assert_eq!(came(&mut stands, &metal[0]), [(0, Material::Satin, 0.0)]);
+            stands.files.get_mut(&name(&metal[0])).unwrap().1 = ahead;
+            assert_eq!(came(&mut stands, &glazed[0]), [(0, Material::Glazed, 0.0)]);
+            let both = vec![thing(7, &glazed, 0.0), thing(8, &metal, 0.0)];
+            assert_eq!(stands.named(with_ahead(both, &[], 0.0)).unwrap().len(), 1 + usize::from(stays));
+        }
     }
 
     /// They are the same things, for which no other world is made, unless something differs.

@@ -128,7 +128,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
+    AHEAD_BYTES, AHEAD_FILES, Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
@@ -1113,7 +1113,8 @@ impl Viewer {
                     self.kept.received(client.documents());
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
-                    let files: BTreeSet<_> = world.iter().flat_map(|world| world.bodies()).flatten().copied().collect();
+                    let things = world.iter().flat_map(|world| &world.things);
+                    let files: BTreeSet<_> = things.flat_map(|thing| &thing.files).copied().collect();
                     let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
                     if end != self.goes.0 {
                         self.goes = (end, false);
@@ -1140,6 +1141,14 @@ impl Viewer {
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
                 Some(Received::File { name, bytes }) => {
                     let things = self.stands.came(name, &bytes);
+                    self.shows_things(things);
+                }
+                Some(Received::NoRoom(name)) => {
+                    if !mem::replace(&mut self.overfull, true) {
+                        let mib = AHEAD_BYTES >> 20;
+                        eprintln!("{}: its world names more ahead than {AHEAD_FILES} files or {mib} MiB", self.app);
+                    }
+                    let things = self.stands.no_room(name);
                     self.shows_things(things);
                 }
             }
@@ -2566,7 +2575,7 @@ pub(crate) mod tests {
         let small = |steps: &Steps| world(steps).small.unwrap();
         let (first, now) = (world(&steps), Instant::now());
         let old = small(&steps).nth;
-        let woken = Arc::new(AtomicUsize::new(0));
+        let woken = Arc::new(AtomicU64::new(0));
         let wakes = woken.clone();
         steps.viewer.wake = Some(Arc::new(move || _ = wakes.fetch_add(1, Ordering::Relaxed)));
         // Whether a press with the look there is of something; and what the app says then.
