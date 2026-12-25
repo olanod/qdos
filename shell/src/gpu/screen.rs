@@ -1,16 +1,18 @@
 //! A small view on a thing's screen. It lies some way behind that, as behind an opening whose corners are as round as
 //! the screen's: each eye sees another part of it past the edge. It is drawn as sharp as the panels, over all of the
-//! world and under them, and only while it can be read: from near by, not from far aside, and with the world at rest.
-//! Else the model's own screen shows, which is beneath it.
+//! world and under them; only its ground is drawn with the world, on the model's own screen, as that is far cheaper. It
+//! shows only while it can be read: from near by, not from far aside, and with the world at rest. Else the model's own
+//! screen does.
 
-use std::{array, f32::consts::SQRT_2, iter, sync::Arc};
+use std::{array, f32::consts::SQRT_2, sync::Arc};
 
 use models::{Group, Material, Model};
 use panels::{CH, LINE_HEIGHT, Role, SOLID};
 use s4_conduit::s4_protocol::{NodeId, Viewport};
+use spatial::Matrix;
 
 use super::{Told, moves::Place};
-use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Vertex, Went, multiply};
+use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Went, multiply};
 
 /// How many `ch` of body text go across a view on a screen, and how many lines down at the most.
 const COLUMNS: u32 = 18;
@@ -36,6 +38,8 @@ const ASIDE: [f32; 2] = [0.25, 0.45];
 /// is, and how round its corners are.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
+    /// Which of the model's screens it is.
+    screen: u8,
     part: usize,
     middle: [f32; 3],
     axes: [[f32; 3]; 3],
@@ -62,7 +66,8 @@ impl Glass {
         let [right, up] = [(screen.across, size[0]), (screen.down, -size[1])].map(|(side, by)| side.map(|c| c / by));
         let out = array::from_fn(|n| right[(n + 1) % 3] * up[(n + 2) % 3] - right[(n + 2) % 3] * up[(n + 1) % 3]);
         let middle = array::from_fn(|n| screen.corner[n] + (screen.across[n] + screen.down[n]) / 2.0);
-        let glass = Glass { part: on().next()?.0.part.into(), middle, axes: [right, up, out], size, radius };
+        let (part, axes) = (on().next()?.0.part.into(), [right, up, out]);
+        let glass = Glass { screen: nth as u8, part, middle, axes, size, radius };
         (glass.room().rows > 0).then_some(glass)
     }
 
@@ -106,32 +111,25 @@ impl Small {
     /// The `nth` view, of these `levels`, which are on none's plate, on the `glass` of the thing of this `node`.
     pub fn new(node: NodeId, glass: Glass, nth: u64, levels: &[panels::Level]) -> Small {
         let (ahead, room) = (Stand::default(), glass.room());
-        // Of one colour, it looks the same however far behind the opening it is. So it is in that, and only a pixel
-        // larger all around, for the edge to fade: the GPU's time goes by how much it covers.
-        let [x, y] = glass.size.map(|side| (side / glass.pixel() / 2.0 + 1.0) * PIXEL);
-        let corners = [[-x, y], [-x, -y], [x, -y], [x, -y], [x, y], [-x, y]];
-        let ground = |[x, y]: [f32; 2]| Vertex { at: [x, y, Opening::AT], uv: SOLID[0], color: GROUND.color() };
-        let back = Level { solid: corners.map(ground).into(), ..Level::empty(ahead, room) };
         let levels = levels.iter().map(|level| {
             // What is pressed is lighter, as on a panel, and at once.
             let down = level.raised.iter().filter(|raised| raised.is_down());
             let rising = down.map(|raised| (raised.clone(), Went::default())).collect();
             Level { rising, ..Level::new(ahead, room, &soft(level)) }
         });
-        Small { node, glass, nth, levels: iter::once(back).chain(levels).collect() }
+        Small { node, nth, levels: levels.collect(), glass }
     }
 
     /// Where it is, on the part of the thing's model that is at this place.
-    pub(super) fn at(&self, places: &[Place], shows: f32) -> Option<Opening> {
-        let Glass { part, middle, axes, size, radius } = &self.glass;
+    pub(super) fn at(self: &Arc<Self>, places: &[Place], shows: f32) -> Option<Opening> {
+        let Glass { part, middle, axes, size, radius, .. } = &self.glass;
         let place = places.get(*part)?;
         // How large the metres of a panel are there.
         let scale = self.glass.pixel() / PIXEL;
         let [right, up, out] = axes;
         let origin = array::from_fn(|n| middle[n] - out[n] * scale * FLAT * Opening::AT);
         Some(Opening {
-            nth: self.nth,
-            levels: self.levels.clone(),
+            small: self.clone(),
             origin: place.at(origin),
             axes: [(right, 1.0), (up, 1.0), (out, FLAT)].map(|(axis, by)| place.along(axis.map(|c| c * scale * by))),
             size: size.map(|side| side / scale),
@@ -158,8 +156,7 @@ fn soft(level: &panels::Level) -> panels::Level {
 /// size is in that space.
 #[derive(Clone)]
 pub(super) struct Opening {
-    nth: u64,
-    pub levels: Arc<[Level]>,
+    small: Arc<Small>,
     origin: [f32; 3],
     axes: [[f32; 3]; 3],
     size: [f32; 2],
@@ -204,24 +201,62 @@ impl Opening {
         let (through, _) = to(Opening::AT);
         let beyond = [0, 1].map(|n| (through[n].abs() - self.size[n] / 2.0 + self.radius).max(0.0));
         let is_in = way[2] < 0.0 && self.shows(eye) > 0.5 && beyond[0].hypot(beyond[1]) <= self.radius;
-        let room = self.levels.first()?.size;
+        let room = self.small.glass.room();
         let ([x, y], far) = to(-RADIUS);
         let middle = [room.pixel_width, room.pixel_height].map(|side| side as f32 / 2.0);
         let at = [middle[0] + x / PIXEL, middle[1] - y / PIXEL];
-        is_in.then_some((Looked { at, nth: self.nth }, far))
+        is_in.then_some((Looked { at, nth: self.small.nth }, far))
     }
 
-    /// What `quads.wgsl` is told of it for `eye`, if that can read it.
+    /// What it shows, in levels.
+    pub fn levels(&self) -> &[Level] {
+        &self.small.levels
+    }
+
+    /// The node of its thing, and which of the screens of that it is on.
+    pub fn screen(&self) -> (NodeId, u8) {
+        (self.small.node, self.small.glass.screen)
+    }
+
+    /// What `world.wgsl` is told of its ground for `eye`, if that can read it. The ground comes first, and then all
+    /// else out of its colour: half see-through, it would show how it is put together.
+    pub fn pane(&self, eye: &Eye) -> Option<Pane> {
+        let Glass { middle, axes: [right, up, _], size, radius, .. } = self.small.glass;
+        let [right, up] = [right, up].map(|way| [way[0], way[1], way[2], -dot(way, middle)]);
+        let shows = (2.0 * self.shows(self.within(eye.at))).min(1.0);
+        let pane = Pane { clip: eye.world_behind, right, up, size, radius, shows, ground: ground() };
+        (shows > 0.0).then_some(pane)
+    }
+
+    /// What `quads.wgsl` is told of it for `eye`, once that has its ground.
     pub fn told(&self, eye: &Eye) -> Option<Told> {
         let at = self.within(eye.at);
-        let shows = self.shows(at);
+        let shows = 2.0 * self.shows(at) - 1.0;
         let [x, y, z] = self.axes.map(|[x, y, z]| [x, y, z, 0.0]);
         let [a, b, c] = self.origin;
         let clip = multiply(&eye.world_behind, &[x, y, z, [a, b, c, 1.0]]);
         let Opening { size, radius, .. } = *self;
-        let ground = GROUND.color().map(|part| f32::from(part) / 255.0);
-        (shows > 0.0).then_some(Told { clip, size, radius, shows, eye: at, opening: Opening::AT, ground })
+        (shows > 0.0).then_some(Told { clip, size, radius, shows, eye: at, opening: Opening::AT, ground: ground() })
     }
+}
+
+/// What `world.wgsl` is told of the ground of a view, as it lays it out: what takes the world to clip space; how far to
+/// the right of the screen's middle, and how far up, a place in its part is; how large the screen is, and how round its
+/// corners are; and how much of the ground shows, and its colour.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Pane {
+    clip: Matrix,
+    right: [f32; 4],
+    up: [f32; 4],
+    size: [f32; 2],
+    radius: f32,
+    shows: f32,
+    ground: [f32; 4],
+}
+
+fn ground() -> [f32; 4] {
+    GROUND.color().map(|part| f32::from(part) / 255.0)
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -290,7 +325,7 @@ pub(crate) mod tests {
         let middle = Pose { at: [0.0, 0.0, -away], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
         let on = Pose { at: glass.middle.map(|c| -c), ..Pose::IDENTITY };
         let place = Place::new(&middle).of(&on);
-        Small::new(7, glass, 3, view.levels()).at(&[place, place], 1.0).unwrap()
+        Arc::new(Small::new(7, glass, 3, view.levels())).at(&[place, place], 1.0).unwrap()
     }
 
     /// Where the eye looks on it, towards what is so far to the right and up there.
@@ -345,19 +380,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Its ground fills the opening and is hardly larger: the GPU shades all of it, also what is past the edge.
-    #[test]
-    fn its_ground_is_as_large_as_the_opening() {
-        let opening = opening(1.5, 0.0);
-        for Vertex { at: [x, y, z], .. } in opening.levels[0].solid.iter() {
-            assert_eq!(*z, Opening::AT);
-            for (at, size) in [x, y].into_iter().zip(opening.size) {
-                let more = (at.abs() - size / 2.0) / PIXEL;
-                assert!((0.5..=2.0).contains(&more), "{more}");
-            }
-        }
-    }
-
     /// What is pressed on it is lighter at once.
     #[test]
     fn what_is_pressed_on_it_is_lighter() {
@@ -385,8 +407,14 @@ pub(crate) mod tests {
         let nothing = [const { None }; PANELS];
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, 0.8, None, &nothing);
         let eye = &scene.eyes([VIEWPORT.pixel_width, VIEWPORT.pixel_height])[0];
-        let shares =
-            [2.0, 8.0, 12.0, 14.0, 18.0].map(|away| opening(away, 0.0).told(eye).map_or(0.0, |told| told.shows));
-        assert!(shares[1] == 1.0 && shares[4] == 0.0 && (0.1..0.9).contains(&shares[3]), "{shares:?}");
+        // Its ground comes first, and then what is on it.
+        let shares = [8.0, 13.5, 14.5, 18.0].map(|away| {
+            let opening = opening(away, 0.0);
+            [opening.pane(eye).map(|pane| pane.shows), opening.told(eye).map(|told| told.shows)]
+        });
+        let [near, [ground, on_it], further, afar] = shares;
+        assert!(near == [Some(1.0); 2] && afar == [None; 2], "{shares:?}");
+        assert!(ground == Some(1.0) && on_it.is_some_and(|shows| shows < 0.9), "{shares:?}");
+        assert!(further[0].is_some_and(|shows| shows < 0.9) && further[1].is_none(), "{shares:?}");
     }
 }

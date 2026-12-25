@@ -31,7 +31,7 @@ use super::{
     moves::{Moves, Place},
     picture::{PART, lock},
     pipeline,
-    screen::{Looked, Opening, Small},
+    screen::{Looked, Opening, Pane, Small},
     set_layout,
     sight::{Seen, Sight, shows},
     staged,
@@ -470,7 +470,8 @@ pub struct Thing {
 struct Ground {
     device: Arc<ash::Device>,
     memory: vk::PhysicalDeviceMemoryProperties,
-    /// Of the sky, the floor, the shades and the things, in the order that they are drawn in.
+    /// Of the sky, the floor, the shades, the things and the ground of a view on a screen, in the order that they are
+    /// drawn in.
     pipelines: Vec<Pipeline>,
     sky: Drawn,
     floor: Drawn,
@@ -523,6 +524,12 @@ impl Ground {
                 draws(c"vs_floor", c"fs_floor"),
                 Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") },
                 Draws { bindings: &[Corner::BINDING, Place::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") },
+                Draws {
+                    bindings: &[Corner::BINDING, Place::BINDING],
+                    constants: size_of::<Pane>(),
+                    blended: true,
+                    ..draws(c"vs_pane", c"fs_pane")
+                },
             ] {
                 ground.pipelines.push(pipeline(&ground.device, render_pass, &Draws { sets, ..draws })?);
             }
@@ -557,10 +564,10 @@ impl Ground {
         // of four bytes.
         let shade = shade.map(|shade| unsafe { mesh(device, memory, &shade, &grid(1, 1)) });
         let [high, low] = shapes.map(|shape| {
-            shape.map(|Shape { corners, triangles, parts, .. }| -> Result<Drawn> {
+            shape.map(|Shape { corners, triangles, parts, screens, .. }| -> Result<Drawn> {
                 // SAFETY: as above.
                 let mesh = unsafe { mesh(device, memory, &corners, &triangles)? };
-                Ok(Drawn { mesh, parts })
+                Ok(Drawn { mesh, parts, screens })
             })
         });
         Ok((
@@ -632,8 +639,11 @@ impl World {
                     room = less;
                     weighs.push(weight);
                     let details = [&mut meshes.high, &mut meshes.low];
-                    let instances = details.into_iter().flatten().flat_map(|drawn| &mut drawn.parts);
-                    instances.for_each(|(instance, _)| *instance += first as u32);
+                    for drawn in details.into_iter().flatten() {
+                        let parts = drawn.parts.iter_mut().map(|(instance, _)| instance);
+                        let screens = drawn.screens.iter_mut().map(|(_, instance, _)| instance);
+                        parts.chain(screens).for_each(|instance| *instance += first as u32);
+                    }
                     stands.push(Stands::new(thing, meshes));
                 }
                 Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
@@ -800,12 +810,28 @@ impl World {
                 device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[pictures.set], &[]);
                 device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&told));
                 device.cmd_bind_vertex_buffers(commands, 1, &[places.0], &[places.1]);
-                for Drawn { mesh, parts } in all {
+                for Drawn { mesh, parts, .. } in all {
                     mesh.bind(commands);
                     for &(instance, Range { start, end }) in parts {
                         device.cmd_draw_indexed(commands, end - start, 1, start, 0, instance);
                     }
                 }
+            }
+        }
+        // Then the ground of the view, over the screen that has one.
+        let opening = lock(&self.opening);
+        let Some((opening, pane)) = opening.as_ref().and_then(|opening| Some((opening, opening.pane(eye)?))) else {
+            return;
+        };
+        let ((node, screen), &Pipeline { layout, handle }) = (opening.screen(), &pipelines[4]);
+        let Some(drawn) = stands.iter().find(|stands| stands.node == node).and_then(Stands::detail) else { return };
+        // SAFETY: as above.
+        unsafe {
+            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, handle);
+            device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&pane));
+            drawn.mesh.bind(commands);
+            for (_, instance, Range { start, end }) in drawn.screens.iter().filter(|(nth, ..)| *nth == screen) {
+                device.cmd_draw_indexed(commands, end - start, 1, *start, 0, *instance);
             }
         }
     }
@@ -840,18 +866,21 @@ fn in_a_line(faults: &[String]) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// A mesh, and which of its indices are of which instance: that is where they are, if it is a thing's.
+/// A mesh, and which of its indices are of which instance: that is where they are, if it is a thing's. And which of
+/// these are its screens', by their numbers.
 struct Drawn {
     mesh: Mesh,
     parts: Parts,
+    screens: Screens,
 }
 
 type Parts = Vec<(u32, Range<u32>)>;
+type Screens = Vec<(u8, u32, Range<u32>)>;
 
 impl Drawn {
     fn whole(mesh: Mesh) -> Drawn {
         let parts = vec![(0, 0..mesh.indices)];
-        Drawn { mesh, parts }
+        Drawn { mesh, parts, screens: Screens::new() }
     }
 }
 
@@ -891,6 +920,7 @@ struct Shape {
     corners: Vec<Corner>,
     triangles: Vec<u16>,
     parts: Parts,
+    screens: Screens,
     ends: Ends,
 }
 
@@ -1106,7 +1136,7 @@ impl Thing {
     fn in_detail(&self, detail: Detail) -> Result<Shape> {
         let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < REACH * REACH;
         let (mut corners, mut triangles, mut parts) = (Vec::new(), Vec::new(), Parts::new());
-        let mut ends = [[f32::MAX, f32::MIN]; 3];
+        let (mut screens, mut ends) = (Screens::new(), [[f32::MAX, f32::MIN]; 3]);
         let places = Place::new(&Pose::IDENTITY).all(
             &self.pose,
             &self.model.parts,
@@ -1122,6 +1152,9 @@ impl Thing {
             match parts.last_mut() {
                 Some((last, indices)) if *last == part => indices.end = to,
                 _ => parts.push((part, from..to)),
+            }
+            if let Material::Screen(nth) = placed.material {
+                screens.push((nth, part, from..to));
             }
             let ball = match placed.material {
                 Material::Satin => 0,
@@ -1148,7 +1181,7 @@ impl Thing {
                 corners.push(Corner { at: corner.at, normal: corner.normal, color: [r, g, b, ball] });
             }
         }
-        Ok(Shape { corners, triangles, parts, ends })
+        Ok(Shape { corners, triangles, parts, screens, ends })
     }
 }
 
@@ -1365,7 +1398,7 @@ pub(crate) mod tests {
         let cube = thing(&model, &[&group], pose);
         let mut room = Room { left: [3, 60, 30], ..Room::ALL };
         let [None, Some(shape)] = cube.placed(&mut room, false).unwrap() else { panic!() };
-        let Shape { corners, triangles, parts, ends } = shape;
+        let Shape { corners, triangles, parts, ends, .. } = shape;
         assert_eq!((corners.len(), triangles.len(), room.left), (24, 36, [2, 36, 18]));
         assert_eq!(parts, [(1, 0..36)]);
         let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);

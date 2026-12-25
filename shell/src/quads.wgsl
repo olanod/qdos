@@ -94,38 +94,32 @@ struct Behind {
     @location(1) color: vec4<f32>,
     // Where the eye sees it through the opening.
     @location(2) through: vec2<f32>,
-    // Where in its quad it is, from the top left.
-    @location(3) part: vec2<f32>,
+    // How far within a solid quad it is, from its left and top, and from its right and bottom.
+    @location(3) within: vec4<f32>,
 }
 
 @vertex
 fn vs_screen(vertex: Vertex, @builtin(vertex_index) index: u32) -> Behind {
-    // As `quad` in `scene.rs` has the corners.
-    var corners = array(vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
+    // From the top left of its quad, a bit for each corner as `quad` in `scene.rs` has them. For an array of them the
+    // board's driver would set 384 KiB aside at each draw.
+    let corner = vec2<f32>((vec2(0x16u, 0x0bu) >> vec2(index % 6u)) & vec2(1u));
+    // A solid quad says how large it is, and has a pixel more all around.
+    let within = vec4(corner, 1.0 - corner) * vertex.uv.xyxy - 1.0;
     let part = (told.eye.z - told.opening) / (told.eye.z - vertex.at.z);
     let through = mix(told.eye.xy, vertex.at.xy, part);
     // As far away as can be: under all that is on the panels.
     let at = told.clip * vec4(vertex.at, 1.0);
     let position = vec4(at.xy, 1e-6 * at.w, at.w);
-    return Behind(position, vertex.uv, vertex.color, through, corners[index % 6u]);
+    // It comes out of the colour of its ground.
+    let color = vec4(mix(told.ground.rgb, vertex.color.rgb, told.shows), vertex.color.a);
+    return Behind(position, vertex.uv, color, through, within);
 }
 
 @fragment
 fn fs_screen(behind: Behind) -> @location(0) vec4<f32> {
     let ink = inked(behind.uv, behind.color);
-    // A solid quad says how large it is, and has a pixel more all around.
-    let size = max(behind.uv - 2.0, vec2(0.0));
-    let within = 0.5 * size - abs(behind.part - 0.5) * (size + 2.0);
-    let pixels = clamp(within / max(fwidth(behind.part) * (size + 2.0), vec2(1e-6)) + 0.5, vec2(0.0), vec2(1.0));
+    let within = min(behind.within.xy, behind.within.zw);
+    let pixels = clamp(within / max(fwidth(behind.within.xy), vec2(1e-6)) + 0.5, vec2(0.0), vec2(1.0));
     let alpha = select(ink.a, behind.color.a * pixels.x * pixels.y, behind.uv.x >= 2.0);
-    let outside = outside(behind.through);
-    // In the shade of the edge, the more the nearer to it.
-    let shade = 0.6 * smoothstep(-0.12 * told.radius, 0.0, outside);
-    // The ground comes first, and then all else out of its colour: half see-through, it would show how it is put
-    // together.
-    let come = clamp(2.0 * told.shows - vec2(0.0, 1.0), vec2(0.0), vec2(1.0));
-    let is_ground = all(abs(ink.rgb - told.ground.rgb) < vec3(1e-3));
-    let shows = select(select(0.0, 1.0, come.y > 0.0), come.x, is_ground);
-    let color = mix(told.ground.rgb, ink.rgb, come.y);
-    return vec4((1.0 - shade) * color, alpha * covers(outside) * shows);
+    return vec4(ink.rgb, alpha * covers(outside(behind.through)));
 }

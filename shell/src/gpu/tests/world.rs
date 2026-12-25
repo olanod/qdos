@@ -314,6 +314,10 @@ fn a_view_shows_on_a_things_screen() {
         };
         let ink = |scene: &Scene| light(&world, scene) - light(&bare, scene);
         let first = ink(&scene(0.0, 0.0));
+        // Its ground, where nothing is on it.
+        let [r, g, b, _] = Role::Panel.color();
+        let at = shown(&card, &gpu, &scene(0.0, 0.0), Some(&world))(640, 690);
+        assert!(at.iter().zip([r, g, b]).all(|(is, of)| is.abs_diff(of) < 3), "{name}: {at:?}");
         assert!(first > 1e6, "{first}");
         for n in 1..8 {
             let [up, right] = [n as f32 / 8.0, (3 * n % 8) as f32 / 8.0];
