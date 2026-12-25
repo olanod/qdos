@@ -1,7 +1,8 @@
 //! The less-privileged processes the daemon starts, the apps and the
 //! companion: each as a user of its own with no capabilities, in a cgroup of its
-//! own, with only the descriptors it is given, watched through a pidfd. Their
-//! supervisors share [`Backoff`] and [`Failure`] to start them again.
+//! own, with only the descriptors it is given, in a network namespace of its own but
+//! for an app granted ours, watched through a pidfd. Their supervisors share
+//! [`Backoff`] and [`Failure`] to start them again.
 
 use std::{
     fmt, io,
@@ -21,8 +22,8 @@ use rustix::{
         Gid, Pid, PidfdFlags, Signal, Uid, WaitId, WaitIdOptions, WaitIdStatus, pidfd_open, pidfd_send_signal, waitid,
     },
     thread::{
-        CapabilitySet, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups, set_thread_res_gid,
-        set_thread_res_uid,
+        CapabilitySet, UnshareFlags, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups,
+        set_thread_res_gid, set_thread_res_uid, unshare_unsafe,
     },
 };
 use tokio::{
@@ -105,12 +106,18 @@ impl Drop for Child {
 
 impl Child {
     /// Spawns `command` as uid and gid `id`, with no groups and no capabilities,
-    /// once it joined the cgroup whose directory is `cgroup`, if any, and has each
-    /// of `fds` at the number paired with it and no other descriptor of the
-    /// daemon's but its standard ones. Fails, and the program never runs, if any of
-    /// that cannot be done, if a number in `fds` is not in `3..ABOVE`, or if what
-    /// the daemon had at one of them changed before the fork (`EBUSY`).
-    pub fn spawn(command: &mut Command, id: u32, cgroup: Option<&OwnedFd>, fds: &[(BorrowedFd, RawFd)]) -> io::Result<Child> {
+    /// once it joined the cgroup whose directory is `cgroup`, if any, has a namespace of
+    /// its own of each kind in `own`, and has each of `fds` at the number paired with it
+    /// and no other descriptor of the daemon's but its standard ones. Fails, and the
+    /// program never runs, if any of that cannot be done, if a number in `fds` is not in
+    /// `3..ABOVE`, or if what the daemon had at one of them changed before the fork (`EBUSY`).
+    pub fn spawn(
+        command: &mut Command,
+        id: u32,
+        cgroup: Option<&OwnedFd>,
+        own: UnshareFlags,
+        fds: &[(BorrowedFd, RawFd)],
+    ) -> io::Result<Child> {
         if let Some((_, to)) = fds.iter().find(|(_, to)| !(3..ABOVE).contains(to)) {
             let message = format!("descriptor number {to} is not in 3..{ABOVE}");
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
@@ -138,7 +145,7 @@ impl Child {
         unsafe {
             command.pre_exec(move || {
                 let procs = procs_fd.map(|fd| BorrowedFd::borrow_raw(fd));
-                Ok(drop_privileges(procs, &raw, id)?)
+                Ok(drop_privileges(procs, own, &raw, id)?)
             })
         };
         let mut child = command.spawn()?;
@@ -224,14 +231,22 @@ fn unchanged(fds: &[(RawFd, RawFd, (u64, u64))]) -> rustix::io::Result<()> {
 }
 
 /// In the child, between fork and exec, in this order: joins the cgroup whose
-/// `cgroup.procs` is `procs`, if any, checks that the numbers of `fds` are
-/// `unchanged`, puts each of its descriptors at the number paired with it, then
+/// `cgroup.procs` is `procs`, if any, leaves the daemon's namespaces of the kinds in
+/// `own` for new ones, checks that the numbers of `fds` are `unchanged`, puts each of its
+/// descriptors at the number paired with it, then
 /// drops every privilege for good, to uid and gid `id`. Raw system calls only.
-fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd, (u64, u64))], id: u32) -> rustix::io::Result<()> {
+fn drop_privileges(
+    procs: Option<BorrowedFd>,
+    own: UnshareFlags,
+    fds: &[(RawFd, RawFd, (u64, u64))],
+    id: u32,
+) -> rustix::io::Result<()> {
     // While it may: `0` is the writer itself.
     if let Some(procs) = procs {
         write(procs, b"0")?;
     }
+    // SAFETY: the child has one thread, so no other sees what is no longer shared.
+    unsafe { unshare_unsafe(own)? };
     unchanged(fds)?;
     for &(from, to, _) in fds {
         // Replaces what the child has there, such as the supervisor's signal socket
@@ -297,7 +312,7 @@ mod tests {
         assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [WAIT; 2]);
     }
 
-    /// Off root, the groups cannot be dropped: the spawn fails before the exec.
+    /// Off root, there is no new namespace: the spawn fails before the exec.
     #[test]
     fn a_spawn_that_cannot_drop_privileges_fails() {
         let expected = if rustix::process::geteuid().is_root() { Errno::NOENT } else { Errno::PERM };
@@ -334,7 +349,9 @@ mod tests {
     }
 
     fn spawn_error(fds: &[(BorrowedFd, RawFd)]) -> io::Error {
-        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, fds) else { panic!("spawned") };
+        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, UnshareFlags::NEWNET, fds) else {
+            panic!("spawned")
+        };
         e
     }
 }

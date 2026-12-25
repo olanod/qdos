@@ -168,11 +168,12 @@ fn boots_and_stops_on_ctrl_alt_del() {
 }
 
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
-/// of its own, and only `granted` gets the display and input. The events of the
+/// of its own, and only `granted` gets the display, input and network. The events of the
 /// system, its root and the network reach both. The two have a conduit between
 /// them: each gets its end, sends its name on it and reads the other's, and `other` is
 /// told that `granted` may show a world. Both read what the image has at `/models`, which only
-/// `other` names. Nothing else reaches `other`. The daemon waits
+/// `other` names. Nothing else reaches `other`, whose network namespace is its own,
+/// though the conduit crosses it. The daemon waits
 /// for the essential `granted` to be ready, not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -184,8 +185,25 @@ fn each_app_gets_only_what_it_was_granted() {
         let line = |app: &str, other: &str| format!(" INFO app: {app}: read: conduit {other}: {other:?}");
         log.contains(&line("granted", "other")) && log.contains(&line("other", "granted"))
     };
+    let (no_route, refused) = ("Network unreachable (os error 101)", "Connection refused (os error 111)");
+    let network = [
+        // The loopback, and QEMU's card. The host refuses, so it was reached.
+        ("granted", "netlink lists 2 interface(s)".into()),
+        ("granted", format!("host: {refused}")),
+        ("other", "netlink lists 1 interface(s)".into()),
+        ("other", format!("host: {no_route}")),
+        // Each listens, and only for its own namespace.
+        ("granted", "abstract socket of granted: connected".into()),
+        ("other", "abstract socket of other: connected".into()),
+        ("granted", format!("abstract socket of other: {refused}")),
+        ("other", format!("abstract socket of granted: {refused}")),
+    ];
+    let network = network.map(|(app, line)| format!(" INFO app: {app}: read: network: {line}"));
     if vm.booted() {
-        let all = |log: &str| log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log);
+        let all = |log: &str| {
+            let reached = network.iter().all(|line| log.contains(line));
+            log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log) && reached
+        };
         vm.wait_until(USER_TIMEOUT, all);
         vm.end("ctrl-alt-delete");
     }
@@ -206,7 +224,8 @@ fn each_app_gets_only_what_it_was_granted() {
     let (granted, other) = (read("granted"), read("other"));
     let models = "Mounted vda7 at /models (read-only)";
     let seen = [ready, models, &granted, &other, "app: App granted stopped", "app: App other stopped"];
-    vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+    let network = network.each_ref().map(String::as_str);
+    vm.check_board(&[BOOT_MARKERS, &seen, &network].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at

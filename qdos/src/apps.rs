@@ -144,6 +144,11 @@ pub enum Grant {
     Input,
     /// Shutdown and Reboot: without it they are `Refused`.
     Power,
+    /// The system's network. An app without it has a network namespace of its own, with
+    /// nothing in it but a loopback interface that is down: it has no address, and reaches
+    /// neither the abstract sockets of others nor the system's network by netlink. A socket
+    /// that it is handed is of the network it was made in. The network's events reach every app.
+    Network,
     /// The GPUs' render nodes, `/dev/dri/renderD*`, which a driver such as Mesa's
     /// opens by path: at each of the app's starts they are its user's alone, mode
     /// 0600. No card's node: a display comes only as a lease.
@@ -174,6 +179,7 @@ impl fmt::Display for Grant {
             Grant::Display => "display",
             Grant::Input => "input",
             Grant::Power => "power",
+            Grant::Network => "network",
             Grant::Gpu => "gpu",
             Grant::Glasses => "glasses",
             Grant::Microphone => "microphone",

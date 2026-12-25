@@ -37,11 +37,18 @@ ends ("Health and the watchdog").
   with limits of its own: at most 1024 processes, and an equal share of the apps'
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
+- **In a network namespace of its own,** unless it has the grant `network`, which leaves it
+  in the system's. Nothing is in its own but a loopback interface that is down, so it
+  has no address, and reaches neither another's abstract sockets nor, by netlink, the
+  system's network. A kernel that can't make one starts no such app. A socket
+  belongs to the network it was made in: conduits cross, and an app that has the network
+  and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
+  which are `Refused` without it; `network`, described above;
+  `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
@@ -52,8 +59,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
-  system, storage, the network and the apps reach every app. Each grant but `power`
-  and `say` has one holder at most:
+  system, storage, the network and the apps reach every app. Each grant but `power`,
+  `network` and `say` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -747,9 +754,9 @@ An update bundle is one file, read from the start of a disk:
   after 3 s without one.
 - **The companion process** starts when the board's tty appears, with the tty (raw)
   and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, a cgroup with `pids.max` 1 and 16 MiB of memory. It reports small
-  typed messages (hello, up, down, silent, a flash's progress) and is killed for
-  anything else. It is started again after it ends, after 1 s and up to 32 s.
+  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
+  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
+  for anything else. It is started again after it ends, after 1 s and up to 32 s.
 - **Firmware updates:** the image carries the MCU's firmware
   (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
   that says another identity, or nothing for 10 s, is flashed. The system process
@@ -788,7 +795,8 @@ An update bundle is one file, read from the start of a disk:
   them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities and
-  its own cgroup with its own limits, which every kill takes whole. The apps together
-  may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
+- **Privileges:** each app and the companion has its own uid, no capabilities, no
+  network but by the grant `network`, and its own cgroup with its own limits, which every
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading, SysRq and
+  user namespaces are off;
   the A7Z's development profile turns SysRq back on for the bench.
