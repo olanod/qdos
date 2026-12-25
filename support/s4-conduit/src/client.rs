@@ -19,7 +19,7 @@ use s4_protocol::{
 };
 
 use crate::{
-    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, SIDE, capabilities, code, fatal, grants, world,
+    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel, world,
 };
 use blobs::Blobs;
 
@@ -335,10 +335,9 @@ impl Client {
         Ok((sent == TrySend::Sent).then_some(sequence))
     }
 
-    /// Whether the app's view is to stand at the side: known once its hello came, which is before its
-    /// first document.
-    pub fn is_at_side(&self) -> bool {
-        self.link.state.negotiated_capabilities().facilities.iter().any(|facility| facility.as_str() == SIDE)
+    /// Where the app's panel is to stand now, if not where any other does.
+    pub fn place(&self) -> Option<panel::Place> {
+        self.documents().document().and_then(|document| panel::of(&document.root))
     }
 
     /// What stands in the app's world, if it has one behind the panels now: never, unless it may.
