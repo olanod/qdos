@@ -274,8 +274,8 @@ fn no_world_is_made_past_its_end() {
     assert_eq!(Arc::strong_count(&gpu.device), held);
 }
 
-/// A small view shows on a thing's screen, within its round edge, and not on the panel; and as the head moves by parts of
-/// a pixel it is as bright, from the front and from aside. Pictures of it for someone to look at.
+/// A small view shows on a thing's screen, within its round edge, and not on the panel; and as the head moves by parts
+/// of a pixel it is as bright, from the front and from aside. Pictures of it for someone to look at.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn a_view_shows_on_a_things_screen() {
