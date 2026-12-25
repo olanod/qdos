@@ -3482,6 +3482,7 @@ dependencies = [
  "s4-protocol",
  "s4-rui",
  "serde",
+ "speech",
 ]
 
 [[package]]

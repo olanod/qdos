@@ -13,19 +13,21 @@ use qdos::{
     files::{Chosen, Endings, NoFile},
 };
 use s4_protocol::{
-    Capabilities, ClientHello, Close, EncodeError, FlowAccept, FlowData, FlowId, FlowOffer, FlowSpec, Grants,
-    Identifier, LaneOffer, Message, Observe, Peer, Phase, Reliability, ResourceId, ServerHello, StateError, Value,
-    spatial,
+    Capabilities, ClientHello, Close, EncodeError, FacilityCall, FlowAccept, FlowData, FlowId, FlowOffer, FlowSpec,
+    Grants, Identifier, LaneOffer, Message, Observe, Peer, Phase, Reliability, ResourceId, ServerHello, StateError,
+    Value, spatial,
 };
 use s4_rui::{
     App, DocumentSession, DocumentTurn, EffectKey, EffectOutput, EffectRequest, HostCommand, Runtime,
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, Offers, WOKEN, capabilities};
+use crate::{CONTROL_LANE, Error, FILE_BYTES, Files, LIMITS, Link, Offers, WOKEN, capabilities, say};
 use blobs::{Blob, Sending};
+use calls::Calls;
 
 mod blobs;
+mod calls;
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
@@ -63,6 +65,8 @@ pub struct Server {
     /// what wakes the app.
     blobs: BTreeMap<ResourceId, Blob>,
     last_blob: ResourceId,
+    /// The texts that the app has the shell say.
+    calls: Calls,
     /// When the app's next timer is due.
     due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
@@ -109,6 +113,7 @@ impl Server {
             last_flow: 0,
             blobs: BTreeMap::new(),
             last_blob: 0,
+            calls: Calls::default(),
             due: None,
             looks: false,
             files: None,
@@ -149,6 +154,7 @@ impl Server {
         self.link = Link::new(socket, Peer::Server)?;
         (self.flows, self.last_flow, self.wants) = (BTreeMap::new(), 0, None);
         (self.blobs, self.last_blob) = (BTreeMap::new(), 0);
+        self.calls = self.calls.anew();
         Ok(())
     }
 
@@ -249,6 +255,7 @@ impl Server {
                 self.blobs.remove(&close.id);
                 Some(self.closed(SubscriptionSource::Resource { resource: close.id })?)
             }
+            Message::FacilityResult(answer) => self.said(answer)?,
             Message::Error(e) if e.fatal => return Err(Error::Failed(e)),
             Message::Goodbye { .. } => return Err(Error::Closed),
             _ => None,
@@ -271,8 +278,9 @@ impl Server {
             Identifier::new(APPLICATION).map_err(|_| Error::Encode(EncodeError::Invalid("application")))?;
         // S4 checked the hello's capabilities and grants.
         let bad = |_| Error::Protocol(StateError::BadHello);
-        // An app that may have a world has one only once its view says so.
-        let wants = capabilities(Offers { world: true });
+        // An app that may have a world has one only once its view says so, and one that may speak is silent
+        // until it does.
+        let wants = capabilities(Offers { world: true, speech: true });
         let capabilities = Capabilities::negotiate(&hello.capabilities, &wants).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {
@@ -344,6 +352,11 @@ impl Server {
                 self.wants = Some(endings);
                 Ok(None)
             }
+            HostCommand::StartEffect { key, request: EffectRequest::Facility { facility, operation, args } }
+                if key.0 == say::KEY =>
+            {
+                self.say(FacilityCall { call: 0, facility, operation, args })
+            }
             HostCommand::SendFlow { flow, bytes } => {
                 match self.flows.get_mut(&flow) {
                     Some(Flow::Realtime(next)) => {
@@ -372,6 +385,9 @@ impl Server {
             HostCommand::CancelEffect { key } => {
                 if key.0 == Files::KEY {
                     self.wants = None;
+                }
+                if key.0 == say::KEY {
+                    self.calls.forget();
                 }
                 for flow in self.flows.values_mut() {
                     // A reliable one goes on to its end, as S4 has it.

@@ -15,6 +15,8 @@
 //! A view may say where its panel [`stands`](panel::stands), as at the side of what else the shell shows.
 //! And it may have a [`world`](world::world) behind the panels, if the shell lets this app have one.
 //!
+//! An app may have a text said aloud ([`say`](fn@say)), if the shell lets it.
+//!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
 //!
@@ -73,18 +75,21 @@ pub use files::Files;
 pub use models;
 pub use s4_protocol;
 pub use s4_rui;
+pub use say::say;
 pub use server::Server;
+pub use speech::speaker::{Said, Voice};
 
 mod client;
 mod files;
 pub mod panel;
+mod say;
 mod server;
 #[cfg(test)]
 mod tests;
 pub mod world;
 
-/// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app calls no facility. Its resources are the files the document names, and its flows
+/// The shell's ceilings, which both hellos state: a panel's document is small, and an app has one text
+/// said, and one more that cuts it. Its resources are the files the document names, and its flows
 /// those of the poses of at most 16 volumes, and of the bytes of one file at a time.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
@@ -97,7 +102,7 @@ pub const LIMITS: Limits = Limits {
     // Stated, not enforced: the shell takes in all an app sends, and lays out at
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
-    max_pending_calls: 0,
+    max_pending_calls: 2,
     max_open_resources: VIEW_FILES,
     max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
     // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
@@ -167,11 +172,12 @@ fn extension() -> Capabilities {
     }
 }
 
-/// Leave for all that, for the session: none of it shows more than the panel does.
-fn grants() -> Grants {
-    let Capabilities { resources, flows, .. } = extension();
+/// Leave for the session, by what a shell `offers`: for all that, as none of it shows more than the panel
+/// does; and to speak.
+fn grants(offers: Offers) -> Grants {
+    let Capabilities { facilities, resources, flows, .. } = capabilities(offers);
     let granted = |kinds: Vec<_>| kinds.into_iter().map(|ty| Permission { ty, grant: Grant::Session }).collect();
-    Grants { resources: granted(resources), flows: granted(flows), ..Grants::default() }
+    Grants { facilities: granted(facilities), resources: granted(resources), flows: granted(flows) }
 }
 
 /// What a view may have beside its panel's page: what the shell offers its app, or the app asks for.
@@ -179,11 +185,14 @@ fn grants() -> Grants {
 pub struct Offers {
     /// A [`world`](world::world) behind the panels.
     pub world: bool,
+    /// Its texts said aloud ([`say`](fn@say)).
+    pub speech: bool,
 }
 
 /// What a shell speaks that offers a view so much, or an app that asks for it.
 fn capabilities(offers: Offers) -> Capabilities {
     let mut speaks = extension();
+    speaks.facilities.extend(kind(say::SPEECH, CORE_MAJOR).filter(|_| offers.speech));
     speaks.extensions.extend(world::kinds().filter(|_| offers.world));
     speaks
 }
@@ -489,8 +498,8 @@ impl Host {
     /// last; once one closes, it waits for the next. Conduits from other apps are
     /// ignored.
     ///
-    /// It runs the app's view, its events, its timers and its pose flows, wakes it, and asks
-    /// the system for its files. An app that asks for another effect fails with
+    /// It runs the app's view, its events, its timers and its pose flows, wakes it, has the shell say
+    /// its texts, and asks the system for its files. An app that asks for another effect fails with
     /// [`Error::Effect`]. Fails once a session fails, or the connection to the system does.
     pub fn serve<A: App + Send>(self, shell: &str, app: A) -> Result<(), Error> {
         let Host { system, waker: Waker(wakes), files } = self;

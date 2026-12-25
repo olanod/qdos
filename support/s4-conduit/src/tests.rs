@@ -30,6 +30,7 @@ use crate::{
 
 mod blobs;
 mod files;
+mod say;
 mod spatial;
 
 /// A count with a + button, a button that adds 40 KB of text, and one that hides
@@ -477,7 +478,7 @@ fn script_of(document: Document) -> (Client, Script) {
         resumed: false,
         limits: LIMITS,
         capabilities: extension(),
-        grants: grants(),
+        grants: grants(Offers::default()),
     }));
     script.say(&Message::Document(document));
     assert_eq!(take(&mut client), [Received::Document]);
@@ -637,7 +638,7 @@ fn a_panel_stands_where_its_view_says() {
 fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
     for may in [true, false] {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: may, ..Offers::default() }).unwrap();
         let mut server = Server::new(view, Garden(false)).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.drawing().is_some());
@@ -717,7 +718,7 @@ fn a_world_goes_by_a_way() {
     let way = [(Garden::SEEN, Duration::ZERO), (nowhere, Duration::from_secs(1)), (Garden::POSE, Duration::MAX)];
     let seen = |way: &[(Pose, Duration)]| {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
         turn(&mut Server::new(view, Goes(way.to_vec())).unwrap());
         until(&mut client, |client| client.world().is_some());
         client.world().unwrap().seen.unwrap()
@@ -752,7 +753,7 @@ impl App for Arrives {
 fn an_app_hears_that_its_world_is_there() {
     for asks in [true, false] {
         let (shell, view) = pair();
-        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
         assert!(client.arrived(Garden::POSE).unwrap(), "it has no world yet");
         let mut server = Server::new(view, Arrives(vec![], asks)).unwrap();
         turn(&mut server);

@@ -143,7 +143,7 @@ fn the_shell_takes_the_spatial_extension_whole() {
     let (mut client, mut server) = connect(Turner::default());
     let root = hello(&mut client, &mut server);
     assert_eq!(*client.link.state.negotiated_capabilities(), extension());
-    assert_eq!(*client.link.state.negotiated_grants(), grants());
+    assert_eq!(*client.link.state.negotiated_grants(), grants(Offers::default()));
     assert!(has(&root, &is_volume) && !has(&root, &says_a_box));
     assert!(matches!(next(&mut client), Message::FlowOffer(_)));
 }
@@ -161,7 +161,7 @@ fn a_shell_without_the_whole_extension_gets_the_fallback_and_no_flow() {
         (part, Grants::default(), LIMITS, false),
         (Capabilities::default(), Grants::default(), flowless, false),
         (extension(), Grants::default(), LIMITS, true),
-        (extension(), grants(), flowless, true),
+        (extension(), grants(Offers::default()), flowless, true),
     ] {
         let (socket, app) = pair();
         let shell = Conduit::<Frame, Frame>::try_from(socket).unwrap();
