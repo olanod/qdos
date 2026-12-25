@@ -148,7 +148,7 @@ impl Child {
                 Ok(drop_privileges(procs, own, &raw, id)?)
             })
         };
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(|e| namespace_error(own).unwrap_or(e))?;
         // Nobody else reaps it, so its pid is its own until it is waited for.
         let pidfd = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())
             .map_err(io::Error::from)
@@ -230,11 +230,20 @@ fn unchanged(fds: &[(RawFd, RawFd, (u64, u64))]) -> rustix::io::Result<()> {
     if fds.iter().all(|&(_, to, had)| identity(to) == Ok(had)) { Ok(()) } else { Err(Errno::BUSY) }
 }
 
+/// Why no namespaces of the kinds in `own` can be made, if so: of a spawn that failed the
+/// child tells only the error's number. Tried in a thread, which leaves ours alone.
+fn namespace_error(own: UnshareFlags) -> Option<io::Error> {
+    // SAFETY: the thread ends right after, and uses nothing that it no longer shares.
+    let tried = std::thread::spawn(move || unsafe { unshare_unsafe(own) }).join();
+    let e = tried.ok()?.err()?;
+    Some(io::Error::new(io::Error::from(e).kind(), format!("no namespace of its own, {own:?}: {e}")))
+}
+
 /// In the child, between fork and exec, in this order: joins the cgroup whose
 /// `cgroup.procs` is `procs`, if any, leaves the daemon's namespaces of the kinds in
 /// `own` for new ones, checks that the numbers of `fds` are `unchanged`, puts each of its
-/// descriptors at the number paired with it, then
-/// drops every privilege for good, to uid and gid `id`. Raw system calls only.
+/// descriptors at the number paired with it, then drops every privilege for good, to uid
+/// and gid `id`. Raw system calls only.
 fn drop_privileges(
     procs: Option<BorrowedFd>,
     own: UnshareFlags,
@@ -312,12 +321,13 @@ mod tests {
         assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [WAIT; 2]);
     }
 
-    /// Off root, there is no new namespace: the spawn fails before the exec.
+    /// Off root, there is no new namespace: the spawn fails before the exec, and says why.
     #[test]
     fn a_spawn_that_cannot_drop_privileges_fails() {
-        let expected = if rustix::process::geteuid().is_root() { Errno::NOENT } else { Errno::PERM };
+        let root = rustix::process::geteuid().is_root();
+        let (kind, named) = if root { (io::ErrorKind::NotFound, false) } else { (io::ErrorKind::PermissionDenied, true) };
         let e = spawn_error(&[]);
-        assert_eq!(e.raw_os_error(), Some(expected.raw_os_error()), "{e}");
+        assert_eq!((e.kind(), e.to_string().starts_with("no namespace of its own")), (kind, named), "{e}");
     }
 
     /// Passed at every number from 3 to `ABOVE`, a descriptor replaces none of

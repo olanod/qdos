@@ -40,9 +40,10 @@ ends ("Health and the watchdog").
 - **In a network namespace of its own,** unless it has the grant `network`, which leaves it
   in the system's. Nothing is in its own but a loopback interface that is down, so it
   has no address, and reaches neither another's abstract sockets nor, by netlink, the
-  system's network. A kernel that can't make one starts no such app. A socket
-  belongs to the network it was made in: conduits cross, and an app that has the network
-  and hands on a socket of it shares it.
+  system's network. `/sys/class/net` still shows it the names, MAC addresses and traffic
+  counters of the system's interfaces. Without `CONFIG_NET_NS`, or in a container without
+  `CAP_SYS_ADMIN`, such an app does not start. A socket belongs to the network it was made
+  in: conduits cross, and an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
