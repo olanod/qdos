@@ -17,9 +17,8 @@ const COLUMNS: u32 = 18;
 const ROWS: u32 = 24;
 /// The size of the largest, in text.
 pub(crate) const MOST: Viewport = Viewport { columns: COLUMNS, rows: ROWS, pixel_width: 0, pixel_height: 0 };
-/// How far behind the screen the view is, and what is behind that, in the view's pixels.
+/// How far behind the screen the view is, in the view's pixels.
 const IN: f32 = 16.0;
-const BEHIND: f32 = 60.0;
 /// How far it stays from the screen's edge, in these too: seen from 30° aside, it is not in the shade of that. What
 /// fills it up and down comes nearer to the round corners.
 const MARGIN: f32 = 20.0;
@@ -107,12 +106,12 @@ impl Small {
     /// The `nth` view, of these `levels`, which are on none's plate, on the `glass` of the thing of this `node`.
     pub fn new(node: NodeId, glass: Glass, nth: u64, levels: &[panels::Level]) -> Small {
         let (ahead, room) = (Stand::default(), glass.room());
-        // Wider than the opening, for who looks in from aside.
-        let [x, y] = glass.size.map(|side| (side / glass.pixel() / 2.0 + 4.0 * BEHIND) * PIXEL);
+        // Of one colour, it looks the same however far behind the opening it is. So it is in that, and only a pixel
+        // larger all around, for the edge to fade: the GPU's time goes by how much it covers.
+        let [x, y] = glass.size.map(|side| (side / glass.pixel() / 2.0 + 1.0) * PIXEL);
         let corners = [[-x, y], [-x, -y], [x, -y], [x, -y], [x, y], [-x, y]];
-        let z = -RADIUS - (BEHIND - IN) * PIXEL / FLAT;
-        let solid = corners.map(|[x, y]| Vertex { at: [x, y, z], uv: SOLID[0], color: GROUND.color() }).into();
-        let back = Level { solid, ..Level::empty(ahead, room) };
+        let ground = |[x, y]: [f32; 2]| Vertex { at: [x, y, Opening::AT], uv: SOLID[0], color: GROUND.color() };
+        let back = Level { solid: corners.map(ground).into(), ..Level::empty(ahead, room) };
         let levels = levels.iter().map(|level| {
             // What is pressed is lighter, as on a panel, and at once.
             let down = level.raised.iter().filter(|raised| raised.is_down());
@@ -343,6 +342,19 @@ pub(crate) mod tests {
         );
         for past in [[right + 0.01, 0.0], [0.0, up + 0.01], [right - 0.02, up - 0.02]] {
             assert_eq!(looks(&opening, 1.5, past), None);
+        }
+    }
+
+    /// Its ground fills the opening and is hardly larger: the GPU shades all of it, also what is past the edge.
+    #[test]
+    fn its_ground_is_as_large_as_the_opening() {
+        let opening = opening(1.5, 0.0);
+        for Vertex { at: [x, y, z], .. } in opening.levels[0].solid.iter() {
+            assert_eq!(*z, Opening::AT);
+            for (at, size) in [x, y].into_iter().zip(opening.size) {
+                let more = (at.abs() - size / 2.0) / PIXEL;
+                assert!((0.5..=2.0).contains(&more), "{more}");
+            }
         }
     }
 
