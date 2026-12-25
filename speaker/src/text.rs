@@ -23,11 +23,21 @@ const SHORT: &[(&str, &str)] = &[
     ("i.e", "that is"),
 ];
 
-/// The sentences of `text`, with numbers, symbols and what is written short in words, no accents, and one
-/// sign for each mark: `,;:.!?…—()“”`. What nobody says is left out.
+/// The accents that change how a letter is said, as signs of their own after it, and those letters with them.
+const ACCENTS: [(char, &str, &str); 5] = [
+    ('\u{300}', "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+    ('\u{301}', "aeiouyAEIOUYcnszCNSZ", "áéíóúýÁÉÍÓÚÝćńśźĆŃŚŹ"),
+    ('\u{303}', "nN", "ñÑ"),
+    ('\u{30c}', "cnrszCNRSZ", "čňřšžČŇŘŠŽ"),
+    ('\u{327}', "stST", "şţŞŢ"),
+];
+
+/// The sentences of `text`, with numbers, symbols and what is written short in words, and one sign for each mark:
+/// `,;:.!?…—()“”`. A line is one too, and ends with a point if it has no mark there, as a title. What nobody
+/// says is left out.
 pub fn sentences(text: &str) -> Vec<String> {
     // All in capitals is no text of letters that are said by their names.
-    let said = if text.contains(char::is_lowercase) { as_said(text) } else { as_said(&text.to_lowercase()) };
+    let said = as_said(&composed(if text.contains(char::is_lowercase) { text.into() } else { text.to_lowercase() }));
     let mut sentences = vec![String::new()];
     let mut ended = false;
     for c in said.chars() {
@@ -35,6 +45,12 @@ pub fn sentences(text: &str) -> Vec<String> {
             sentence.push(c);
         }
         ended = ENDS.contains(&c) || (ended && matches!(c, '”' | ')' | ' '));
+        if c == '\n'
+            && let Some(line) = sentences.last_mut()
+            && line.trim_end().ends_with(char::is_alphanumeric)
+        {
+            line.insert(line.trim_end().len(), '.');
+        }
         if c == '\n' || (ended && c == ' ') {
             sentences.push(String::new());
             ended = false;
@@ -46,6 +62,23 @@ pub fn sentences(text: &str) -> Vec<String> {
         CLOSE.iter().fold(words, |words, mark| words.replace(&format!(" {mark}"), &mark.to_string()))
     };
     sentences.iter().map(tidy).filter(|sentence| sentence.contains(char::is_alphabetic)).collect()
+}
+
+/// The text with each letter and the accent after it as one, as far as the accent changes how that is said,
+/// and without the other accents.
+fn composed(text: String) -> String {
+    let mut composed = String::new();
+    for c in text.chars() {
+        if !('\u{300}'..='\u{36f}').contains(&c) {
+            composed.push(c);
+        } else if let Some((_, plain, own)) = ACCENTS.iter().find(|(accent, ..)| *accent == c)
+            && let Some((_, own)) = plain.chars().zip(own.chars()).find(|(plain, _)| composed.ends_with(*plain))
+        {
+            composed.pop();
+            composed.push(own);
+        }
+    }
+    composed
 }
 
 fn as_said(text: &str) -> String {
@@ -114,7 +147,7 @@ fn word(text: &str) -> (String, &str) {
         match c {
             '\'' | '’' if in_word => word.push('\''),
             '-' if in_word => word.push('-'),
-            _ if c.is_alphabetic() => word.push(plain(c)),
+            _ if c.is_alphabetic() => word.push(c),
             _ => break,
         }
         rest = after;
@@ -129,7 +162,7 @@ fn letters(text: &str) -> (String, &str) {
     while let Some(c) = rest.chars().next().filter(|c| c.is_alphabetic())
         && let Some(after) = rest.strip_prefix(c).and_then(|rest| rest.strip_prefix('.'))
     {
-        letters.push(plain(c).to_string());
+        letters.push(c.to_string());
         rest = after;
     }
     if word(rest).0.len() > 1 { (String::new(), text) } else { (letters.join("."), rest) }
@@ -148,21 +181,21 @@ fn mark(c: char, before: char, next: char) -> Option<char> {
 }
 
 /// A letter without its accent, as the lists have it.
-fn plain(c: char) -> char {
+pub fn plain(c: char) -> char {
     match c {
         'à'..='å' => 'a',
         'ç' => 'c',
+        'ñ' => 'n',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
-        'ñ' => 'n',
         'ò'..='ö' | 'ø' => 'o',
         'ù'..='ü' => 'u',
         'ý' | 'ÿ' => 'y',
         'À'..='Å' => 'A',
         'Ç' => 'C',
+        'Ñ' => 'N',
         'È'..='Ë' => 'E',
         'Ì'..='Ï' => 'I',
-        'Ñ' => 'N',
         'Ò'..='Ö' | 'Ø' => 'O',
         'Ù'..='Ü' => 'U',
         'Ý' => 'Y',
@@ -180,7 +213,7 @@ mod tests {
             ("It’s “fine”, isn't it?", "It's “fine”, isn't it?"),
             ("He said: \"go\" (now).", "He said: “go” (now)."),
             ("at 15%, or 5 & 6", "at fifteen percent, or five and six"),
-            ("it is -5° in Zürich", "it is minus five degrees in Zurich"),
+            ("it is -5° in Zürich", "it is minus five degrees in Zürich"),
             ("Mr. Smith vs. Dr. Who", "mister Smith versus doctor Who"),
             ("Milk, eggs, etc.", "Milk, eggs, et cetera."),
             ("e.g. at 7:05 a.m. in the U.S.", "for example at seven oh five AM in the US."),
@@ -192,6 +225,7 @@ mod tests {
             ("see x.y.com, in 5 ms.", "see x dot y dot com, in five ms."),
             ("from -$5 to $2.5 million", "from minus five dollars to two point five million dollars"),
             ("costs $5.50.", "costs five dollars and fifty cents."),
+            ("Marti\u{301}n, N\u{303}usta and Zu\u{308}rich", "Martín, Ñusta and Zurich"),
         ];
         for (text, said) in all {
             assert_eq!(sentences(text), [said], "{text}");
@@ -200,7 +234,7 @@ mod tests {
 
     #[test]
     fn sentences_are_apart() {
-        assert_eq!(sentences("One. Two? \"Three!\" Four\nfive"), ["One.", "Two?", "“Three!”", "Four", "five"]);
+        assert_eq!(sentences("One. Two? \"Three!\" Four\nfive"), ["One.", "Two?", "“Three!”", "Four.", "five"]);
         assert_eq!(sentences("ALL IN CAPITALS."), ["all in capitals."]);
         assert!(sentences(" … \n - 🙂").is_empty());
     }

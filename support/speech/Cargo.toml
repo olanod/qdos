@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "What the shell and the process that hears say to each other"
+description = "What the shell and the processes that hear and speak say to each other"
 
 [dependencies]
 conduits = { path = "../conduits" }
