@@ -227,6 +227,9 @@ impl<M> Thing<M> {
     /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Pictures and volumes
     /// don't show.
     ///
+    /// A press may come for what the screen said a moment ago, if the buttons are the same since. So a question that
+    /// changes should change its button too: "Clear" and "Water" rather than "Yes" for both.
+    ///
     /// One screen in a world shows a view: that of the first thing which names one. With a name that its model
     /// doesn't have, the shell's log says so.
     ///
