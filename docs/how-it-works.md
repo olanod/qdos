@@ -179,9 +179,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The things** in a world are models in the format of
   [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
   lit by a small picture of the light, looked up by which way a corner faces the eye, and
-  the floor has a soft shade under each. One that looks small is drawn in low detail. All
-  of them together have so many corners, triangles and parts at the most, and one past that is
-  not drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
+  the floor has a soft shade under each. One that looks small is drawn in low detail, and
+  the nearest first have high detail as far as there is room; one that is wholly out of an eye's view
+  is not drawn. All of them together have so many corners, triangles and parts at the most, and one past
+  that is not drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
   the worst that it lets through takes the A733's GPU more than a frame has.
 - **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
   one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
@@ -191,11 +192,18 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
   as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
   its shade, is as it rests, but how far it reaches is by all its clips.
+- **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
+  origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
+  by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
+  origin, so that who is over a round ground stays over it. No world is made for it: each frame reckons the
+  places of the parts, and which things are near enough for high detail. If things are named with it, it goes once
+  the world with these shows.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
   leaves out a step more of the world, by what is seen least: high detail but for the nearest
   thing, the shades, that detail too, then thing by thing, the heaviest first, and what is
-  under the viewer's feet, such as an app's own ground, after all others. Floor and sky stay.
+  under the viewer's feet, such as an app's own ground, or has the origin of a world seen from elsewhere in it,
+  after all others. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -476,7 +484,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   shows, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on
   the glasses, with a frame for each part; the plain colour shows until then. Its clouds and
   the shade on its floor move, slowly: at rest the window draws ten
-  pictures a second for them. While a thing in the world moves it draws as many as the display
+  pictures a second for them. While the world or a thing in it moves it draws as many as the display
   shows. It draws none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does. A conduit to the shell and the files it asks

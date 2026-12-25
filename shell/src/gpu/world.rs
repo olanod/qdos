@@ -925,13 +925,16 @@ fn in_high(things: &[Weighs], gives: &Gives, step: usize, seen: &[Pose; 2]) -> V
     let mut high: Vec<_> = things.iter().map(|thing| thing.takes[1].is_none()).collect();
     let mut nearest_first: Vec<_> = (0..things.len()).filter(|&n| things[n].more().is_some()).collect();
     nearest_first.sort_by(|&a, &b| things[a].about.cmp(&things[b].about).then(away[a].total_cmp(&away[b])));
-    for (nth, n) in nearest_first.into_iter().enumerate() {
+    let mut nearest = true;
+    for n in nearest_first {
         let Some(more) = things[n].more() else { continue };
         let small = if things[n].size >= SMALL * then[n] { SMALL / 2.0 } else { SMALL };
-        let large = things[n].size >= small * away[n];
-        if large && more[0] <= left[0] && more[1] <= left[1] {
+        if things[n].size < small * away[n] {
+            continue;
+        }
+        let last = if mem::take(&mut nearest) && !things[n].about { gives.nearest } else { gives.others };
+        if more[0] <= left[0] && more[1] <= left[1] {
             left = [0, 1].map(|n| left[n] - more[n]);
-            let last = if nth == 0 && !things[n].about { gives.nearest } else { gives.others };
             high[n] = step < last;
         }
     }
@@ -1245,6 +1248,10 @@ pub(crate) mod tests {
             let only: Vec<_> = (0..4).map(|nth| nth == nearest).collect();
             assert_eq!([1, 2].map(|step| high(1000, step, from(right, 2.0, 1.0))), [only, vec![false; 4]]);
         }
+        // What is nearer still but looks small doesn't count as the nearest.
+        let things = [Weighs { size: 0.1, ..weighs(0, 1000) }, weighs(2, 1000), weighs(3, 1000)];
+        let step = |step| in_high(&things, &steps(&things).1, step, &[from(0.0, 2.0, 1.0); 2]);
+        assert_eq!([0, 1, 2].map(step), [[false, true, false], [false, true, false], [false; 3]]);
         // On the way to another it has its detail from twice as far, and the first none any more.
         let things = [0, 3].map(|nth| weighs(nth, 1000));
         let on_the_way = |back| in_high(&things, &steps(&things).1, 0, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
@@ -1382,8 +1389,8 @@ pub(crate) mod tests {
         assert!(shade(FLOOR + 2.0).iter().all(|corner| corner.dark == 0.0));
     }
 
-    /// What is under the feet, over the head or all round is about the viewer, and what is beside is not. In a world that
-    /// is seen from elsewhere only what is all round its origin is.
+    /// What is under the feet, over the head or all round is about the viewer, and what is beside is not. In a world
+    /// that is seen from elsewhere only what is all round its origin is.
     #[test]
     fn what_is_about_the_viewer() {
         let ends = |[from, to]: [[f32; 3]; 2]| [0, 1, 2].map(|axis| [from[axis], to[axis]]);

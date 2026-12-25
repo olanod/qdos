@@ -8,8 +8,8 @@ use models::{Pose, limits};
 use s4_conduit::world::{self, REACH, WAY};
 use spatial::Matrix;
 
-/// From where a world is to be seen: the last place of a way, which has one at least, each with how long it takes there;
-/// or there without the way, through a haze.
+/// From where a world is to be seen: the last place of a way, which has one at least, each with how long it takes
+/// there; or that without the way, through a haze.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub way: Arc<[(Pose, Duration)]>,
