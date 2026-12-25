@@ -17,6 +17,7 @@ rustix = { workspace = true, features = ["event"] }
 s4-protocol.workspace = true
 s4-rui.workspace = true
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+speech = { path = "../speech" }
 
 [dev-dependencies]
 rustix = { workspace = true, features = ["event", "net", "time"] }

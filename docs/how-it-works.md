@@ -49,9 +49,11 @@ ends ("Health and the watchdog").
   (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
   `speaker`, the sound streams, described below; `world`, to fill all that the user sees
   around the panels: the system tells each app that has a conduit to its holder, so that
-  the shell knows whose world to draw ("The shell"). The events of the
+  the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
+  told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
+  an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`
-  has one holder at most:
+  and `say` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -264,8 +266,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a bit further apart. An app names an icon by S4's name for it, to be before a text or a label
   ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
   still gets its label from the app: that is its name, and it shows if the icon is not known.
-- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but
-  `voice`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
+- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but for
+  `voice` and `speaker`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
   ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
   view's S4 viewport, 83 `ch` by 28 lines, on a background that goes 24 pixels
@@ -413,6 +415,21 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
+- **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
+  as its sound begins, and then whether it was spoken, cut or refused
+  ([say.rs](../support/s4-conduit/src/say.rs)). These are calls of S4's to the shell, which has a process of
+  its own say it, [`speaker`](../speaker/src/process.rs), one text at a time. It needs no press: an app may greet
+  the user as it starts. A text is said only while the app's panel is the one before them; until it is, and
+  something is there to speak, it waits up to 10 seconds, and is then refused. Any press cuts what is said, as
+  does a newer text, and the user's turn to another panel or window; but none cuts a text that still waits.
+  Speech and the microphone take turns, which [voice.rs](../shell/src/voice.rs) sees to: from the ask for
+  the microphone until that is closed, or the process that hears let go of, every text is refused; and a
+  field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
+  for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
+  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  opened anew. In a window the `Settings` name the process, and the app that may speak. On
+  the glasses that is an app with the grant `say`; nothing speaks there yet, so each text is refused after
+  those 10 seconds.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

@@ -20,7 +20,7 @@ use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
     scene::{Aim, PANELS, Scene, Shown, Stand, VIEWPORT},
-    views::{Clipboard, Typed, Views, notice},
+    views::{Clipboard, May, Typed, Views, notice},
     voice::Marker,
 };
 use rustix::time::ClockId;
@@ -116,10 +116,9 @@ impl Front {
         }
     }
 
-    /// Shows the view of the app `name`, over its conduit `view`. It `may_have_world` behind the panels,
-    /// if it wants one.
-    pub fn connect(&mut self, name: &str, view: OwnedFd, may_have_world: bool) {
-        self.views.connect(name, view, may_have_world);
+    /// Shows the view of the app `name`, over its conduit `view`. It `may` do so much beside.
+    pub fn connect(&mut self, name: &str, view: OwnedFd, may: May) {
+        self.views.connect(name, view, may);
     }
 
     /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
@@ -230,9 +229,10 @@ impl Front {
             }
             None => {
                 self.views.put_back();
-                match self.behind {
-                    Some(_) => self.views.press_behind(),
-                    None => self.grab(),
+                // It cuts what is said, with nothing there too.
+                self.views.press_behind();
+                if self.behind.is_none() {
+                    self.grab();
                 }
             }
         }
@@ -304,6 +304,7 @@ impl Front {
     pub fn due(&mut self, world: Option<Duration>) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
+        self.views.faces(self.look.panel);
         let told = self.views.gaze(panel, gaze.map(Aim::from));
         let turned = mem::take(&mut self.turned);
         if let Some(gaze) = gaze.filter(|_| turned != 0.0) {
@@ -437,7 +438,10 @@ pub(crate) mod tests {
 
     use panels::Key;
     use qdos_shell::{scene::pixels, voice::Why};
-    use speech::{FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd};
+    use speech::{
+        FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd,
+        speaker::{self, FromSpeaker, ToSpeaker},
+    };
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -559,7 +563,7 @@ pub(crate) mod tests {
             let (said, stdout) = pipe().unwrap();
             let mut app = app(if ["aside", "top", "cards"].contains(&name) { name } else { "ends" });
             app.stdout(stdout);
-            front.connect(name, apps.start(name, app, wake.clone()).unwrap(), false);
+            front.connect(name, apps.start(name, app, wake.clone()).unwrap(), May::default());
             let (tell, told) = channel();
             thread::spawn(move || {
                 for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
@@ -889,7 +893,7 @@ pub(crate) mod tests {
         let (wake, woken) = channel();
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("garden", shell, true);
+        front.connect("garden", shell, May { have_world: true, ..May::default() });
         let (tell, told) = channel();
         let mut server = Some(Server::new(view, Outside(told, false)).unwrap());
         let mut drawn = false;
@@ -945,7 +949,7 @@ pub(crate) mod tests {
         let (wake, woken) = channel();
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("garden", shell, false);
+        front.connect("garden", shell, May::default());
         let (tell, told) = channel();
         // Until the window is gone.
         thread::spawn(move || {
@@ -972,6 +976,69 @@ pub(crate) mod tests {
         }
     }
 
+    /// Says a text as it starts, and again if that is cut.
+    struct Greets;
+
+    impl App for Greets {
+        type Message = speaker::Said;
+
+        fn view(&self, _: &ViewContext) -> s4_rui::View<speaker::Said> {
+            s4_rui::View::new(view::text("Good morning"))
+        }
+
+        fn start(&mut self, cx: &mut Cx<speaker::Said>) {
+            self.update(speaker::Said::Cut, cx);
+        }
+
+        fn update(&mut self, said: speaker::Said, cx: &mut Cx<speaker::Said>) {
+            if said == speaker::Said::Cut {
+                cx.effect(s4_conduit::say("Good morning", s4_conduit::Voice::Calm, |said| said).unwrap());
+            }
+        }
+    }
+
+    /// An app speaks as its panel has the keys, wherever the pointer is: until a press, on nothing too, or until
+    /// another has the keys.
+    #[test]
+    fn an_app_speaks_while_it_is_faced() {
+        let (mut front, woken, _apps, _) = rows(["other"], WIDE);
+        let (shell, mouth) = speaker::ShellEnd::pair().unwrap();
+        front.connect("speaker", rustix::io::dup(&shell).unwrap(), May::default());
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("greets", shell, May { speak: true, ..May::default() });
+        // Until the window is gone.
+        thread::spawn(move || {
+            let mut server = Server::new(view, Greets).unwrap();
+            while server.turn().is_ok_and(|turn| turn.is_continue()) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        front.focused(true);
+        rest(&mut front, &woken);
+        let greets = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
+        let points = |front: &mut Front, panel| {
+            front.point(Some(seen(&front.look, WIDE, panel, VIEWPORT, row(1.0))));
+            assert_eq!(front.pointed().map(|(panel, _)| panel), Some(panel));
+            rest(front, &woken);
+        };
+        points(&mut front, greets);
+        assert_eq!(mouth.try_recv().unwrap(), None);
+        front.look.panel = greets;
+        front.due(None);
+        let ToSpeaker::Say { id, .. } = mouth.recv().unwrap() else { panic!("nothing is said") };
+        front.point(None);
+        front.press();
+        front.release();
+        assert_eq!(mouth.recv().unwrap(), ToSpeaker::Stop);
+        mouth.send(&FromSpeaker { id, said: speaker::Said::Cut }).unwrap();
+        assert!(matches!(mouth.recv().unwrap(), ToSpeaker::Say { .. }));
+        points(&mut front, 0);
+        assert_eq!(mouth.try_recv().unwrap(), None);
+        front.look.panel = 0;
+        front.due(None);
+        assert_eq!(mouth.recv().unwrap(), ToSpeaker::Stop);
+    }
+
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
@@ -990,7 +1057,7 @@ pub(crate) mod tests {
     fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
         let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
         let (shell, ear) = ShellEnd::pair().unwrap();
-        front.connect("voice", rustix::io::dup(&shell).unwrap(), false);
+        front.connect("voice", rustix::io::dup(&shell).unwrap(), May::default());
         click(&mut front, SIZE, 0, row(9.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(9));
         rest(&mut front, &woken);
@@ -1172,7 +1239,7 @@ pub(crate) mod tests {
         // No app is at the other end, of which the view's thread is to tell the window: it is
         // kept there, and takes nothing it is given.
         let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("gone", view, false);
+        front.connect("gone", view, May::default());
         let start = Instant::now();
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {

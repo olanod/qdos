@@ -44,7 +44,7 @@ use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
     scene::{self, Aim, PANELS, Reticle, Scene, Shown},
-    views::Views,
+    views::{May, Views},
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -201,6 +201,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             let head = tracked(glasses);
             let shown = views.shown();
             let gaze = gaze(glasses, shown[ahead].as_ref());
+            views.faces(ahead);
             views.gaze(ahead, gaze);
             let mut frame = scene(glasses, &shown);
             // On no panel, but on a screen in the world.
@@ -342,8 +343,8 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Conduit { app, world, socket } => {
-                    views.connect(&app, socket, world);
+                Update::Conduit { app, world, says, socket } => {
+                    views.connect(&app, socket, May { have_world: world, speak: says });
                 }
                 Update::Event(Event::Apps(AppsEvent::Ended(app))) => views.app_ended(&app),
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.

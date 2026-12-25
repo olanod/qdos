@@ -1,0 +1,201 @@
+//! The process that speaks (`speaker`), as the shell has it: it is given a text, one at a time, and says
+//! as its sound begins, and once that is over. It is trusted no further than that: what it says of an older text is
+//! dropped, and one that takes no more texts, or is not silent soon after it is told to be, is let go of,
+//! by which it sees its conduit end. When a text may be said, `voice` knows.
+
+use std::{
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
+
+use conduits::{Error, TrySend};
+use speech::speaker::{FromSpeaker, Said, ShellEnd, Text, ToSpeaker, Voice};
+
+/// So long it may take to be silent. It answers within some 0.1 s, unless it hangs.
+const STOPS: Duration = Duration::from_secs(1);
+/// So long after its answer the speakers may still sound, with what their device holds. On a PC with speakers of
+/// its own a microphone heard them for 241, 250 and 267 ms (`just rings`).
+const RINGS: Duration = Duration::from_millis(400);
+/// So long after a dictation was to begin last, none is said: it tries again each `voice::READS`.
+const WAITS: Duration = Duration::from_millis(500);
+/// So many of its messages are read at once: it sends two for each text.
+const AT_ONCE: usize = 32;
+/// It has at most so many texts to answer. Each comes with at most one `Stop`, and so its conduit is never full,
+/// however many the apps want, while it takes none as the speakers open.
+const OUT: usize = 8;
+
+pub(crate) struct Speaker {
+    /// The process, if there is one.
+    conduit: Option<ShellEnd>,
+    /// The id of the last text, and how far that is.
+    id: u32,
+    last: Last,
+    /// How many texts it is still to say the end of.
+    out: usize,
+    /// Until when it may be heard, by its last answer.
+    rings: Option<Instant>,
+    /// Until when the microphone goes first.
+    waits: Option<Instant>,
+}
+
+enum Last {
+    /// It is said, if its sound has `begun`, or about to be, unless it was `stopped` then.
+    Goes { begun: bool, stopped: Option<Instant> },
+    Over(Said),
+}
+
+impl Default for Speaker {
+    fn default() -> Self {
+        Speaker { conduit: None, id: 0, last: Last::Over(Said::Refused), out: 0, rings: None, waits: None }
+    }
+}
+
+impl Speaker {
+    pub fn speak_by(&mut self, socket: OwnedFd) {
+        self.lets_go();
+        self.conduit = ShellEnd::try_from(socket).inspect_err(|e| eprintln!("No speech: {e}")).ok();
+    }
+
+    /// Has the `text` said, in place of the last: its id, unless there is nothing to say it now.
+    pub fn say(&mut self, voice: Voice, text: &Text) -> Option<u32> {
+        self.look();
+        if self.conduit.is_none() || self.out >= OUT {
+            return None;
+        }
+        (self.id, self.last) = (self.id.wrapping_add(1), Last::Goes { begun: false, stopped: None });
+        self.out += 1;
+        self.tell(&ToSpeaker::Say { id: self.id, voice, text: text.clone() }).then_some(self.id)
+    }
+
+    /// Until when the microphone goes first, if it does by `now`.
+    pub fn yields(&self, now: Instant) -> Option<Instant> {
+        self.waits.filter(|&until| now < until)
+    }
+
+    /// Cuts the last text by `now`, unless it is over, or cut already.
+    pub fn stop(&mut self, now: Instant) {
+        if let Last::Goes { stopped: stopped @ None, .. } = &mut self.last {
+            *stopped = Some(now);
+            self.tell(&ToSpeaker::Stop);
+        }
+    }
+
+    /// Whether it is silent by `now`, for the microphone to open. If not, the text is cut, and none begins
+    /// for a while.
+    pub fn gives_way(&mut self, now: Instant) -> bool {
+        self.waits = Some(now + WAITS);
+        self.look();
+        self.stop(now);
+        let hangs = |since| now.saturating_duration_since(since) >= STOPS;
+        if matches!(self.last, Last::Goes { stopped: Some(since), .. } if hangs(since)) {
+            eprintln!("No more speech: what speaks was not silent when told to be");
+            self.lets_go();
+        }
+        let silent = matches!(self.last, Last::Over(_)) && self.rings.is_none_or(|until| now >= until);
+        self.waits.take_if(|_| silent);
+        silent
+    }
+
+    /// Cuts the text `id` by `now`, if it is not over.
+    pub fn cut(&mut self, id: u32, now: Instant) {
+        self.look();
+        if id == self.id {
+            self.stop(now);
+        }
+    }
+
+    /// How far the text `id` is, once its sound begins. A newer one cut it.
+    pub fn said(&mut self, id: u32) -> Option<Said> {
+        self.look();
+        match self.last {
+            _ if id != self.id => Some(Said::Cut),
+            Last::Over(said) => Some(said),
+            Last::Goes { begun, .. } => begun.then_some(Said::Begun),
+        }
+    }
+
+    /// Takes in what the process said.
+    fn look(&mut self) {
+        for _ in 0..AT_ONCE {
+            let Some(conduit) = &self.conduit else { return };
+            match conduit.try_recv() {
+                Ok(None) => return,
+                Ok(Some(FromSpeaker { id, said: Said::Begun })) => match &mut self.last {
+                    Last::Goes { begun, .. } if id == self.id => *begun = true,
+                    _ => {}
+                },
+                Ok(Some(FromSpeaker { id, said })) => {
+                    self.out = self.out.saturating_sub(1);
+                    if id == self.id {
+                        self.ends(said);
+                    }
+                }
+                Err(Error::Closed | Error::Io(_)) => self.lets_go(),
+                // No message.
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Sends `ask`, without a wait: whether it went.
+    fn tell(&mut self, ask: &ToSpeaker) -> bool {
+        let sent = self.conduit.as_ref().is_some_and(|conduit| matches!(conduit.try_send(ask), Ok(TrySend::Sent)));
+        if !sent {
+            self.lets_go();
+        }
+        sent
+    }
+
+    fn ends(&mut self, said: Said) {
+        if let Last::Goes { .. } = self.last {
+            (self.last, self.rings) = (Last::Over(said), Some(Instant::now() + RINGS));
+        }
+    }
+
+    fn lets_go(&mut self) {
+        (self.conduit, self.out) = (None, 0);
+        self.ends(Said::Cut);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use speech::speaker::SpeakerEnd;
+
+    /// The process that speaks, as a test plays it, and the id of the text it was given last.
+    pub(crate) struct Mouth {
+        end: SpeakerEnd,
+        pub id: u32,
+    }
+
+    impl Mouth {
+        /// That, and the shell's end of its conduit.
+        pub(crate) fn new() -> (Mouth, OwnedFd) {
+            let (shell, end) = ShellEnd::pair().unwrap();
+            (Mouth { end, id: 0 }, rustix::io::dup(&shell).unwrap())
+        }
+
+        /// What the shell asked for next: within a while.
+        #[track_caller]
+        pub(crate) fn asked(&mut self) -> ToSpeaker {
+            let soon = Timespec { tv_sec: 10, tv_nsec: 0 };
+            assert_eq!(poll(&mut [PollFd::new(&self.end, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
+            let asked = self.end.recv().unwrap();
+            if let ToSpeaker::Say { id, .. } = asked {
+                self.id = id;
+            }
+            asked
+        }
+
+        pub(crate) fn is_asked_nothing(&self) -> bool {
+            matches!(self.end.try_recv(), Ok(None))
+        }
+
+        /// Says how far the text `id` is.
+        pub(crate) fn tells(&self, id: u32, said: Said) {
+            self.end.send(&FromSpeaker { id, said }).unwrap();
+        }
+    }
+}

@@ -132,7 +132,7 @@ use s4_conduit::{
     s4_protocol::{PictureRef, UiEvent, Viewport},
 };
 use spatial::{Cuboid, Volumes};
-use speech::Language;
+use speech::{Language, speaker};
 
 use crate::{
     clock,
@@ -143,7 +143,7 @@ use crate::{
     pills::Pills,
     scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed},
     things::Stands,
-    voice::{Dictation, Marker, READS, Voice, Why, Words},
+    voice::{Dictation, Marker, READS, Speech, Unsaid, Voice, Why, Words},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -190,9 +190,14 @@ const CHROME: f32 = 24.0;
 const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
+/// So long a text waits to be said for what may still come: that the view shows and is before the user, as when
+/// an app greets them as it starts, and that something is there to speak. Then it is refused.
+const SAYS_BY: Duration = Duration::from_secs(10);
 /// The app that hears what the user says. A name is enough: the distro names the apps, and a
 /// window lets none of its own have this one.
 pub const VOICE: &str = "voice";
+/// The app that speaks to them, by its name too.
+pub const SPEAKER: &str = "speaker";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 pub(crate) const NOTICE: f32 = 28.0;
@@ -290,6 +295,28 @@ pub struct Views {
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// What an app says, or is about to: in which voice, and until when that waits for its panel to be before the
+/// user, and for what speaks.
+struct Says {
+    text: speaker::Text,
+    voice: speaker::Voice,
+    until: Instant,
+    speech: Option<Speech>,
+    /// The app's call that is to be answered, once there is something new to tell.
+    call: Option<u64>,
+    /// Whether the app knows that the sound has begun.
+    begun: bool,
+}
+
+/// What an app may do beside showing its view.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct May {
+    /// Have a world behind the panels, if it wants one.
+    pub have_world: bool,
+    /// Have texts said aloud, while its panel is the one before the user.
+    pub speak: bool,
+}
 
 /// A desktop's clipboard. A view's thread asks for it, and waits, so that the keys after a paste
 /// come after it.
@@ -525,12 +552,16 @@ impl Views {
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
     /// else on the first panel free, or else on the first whose view ended; with
-    /// none of these, closes the conduit. Only `VOICE` has no view: it hears what the user says.
-    /// The app `may_have_world` behind the panels, if it wants one.
-    pub fn connect(&mut self, app: &str, socket: OwnedFd, may_have_world: bool) {
-        if app == VOICE {
-            let wake = self.wake.clone();
-            return self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
+    /// none of these, closes the conduit. Only `VOICE` and `SPEAKER` have no view: one hears what
+    /// the user says, and the other speaks. The app `may` do so much beside.
+    pub fn connect(&mut self, app: &str, socket: OwnedFd, may: May) {
+        match app {
+            VOICE => {
+                let wake = self.wake.clone();
+                return self.voice.hear_by(socket, move || wake.iter().for_each(|wake| wake()));
+            }
+            SPEAKER => return self.voice.speak_by(socket),
+            _ => {}
         }
         let mine = |view: &Option<AppView>| view.as_ref().is_some_and(|view| view.app == app);
         let ended = |view: &Option<AppView>| view.as_ref().is_some_and(AppView::ended);
@@ -543,7 +574,7 @@ impl Views {
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
         let (pointer, sizes, voice) = (self.pointer, self.sizes, self.voice.clone());
         let viewer = Viewer::new(panel, VIEWPORT, app);
-        let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may_have_world, ..viewer };
+        let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, ..viewer };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -611,8 +642,9 @@ impl Views {
         }
     }
 
-    /// Presses what they look at there, as told last, if they do.
+    /// Presses what they look at there, as told last, if they do. It cuts what is said, as a key does.
     pub fn press_behind(&mut self) {
+        self.voice.hush(Instant::now());
         if let Some(view) = self.views.iter().flatten().find(|view| view.told_behind.is_some()) {
             view.inputs.give(Input::PressBehind);
             self.goes_on();
@@ -643,8 +675,10 @@ impl Views {
     }
 
     /// Gives the `input` that a press, or a `repeat` of it, is, by whether the view is the one on the
-    /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not.
+    /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not. It cuts what
+    /// is said, and before the app can answer it with more.
     fn press(&mut self, ahead: usize, ends: bool, repeat: bool, input: impl Fn(bool) -> Input) {
+        self.voice.hush(Instant::now());
         self.goes_on();
         if self.lost {
             self.lost = !ends;
@@ -668,8 +702,9 @@ impl Views {
     /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the user
     /// looks on it, its `aim`. It ends typing in another: the next keys are not for that one, whatever
     /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
-    /// keys on the screen show, of the layout `keymap`, if any.
+    /// keys on the screen show, of the layout `keymap`, if any. It cuts what is said, as a key does.
     pub fn select(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
+        self.voice.hush(Instant::now());
         self.goes_on();
         let last = self.last.take();
         self.lost = false;
@@ -759,6 +794,11 @@ impl Views {
         }
     }
 
+    /// The user has the `panel` before them: only its app is to speak. A pointer may be on another.
+    pub fn faces(&self, panel: usize) {
+        self.voice.faces(panel, Instant::now());
+    }
+
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
     /// each other view that they do not look on its panel: each once the look came or left, or moved
     /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. A line in hand in one goes
@@ -844,7 +884,7 @@ struct Viewer {
     slides: Went,
     /// Whether the last select was on something to press.
     pressed: bool,
-    may_have_world: bool,
+    may: May,
     app: String,
     shared: Arc<Shared>,
     /// As of the `Views`.
@@ -883,6 +923,8 @@ struct Viewer {
     /// What hears the user, and what they say in the field that they picked, while it listens.
     voice: Voice,
     speaks: Option<Dictation>,
+    /// What the app says.
+    says: Option<Says>,
     /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
     /// each with what it is for if it is to do nothing once that is another.
     holds_until: Option<Instant>,
@@ -940,7 +982,7 @@ impl Viewer {
             glides: Default::default(),
             slides: Went::default(),
             pressed: false,
-            may_have_world: false,
+            may: May::default(),
             app: app.into(),
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
@@ -972,6 +1014,7 @@ impl Viewer {
             dwell: None,
             voice: Voice::default(),
             speaks: None,
+            says: None,
             holds_until: None,
             held: VecDeque::new(),
             dropped: false,
@@ -1008,7 +1051,7 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let offers = Offers { world: self.may_have_world };
+        let offers = Offers { world: self.may.have_world, speech: self.may.speak };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let draws = self.posed || self.kept.is_on_way();
@@ -1016,9 +1059,11 @@ impl Viewer {
             // A report or a size there was no room for.
             let again = (self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some())
                 .then(|| Instant::now() + RELAYOUT);
-            let heard = (self.speaks.is_some() || self.is_to_listen()).then(|| Instant::now() + READS);
+            let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
+            let speech = self.speaks.is_some() || self.is_to_listen() || tells;
+            let speech = speech.then(|| Instant::now() + READS);
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, behind, self.pills.goes(), again, heard]
+            let due = [self.lays_out_at(), draw, dwells, self.comes_up, behind, self.pills.goes(), again, speech]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1039,6 +1084,7 @@ impl Viewer {
             if !sent.is_empty() {
                 self.receive(&mut client)?;
             }
+            self.spoke(&mut client)?;
             let now = Instant::now();
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
@@ -1140,6 +1186,18 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
+                Some(Received::Say { call, voice, text }) => {
+                    let until = Instant::now() + SAYS_BY;
+                    let says = Says { text, voice, until, speech: None, call: Some(call), begun: false };
+                    // The newer cuts the older.
+                    if let Some(call) = self.says.replace(says).and_then(|last| last.call) {
+                        client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
+                    }
+                }
+                Some(Received::Over { call }) => match &mut self.says {
+                    Some(says) if says.begun => says.call = Some(call),
+                    _ => client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?,
+                },
                 Some(Received::Picture { picture, bytes }) => pictured |= self.keep(client, picture, bytes),
                 Some(Received::File { name, bytes }) => {
                     let things = self.stands.came(name, &bytes);
@@ -1162,6 +1220,35 @@ impl Viewer {
             }
         }
         Ok(())
+    }
+
+    /// Has the app's text said once its view shows and is before the user. Tells it that the sound of that
+    /// began, and once it is over, if it asked and doesn't know.
+    fn spoke(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        let Some(says) = &mut self.says else { return Ok(()) };
+        let said = match &says.speech {
+            Some(speech) => speech.said(),
+            None if !self.may.speak => Some(speaker::Said::Refused),
+            None => {
+                let now = Instant::now();
+                let shows = self.shown.as_ref().ok_or(Unsaid::NotYet);
+                match shows.and_then(|_| self.voice.say(self.panel, says.voice, &says.text, now)) {
+                    Ok(speech) => {
+                        says.speech = Some(speech);
+                        None
+                    }
+                    Err(Unsaid::NotYet) if now < says.until => None,
+                    Err(_) => Some(speaker::Said::Refused),
+                }
+            }
+        };
+        let said = said.filter(|&said| said != speaker::Said::Begun || !says.begun);
+        let Some((said, call)) = said.and_then(|said| Some((said, says.call.take()?))) else { return Ok(()) };
+        says.begun = true;
+        if said != speaker::Said::Begun {
+            self.says = None;
+        }
+        client.said(call, said).map_err(|e| ended(&e))
     }
 
     /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
@@ -2242,6 +2329,7 @@ pub(crate) mod tests {
             Of, PAD, SIDE, Scene,
             tests::{aside, on, placed},
         },
+        speaker::tests::Mouth,
         voice::tests::Ear,
     };
 
@@ -2427,7 +2515,7 @@ pub(crate) mod tests {
     /// returned serves.
     fn connect(views: &mut Views, name: &str, app: impl App + Send) -> Server {
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect(name, shell, false);
+        views.connect(name, shell, May::default());
         Server::new(view, app).unwrap()
     }
 
@@ -2648,7 +2736,7 @@ pub(crate) mod tests {
         let mut views = Views::default();
         let outside = |views: &mut Views, name: &str, may| {
             let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
-            views.connect(name, shell, may);
+            views.connect(name, shell, May { have_world: may, ..May::default() });
             (tell, Server::new(view, Outside(told, false)).unwrap())
         };
         let (tell_other, mut other) = outside(&mut views, "other", false);
@@ -2709,7 +2797,7 @@ pub(crate) mod tests {
         let mut views = Views::default();
         let _other = connect(&mut views, "other", Counter::default());
         let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
-        views.connect("demo", shell, true);
+        views.connect("demo", shell, May { have_world: true, ..May::default() });
         let mut demo = Server::new(view, Arrives(told, 0.0, 0)).unwrap();
         let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
         let none =
@@ -2779,7 +2867,7 @@ pub(crate) mod tests {
         assert_eq!(apps(&views), expected);
         until(&views, &mut [], |_| last.upgrade().is_none());
         let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect("late", shell, false);
+        views.connect("late", shell, May::default());
         assert_eq!(apps(&views), expected);
         assert_eq!(rustix::io::read(&view, &mut [0; 16]).unwrap(), 0, "the conduit is closed");
         drop(servers.remove(3));
@@ -3350,7 +3438,7 @@ pub(crate) mod tests {
         /// The view of `app` on `panel`, and its shell's hello sent.
         fn connecting(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
-            let client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+            let client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
             let viewer = Viewer::new(panel, VIEWPORT, "app");
             Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
         }
@@ -6012,10 +6100,102 @@ pub(crate) mod tests {
     fn what_hears_has_no_panel() {
         let mut views = Views::default();
         let (shell, ear) = ShellEnd::pair().unwrap();
-        views.connect("voice", rustix::io::dup(&shell).unwrap(), false);
+        views.connect("voice", rustix::io::dup(&shell).unwrap(), May::default());
         assert!(views.views.iter().all(Option::is_none));
         let _dictation = views.voice.listen(true, Instant::now()).unwrap();
         assert!(matches!(ear.try_recv(), Ok(Some(ToVoice::Listen { .. }))));
+    }
+
+    /// An app that greets as it starts, and says it again at each press of its button and whenever it was cut;
+    /// under a field.
+    #[derive(Clone, Default)]
+    struct Chatty(Arc<Mutex<Vec<speaker::Said>>>);
+
+    #[derive(Clone)]
+    enum Chat {
+        Typed,
+        Say,
+        Said(speaker::Said),
+    }
+
+    impl App for Chatty {
+        type Message = Chat;
+
+        fn view(&self, _: &ViewContext) -> s4_conduit::s4_rui::View<Chat> {
+            s4_conduit::s4_rui::View::new(view::column().button("say", Chat::Say).field("", |_| Chat::Typed))
+        }
+
+        fn start(&mut self, cx: &mut Cx<Chat>) {
+            self.update(Chat::Say, cx);
+        }
+
+        fn update(&mut self, chat: Chat, cx: &mut Cx<Chat>) {
+            match chat {
+                Chat::Typed => return,
+                Chat::Say => {}
+                Chat::Said(said) => {
+                    self.0.lock().unwrap().push(said);
+                    if said != speaker::Said::Cut {
+                        return;
+                    }
+                }
+            }
+            cx.effect(s4_conduit::say("Good morning", speaker::Voice::Calm, Chat::Said).unwrap());
+        }
+    }
+
+    /// An app greets once its view is before the user, with no press, and is told what came of it; and as they
+    /// pick a field, it is cut, and the field listens, though the app wants to go on.
+    #[test]
+    fn an_app_speaks_until_the_user_does() {
+        use speaker::{Said::{Begun, Cut, Refused, Spoken}, ToSpeaker};
+        let (mut views, (mut mouth, socket)) = (Views::for_window(|| (), Board::default()), Mouth::new());
+        let mut ear = Ear::new(&views.voice, || ());
+        views.connect(SPEAKER, socket, May::default());
+        let (chatty, (shell, view)) = (Chatty::default(), pair(SocketType::SEQPACKET));
+        views.connect("a", shell, May { speak: true, ..May::default() });
+        let mut server = Server::new(view, chatty.clone()).unwrap();
+        let app = thread::spawn(move || {
+            while server.turn().is_ok() {
+                let _ = poll(&mut [PollFd::new(&server, PollFlags::IN)], None);
+            }
+        });
+        let told = |all: &[speaker::Said]| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while *chatty.0.lock().unwrap() != all {
+                assert!(Instant::now() < until, "{:?}", chatty.0.lock().unwrap());
+                thread::yield_now();
+            }
+        };
+        until(&views, &mut [], |shown| levels_on(shown, 0).is_some_and(|levels| levels[0].ink.len() > 100));
+        views.faces(1);
+        thread::sleep(READS * 2);
+        assert!(mouth.is_asked_nothing());
+        views.faces(0);
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { voice: speaker::Voice::Calm, .. }));
+        mouth.tells(mouth.id, Begun);
+        told(&[Begun]);
+        mouth.tells(mouth.id, Spoken);
+        told(&[Begun, Spoken]);
+        views.key(0, Key::Tab, false);
+        views.key(0, Key::Enter, false);
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        // A press past the panel is one, too: this app says it again.
+        views.press_behind();
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+        mouth.tells(mouth.id, Cut);
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        views.key(0, Key::Tab, false);
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+        // For the field to have tried a few times.
+        thread::sleep(READS * 3);
+        assert!(ear.is_asked_nothing());
+        mouth.tells(mouth.id, Cut);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        told(&[Begun, Spoken, Cut, Cut, Refused]);
+        assert!(mouth.is_asked_nothing());
+        drop(views);
+        app.join().unwrap();
     }
 
     /// The microphone is closed as the view goes that the user speaks in.

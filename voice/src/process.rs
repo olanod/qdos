@@ -170,7 +170,7 @@ mod tests {
     fn conduit(app: &str) -> (Update, ShellEnd) {
         let (shell, socket) = sockets();
         let app = Name::try_from(app.to_owned()).unwrap();
-        (Update::Conduit { app, world: false, socket }, ShellEnd::try_from(shell).unwrap())
+        (Update::Conduit { app, world: false, says: false, socket }, ShellEnd::try_from(shell).unwrap())
     }
 
     /// What comes to it, or `None` if nothing does for long.

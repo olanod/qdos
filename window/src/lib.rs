@@ -13,7 +13,10 @@ mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
-use qdos_shell::{Result, failed, gpu, views::VOICE};
+use qdos_shell::{
+    Result, failed, gpu,
+    views::{May, SPEAKER, VOICE},
+};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -53,14 +56,27 @@ pub struct Settings {
     /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
     /// without a microphone until they ask. Without it they only type.
     pub voice: Option<Command>,
+    /// What speaks for the apps, such as `qdos-speaker <the models' folder>`, and the name of the one that
+    /// may have it speak, if any.
+    pub speaker: Option<Command>,
+    pub may_speak: Option<String>,
 }
 
 impl Settings {
     /// Of a size where a panel's text is easy to read, and the least still is; always with the shell's own
-    /// world, and no app may have one; and nothing that hears.
+    /// world, and no app may have one; and nothing that hears or speaks.
     pub fn new(title: &str, id: &str) -> Settings {
-        let (title, id, size, least) = (title.into(), id.into(), [1280, 800], [800, 600]);
-        Settings { title, id, size, least, always_world: true, may_have_world: None, voice: None }
+        Settings {
+            title: title.into(),
+            id: id.into(),
+            size: [1280, 800],
+            least: [800, 600],
+            always_world: true,
+            may_have_world: None,
+            voice: None,
+            speaker: None,
+            may_speak: None,
+        }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -74,7 +90,8 @@ impl Settings {
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. It is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
-/// and the window says so once none is left. None can be named `voice`: `Settings::voice` hears.
+/// and the window says so once none is left. None can be named `voice` or `speaker`: the `Settings` say
+/// what hears and what speaks.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
@@ -93,31 +110,34 @@ pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<st
         ),
         settings,
         apps: Apps::default(),
-        voice: Apps::default(),
+        speech: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
         failed: None,
     };
-    if let Some(voice) = shell.settings.voice.take() {
-        match shell.voice.start(VOICE, voice, wake.clone()) {
-            Ok(conduit) => shell.front.connect(VOICE, conduit, false),
-            Err(e) => eprintln!("No dictation: {e}"),
+    let speech = [(VOICE, shell.settings.voice.take()), (SPEAKER, shell.settings.speaker.take())];
+    for (name, program) in speech {
+        let Some(program) = program else { continue };
+        match shell.speech.start(name, program, wake.clone()) {
+            Ok(conduit) => shell.front.connect(name, conduit, May::default()),
+            Err(e) => eprintln!("No {name}: {e}"),
         }
     }
     for (name, app) in apps {
-        let may_have_world = shell.settings.may_have_world.as_ref() == Some(&name);
-        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may_have_world);
+        let is = |app: &Option<String>| app.as_ref() == Some(&name);
+        let may = May { have_world: is(&shell.settings.may_have_world), speak: is(&shell.settings.may_speak) };
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?, may);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
 }
 
 /// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
-/// it. None is `VOICE`, or the shell would take the app for what hears.
+/// it. None is `VOICE` or `SPEAKER`, or the shell would take the app for what hears or speaks.
 fn named(name: &str) -> Result<String> {
     let name = name.replace('\0', "");
-    if name == VOICE {
-        return Err(format!("no app can be named {VOICE}: the settings say what hears").into());
+    if [VOICE, SPEAKER].contains(&&*name) {
+        return Err(format!("no app can be named {name}: the settings say what hears and what speaks").into());
     }
     Ok(name)
 }
@@ -127,8 +147,9 @@ struct Shell {
     settings: Settings,
     front: Front,
     apps: Apps,
-    /// What hears, if anything. It is none of the apps: the window neither waits for it nor fails with it.
-    voice: Apps,
+    /// What hears and what speaks, if anything. They are none of the apps: the window neither waits for them
+    /// nor fails with them.
+    speech: Apps,
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
@@ -178,7 +199,7 @@ impl ApplicationHandler for Shell {
     /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
     /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
-        self.voice.reap();
+        self.speech.reap();
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
@@ -296,8 +317,8 @@ mod tests {
     fn a_window_in_front_has_an_app_that_is_faced() {
         let (front, _, apps, _) = rows(["notes"], SIZE);
         let settings = Settings::new("", "");
-        let (voice, held) = (Apps::default(), ModifiersState::empty());
-        let mut shell = Shell { settings, front, apps, voice, open: None, held, failed: None };
+        let (speech, held) = (Apps::default(), ModifiersState::empty());
+        let mut shell = Shell { settings, front, apps, speech, open: None, held, failed: None };
         for in_front in [true, false] {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
@@ -307,7 +328,7 @@ mod tests {
     /// A program of that name would be heard as what the user says.
     #[test]
     fn no_app_takes_the_place_of_what_hears() {
-        assert!(named("voice").is_err() && named("voi\0ce").is_err());
+        assert!(named("voice").is_err() && named("voi\0ce").is_err() && named("speaker").is_err());
         assert_eq!(named("voices\0").unwrap(), "voices");
     }
 

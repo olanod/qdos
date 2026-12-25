@@ -9,17 +9,18 @@ use std::{
 use models::Name;
 use qdos::conduits::TrySend;
 use s4_protocol::{
-    ClientHello, DocumentStore, Event, EventContext, FlowAccept, FlowData, FlowId, FlowOffer, FlowSelection, Message,
-    NodeId, Observe, Peer, PictureRef, ResourceAccept, ResourceOffer, Route, StateError, UiEvent, Viewport,
-    WidgetInstance,
+    CallId, ClientHello, DocumentStore, Event, EventContext, FacilityResult, FlowAccept, FlowData, FlowId, FlowOffer,
+    FlowSelection, Message, NodeId, Observe, Peer, PictureRef, ResourceAccept, ResourceOffer, Route, StateError,
+    UiEvent, Viewport, WidgetInstance,
     spatial::{
         self,
         poses::{self, Pose},
     },
 };
+use speech::speaker::{Said, Text, Voice};
 
 use crate::{
-    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel,
+    CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel, say,
     world::{self, World},
 };
 use blobs::Blobs;
@@ -57,7 +58,7 @@ pub struct Drawing {
     revision: u64,
 }
 
-/// What [`Client::try_recv`] took in that changes what is drawn.
+/// What [`Client::try_recv`] took in that changes what is drawn, or is to be said.
 #[derive(Debug, PartialEq)]
 pub enum Received {
     /// The document changed.
@@ -77,6 +78,11 @@ pub enum Received {
     /// There is no room for a file that only what the app names ahead has: it comes once a document named it no longer
     /// and another does again.
     NoRoom(Name),
+    /// The app would have this `text` said: the shell is to answer the `call` once, by [`Client::said`], as
+    /// its sound begins, or with its end if that comes first.
+    Say { call: CallId, voice: Voice, text: Text },
+    /// The app would hear the end of the last text, of which it was told that it began: the same.
+    Over { call: CallId },
 }
 
 /// The bytes of a file, of which its `Debug` says only how many.
@@ -121,7 +127,7 @@ impl Client {
             route: Route::root(),
             limits: LIMITS,
             capabilities: capabilities(offers),
-            grants: grants(),
+            grants: grants(offers),
             viewport,
             resume: None,
         }))?;
@@ -136,6 +142,8 @@ impl Client {
     ///
     /// It takes each picture that the document names, and each file of the things in its world, within
     /// the limits the crate's doc tells, and gives the file once that is whole.
+    ///
+    /// It gives each text that the app would have said, and answers itself for one that can't be.
     ///
     /// The shell accepts a pose flow for each volume, the first offered for it,
     /// with chunks of the most bytes the app offers, and refuses any other. Poses
@@ -197,6 +205,13 @@ impl Client {
                 Ok(self.blobs.closed(&close))
             }
             (Observe::Apply, Message::FlowClose(close)) => Ok(self.closed(close.id)),
+            (Observe::Apply, Message::FacilityCall(asks)) => {
+                let call = asks.call;
+                match say::asked(asks) {
+                    Some(received) => Ok(Some(received)),
+                    None => self.said(call, Said::Refused).map(|()| None),
+                }
+            }
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
             (Observe::Apply, _) => Ok(None),
@@ -341,6 +356,11 @@ impl Client {
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
         Ok((sent == TrySend::Sent).then_some(sequence))
+    }
+
+    /// Answers this `call` with how far the text is.
+    pub fn said(&mut self, call: CallId, said: Said) -> Result<(), Error> {
+        self.reply(&Message::FacilityResult(FacilityResult { call, result: Ok(say::told(said)) }))
     }
 
     /// Where the app's panel is to stand now, if not where any other does.

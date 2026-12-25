@@ -70,7 +70,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -184,6 +184,8 @@ pub enum Update {
         app: apps::Name,
         /// Whether `app` may show a world: whether it holds [`apps::Grant::World`].
         world: bool,
+        /// And whether it may have texts said: whether it holds [`apps::Grant::Say`].
+        says: bool,
         #[serde(with = "conduits::fd")]
         socket: OwnedFd,
     },

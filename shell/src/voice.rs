@@ -20,6 +20,10 @@
 //!   the user is to pick the field anew;
 //! - with nothing more: dropped, as the user has left the field.
 //!
+//! An app may speak too ([`Voice::say`]), on the panel that the user has before them, but never while the
+//! microphone may be open: here is who has the turn. The user comes first: a dictation that is to begin cuts
+//! what is said, begins only once that is silent, and keeps the apps from another text until then.
+//!
 //! Nothing that is said goes to a log.
 
 use std::{
@@ -33,9 +37,12 @@ use std::{
 use conduits::{Error, TrySend};
 use panels::{Icon, Quad, Role};
 use rustix::net::{Shutdown, shutdown};
-use speech::{FromVoice, Heard, Language, Line, ShellEnd, Stopped, ToVoice};
+use speech::{
+    FromVoice, Heard, Language, Line, ShellEnd, Stopped, ToVoice,
+    speaker::{self, Said, Text},
+};
 
-use crate::views::NOTICE;
+use crate::{speaker::Speaker, views::NOTICE};
 
 /// What the process that hears sent is read this often, and so many messages of it at once; and the
 /// view that the user speaks in looks as often what came of it.
@@ -77,14 +84,29 @@ const WAVE_STEP: f32 = 4.0;
 const WAVE_STEPS: u8 = 9;
 const WAVE_RESTS: [u8; WAVE_BARS] = [0, 1, 2, 1, 3, 1, 0];
 
-/// What hears the user speak. Each clone is the same; with the last of them, the process that hears
-/// sees its conduit end, and closes the microphone.
+/// What hears the user speak, and speaks to them. Each clone is the same; with the last of them, the
+/// process that hears sees its conduit end, and closes the microphone, and the one that speaks is silent.
 #[derive(Clone, Default)]
 pub(crate) struct Voice(Arc<Mutex<State>>);
 
 /// What the user says from now on, for one field. Dropped, it is cancelled: nothing more comes of it.
 pub(crate) struct Dictation {
     pub language: Language,
+    voice: Voice,
+    id: u32,
+}
+
+/// Why a text is not said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Unsaid {
+    /// The microphone may be open, or is about to be.
+    Microphone,
+    /// The user doesn't have its panel before them, or nothing is there to speak: it may be, soon.
+    NotYet,
+}
+
+/// What an app says. Dropped, it is cut.
+pub(crate) struct Speech {
     voice: Voice,
     id: u32,
 }
@@ -105,11 +127,14 @@ struct State {
     again: bool,
     /// The panel whose view they picked a field in last.
     panel: usize,
+    /// The panel before the user, once that is known.
+    ahead: Option<usize>,
     going: Option<Going>,
     /// What came of it since that was last asked for.
     words: Vec<Words>,
     /// Why there is no text, and until when the marker says it.
     why: Option<(Why, Instant)>,
+    speaker: Speaker,
 }
 
 /// The dictation that the process that hears has not ended yet.
@@ -240,13 +265,51 @@ impl Voice {
         }
     }
 
+    /// Has the process at the other end of `socket` speak, in place of the last.
+    pub(crate) fn speak_by(&self, socket: OwnedFd) {
+        self.lock().speaker.speak_by(socket);
+    }
+
+    /// Has the `text` of the app on this `panel` said in this voice by `now`, in place of any other.
+    pub(crate) fn say(
+        &self,
+        panel: usize,
+        voice: speaker::Voice,
+        text: &Text,
+        now: Instant,
+    ) -> Result<Speech, Unsaid> {
+        let mut state = self.lock();
+        let hears = state.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed);
+        if hears || state.speaker.yields(now).is_some() {
+            return Err(Unsaid::Microphone);
+        }
+        let faced = state.ahead == Some(panel) && !state.unseen;
+        let id = if faced { state.speaker.say(voice, text) } else { None }.ok_or(Unsaid::NotYet)?;
+        Ok(Speech { voice: self.clone(), id })
+    }
+
+    /// The user has the panel `ahead` before them by `now`: what the app of another says is cut.
+    pub(crate) fn faces(&self, ahead: usize, now: Instant) {
+        let mut state = self.lock();
+        if state.ahead.replace(ahead) != Some(ahead) {
+            state.speaker.stop(now);
+        }
+    }
+
+    /// Cuts what is said by `now`, if anything is.
+    pub(crate) fn hush(&self, now: Instant) {
+        self.lock().speaker.stop(now);
+    }
+
     /// Whether the user sees the marker. The microphone is to be open only if they do: as it goes from their
-    /// sight it closes, and only the text of what they said by then still comes. Whether that changed.
+    /// sight it closes, and only the text of what they said by then still comes; and what an app says is cut.
+    /// Whether that changed.
     pub(crate) fn seen(&self, seen: bool) -> bool {
         let mut state = self.lock();
         let changed = mem::replace(&mut state.unseen, !seen) == seen;
         if !seen {
             state.finish();
+            state.speaker.stop(Instant::now());
         }
         changed
     }
@@ -298,13 +361,14 @@ impl Voice {
         self.lock().panel == panel
     }
 
-    /// Begins a dictation at `now` in the language the user chose, but not before all of the last is there.
-    /// With the `hint` the marker says at first how to mute it.
+    /// Begins a dictation at `now` in the language the user chose, but not before all of the last is there,
+    /// nor before no app speaks any more, which this cuts: it is to be called again until it begins. With the
+    /// `hint` the marker says at first how to mute it.
     pub(crate) fn listen(&self, hint: bool, now: Instant) -> Option<Dictation> {
         let mut state = self.lock();
         let (id, language) = (state.id.wrapping_add(1), state.language());
         let writes = !state.words.is_empty() || state.going.as_ref().is_some_and(|going| !going.cancelled);
-        if writes || state.unseen || !state.tell(ToVoice::Listen { id, language }) {
+        if writes || state.unseen || !state.speaker.gives_way(now) || !state.tell(ToVoice::Listen { id, language }) {
             return None;
         }
         let (microphone, levels) = (Microphone::Asked, [0; WAVE_BARS]);
@@ -335,6 +399,8 @@ impl Voice {
                 }
                 Microphone::Closed => (!going.cancelled).then_some(Marker::Writes { then: going.done && state.again }),
             },
+            // It opens once no app speaks any more.
+            None if state.speaker.yields(now).is_some() => Some(Marker::Opens),
             // Its text is there, and is about to be taken.
             None if state.why.is_none() && state.again && !state.words.is_empty() => {
                 Some(Marker::Writes { then: true })
@@ -346,7 +412,8 @@ impl Voice {
     /// When the marker goes by itself, if it does after `now`.
     pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
         let state = self.lock();
-        state.why.map(|(_, until)| until).filter(|&until| state.going.is_none() && now < until)
+        let says = state.why.map(|(_, until)| until).filter(|&until| now < until);
+        state.speaker.yields(now).or(says).filter(|_| state.going.is_none())
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -428,6 +495,19 @@ impl Drop for Dictation {
         }
         state.words.clear();
         state.cancel();
+    }
+}
+
+impl Speech {
+    /// How far it is, once its sound begins.
+    pub fn said(&self) -> Option<Said> {
+        self.voice.lock().speaker.said(self.id)
+    }
+}
+
+impl Drop for Speech {
+    fn drop(&mut self) {
+        self.voice.lock().speaker.cut(self.id, Instant::now());
     }
 }
 
@@ -588,7 +668,8 @@ impl State {
     }
 
     /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
-    /// microphone. The thread that reads that ends too.
+    /// microphone. That is taken as closed at once: one that hangs may still have it open as an app speaks.
+    /// The thread that reads that ends too.
     fn lets_go(&mut self, now: Instant) {
         if let Some(conduit) = self.conduit.take() {
             // It fails only if the conduit has ended.
@@ -642,7 +723,9 @@ pub(crate) mod tests {
         event::{PollFd, PollFlags, Timespec, poll},
         net::{SendFlags, send},
     };
-    use speech::VoiceEnd;
+    use speech::{VoiceEnd, speaker::ToSpeaker};
+
+    use crate::speaker::tests::Mouth;
 
     const SOON: Duration = Duration::from_secs(10);
 
@@ -712,10 +795,15 @@ pub(crate) mod tests {
             Played { voice, dictation: None, ear, woken, at: Instant::now() }
         }
 
-        /// Begins a dictation in English, which the process that hears is asked for, once the last is gone.
+        /// Begins a dictation in English, which the process that hears is asked for, once the last is gone, and
+        /// it is silent.
         fn listens(&mut self) {
             (self.dictation, self.at) = (None, Instant::now());
-            self.dictation = Some(self.voice.listen(true, self.at).unwrap());
+            while self.dictation.is_none() {
+                assert!(self.at.elapsed() < SOON);
+                self.dictation = self.voice.listen(true, self.at);
+                self.at = Instant::now();
+            }
             assert!(matches!(self.ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
         }
 
@@ -772,6 +860,136 @@ pub(crate) mod tests {
 
     /// As it shows at a level of 90.
     const LISTENS: Marker = Marker::Listens { language: Language::ENGLISH, level: 80, hint: true };
+
+    /// Such a process, and one that speaks and says a text.
+    fn speaks() -> (Played, Mouth, Speech) {
+        let (played, (mut mouth, socket)) = (Played::new(), Mouth::new());
+        played.voice.speak_by(socket);
+        played.voice.faces(0, played.at);
+        let speech = says(&played.voice, played.at).unwrap();
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        assert_eq!(speech.said(), None);
+        mouth.tells(mouth.id, Said::Begun);
+        assert_eq!(speech.said(), Some(Said::Begun));
+        (played, mouth, speech)
+    }
+
+    fn says(voice: &Voice, now: Instant) -> Result<Speech, Unsaid> {
+        voice.say(0, speaker::Voice::Deep, &String::from("Good morning").try_into().unwrap(), now)
+    }
+
+    /// The microphone opens only once the last text is silent, whatever came of those before; and until then
+    /// no app gets another in between.
+    #[test]
+    fn the_microphone_opens_only_in_silence() {
+        let (mut played, mut mouth, first) = speaks();
+        let speech = says(&played.voice, played.at).unwrap();
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        assert_eq!(first.said(), Some(Said::Cut));
+        drop(first);
+        assert!(played.voice.listen(true, played.at).is_none());
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+        mouth.tells(mouth.id - 1, Said::Cut);
+        for _ in 0..3 {
+            assert!(played.voice.listen(true, played.at).is_none());
+            assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::Microphone));
+            assert_eq!(played.marker(), Some(Marker::Opens));
+        }
+        assert!(played.ear.is_asked_nothing() && mouth.is_asked_nothing());
+        assert_eq!(speech.said(), None);
+        mouth.tells(mouth.id, Said::Cut);
+        assert_eq!(speech.said(), Some(Said::Cut));
+        assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::Microphone), "the user waits");
+        assert!(played.voice.listen(true, played.at).is_none(), "it may sound on for a moment");
+        played.listens();
+    }
+
+    /// No text is said from the ask for the microphone on until the process that hears says that it is
+    /// closed, though the user wants none of that dictation any more.
+    #[test]
+    fn nothing_is_said_while_the_microphone_may_be_open() {
+        let (mut played, mouth, speech) = speaks();
+        mouth.tells(mouth.id, Said::Spoken);
+        assert_eq!(speech.said(), Some(Said::Spoken));
+        played.listens();
+        let later = played.at + SOON;
+        assert_eq!(says(&played.voice, later).err(), Some(Unsaid::Microphone));
+        played.ear.hears(Heard::Level(90));
+        played.shows(Some(LISTENS));
+        played.dictation = None;
+        assert_eq!(says(&played.voice, later).err(), Some(Unsaid::Microphone));
+        played.ear.hears(Heard::Ended(Err(Stopped::Cancelled)));
+        played.shows(None);
+        assert!(says(&played.voice, later).is_ok());
+    }
+
+    /// A text is said only on the panel before the user, and cut as they turn to another, or see none.
+    #[test]
+    fn a_text_is_said_only_before_the_user() {
+        let (played, mut mouth, _speech) = speaks();
+        let elsewhere = |away: &dyn Fn(), back: &dyn Fn(), mouth: &mut Mouth| {
+            away();
+            assert_eq!(mouth.asked(), ToSpeaker::Stop);
+            assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::NotYet));
+            back();
+            let speech = says(&played.voice, played.at).unwrap();
+            assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+            speech
+        };
+        let faces = |panel| played.voice.faces(panel, played.at);
+        let _speech = elsewhere(&|| faces(1), &|| faces(0), &mut mouth);
+        faces(0);
+        assert!(mouth.is_asked_nothing());
+        elsewhere(&|| _ = played.voice.seen(false), &|| _ = played.voice.seen(true), &mut mouth);
+    }
+
+    /// However many texts the apps want while the process takes none, it is not let go of, and says one once it
+    /// has answered.
+    #[test]
+    fn a_flood_of_texts_costs_no_speech() {
+        let (played, mut mouth, first) = speaks();
+        let mut last = Ok(first);
+        for _ in 0..500 {
+            last = says(&played.voice, played.at);
+        }
+        assert_eq!(last.err(), Some(Unsaid::NotYet));
+        mouth.tells(1, Said::Cut);
+        assert!(says(&played.voice, played.at).is_ok());
+        while mouth.id < 9 {
+            mouth.asked();
+        }
+    }
+
+    /// A text is cut once it is dropped, or the user presses anything: once.
+    #[test]
+    fn a_text_is_cut() {
+        let (played, mut mouth, speech) = speaks();
+        played.voice.hush(played.at);
+        played.voice.hush(played.at);
+        drop(speech);
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+        assert!(mouth.is_asked_nothing());
+        let speech = says(&played.voice, played.at).unwrap();
+        assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
+        drop(speech);
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+    }
+
+    /// What speaks costs no dictation: neither if it ends in the middle of a text, nor if it hangs.
+    #[test]
+    fn the_microphone_does_not_wait_for_ever() {
+        let (mut played, mouth, speech) = speaks();
+        drop(mouth);
+        played.listens();
+        assert_eq!(speech.said(), Some(Said::Cut));
+        let (played, _mouth, speech) = speaks();
+        let late = played.at + Duration::from_secs(2);
+        assert!(played.voice.listen(true, played.at).is_none());
+        assert!(played.voice.listen(true, late).is_some());
+        assert_eq!(speech.said(), Some(Said::Cut));
+        // It is let go of.
+        assert_eq!(says(&played.voice, late + SOON).err(), Some(Unsaid::Microphone));
+    }
 
     /// The marker shows from the ask on, before the process that hears has said a word, through the
     /// sentences, until it is muted and the last text is there; and says when the microphone has closed.

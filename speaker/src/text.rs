@@ -24,10 +24,12 @@ const SHORT: &[(&str, &str)] = &[
 ];
 
 /// The accents that change how a letter is said, as signs of their own after it, and those letters with them.
-const ACCENTS: [(char, &str, &str); 5] = [
+const ACCENTS: [(char, &str, &str); 7] = [
     ('\u{300}', "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
     ('\u{301}', "aeiouyAEIOUYcnszCNSZ", "áéíóúýÁÉÍÓÚÝćńśźĆŃŚŹ"),
     ('\u{303}', "nN", "ñÑ"),
+    ('\u{306}', "gG", "ğĞ"),
+    ('\u{307}', "zZ", "żŻ"),
     ('\u{30c}', "cnrszCNRSZ", "čňřšžČŇŘŠŽ"),
     ('\u{327}', "stST", "şţŞŢ"),
 ];
@@ -225,7 +227,7 @@ mod tests {
             ("see x.y.com, in 5 ms.", "see x dot y dot com, in five ms."),
             ("from -$5 to $2.5 million", "from minus five dollars to two point five million dollars"),
             ("costs $5.50.", "costs five dollars and fifty cents."),
-            ("Marti\u{301}n, N\u{303}usta and Zu\u{308}rich", "Martín, Ñusta and Zurich"),
+            ("Marti\u{301}n, N\u{303}usta, Z\u{307}aba and Zu\u{308}rich", "Martín, Ñusta, Żaba and Zurich"),
         ];
         for (text, said) in all {
             assert_eq!(sentences(text), [said], "{text}");

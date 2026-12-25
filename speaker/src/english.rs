@@ -249,7 +249,7 @@ impl English {
 
 /// Whether a word in small letters begins with two consonants as none does.
 fn begins_oddly(word: &str) -> bool {
-    let two = word.get(..2).filter(|two| !two.contains(['a', 'e', 'i', 'o', 'u', 'y']));
+    let two = word.get(..2).filter(|two| two.is_ascii() && !two.contains(['a', 'e', 'i', 'o', 'u', 'y']));
     two.is_some_and(|two| !BEGINNINGS.split(' ').any(|own| own == two))
 }
 
@@ -377,6 +377,7 @@ mod tests {
         assert_eq!(said("pfft"), "pˌiˌɛfˌɛftˈi");
         assert_eq!(said("PITU and Pitu"), "pˌiˌItˌijˈu ænd pˈitu", "by its letters if it is short for something");
         assert_eq!(said("spud tipu fudi"), "spˈud tˈipu fˈudi");
+        assert_eq!(said("şef"), "ʃˈɛf", "its first letter is one, of two bytes");
         assert_eq!(said("TPUD AND IT"), "tˌipˌijˌudˈi ænd ɪt", "small there, and no beginning of a word");
         assert_eq!(said("Nicolas and Nicolás and Sofía"), "nˈɪkləs ænd nˌikOlˈɑs ænd sOfˈiə");
         assert_eq!(said("Nuño's and Stoplight"), "nˈunjOz ænd stˈɑplˌIt");

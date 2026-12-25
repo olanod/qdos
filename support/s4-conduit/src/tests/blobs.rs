@@ -421,7 +421,7 @@ impl App for Ahead {
 fn come<const N: usize>(all: [[&[Vec<u8>]; 2]; N]) -> [Vec<Vec<u8>>; N] {
     let named = |files: &[Vec<u8>]| files.iter().map(|file| File::new(file.clone(), "")).collect();
     let (shell, view) = pair();
-    let mut client = Client::connect(shell, VIEWPORT, Offers { world: true }).unwrap();
+    let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
     let mut server = Server::new(view, Ahead(all.map(|both| both.map(named)).into())).unwrap();
     std::array::from_fn(|nth| {
         if nth > 0 {
