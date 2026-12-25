@@ -195,8 +195,8 @@ pub enum Detail {
 }
 
 /// A rectangle, in the frame of its groups' part, that shows a view as seen from in front. It
-/// has groups, all on one part, that lie flat in it, and their outline cuts the view. Its sides,
-/// in metres, are what the view is laid out for.
+/// has groups, all on one part, that lie flat in it, and their outline cuts the view; in a detail
+/// without any of them no view shows. Its sides, in metres, are what the view is laid out for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Screen {
     pub name: String,

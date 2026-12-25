@@ -412,6 +412,8 @@ impl Backdrop {
 
     /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
     fn becomes(&mut self, world: World) {
+        // It may come while no view shows, and that be back in it.
+        world.goes_last(self.world.as_ref().and_then(|last| last.last_to_go()));
         world.shows(self.things.small.clone());
         let (step, steps) = (self.watch.step(), world.steps());
         if let Some(last) = step.min(steps).checked_sub(1) {
@@ -682,8 +684,19 @@ impl World {
     fn shows(&self, small: Option<Arc<Small>>) -> bool {
         let node = small.as_ref().map(|small| small.node);
         *lock(&self.small) = small;
+        self.goes_last(node)
+    }
+
+    /// Has the thing of this node be the last to go, as the one with a view on its screen: whether it wasn't.
+    fn goes_last(&self, node: Option<NodeId>) -> bool {
         let on = lock(&self.stands).iter().position(|stands| Some(stands.node) == node);
         lock(&self.gives).shows(&self.weighs, on)
+    }
+
+    /// The node of that thing, if one has a view or had the last.
+    fn last_to_go(&self) -> Option<NodeId> {
+        let has_view = lock(&self.gives).has_view?;
+        Some(lock(&self.stands).get(has_view)?.node)
     }
 
     /// How many steps there are by which it can give way.
@@ -758,6 +771,7 @@ impl World {
         let ([seen, _], from) = (seen, Place::new(&seen[0]));
         let each = gives.gone.iter().zip(high);
         for (stands, (&gone, high)) in lock(&self.stands).iter_mut().zip(each) {
+            stands.high = high;
             let Stands { node, model, pose, plays, moves, .. } = stands;
             let (to, rest) = left.split_at_mut(model.parts.len());
             left = rest;
@@ -765,13 +779,14 @@ impl World {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
                 let places = from.all(pose, &model.parts, poses);
-                if let Some(small) = small.as_ref().filter(|small| small.node == *node) {
-                    opening = small.at(&places, calm);
-                }
                 to.copy_from_slice(&places);
+                if let Some(small) = small.as_ref().filter(|small| small.node == stands.node) {
+                    // One without the screen in this detail would have no ground for it.
+                    let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
+                    opening = screen.and_then(|_| small.at(&places, calm));
+                }
             }
-            stands.ball = (from.at(pose.at), seen.scale[0] * stands.reach);
-            stands.high = high;
+            stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
         lock(&self.opening).clone_from(&opening);
@@ -830,7 +845,7 @@ impl World {
             device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, handle);
             device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&pane));
             drawn.mesh.bind(commands);
-            for (_, instance, Range { start, end }) in drawn.screens.iter().filter(|(nth, ..)| *nth == screen) {
+            for (_, instance, Range { start, end }) in drawn.screen(screen) {
                 device.cmd_draw_indexed(commands, end - start, 1, *start, 0, *instance);
             }
         }
@@ -881,6 +896,11 @@ impl Drawn {
     fn whole(mesh: Mesh) -> Drawn {
         let parts = vec![(0, 0..mesh.indices)];
         Drawn { mesh, parts, screens: Screens::new() }
+    }
+
+    /// What of it is the screen of this number.
+    fn screen(&self, screen: u8) -> impl Iterator<Item = &(u8, u32, Range<u32>)> {
+        self.screens.iter().filter(move |(nth, ..)| *nth == screen)
     }
 }
 

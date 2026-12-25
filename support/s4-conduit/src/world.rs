@@ -227,6 +227,9 @@ impl<M> Thing<M> {
     /// cut off. The user reads it only from near by: from further off, or far aside, and while the world goes
     /// elsewhere, the model's own screen shows.
     ///
+    /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind
+    /// the text, but the text itself is drawn over it.
+    ///
     /// Buttons and links can be pressed there, and nothing else: a switch, a field or a choice only shows. A look at
     /// the screen and a press are for the button under the look; beside all, for the only one, if there is just one.
     /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Pictures and volumes

@@ -39,7 +39,7 @@ const ASIDE: [f32; 2] = [0.25, 0.45];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
     /// Which of the model's screens it is.
-    screen: u8,
+    pub(super) screen: u8,
     part: usize,
     middle: [f32; 3],
     axes: [[f32; 3]; 3],
