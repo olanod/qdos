@@ -386,6 +386,20 @@ fn cards_in_cards_are_drawn_whole() {
     assert!(view.targets().len() == 2 && view.targets().iter().all(|(_, shown)| shown.is_some()));
 }
 
+/// A clear panel draws all but its own surface, and what is on it is what covers it.
+#[test]
+fn a_clear_panel_is_what_stands_on_it() {
+    let card = view::card().header(view::text("Garden")).body(view::button("Water", ())).build();
+    let layout = laid_out(&document(view::column().child(card)));
+    let [all, clear] = [layout.clone(), layout.clone().clear()].map(|layout| drawn(&layout, None));
+    let [all, clear] = [&all, &clear].map(|view| &view.levels()[0]);
+    assert!(all.solid.ends_with(&clear.solid) && all.ink.ends_with(&clear.ink));
+    let grounds =
+        |level: &Level| level.solid.iter().chain(&level.ink).filter(|quad| quad.color == Role::Panel.color()).count();
+    assert_eq!([grounds(all), grounds(clear)].map(|count| count > 0), [true, false]);
+    assert_eq!(clear.covers().next(), Some(item(&layout, "Garden").parent.map(|at| layout.items[at].rect).unwrap()));
+}
+
 /// What moves is told of a level, and how, in the order it is drawn: it alone, and only if
 /// all of it shows, wherever it goes, and no more than so many.
 #[test]

@@ -36,10 +36,12 @@ use crate::{
 
 mod moves;
 mod picture;
+mod sight;
 pub mod window;
 mod world;
 
 pub use picture::Picture;
+pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
 #[cfg(test)]
 pub(crate) use world::tests::cube;

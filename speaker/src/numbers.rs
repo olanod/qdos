@@ -44,7 +44,10 @@ pub fn number(text: &str, money: Option<char>) -> Option<(String, &str)> {
     }
     if let Some((_, [one, many, cent, cents])) = money.and_then(|sign| MONEY.iter().find(|(own, _)| *own == sign)) {
         let (part, left) = after(rest, '.').unwrap_or(("", rest));
-        let large = LARGE.iter().find_map(|(_, large)| Some((large, left.strip_prefix(' ')?.strip_prefix(large)?)));
+        let large = LARGE.iter().find_map(|(_, large)| {
+            let (word, left) = left.strip_prefix(' ')?.split_at_checked(large.len())?;
+            word.eq_ignore_ascii_case(large).then_some((large, left))
+        });
         let large = large.filter(|(_, left)| !left.starts_with(char::is_alphabetic));
         // $2.5 or $2 million has its unit at the end.
         if large.is_some() || !matches!(part.len(), 0 | 2) {
@@ -200,7 +203,7 @@ mod tests {
             ("$1999.00", "one thousand nine hundred ninety nine dollars"),
             ("$1.5", "one point five dollars"),
             ("$2.5 million", "two point five million dollars"),
-            ("€1 million", "one million euros"),
+            ("€1 Million", "one million euros"),
             ("$2.", "two dollars"),
             ("$2 millionaire", "two dollars"),
         ];

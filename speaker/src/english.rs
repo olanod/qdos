@@ -29,6 +29,10 @@ const STEM: usize = 3;
 /// So many capitals at most are short for something, as `HDMI` is, and so many small letters, as `ui`.
 const CAPITALS: usize = 4;
 const SMALL: usize = 2;
+/// And so many small ones as of the capitals, if they begin with two consonants as no word does, for in a line
+/// that is all in capitals they are small here. These are what words and names begin with.
+const BEGINNINGS: &str = "bh bl br ch cl cr cz dh dr dw dz fl fr gh gl gn gr gw kh kl kn kr kw ll ng ph pl pr ps qu \
+    rh sc sh sk sl sm sn sp sr st sv sw sz th tr ts tw tz vl wh wr zh";
 
 /// The words before one that is a verb, if it is said in another way then: a record, but to record.
 const BEFORE_VERB: &[&str] = &[
@@ -226,8 +230,9 @@ impl English {
             let other = self.known(&self.words, other)?;
             Some(self.known(&self.words, one)? + &other.replace('ˈ', "ˌ"))
         });
-        let short = word.len() <= CAPITALS && word.chars().all(char::is_uppercase)
-            || word.len() <= SMALL && word.chars().all(char::is_lowercase);
+        let (small, length) = (word.chars().all(char::is_lowercase), word.len());
+        let short = length <= CAPITALS && (word.chars().all(char::is_uppercase) || small && begins_oddly(word))
+            || length <= SMALL && small;
         two.or_else(|| pronounced(name).filter(|_| !short)).unwrap_or_else(|| self.spelled(word))
     }
 
@@ -240,6 +245,12 @@ impl English {
             None => said,
         }
     }
+}
+
+/// Whether a word in small letters begins with two consonants as none does.
+fn begins_oddly(word: &str) -> bool {
+    let two = word.get(..2).filter(|two| !two.contains(['a', 'e', 'i', 'o', 'u', 'y']));
+    two.is_some_and(|two| !BEGINNINGS.split(' ').any(|own| own == two))
 }
 
 /// Whether what is `said` for a word without accents is this `name`, too: `Nicolás` is not `Nicolas`, as its
@@ -365,6 +376,8 @@ mod tests {
         assert_eq!(said("day-light"), "dˈA lˈIt");
         assert_eq!(said("pfft"), "pˌiˌɛfˌɛftˈi");
         assert_eq!(said("PITU and Pitu"), "pˌiˌItˌijˈu ænd pˈitu", "by its letters if it is short for something");
+        assert_eq!(said("spud tipu fudi"), "spˈud tˈipu fˈudi");
+        assert_eq!(said("TPUD AND IT"), "tˌipˌijˌudˈi ænd ɪt", "small there, and no beginning of a word");
         assert_eq!(said("Nicolas and Nicolás and Sofía"), "nˈɪkləs ænd nˌikOlˈɑs ænd sOfˈiə");
         assert_eq!(said("Nuño's and Stoplight"), "nˈunjOz ænd stˈɑplˌIt");
     }
