@@ -22,8 +22,10 @@ pub struct Player {
     channel: u32,
     /// How many bytes the server still wants.
     room: usize,
-    /// Whether it was asked to tell of the end.
-    ends: bool,
+    /// How many it gets at once at most, though it may want more: what a socket has room for.
+    at_once: usize,
+    /// Once it is asked to tell of the end: whether it did.
+    done: Option<bool>,
 }
 
 /// To wait on with other files: readable once the server wants more, played all, or ended the stream.
@@ -42,22 +44,23 @@ impl Player {
     }
 
     /// The same, with the server that listens at `path`.
-    pub fn start_at(path: &Path, name: &str, rate: u32) -> Result<Self> {
+    pub(crate) fn start_at(path: &Path, name: &str, rate: u32) -> Result<Self> {
         let until = Instant::now() + OPENS;
         let mut server = Server::connect(path, name, until)?;
         let (waits, at_once) = (bytes(WAITS, rate), bytes(AT_ONCE, rate));
         let play = wire::play(2, name, rate, waits, waits / 2, at_once);
         let (channel, room) = server.ask(&play, 2, until, |answer| wire::plays(answer, rate))?;
-        Ok(Self { server, channel, room: room as usize, ends: false })
+        Ok(Self { server, channel, room: room as usize, at_once: waits as usize, done: None })
     }
 
     /// Plays as many of the `samples` as the server wants now, after those before, without a wait, and
-    /// gives how many they are. If that is not all, the rest is for when the file is readable. If no
-    /// more come for a while, it is silent, and goes on with the next. Fails once the stream has ended,
-    /// or the server sent what it should not; it is then only to be dropped.
+    /// gives how many they are: once that is none, the rest is for when the file is readable. If no
+    /// more come for a while, it is silent, and goes on once it has 100 ms of sound again: less than that
+    /// waits for more, or for [`is_done`](Self::is_done). Fails once the stream has ended, or the server
+    /// sent what it should not; it is then only to be dropped.
     pub fn write(&mut self, samples: &[i16]) -> Result<usize> {
         self.word()?;
-        let some = samples.len().min(self.room / 2).min(wire::MOST / 2);
+        let some = samples.len().min(self.room.min(self.at_once) / 2);
         if let Some(samples) = samples.get(..some).filter(|samples| !samples.is_empty()) {
             self.server.send(&wire::sound(self.channel, samples))?;
             self.room -= some * 2;
@@ -66,25 +69,30 @@ impl Player {
     }
 
     /// Whether all that was written is played: to be asked after the last of it, and again whenever the
-    /// file is readable. A server that never says so is not told apart from one that still plays, for
-    /// which the caller needs a clock. Fails as [`write`](Self::write) does.
+    /// file is readable. Nothing is to be written after it. A server that never says so is not told
+    /// apart from one that still plays, for which the caller needs a clock. Fails as
+    /// [`write`](Self::write) does.
     pub fn is_done(&mut self) -> Result<bool> {
-        if !self.ends {
+        if self.done.is_none() {
             self.server.send(&wire::drain(DRAIN, self.channel))?;
-            self.ends = true;
+            self.done = Some(false);
         }
-        self.word()
+        self.word()?;
+        Ok(self.done == Some(true))
     }
 
-    /// Reads the next that the server says, if it is there: whether it is that all is played. One a call,
-    /// so that no server holds the caller up with more and more of them.
-    fn word(&mut self) -> Result<bool> {
-        let Some(said) = self.server.word()? else { return Ok(false) };
+    /// Reads the next that the server says, if it is there. One a call, so that no server holds the caller
+    /// up with more and more of them.
+    fn word(&mut self) -> Result<()> {
+        let Some(said) = self.server.word()? else { return Ok(()) };
         wire::goes_on(&said)?;
         if let Some(more) = wire::wants(&said, self.channel)? {
             self.room = self.room.saturating_add(more as usize);
         }
-        Ok(self.ends && wire::answer(&said, DRAIN)?.is_some())
+        if self.done == Some(false) && wire::answer(&said, DRAIN)?.is_some() {
+            self.done = Some(true);
+        }
+        Ok(())
     }
 }
 
@@ -144,6 +152,7 @@ mod tests {
         socket.write_all(&[says(&[61, u32::MAX, 7, 2400]), says(&[2, 3])].concat()).unwrap();
         assert!(!player.is_done().unwrap());
         assert!(player.is_done().unwrap());
+        assert!(player.is_done().unwrap(), "and it stays so");
         socket.shutdown(std::net::Shutdown::Write).unwrap();
         let mut asked = Vec::new();
         drop(player);
@@ -176,6 +185,7 @@ mod tests {
         let (player, _socket, _) = start(u32::MAX);
         let mut player = player.unwrap();
         let samples = vec![0; 1 << 20];
+        assert_eq!(player.write(&samples).unwrap(), 4800, "no more than waits there");
         let fails = (0..100).find_map(|_| player.write(&samples).err());
         assert!(matches!(fails.unwrap().kind(), ErrorKind::WriteZero | ErrorKind::WouldBlock));
     }

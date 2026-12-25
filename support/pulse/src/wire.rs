@@ -15,7 +15,7 @@ pub const HEADER: usize = 20;
 /// `do_command_auth` of its `pulse-server.c`, looks only at how long this is.
 const NO_COOKIE: [u8; 256] = [0; 256];
 /// The most bytes in a message.
-pub const MOST: usize = 256 << 10;
+const MOST: usize = 256 << 10;
 
 const VERSION: u32 = 22;
 /// The bits of a number that say a version; others say how memory is shared.
