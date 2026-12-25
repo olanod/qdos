@@ -3845,6 +3845,7 @@ dependencies = [
  "rten",
  "rten-tensor",
  "rustix 1.1.4",
+ "rusty-alsa",
  "serde",
  "serde_json",
  "speech",
