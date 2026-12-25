@@ -33,6 +33,9 @@ const HELD: Duration = Duration::from_millis(150);
 /// How far a swipe goes, or what is pressed is pulled, for what goes across there to go on, in the window's
 /// pixels.
 const SWIPED: f32 = 40.0;
+/// How far sideways a swipe goes over what goes across until it is told which way that is: a finger's first pixels may
+/// go the other.
+const SETS_OUT: f32 = 8.0;
 /// How long until a view that could not be told where the pointer is, is told again.
 const AGAIN: Duration = Duration::from_millis(50);
 
@@ -53,7 +56,7 @@ pub struct Front {
     /// The panel that the button went down on, until it is let go or pulled `SWIPED`, where on that, and where
     /// the pointer was.
     pressed: Option<(usize, [f32; 2], f32)>,
-    /// The last swipe that began over what goes across.
+    /// The last swipe sideways.
     swiped: Option<Swiped>,
     /// How far the wheel turned since the views were told, in a panel's pixels.
     turned: f64,
@@ -235,25 +238,35 @@ impl Front {
             self.turned -= f64::from(down * self.look.grain());
         }
         // All of a swipe is for what it began over, whatever is under the pointer by then.
-        self.swiped.take_if(|swiped| now >= swiped.until);
-        if is_sideways && self.swiped.is_none() && now >= self.held {
-            let across = |&(panel, gaze): &(usize, [f32; 2])| {
-                self.open[panel].as_ref().is_some_and(|shown| shown.goes_across(gaze, way(right)))
-            };
-            self.swiped = self.pointed().filter(across).map(|on| Swiped { on, went: Some([0.0; 2]), until: now });
+        let last = self.swiped.take().filter(|swiped| now < swiped.until);
+        let goes = |(panel, gaze): (usize, [f32; 2]), way: Way| {
+            self.open[panel].as_ref().is_some_and(|shown| shown.goes_across(gaze, way))
+        };
+        let begins = || {
+            let on = self.pointed().filter(|&on| goes(on, Way::Up) || goes(on, Way::Down));
+            Swiped { of: on.map_or(Of::Ring, Of::Unknown), went: [0.0; 2], until: now }
+        };
+        let Some(Swiped { mut of, went, .. }) = last.or_else(|| is_sideways.then(begins)) else { return };
+        let went = [went[0] + right, went[1] + down];
+        let mut turns = if is_sideways { right } else { 0.0 };
+        if let Of::Unknown(on) = of
+            && went[0].abs() >= SETS_OUT
+        {
+            of = if goes(on, way(went[0])) { Of::Cards(on) } else { Of::Ring };
+            turns = went[0];
         }
-        if let Some(swiped) = &mut self.swiped {
-            swiped.until = now + HELD;
-            swiped.went = swiped.went.map(|went| [went[0] + right, went[1] + down]);
-            let is_far = |&mut [right, down]: &mut [f32; 2]| right.abs() >= SWIPED.max(2.0 * down.abs());
-            if let Some([right, _]) = swiped.went.take_if(is_far) {
-                let (panel, gaze) = swiped.on;
-                self.views.swipe(panel, gaze, way(right), false);
+        match of {
+            Of::Cards((panel, gaze)) if went[0].abs() >= SWIPED.max(2.0 * went[1].abs()) => {
+                self.views.swipe(panel, gaze, way(went[0]), false);
+                of = Of::Nothing;
             }
-        } else if is_sideways {
-            self.pull(right);
-            self.held = now + HELD;
+            Of::Ring if turns != 0.0 => {
+                self.pull(turns);
+                self.held = now + HELD;
+            }
+            _ => {}
         }
+        self.swiped = Some(Swiped { of, went, until: now + HELD });
     }
 
     /// This was `typed` on the keyboard.
@@ -348,14 +361,25 @@ impl Front {
     }
 }
 
-/// A swipe over what goes across.
+/// A swipe sideways.
 struct Swiped {
-    /// The panel it began on, and where on that.
-    on: (usize, [f32; 2]),
-    /// How far right and down it went, until what is there goes on.
-    went: Option<[f32; 2]>,
+    of: Of,
+    /// How far right and down it went.
+    went: [f32; 2],
     /// When it is over, unless it goes on.
     until: Instant,
+}
+
+/// What a swipe moves.
+#[derive(Clone, Copy)]
+enum Of {
+    /// It has yet to go `SETS_OUT`, on this panel, and there on that, where something goes across.
+    Unknown((usize, [f32; 2])),
+    /// That.
+    Cards((usize, [f32; 2])),
+    /// Nothing more, once that went on.
+    Nothing,
+    Ring,
 }
 
 /// The way on, for what is there to move right, or left if negative.
@@ -585,7 +609,7 @@ pub(crate) mod tests {
 
     /// A swipe over cards that go across turns to the next, once however far it goes, and so does a pull; one
     /// from a button does not, nor does a swipe that goes as far down. A click on the card that peeks goes there
-    /// too. Beside them, and past the last, a swipe turns the ring.
+    /// too. Beside them, and past the last, a swipe turns the ring, but not by its first pixel alone.
     #[test]
     fn cards_are_turned_by_a_swipe() {
         let (mut front, woken, _apps, [pressed]) = rows(["cards"], SIZE);
@@ -606,6 +630,8 @@ pub(crate) mod tests {
         };
         check(&mut front, 0);
         front.point(Some(there(&front, free)));
+        // At the first card there is none that way.
+        front.swipe([1.0, 0.0]);
         for step in 0..9 {
             front.swipe([-30.0, 4.0]);
             // It stays with the cards, though the pointer is beside them by then.
