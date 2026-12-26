@@ -25,6 +25,7 @@ members = [
   "support/portal",
   "support/pinned",
   "support/pulse",
+  "support/sntp",
   "support/spatial",
   "support/scenery",
   "support/models",

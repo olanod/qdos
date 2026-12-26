@@ -800,6 +800,17 @@ there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers
 names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
 has.
 
+**The clock** starts at the date of the commit the image was built from, unless the board's
+own clock says a later one. Once an interface is connected the system asks
+`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
+apps get `ClockSet` the first time, for what needs the right time, such as a certificate's
+check. They aren't told of later corrections, which can go backwards. It may never come, as
+without a network, even if the clock is right, so no app should wait for it for ever.
+
+An answer from before the image's date is refused. Any later one is believed, so who
+controls the network can still set the clock ahead. The board's own clock then keeps that
+time through a restart, until an honest answer.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -847,10 +858,11 @@ has.
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
-  shell) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
-  `expect` and `panic`; what input devices send, by `rusty-input`, which denies
-  the same and whose ioctls are its only `unsafe`. `just test` runs clippy on
-  them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
+  shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
+  and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
+  `rusty-input`, which denies the same and whose ioctls are its only `unsafe`. `just test`
+  runs clippy on them, and on S4's `s4-protocol`, whose lints Cargo caps as a git
+  dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities, no
