@@ -522,11 +522,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
 - **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
+  Android phone, where an app starts no programs, the library shows views from threads instead
+  (`App::Thread`), which nothing keeps from each other. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
+  what is under it goes along; and a field that it presses has keys on the screen. Where the
+  pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
