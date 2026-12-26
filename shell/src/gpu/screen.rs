@@ -227,6 +227,21 @@ impl Opening {
     /// Where the opening is in the space of the levels, down its z.
     const AT: f32 = IN * PIXEL / FLAT - RADIUS;
 
+    /// Where the middle of the opening is in the world.
+    pub fn middle(&self) -> [f32; 3] {
+        [0, 1, 2].map(|n| self.origin[n] + Opening::AT * self.axes[2][n])
+    }
+
+    /// How much of it shows to who is at the world's eye, of 1.
+    pub fn shows_ahead(&self) -> f32 {
+        self.shows(self.within([0.0; 3]))
+    }
+
+    /// This, where `place` takes it.
+    pub fn taken(self, place: &Place) -> Opening {
+        Opening { origin: place.at(self.origin), axes: self.axes.map(|axis| place.along(axis)), ..self }
+    }
+
     /// Where `at` in the world is in the space of the levels.
     fn within(&self, at: [f32; 3]) -> [f32; 3] {
         let [x, y, z] = self.axes;

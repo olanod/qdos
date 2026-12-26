@@ -1,0 +1,13 @@
+[package]
+name = "wifi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# What access points say of themselves, read, and how the system process asks for it.
+# The process that reads is `bin/`, linked with eyra; this crate is tested on the host.
+[dependencies]
+conduits = { path = "../support/conduits" }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+wpa2 = { path = "../support/wpa2" }

@@ -147,7 +147,7 @@ impl Firmware {
     pub fn commit(&mut self) -> Option<Command> {
         self.committed = true;
         self.record = storage::load(&self.dir, RECORD, "The companion record");
-        self.good = match storage::read_private(&self.dir, GOOD, IMAGE_MAX as u64) {
+        self.good = match storage::read_private(&self.dir, GOOD, IMAGE_MAX) {
             Ok(None) => None,
             Ok(Some(image)) => esprom::identity(&image).inspect_err(|e| warn!("The last good companion firmware: {e}")).ok(),
             Err(e) => {

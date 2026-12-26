@@ -10,6 +10,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   **system process**: devices, the root, network, updates and the processes below.
 - **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
+- **The Wi-Fi process** (`/wifi`, uid 997, or 996 for the handshake) reads what access
+  points send. It is there only while there is something to read ("The network").
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
   distro declares. Each gets one end of a conduit to the system process (`conduits`):
   a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
@@ -49,7 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above;
+  which are `Refused` without it; `network`, described above, with which an app can also ask the
+  kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
@@ -227,6 +230,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
   smaller levels keep thin lines calm, also as they are seen aslant.
+- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
+  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
+  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
+  user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -796,7 +804,7 @@ half the lease on it asks for the lease again. If none is given by its end, or i
 refuses, the address goes, and with it the routes, and it starts over. An interface that
 has an address already, as in a container, is left as it is.
 
-Without a cable the system waits for one. If it is pulled, the address goes at once. When
+Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
@@ -815,6 +823,36 @@ without a network, even if the clock is right, so no app should wait for it for 
 An answer from before the image's date is refused. Any later one is believed, so who
 controls the network can still set the clock ahead. The board's own clock then keeps that
 time through a restart, until an honest answer.
+
+### Wi-Fi
+
+The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
+there are none, no radio listens. Then each wireless interface listens on every channel that the
+rules for the radio leave open, until a known network is heard, with a wait between two looks of
+1 s and up to 32 s. It tries the strongest three access points of each known network, and is
+configured as an Ethernet interface is once one let it in. When that connection ends, the
+interface is taken down, so that no address of the network is left, and listens again. Only
+networks with a WPA2 password count, as nothing would prove that an open one is ours. A radio
+that listens sends nothing, so nobody learns that we are there. The log never names a network,
+as that would tell where the device is.
+
+**The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
+makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
+dormant. A key is installed once: an access point that repeats a frame is answered, but the
+key that came with it isn't installed again, which would have the radio repeat itself (the
+KRACK attack). If a request to install one gets no answer, the connection ends.
+
+Anyone in reach can make up what an access point sends. So the system process doesn't look at
+it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no
+capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
+or takes over 5 s, the look or the connection has failed. There are two:
+
+- **One reads what a look heard,** the network's name and how it is secured, one access point after
+  the other, and is killed then. The strength comes from the kernel. A look reads the 512
+  strongest access points, each up to 8 KiB, and logs how many it left out.
+- **One does the handshake,** and stays as long as the connection, for new keys. It knows the key
+  made of the network's password, but not the password, and only of the network that is
+  joined. So it has a uid of its own.
 
 ## The companion
 
@@ -859,9 +897,13 @@ time through a restart, until an honest answer.
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
+  owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
+  process can read them, and it shows none in its log. They are not encrypted yet, so
+  whoever holds the card can read them.
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
-- **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
+- **Untrusted input** (the MCU's link and ROM, what access points send, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
   shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
   and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
@@ -870,7 +912,7 @@ time through a restart, until an honest answer.
   dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities, no
-  network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+- **Privileges:** each app, the companion and each Wi-Fi process has its own uid, no
+  capabilities, no network but by the grant `network`, and its own cgroup with its own
+  limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
   SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

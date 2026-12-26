@@ -28,7 +28,7 @@ use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
     keymap::Keymap,
-    scene::{Aim, PANELS, Scene, Shown, Stand, VIEWPORT},
+    scene::{Aim, Leans, PANELS, Scene, Shown, Stand, VIEWPORT},
     views::{Clipboard, May, Typed, Views, notice},
     voice::Marker,
 };
@@ -96,6 +96,8 @@ pub struct Front {
     /// Whether the window is out of sight, and whether it is in front of the desktop's others.
     hidden: bool,
     focused: bool,
+    /// Whether a world may sway, as far as the user wants motion.
+    pub sways: bool,
 }
 
 /// What the window shows: since when, from where, what is seen on each panel, whether that
@@ -106,6 +108,7 @@ struct Drawn {
     seen: [Option<Shown>; PANELS],
     moves: bool,
     marker: Option<Marker>,
+    leans: Option<Leans>,
     world: bool,
 }
 
@@ -144,6 +147,7 @@ impl Front {
             drawn: None,
             hidden: false,
             focused: false,
+            sways: true,
         }
     }
 
@@ -155,6 +159,21 @@ impl Front {
     /// What stands in the world behind the panels, if there is one: an app's, or always the shell's own.
     fn world(&self) -> Option<Things> {
         self.views.world().or_else(|| self.world.clone())
+    }
+
+    /// How the user leans, for this `world` to sway: to where the mouse is, if something in it is to be looked into and
+    /// they want motion. While a finger or the mouse has hold of anything all stays as it is, whatever comes or goes.
+    fn leans(&self, world: Option<&Things>) -> Option<Leans> {
+        let world = world?;
+        if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
+            return Some(Leans::Holds);
+        }
+        let may_sway = self.sways && !world.floor && world.small.is_some();
+        may_sway.then(|| self.lean())
+    }
+
+    fn lean(&self) -> Leans {
+        Leans::To(self.mouse.map_or([0.0; 2], |at| self.look.leans(at)))
     }
 
     /// Says where the world that shows rests by now, if it does.
@@ -578,9 +597,12 @@ impl Front {
             (None, None) => true,
             _ => false,
         };
-        let is = (self.look, self.views.marker(now), self.world().is_some());
+        let world_behind = self.world();
+        let is = (self.look, self.views.marker(now), self.leans(world_behind.as_ref()), world_behind.is_some());
         let as_drawn = |drawn: &Drawn| {
-            !drawn.moves && (drawn.look, drawn.marker, drawn.world) == is && drawn.seen.iter().zip(&seen).all(same)
+            !drawn.moves
+                && (drawn.look, drawn.marker, drawn.leans, drawn.world) == is
+                && drawn.seen.iter().zip(&seen).all(same)
         };
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
@@ -611,12 +633,14 @@ impl Front {
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
         let [shift, shift_behind] = self.look.shifts();
-        let marker = self.views.marker(now);
+        let (marker, world) = (self.views.marker(now), self.world());
+        let leans = self.leans(world.as_ref());
         let at = marker.map(|marker| (marker, self.look.marker()));
-        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, ..scene };
-        let (moves, world) = (scene.moves(), self.world());
+        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, leans, ..scene };
+        let moves = scene.moves();
         let shown = draw(&scene, world.as_ref())?;
-        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves, marker, world: world.is_some() });
+        let (look, world) = (self.look, world.is_some());
+        self.drawn = shown.then_some(Drawn { at: now, look, seen, moves, marker, leans, world });
         Ok(())
     }
 
@@ -1221,6 +1245,31 @@ pub(crate) mod tests {
             assert!(front.pulls == pulls && front.looks_past([200.0, 300.0]).is_none() == pulls);
             front.release();
         }
+    }
+
+    /// They lean to where the mouse is, as far as the window goes, and to the middle without one; and what a finger is
+    /// on holds still.
+    #[test]
+    fn the_user_leans_with_the_mouse() {
+        let (mut front, ..) = rows(["one"], SIZE);
+        let [right, down] = SIZE.map(|side| side as f32);
+        for (at, to) in [
+            (None, [0.0, 0.0]),
+            (Some([0.0, 0.0]), [-1.0, 1.0]),
+            (Some([right, down / 2.0]), [1.0, 0.0]),
+            (Some([0.75 * right, 0.75 * down]), [0.5, -0.5]),
+        ] {
+            front.point(at);
+            assert_eq!(front.lean(), Leans::To(to), "{at:?}");
+        }
+        // Also if nothing in the world is to be looked into, or not any more.
+        let world = Things::default();
+        for (phase, leans) in [(TouchPhase::Started, Some(Leans::Holds)), (TouchPhase::Ended, None)] {
+            front.touch(1, phase, [200.0, 300.0], 1.0);
+            assert_eq!((front.leans(Some(&world)), front.leans(None)), (leans, None));
+        }
+        front.pull_world([0.0, 0.0, 1.0], None);
+        assert_eq!(front.leans(Some(&world)), Some(Leans::Holds), "the wheel pulls it");
     }
 
     /// Of two fingers, each taps what it is on there, the second also as the first still is on the window.

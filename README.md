@@ -37,6 +37,7 @@ resolver 3).
   through the desktop's speakers, and `just window` speaks with them.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
+- **`wifi`** — the process that reads what access points send, and does the handshake to join one, for the system.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
   `boards/t4-s3` (the LilyGO T4-S3, its own workspace on the esp toolchain).
 - **`system-tests`** — integration tests that run on the host and in QEMU.
@@ -46,7 +47,8 @@ resolver 3).
 - **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `udisks` (the disks that can be
   taken out of a PC), `bootstate` (the A/B boot
   state), `bundle` (signed update bundles and the slot write), `link` (the serial
-  link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
+  link's frames and hello), `wpa2` (joining a Wi-Fi network), `esprom` (the ESP32-S3
+  ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `pinned` (files that are known by their hash), `sntp` (asking a server for the time),
   `speech` (what the shell and the processes that hear and speak say to each other),
@@ -71,7 +73,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
 | `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, apps that misbehave, two apps with different grants, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
-| `just smoke_wifi [profile]` | boot an x86 VM with two simulated radios, one of them an access point; only this board's image has `hostapd` |
+| `just smoke_wifi [profile]` | boot an x86 VM with two simulated radios, one of them an access point, whose network the other joins; only this board's image has `hostapd` and busybox |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and again on a card written anew, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
 | `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation and speech once `just hears` and `just says` have fetched the models |

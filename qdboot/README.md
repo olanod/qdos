@@ -29,7 +29,7 @@ cargo run -p qdboot -- fetch voice/models.toml target/models
 
 An image is a board and a distro. It carries the daemon at `/init`, each app the distro
 names at `/apps/<name>` with their manifest at `/etc/qdos/apps`, and the companion
-process at `/companion` and the MCU's firmware if the board does, all as `just binaries
+process at `/companion`, the Wi-Fi process at `/wifi` and the MCU's firmware if the board does, all as `just binaries
 <board> [<cargo profile>] [<distro>]` builds them (`build` takes `--cargo-profile`,
 `release` by default). The guided build shows which are built.
 `--bundle-pub <file>` is the key the image takes updates signed with; without it the
@@ -51,7 +51,7 @@ needed; a file takes the place of a disk if one is named.
 
 A board is a profile in `boards/<name>.toml`, what the hardware needs: architecture,
 the daemon's Rust target and features, the companion MCU's USB id
-(`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
+(`companion`) and firmware (`companion_firmware`), whether it has Wi-Fi (`wifi`), the Alpine release branch, the
 packages, the libraries apps linked against Alpine's musl link and load
 (`libraries`), the kernel modules the daemon loads, packages from postmarketOS
 (`[postmarketos]`) or Debian (`[debian]`, Radxa's U-Boot for the A7Z), files fetched
