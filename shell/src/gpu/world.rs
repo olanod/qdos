@@ -675,7 +675,7 @@ pub struct World {
     weighs: Vec<Weighs>,
     gives: Mutex<Gives>,
     /// Whether the thing with the view fills an eye's view, so that it is as coarse as the others.
-    fills: AtomicBool,
+    is_near: AtomicBool,
     /// Whether a thing is on the move.
     goes_on: AtomicBool,
     /// How many of its steps it is drawn at.
@@ -714,8 +714,10 @@ impl World {
         }
         let gives = Mutex::new(Gives::of(&weighs, None));
         let (stands, step) = (Mutex::new(stands), AtomicUsize::new(0));
-        let ((fills, goes_on), (small, opening, pictures, filled)) = Default::default();
-        (World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, fills, goes_on, step }, faults)
+        let ((is_near, goes_on), (small, opening, pictures, filled)) = Default::default();
+        let world =
+            World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, is_near, goes_on, step };
+        (world, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -812,7 +814,7 @@ impl World {
 
     /// Has its things go on as they moved in the `last` world, which shows no more.
     fn goes_on_from(&self, last: &World) {
-        self.fills.store(last.fills.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.is_near.store(last.is_near.load(Ordering::Relaxed), Ordering::Relaxed);
         let mut last = lock(&last.stands);
         for stands in &mut *lock(&self.stands) {
             if let Some(last) = last.iter_mut().find(|last| last.node == stands.node) {
@@ -906,7 +908,7 @@ impl World {
     /// Which of its things is drawn on the panels' plane if the world has one of its own: that with the view, as long
     /// as there is room for it, and it doesn't fill the view.
     fn sharp(&self, gives: &Gives) -> Option<usize> {
-        let has_room = self.step.load(Ordering::Relaxed) < gives.sharp && !self.fills.load(Ordering::Relaxed);
+        let has_room = self.step.load(Ordering::Relaxed) < gives.sharp && !self.is_near.load(Ordering::Relaxed);
         gives.has_view.filter(|_| has_room && lock(&self.small).is_some())
     }
 
@@ -915,8 +917,8 @@ impl World {
         let (has_view, stands) = (lock(&self.gives).has_view, lock(&self.stands));
         let Some(on) = has_view.map(|nth| &stands[nth]) else { return };
         let covers = eyes.iter().filter_map(|eye| Covers::of(&eye.world_behind, &on.detail()?.pieces, &on.places));
-        let most = FILLS[usize::from(self.fills.load(Ordering::Relaxed))];
-        self.fills.store(covers.map(|covers| covers.share()).fold(0.0, f32::max) > most, Ordering::Relaxed);
+        let most = FILLS[usize::from(self.is_near.load(Ordering::Relaxed))];
+        self.is_near.store(covers.map(|covers| covers.share()).fold(0.0, f32::max) > most, Ordering::Relaxed);
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts
