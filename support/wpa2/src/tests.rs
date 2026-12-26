@@ -112,10 +112,10 @@ impl AccessPoint {
         self.frame(PAIRWISE | ACK, self.nonce, &[])
     }
 
-    /// Takes our answer to the first frame.
-    fn second(&mut self, answer: &[u8]) {
+    /// Takes our answer to the first frame, which is to say `info`.
+    fn second(&mut self, answer: &[u8], info: u16) {
         let frame = Frame::read(answer).unwrap();
-        assert_eq!((frame.info, frame.count, frame.data), (PAIRWISE | MIC, self.count, &RSN[..]));
+        assert_eq!((frame.info, frame.count, frame.data), (info, self.count, &RSN[..]));
         let pair = Pair::new(&self.network, [&THEIRS, &OURS], [&self.nonce, frame.nonce]);
         assert!(pair.confirms(&frame));
         self.pair = Some(pair);
@@ -124,7 +124,7 @@ impl AccessPoint {
     /// Sends the first frame, and takes the answer.
     fn ask(&mut self, station: &mut Handshake) {
         let first = self.first();
-        self.second(&station.receive(&first, [0x51; 32]).unwrap().answer);
+        self.second(&station.receive(&first, [0x51; 32]).unwrap().answer, SECOND);
     }
 
     fn third(&mut self, key: Key) -> Vec<u8> {
@@ -134,11 +134,12 @@ impl AccessPoint {
     /// Checks our answer to the third or to a frame with a key.
     fn done(&self, answer: &[u8], info: u16) {
         let frame = Frame::read(answer).unwrap();
-        assert_eq!((frame.info, frame.count, frame.data), (info, self.count, &[][..]));
+        assert_eq!((frame.info, frame.count, frame.data, frame.nonce), (info, self.count, &[][..], &[0; 32]));
         assert!(self.pair.as_ref().unwrap().confirms(&frame));
     }
 }
 
+const SECOND: u16 = PAIRWISE | MIC;
 const THIRD: u16 = PAIRWISE | ACK | MIC | INSTALL | SECURE | ENCRYPTED;
 const GROUP: u16 = ACK | MIC | SECURE | ENCRYPTED;
 const FOURTH: u16 = PAIRWISE | MIC | SECURE;
@@ -210,7 +211,7 @@ fn a_first_frame_that_comes_again_gets_the_same_answer() {
     let nonces: Vec<Nonce> = (0..3)
         .map(|_| {
             let answer = station.receive(&ap.first(), [0x51; 32]).unwrap().answer;
-            ap.second(&answer);
+            ap.second(&answer, SECOND);
             *Frame::read(&answer).unwrap().nonce
         })
         .collect();
@@ -223,17 +224,17 @@ fn a_first_frame_that_comes_again_gets_the_same_answer() {
 fn new_keys_of_a_pair_are_given_out_once_too() {
     let (mut ap, mut station) = connected();
     let old_key = ap.pair.as_ref().unwrap().data;
-    let mut other = ap.pair.take();
     // Even if it takes the same nonce again.
     let first = ap.frame(PAIRWISE | ACK | SECURE, ap.nonce, &[]);
     let answer = station.receive(&first, [0x53; 32]).unwrap().answer;
     assert_eq!(*Frame::read(&answer).unwrap().nonce, [0x52; 32]);
-    ap.second(&answer);
     // Until the third comes, the keys in use still count.
-    std::mem::swap(&mut ap.pair, &mut other);
+    let old = ap.pair.take();
+    ap.second(&answer, SECOND | SECURE);
+    let new = std::mem::replace(&mut ap.pair, old);
     let step = station.receive(&ap.frame(GROUP, [0; 32], &group_element(2, [2; 16])), [0x53; 32]).unwrap();
     assert!(step.keys.group.is_some());
-    std::mem::swap(&mut ap.pair, &mut other);
+    ap.pair = new;
     let step = station.receive(&ap.third([2; 16]), [0x54; 32]).unwrap();
     ap.done(&step.answer, FOURTH);
     let new = step.keys.pair.unwrap();
@@ -247,7 +248,7 @@ fn new_keys_of_a_pair_are_given_out_once_too() {
 fn a_replayed_frame_is_refused() {
     let (mut ap, mut station) = (AccessPoint::new(), station());
     let mut sent = vec![ap.first()];
-    ap.second(&station.receive(&sent[0], [0x51; 32]).unwrap().answer);
+    ap.second(&station.receive(&sent[0], [0x51; 32]).unwrap().answer, SECOND);
     for frame in [ap.third([1; 16]), ap.frame(GROUP, [0; 32], &group_element(2, [2; 16]))] {
         station.receive(&frame, [0x52; 32]).unwrap();
         sent.push(frame);
@@ -255,6 +256,36 @@ fn a_replayed_frame_is_refused() {
             assert_eq!(station.receive(frame, [0x53; 32]), Err(Refused::Replayed));
         }
     }
+}
+
+/// Only what is made with the keys in use brings a key of the frames to all.
+#[test]
+fn a_changed_group_frame_is_refused() {
+    let (mut ap, mut station) = connected();
+    let frame = ap.frame(GROUP, [0; 32], &group_element(2, [2; 16]));
+    // The last byte of its count, a byte of the count of the frames sent with the key, and the MIC.
+    for at in [16, 65, 81] {
+        let mut changed = frame.clone();
+        changed[at] ^= 0x40;
+        assert_eq!(station.receive(&changed, [0x53; 32]), Err(Refused::Unproven), "{at}");
+    }
+    assert!(station.receive(&frame, [0x53; 32]).unwrap().keys.group.is_some());
+}
+
+/// The kind in the header, that of the key, the version of its codes, an error and a request.
+#[test]
+fn only_an_access_points_frames_of_wpa2_are_read() {
+    let first = AccessPoint::new().first();
+    assert!(station().receive(&first, [0x51; 32]).is_ok());
+    for (at, bits) in [(1, 1), (4, 4), (6, 3), (5, 4), (5, 8)] {
+        let mut changed = first.clone();
+        changed[at] ^= bits;
+        assert_eq!(station().receive(&changed, [0x51; 32]), Err(Refused::Malformed), "{at} {bits}");
+    }
+    // A third frame that doesn't say that its keys are to be installed.
+    let (mut ap, mut station) = begun();
+    let frame = ap.frame(THIRD & !INSTALL, ap.nonce, &[&announced()[..], &group_element(1, [1; 16])].concat());
+    assert_eq!(station.receive(&frame, [0x52; 32]), Err(Refused::Malformed));
 }
 
 #[test]
@@ -303,7 +334,7 @@ fn an_access_point_without_the_password_is_refused() {
 fn a_changed_or_shortened_frame_brings_no_key() {
     let (mut ap, mut station) = (AccessPoint::new(), station());
     let first = ap.first();
-    ap.second(&station.receive(&first, [0x51; 32]).unwrap().answer);
+    ap.second(&station.receive(&first, [0x51; 32]).unwrap().answer, SECOND);
     let third = ap.third([1; 16]);
     for frame in [&first, &third] {
         for at in 0..frame.len() {
@@ -332,25 +363,33 @@ fn a_changed_or_shortened_frame_brings_no_key() {
 fn a_proven_frame_that_makes_no_sense_changes_nothing() {
     let (mut ap, mut station) = begun();
     let (rsn, key) = (announced(), group_element(1, [1; 16]));
-    let mut cut = key.clone();
+    let (mut others, mut cut) = (key.clone(), key.clone());
+    others[4] = 0xad;
     cut[1] = 21;
     cut.pop();
     let cases = [
         // No RSN element, another one, and one that is cut short.
         (key.clone(), Refused::Downgraded),
         ([&RSN[..], &key].concat(), Refused::Downgraded),
+        // The right one is not the first.
+        ([&RSN[..], &rsn, &key].concat(), Refused::Downgraded),
         (rsn[..12].to_vec(), Refused::Downgraded),
-        // No key, one at the index 0, and one that is cut short.
+        // No key, somebody else's element, one at the index 0, and one that is cut short.
         (rsn.clone(), Refused::Senseless),
+        ([&rsn[..], &others].concat(), Refused::Senseless),
         ([&rsn[..], &group_element(0, [1; 16])].concat(), Refused::Senseless),
         ([&rsn[..], &cut].concat(), Refused::Senseless),
     ];
     for (data, refused) in cases {
         let frame = ap.frame(THIRD, ap.nonce, &data);
         assert_eq!(station.receive(&frame, [0x52; 32]), Err(refused), "{data:02x?}");
+        // All have the same count, and so has the right one.
+        ap.count -= 1;
     }
-    let step = station.receive(&ap.third([1; 16]), [0x52; 32]).unwrap();
-    assert!(step.keys.pair.is_some() && step.keys.group.is_some());
+    // The bit beside the index says that the key is for sending too.
+    let right = ap.frame(THIRD, ap.nonce, &[&rsn[..], &group_element(1 | 4, [1; 16])].concat());
+    let step = station.receive(&right, [0x52; 32]).unwrap();
+    assert!(step.keys.pair.is_some() && step.keys.group.as_ref().unwrap().index == 1);
 }
 
 #[test]

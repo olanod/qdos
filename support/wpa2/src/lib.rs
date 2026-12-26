@@ -18,7 +18,8 @@
 //! **A key is given out once.** Whoever installs one starts to count its frames from 0, and two
 //! frames under one key and one count give both away (the KRACK attack). So a frame that
 //! brings again what was given out is answered, as the access point may have missed our
-//! first answer, but brings no key.
+//! first answer, but brings no key. For the frames to all that holds against the last key of
+//! each index: only an access point that knows the password could bring an older one again.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -110,7 +111,7 @@ impl Pair {
     /// What the frame holds encrypted: elements, then what fills them up.
     fn open(&self, frame: &Frame) -> Result<Zeroizing<Vec<u8>>, Refused> {
         let mut data = Zeroizing::new(vec![0; frame.data.len()]);
-        let len = KwAes128::new(&self.wraps.into()).unwrap_key(frame.data, &mut data).map_err(|_| Refused::Senseless)?.len();
+        let len = KwAes128::new((&self.wraps).into()).unwrap_key(frame.data, &mut data).map_err(|_| Refused::Senseless)?.len();
         data.truncate(len);
         Ok(data)
     }
@@ -121,18 +122,17 @@ impl Pair {
 fn expand(key: &[u8; 32], purpose: &[u8], made_of: &[u8], out: &mut [u8]) {
     for (n, part) in (0u8..).zip(out.chunks_mut(20)) {
         let mac = hmac(key).chain_update(purpose).chain_update([0]).chain_update(made_of).chain_update([n]);
-        part.iter_mut().zip(mac.finalize().into_bytes()).for_each(|(to, from)| *to = from);
+        let made = Zeroizing::new(<[u8; 20]>::from(mac.finalize().into_bytes()));
+        part.iter_mut().zip(made.iter()).for_each(|(to, from)| *to = *from);
     }
 }
 
 /// HMAC-SHA-1. A key shorter than a block of the hash counts as filled up with zeros.
 fn hmac<const N: usize>(key: &[u8; N]) -> Hmac<Sha1> {
     const { assert!(N <= 64) };
-    let mut block = [0; 64];
+    let mut block = Zeroizing::new([0; 64]);
     block.iter_mut().zip(key).for_each(|(to, from)| *to = *from);
-    let hmac = Hmac::new(&block.into());
-    block.zeroize();
-    hmac
+    Hmac::new((&*block).into())
 }
 
 /// What to do about a frame, in this order.
@@ -217,13 +217,14 @@ pub struct Handshake {
 }
 
 impl Handshake {
-    /// With an access point that `announced` this RSN element. `nonce` is random.
+    /// With an access point that `announced` this RSN element. `nonce` comes from the kernel's
+    /// randomness, here and at each call of [`Self::receive`]: none is ever used again with the
+    /// same network key.
     pub fn new(key: NetworkKey, ours: Address, theirs: Address, announced: Vec<u8>, nonce: Nonce) -> Self {
         Self { key, ours, theirs, announced, nonce, proven: None, pair: None, groups: [const { None }; 3] }
     }
 
-    /// Takes a frame, from its EAPOL header on. `nonce` is random, a new one at each call: it
-    /// replaces ours once that is used up.
+    /// Takes a frame, from its EAPOL header on. `nonce` replaces ours once that is used up.
     pub fn receive(&mut self, frame: &[u8], nonce: Nonce) -> Result<Step, Refused> {
         let frame = Frame::read(frame).ok_or(Refused::Malformed)?;
         if self.proven.is_some_and(|proven| frame.count <= proven) {
@@ -245,19 +246,19 @@ impl Handshake {
 
     /// Anyone can send this one, so it leaves no trace: the third brings the nonce again.
     fn first(&self, frame: &Frame) -> Step {
-        let answer = self.pair(frame.nonce).answer(frame, PAIRWISE | MIC, &self.nonce, &RSN);
+        // As it is while keys are in use, which this answer is sent under.
+        let secure = if self.pair.is_some() { SECURE } else { 0 };
+        let answer = self.pair(frame.nonce).answer(frame, PAIRWISE | MIC | secure, &self.nonce, &RSN);
         Step { answer, keys: Keys::default() }
     }
 
     fn third(&mut self, frame: &Frame, nonce: Nonce) -> Result<Step, Refused> {
         // Made with the keys in use, it comes again, as our answer was lost.
-        let new = match &self.pair {
-            Some(pair) if pair.confirms(frame) => None,
-            _ => Some(self.pair(frame.nonce)).filter(|pair| pair.confirms(frame)).ok_or(Refused::Unproven).map(Some)?,
-        };
-        let pair = new.as_ref().or(self.pair.as_ref()).ok_or(Refused::Unproven)?;
+        let new = self.pair.as_ref().is_none_or(|pair| !pair.confirms(frame)).then(|| self.pair(frame.nonce));
+        let pair = new.as_ref().or(self.pair.as_ref()).filter(|pair| pair.confirms(frame)).ok_or(Refused::Unproven)?;
         let data = pair.open(frame)?;
-        if !elements(&data).any(|element| element == self.announced) {
+        // The first counts, as in what was announced.
+        if elements(&data).find(|element| element.first() == RSN.first()) != Some(&self.announced) {
             return Err(Refused::Downgraded);
         }
         let group = group_key(&data, frame.received)?;
