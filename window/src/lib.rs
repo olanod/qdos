@@ -4,33 +4,41 @@
 //! docs/how-it-works.md, "In a window".
 
 mod apps;
+#[cfg(not(target_os = "android"))]
 mod clipboard;
 mod front;
 mod keys;
 mod look;
+#[cfg(target_os = "android")]
+mod phone;
 mod requests;
 mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
+use ash::{prelude::VkResult, vk::SurfaceKHR};
 use qdos_shell::{
     Result, failed, gpu,
-    views::{May, SPEAKER, VOICE},
+    views::{Clipboard, May, SPEAKER, VOICE},
 };
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
-    platform::wayland::WindowAttributesExtWayland,
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
 
+#[cfg(not(target_os = "android"))]
+use winit::platform::wayland::WindowAttributesExtWayland;
+
+pub use apps::App;
 use apps::Apps;
-use clipboard::Clipboard;
 use front::Front;
+#[cfg(target_os = "android")]
+pub use phone::{AndroidApp, run};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -87,27 +95,34 @@ impl Settings {
     }
 }
 
-/// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
+/// Runs `apps`, each with the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. It is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
 /// and the window says so once none is left. None can be named `voice` or `speaker`: the `Settings` say
 /// what hears and what speaks.
-pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+#[cfg(not(target_os = "android"))]
+pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, impl Into<App>)>) -> Result<()> {
+    let events = EventLoop::with_user_event().build()?;
+    let clipboard = clipboard::Clipboard::new(events.owned_display_handle())?;
+    show(events, clipboard, settings, apps)
+}
+
+/// Does what `run` says, with what the system has for it.
+fn show(
+    events: EventLoop<()>,
+    clipboard: impl Clipboard + 'static,
+    mut settings: Settings,
+    apps: impl IntoIterator<Item = (impl AsRef<str>, impl Into<App>)>,
+) -> Result<()> {
     let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
-    let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
     let wake = move || {
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(
-            settings.size,
-            settings.always_world,
-            wake.clone(),
-            Clipboard::new(events.owned_display_handle())?,
-        ),
+        front: Front::new(settings.size, settings.always_world, wake.clone(), clipboard),
         settings,
         apps: Apps::default(),
         speech: Apps::default(),
@@ -165,14 +180,25 @@ struct Open {
 
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
-        if self.open.is_none() {
-            match Open::new(&self.settings, desktop) {
-                Ok(open) => {
-                    self.front.resize(open.window.inner_size().into());
-                    self.open = Some(open);
-                }
-                Err(e) => self.fail(desktop, e),
+        let resumed = match self.open.take() {
+            Some(open) => open.come_back(),
+            None => Open::new(&self.settings, desktop),
+        };
+        match resumed {
+            Ok(open) => {
+                self.front.resize(open.window.inner_size().into());
+                self.front.hidden(false);
+                self.open = Some(open);
             }
+            Err(e) => self.fail(desktop, e),
+        }
+    }
+
+    /// The user left the app, as on a phone, which then takes back what the window shows in.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.front.hidden(true);
+        if let Some(open) = &mut self.open {
+            open.gpu.leave();
         }
     }
 
@@ -210,11 +236,11 @@ impl ApplicationHandler for Shell {
             return desktop.exit();
         }
         self.apps.face(|app| self.front.faces(app, Instant::now()));
+        self.looks_behind();
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
-        self.front.looks_behind(self.front.looks_past().and_then(|look| gpu.looked_on(look)));
         let due = self.front.due(gpu.again()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
@@ -240,8 +266,19 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
+    /// Tells the front where the pointer is on what a screen in the world shows, if it is on that.
+    fn looks_behind(&mut self) {
+        let Some(open) = &self.open else { return };
+        self.front.looks_behind(self.front.looks_past().and_then(|look| open.gpu.looked_on(look)));
+    }
+
     /// What the user and the desktop do that the front is told of.
     fn told(&mut self, event: WindowEvent) {
+        if let WindowEvent::Touch(_) = event {
+            // Put down and lifted between two frames, it was not told yet what is there.
+            self.looks_behind();
+        }
+        let scale = self.open.as_ref().map_or(1.0, |open| open.window.scale_factor() as f32);
         let front = &mut self.front;
         match event {
             WindowEvent::Resized(size) => front.resize(size.into()),
@@ -263,6 +300,7 @@ impl Shell {
                 (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
                 _ => {}
             },
+            WindowEvent::Touch(Touch { id, phase, location, .. }) => front.touch(id, phase, location.into(), scale),
             WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, up), .. } => front.wheel(-NOTCH * up),
             WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(by), .. } => front.swipe(by.into()),
             _ => {}
@@ -279,22 +317,30 @@ impl Open {
     fn new(settings: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
         let [size, least] = settings.sizes();
         // A NUL in either makes winit panic.
-        let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
-        let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
+        let name = |text: &str| text.replace('\0', "");
+        let window = Window::default_attributes().with_title(name(&settings.title));
+        let window = window.with_inner_size(size).with_min_inner_size(least);
         // The class on X11 too.
-        let window = window.with_name(&id, &id);
+        #[cfg(not(target_os = "android"))]
+        let window = window.with_name(name(&settings.id), name(&settings.id));
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
-        let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
+        let display = window.display_handle()?.as_raw();
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
         // SAFETY: the system's Vulkan loader; and the handles are the window's, which is
         // dropped once nothing draws into it.
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
-            let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
+            gpu::window::Window::open(entry, extensions, surface(&window)?, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
+    }
+
+    /// Shows again, once the system gives the window back what it shows in.
+    fn come_back(mut self) -> Result<Open> {
+        // SAFETY: as in `new`; and `suspended` leaves the surface before the system takes it.
+        unsafe { self.gpu.come_back(surface(&self.window)?)? };
+        Ok(self)
     }
 
     /// Draws what `front` shows.
@@ -305,6 +351,13 @@ impl Open {
         front.rests(self.gpu.rests());
         Ok(())
     }
+}
+
+/// What makes a surface of `window`, while that is there.
+fn surface(window: &Window) -> Result<impl FnOnce(&ash::Entry, &ash::Instance) -> VkResult<SurfaceKHR> + use<>> {
+    let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
+    // SAFETY: the handles are the window's, and whoever gives an instance has its extensions.
+    Ok(move |entry: &_, instance: &_| unsafe { ash_window::create_surface(entry, instance, display, handle, None) })
 }
 
 #[cfg(test)]

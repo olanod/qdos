@@ -242,6 +242,11 @@ pub(crate) mod tests {
             matches!(self.end.try_recv(), Ok(None))
         }
 
+        /// Whether the shell closed the conduit, once all it had asked is read.
+        pub(crate) fn is_let_go_of(&self) -> bool {
+            matches!(std::iter::repeat_with(|| self.end.try_recv()).find_map(Result::err), Some(Error::Closed))
+        }
+
         /// Says how far the text `id` is.
         pub(crate) fn tells(&self, id: u32, said: Said) {
             self.end.send(&FromSpeaker::Said { id, said }).unwrap();

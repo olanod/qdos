@@ -1,7 +1,8 @@
-//! The apps' processes, started as qdos starts one: its connection to the system is its file
+//! The apps, started as qdos starts one: a process, whose connection to the system is its file
 //! descriptor `CONNECTION_FD`, and a conduit to the shell comes over it. The window is no
 //! system, so that conduit is all the app is ever sent, but for the answers to what it asks for
-//! ([`requests`](crate::requests)). Nor is it confined: it runs as the user.
+//! ([`requests`](crate::requests)). Nor is it confined: it runs as the user. Where a program can start
+//! no other, as on a phone, an app is a thread, with the same connection.
 
 use std::{
     mem,
@@ -13,6 +14,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, TryRecvError, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -31,27 +33,78 @@ use crate::requests;
 /// How long the apps have to end, all together, once their connections are closed.
 const ENDS: Duration = Duration::from_secs(1);
 
+/// How much a thread's stack may hold, which is a process's own too.
+const STACK: usize = 8 << 20;
+
+/// An app that is to run.
+pub enum App {
+    /// A program, in a process of its own.
+    Program(Command),
+    /// On a thread of the shell's own process, until this returns: it is given its connection to the system. Nothing
+    /// keeps it from what is the shell's, and it ends only by itself, once that is closed. Should it panic, it has
+    /// crashed as a program does; but where a panic aborts, the shell ends with it.
+    Thread(Box<dyn FnOnce(OwnedFd) -> Result<()> + Send>),
+}
+
+impl App {
+    /// One that `runs` on a [`Thread`](App::Thread).
+    pub fn thread(runs: impl FnOnce(OwnedFd) -> Result<()> + Send + 'static) -> App {
+        App::Thread(Box::new(runs))
+    }
+}
+
+impl From<Command> for App {
+    fn from(program: Command) -> App {
+        App::Program(program)
+    }
+}
+
 /// The apps. Dropped, all that run are asked to end at once, and made to if they do not.
 #[derive(Default)]
 pub struct Apps {
-    running: Vec<App>,
+    running: Vec<Running>,
     /// The first that did not end well.
     crashed: Option<String>,
 }
 
-struct App {
+struct Running {
     name: String,
-    process: Child,
+    runs: Runs,
     system: Arc<SystemEnd>,
     /// Whether the user faces it.
     faced: Arc<AtomicBool>,
+}
+
+/// How an app ended: well, or how else.
+type Ended = std::result::Result<(), String>;
+
+enum Runs {
+    Process(Child),
+    /// The thread's end comes from it.
+    Thread(Receiver<Ended>),
+}
+
+impl Runs {
+    /// How it ended, once it did.
+    fn ended(&mut self) -> Option<Ended> {
+        match self {
+            Runs::Process(process) => match process.try_wait() {
+                Ok(how) => how.map(|how| if how.success() { Ok(()) } else { Err(how.to_string()) }),
+                Err(_) => Some(Ok(())),
+            },
+            Runs::Thread(ended) => match ended.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                ended => Some(ended.unwrap_or(Ok(()))),
+            },
+        }
+    }
 }
 
 impl Apps {
     /// Starts `app`, and gives the shell's end of its conduit; or fails if one runs that has
     /// its `name`, as its view would take the place of that one's. Once it ended, `wake` is
     /// called, from a thread of its own.
-    pub fn start(&mut self, name: &str, mut app: Command, wake: impl FnOnce() + Send + 'static) -> Result<OwnedFd> {
+    pub fn start(&mut self, name: &str, app: impl Into<App>, wake: impl FnOnce() + Send + 'static) -> Result<OwnedFd> {
         if self.runs(name) {
             return Err(format!("two apps are named {name}").into());
         }
@@ -64,27 +117,15 @@ impl Apps {
         system.send(&ToUser::Hello { version: VERSION })?;
         let shell = Name::try_from("shell".to_string())?;
         system.send(&ToUser::Update(Update::Conduit { app: shell, world: false, says: false, socket }))?;
-        // Past CONNECTION_FD, for `dup2` to make another descriptor, which outlives `exec`.
-        let given = fcntl_dupfd_cloexec(&theirs, CONNECTION_FD + 1)?;
-        let connect = move || {
-            // SAFETY: the child's to replace: whatever it is, `exec` was to close it.
-            let mut at = mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
-            Ok(dup2(&given, &mut at)?)
+        let runs = match app.into() {
+            App::Program(program) => Runs::Process(process(name, program, &theirs, wake)?),
+            App::Thread(app) => Runs::Thread(thread(name, app, theirs, wake)?),
         };
-        // SAFETY: after `fork`, `connect` makes one system call, and allocates nothing.
-        let process = unsafe { app.pre_exec(connect) }.spawn();
-        let process = process.map_err(|e| format!("starting {}: {e}", app.get_program().display()))?;
-        let id = Pid::from_child(&process);
         let faced = Arc::default();
-        self.running.push(App { name: name.into(), process, system: Arc::clone(&system), faced: Arc::clone(&faced) });
+        self.running.push(Running { name: name.into(), runs, system: Arc::clone(&system), faced: Arc::clone(&faced) });
         let asks = name.to_string();
         thread::Builder::new().name(format!("asks {name}")).spawn(move || {
             requests::answer(&asks, &system, &faced, |title, endings, wanted| portal::choose(title, endings, wanted))
-        })?;
-        thread::Builder::new().name(format!("wait {name}")).spawn(move || {
-            // Leaves it for `reap`; if that was first, there is none to wait for.
-            let _ = retry_on_intr(|| waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT));
-            wake();
         })?;
         Ok(view)
     }
@@ -102,15 +143,13 @@ impl Apps {
     /// Lets go of those that ended, noting a crash: whether the last just did.
     pub fn reap(&mut self) -> bool {
         let ran = !self.running.is_empty();
-        self.running.retain_mut(|App { name, process, .. }| {
-            let ended = process.try_wait();
-            if let Ok(Some(how)) = ended
-                && !how.success()
-            {
+        self.running.retain_mut(|Running { name, runs, .. }| {
+            let ended = runs.ended();
+            if let Some(Err(how)) = &ended {
                 eprintln!("App {name} ended: {how}");
                 self.crashed.get_or_insert(mem::take(name));
             }
-            matches!(ended, Ok(None))
+            ended.is_none()
         });
         ran && self.running.is_empty()
     }
@@ -119,6 +158,46 @@ impl Apps {
     pub fn went(&self) -> Result<()> {
         self.crashed.as_ref().map_or(Ok(()), |name| Err(format!("{name} stopped unexpectedly").into()))
     }
+}
+
+/// Starts `program` as the app `name`, with its connection to the system, `theirs`.
+fn process(name: &str, mut program: Command, theirs: &OwnedFd, wake: impl FnOnce() + Send + 'static) -> Result<Child> {
+    // Past CONNECTION_FD, for `dup2` to make another descriptor, which outlives `exec`.
+    let given = fcntl_dupfd_cloexec(theirs, CONNECTION_FD + 1)?;
+    let connect = move || {
+        // SAFETY: the child's to replace: whatever it is, `exec` was to close it.
+        let mut at = mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
+        Ok(dup2(&given, &mut at)?)
+    };
+    // SAFETY: after `fork`, `connect` makes one system call, and allocates nothing.
+    let process = unsafe { program.pre_exec(connect) }.spawn();
+    let process = process.map_err(|e| format!("starting {}: {e}", program.get_program().display()))?;
+    let id = Pid::from_child(&process);
+    thread::Builder::new().name(format!("wait {name}")).spawn(move || {
+        // Leaves it for `reap`; if that was first, there is none to wait for.
+        let _ = retry_on_intr(|| waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT));
+        wake();
+    })?;
+    Ok(process)
+}
+
+/// Has the thread of the app `name` do what it `runs`, and gives what will say how that went.
+fn thread(
+    name: &str,
+    runs: impl FnOnce(OwnedFd) -> Result<()> + Send + 'static,
+    theirs: OwnedFd,
+    wake: impl FnOnce() + Send + 'static,
+) -> Result<Receiver<Ended>> {
+    let (tell, ended) = channel();
+    let runs = thread::Builder::new()
+        .name(name.into())
+        .stack_size(STACK)
+        .spawn(move || runs(theirs).map_err(|e| e.to_string()))?;
+    thread::Builder::new().name(format!("wait {name}")).spawn(move || {
+        let _ = tell.send(runs.join().unwrap_or_else(|_| Err("it panicked".into())));
+        wake();
+    })?;
+    Ok(ended)
 }
 
 impl Drop for Apps {
@@ -131,11 +210,14 @@ impl Drop for Apps {
         while !self.running.is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
             // Not a crash, whatever it returns: it was asked to end.
-            self.running.retain_mut(|app| matches!(app.process.try_wait(), Ok(None)));
+            self.running.retain_mut(|app| app.runs.ended().is_none());
         }
-        for App { process, .. } in &mut self.running {
-            let _ = process.kill();
-            let _ = process.wait();
+        for Running { runs, .. } in &mut self.running {
+            // A thread can't be made to end.
+            if let Runs::Process(process) = runs {
+                let _ = process.kill();
+                let _ = process.wait();
+            }
         }
     }
 }
@@ -145,10 +227,16 @@ mod tests {
     use super::*;
     use std::{env, path::PathBuf, sync::mpsc::channel};
 
+    use qdos::System;
+
     use crate::front::tests::{SOON, app};
 
     fn processes(apps: &Apps) -> Vec<PathBuf> {
-        apps.running.iter().map(|app| format!("/proc/{}", app.process.id()).into()).collect()
+        let process = |app: &Running| match &app.runs {
+            Runs::Process(process) => format!("/proc/{}", process.id()).into(),
+            Runs::Thread(_) => panic!("{} is a thread", app.name),
+        };
+        apps.running.iter().map(process).collect()
     }
 
     /// This program, with no test to run: it ends well, by itself.
@@ -212,6 +300,34 @@ mod tests {
             assert!(!apps.reap());
             assert_eq!(apps.went().err().map(|e| e.to_string()).as_deref(), went);
         }
+    }
+
+    /// An app on a thread is asked to end as one in a process is, and counts as crashed if it fails or panics.
+    #[test]
+    fn an_app_is_a_thread() {
+        let stays = |system| {
+            let system = System::connect(system)?;
+            while system.next().is_ok() {}
+            Ok(())
+        };
+        let ways = [
+            (App::thread(|_| Ok(())), true),
+            (App::thread(|_| Err("no".into())), false),
+            (App::thread(|_| panic!("no")), false),
+        ];
+        for (app, well) in ways {
+            let mut apps = Apps::default();
+            let (wake, woken) = channel();
+            let _view = apps.start("thread", app, move || wake.send(()).unwrap()).unwrap();
+            woken.recv_timeout(SOON).unwrap();
+            assert!(apps.reap() && apps.went().is_ok() == well);
+        }
+        let mut apps = Apps::default();
+        let _view = apps.start("thread", App::thread(stays), || ()).unwrap();
+        assert!(!apps.reap());
+        let start = Instant::now();
+        drop(apps);
+        assert!(start.elapsed() < ENDS);
     }
 
     /// Two apps of one name would have one view.

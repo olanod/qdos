@@ -11,9 +11,6 @@ publish = false
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 ash-window = "0.13"
-# Cargo.lock keeps its smithay-clipboard at 0.7.2, whose Wayland toolkit is winit's, 0.19: from
-# 0.7.3 on it brings a second one. Until winit has 0.20.
-copypasta = "0.10"
 glasses = { path = "../support/glasses" }
 models = { path = "../support/models" }
 panels = { path = "../support/panels" }
@@ -23,6 +20,14 @@ qdos-shell = { path = "../shell" }
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"] }
 s4-conduit = { path = "../support/s4-conduit" }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# Cargo.lock keeps its smithay-clipboard at 0.7.2, whose Wayland toolkit is winit's, 0.19: from
+# 0.7.3 on it brings a second one. Until winit has 0.20.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+copypasta = "0.10"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
 
 [dev-dependencies]
 speech = { path = "../support/speech" }

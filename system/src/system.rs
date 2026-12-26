@@ -46,8 +46,7 @@ pub async fn run() -> Outcome {
         }
     };
     let bus = Bus::new(256);
-    // The device task reports network interfaces to the network task, which
-    // stops once the devices are dropped.
+    // The device task reports network interfaces to the network task, which outlives it.
     let (net_tx, net_rx) = mpsc::channel(16);
     let network = tokio::spawn(network::run(net_rx, bus.clone()));
     // Mounts /dev, /proc, /sys and /run, and loads the drivers needed first.
@@ -124,8 +123,7 @@ async fn wait_and_stop(
     tokio::pin!(stop_signal);
     let outcome = loop {
         tokio::select! {
-            // In this order: the device task takes the network task's inbox with
-            // it, and the one to report is the cause.
+            // In this order: a request to stop counts more than a failure.
             biased;
             () = &mut stop_signal => break Outcome::Stop,
             Some(request) = requests.recv() => break match request {
@@ -158,7 +156,7 @@ async fn wait_and_stop(
     tokio::join!(apps, companion);
     services.devices.abort();
     stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
-    // Dropping the devices closed the network task's inbox.
+    services.network.abort();
     stopped("network task", &mut services.network, Duration::from_millis(100)).await;
     // Last, so that a stop that hangs is reset too. The supervisor's ending then
     // runs unguarded: its sync has no bound.
@@ -230,7 +228,6 @@ mod tests {
         wait_and_stop(services, watchdog, &Bus::new(16), &mut rx, pending()).await
     }
 
-    /// Far shorter than the stop's waits: a feed during the stop would show.
     const TIMEOUT: Duration = Duration::from_millis(30);
 
     /// Records when it was fed and stopped; its clones share the record.
@@ -257,8 +254,7 @@ mod tests {
         }
     }
 
-    /// Fed every third of the timeout while it waits, not while the services stop
-    /// (the network task takes its 100 ms), and stopped after them.
+    /// Fed every third of the timeout while it waits, and stopped once the services have.
     #[tokio::test(start_paused = true)]
     async fn the_loop_feeds_until_the_stop_begins() {
         let watchdog = Fake::default();
@@ -273,7 +269,7 @@ mod tests {
         let record = watchdog.0.lock().unwrap();
         let every_period: Vec<_> = (1..=30).map(|n| started + period * n).collect();
         assert_eq!(record.fed, every_period);
-        assert_eq!(record.stopped, [signal_at + Duration::from_millis(100)]);
+        assert_eq!(record.stopped, [signal_at]);
     }
 
     /// A request, a service that ended on its own, a signal: each has its
@@ -299,8 +295,8 @@ mod tests {
         assert_eq!(watchdog.0.lock().unwrap().stopped.len(), 1);
     }
 
-    /// The device task takes the network task with it: both have ended by the
-    /// time anyone looks, and the cause is the one named.
+    /// Both have ended by the time anyone looks: the device task, which the network task
+    /// serves, is the one named.
     #[tokio::test(start_paused = true)]
     async fn a_service_error_is_a_failure_naming_it() {
         let devices = tokio::spawn(async { Err(io::Error::other("uevent socket closed")) });

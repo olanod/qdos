@@ -10,6 +10,7 @@ use tracing::debug;
 // Netlink message types
 const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
+const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
 const NLMSG_ERROR: u16 = 2;
@@ -61,6 +62,15 @@ pub async fn set_link_up(index: u32) -> io::Result<()> {
 
 /// Add an IPv4 address with prefix length to an interface.
 pub async fn add_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+    change_addr(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, index, ip, prefix).await
+}
+
+/// Remove it again. With an interface's last address go its routes.
+pub async fn remove_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+    change_addr(RTM_DELADDR, 0, index, ip, prefix).await
+}
+
+async fn change_addr(msg_type: u16, flags: u16, index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let fd = open_netlink()?;
 
@@ -74,14 +84,15 @@ pub async fn add_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
         let attrs = [nla(IFA_LOCAL, &ip_bytes), nla(IFA_ADDRESS, &ip_bytes)].concat();
 
         let msg = nl_msg(
-            RTM_NEWADDR,
-            NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL,
+            msg_type,
+            NLM_F_REQUEST | NLM_F_ACK | flags,
             2,
             &ifaddr,
             &attrs,
         );
         nl_execute(&fd, &msg)?;
-        debug!("Address {ip}/{prefix} added to ifindex={index}");
+        let done = if msg_type == RTM_NEWADDR { "added" } else { "removed" };
+        debug!("Address {ip}/{prefix} of ifindex={index} {done}");
         Ok(())
     })
     .await

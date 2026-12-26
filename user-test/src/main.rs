@@ -12,8 +12,8 @@
 //! companion process; with `=unready` it never says it is ready.
 //! `qd.user-test=<app>:<word>` is for the app `<app>` alone. On each conduit it is
 //! given it sends its app's name, and prints each name the app at the other end
-//! sends. Once an interface is connected, it prints what it reaches of the network. Given a
-//! folder, it tries to get out of it, and counts its runs there.
+//! sends. Once an interface is connected, or is not any more, it prints what it reaches of
+//! the network. Given a folder, it tries to get out of it, and counts its runs there.
 
 use std::{
     collections::BTreeMap,
@@ -383,7 +383,9 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
                     given.devices.clear();
                     given.leases.clear();
                 }
-                Update::Event(Event::Network(network::Event::Connected { .. })) => read_network(),
+                Update::Event(Event::Network(network::Event::Connected { .. } | network::Event::Disconnected { .. })) => {
+                    read_network()
+                }
                 _ => {}
             }
             eprintln!("got: {got}");
@@ -462,6 +464,7 @@ fn line(update: &Update) -> String {
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
         Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
         Event::Network(network::Event::Connected { interface }) => format!("connected {interface}"),
+        Event::Network(network::Event::Disconnected { interface }) => format!("disconnected {interface}"),
         Event::Display(display::Event::Ready(info)) => ready(info),
         Event::Display(display::Event::ConnectorChanged(c)) => format!("connector {} {}", c.name, state(c.connected)),
         Event::Display(display::Event::Lost { card }) => format!("display {card} lost"),
@@ -644,15 +647,19 @@ fn abstract_address(app: &str) -> rustix::io::Result<SocketAddrUnix> {
     SocketAddrUnix::new_abstract_name(format!("qdos-user-test/{app}").as_bytes())
 }
 
-/// Prints, as `read: network: …`, how many interfaces netlink lists, and what comes of
-/// a connection to QEMU's host, at a port where nothing listens: refused, the
-/// network was reached.
+/// Prints, as `read: network: …`, the lines of `/etc/resolv.conf`, how many interfaces
+/// netlink lists, and what comes of a connection to QEMU's host, at a port where nothing
+/// listens: refused, the network was reached.
 fn read_network() {
+    match fs::read_to_string("/etc/resolv.conf") {
+        Ok(text) => eprintln!("read: network: resolv.conf: {:?}", text.lines().collect::<Vec<_>>()),
+        Err(e) => eprintln!("read: network: resolv.conf: {e}"),
+    }
     match interfaces() {
         Ok(count) => eprintln!("read: network: netlink lists {count} interface(s)"),
         Err(e) => eprintln!("read: network: netlink: {}", std::io::Error::from(e)),
     }
-    match TcpStream::connect("10.0.2.2:1") {
+    match TcpStream::connect_timeout(&([10, 0, 2, 2], 1).into(), Duration::from_secs(1)) {
         Ok(_) => eprintln!("read: network: host: connected"),
         Err(e) => eprintln!("read: network: host: {e}"),
     }

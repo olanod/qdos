@@ -2828,6 +2828,7 @@ dependencies = [
  "bundle",
  "companion",
  "cpio",
+ "etherparse",
  "link",
  "qdos",
  "qdos-system",

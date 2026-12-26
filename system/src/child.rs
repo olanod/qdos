@@ -38,6 +38,10 @@ use tracing::warn;
 /// daemon, so that std's channel for spawn errors lies here or above too.
 const ABOVE: RawFd = 10;
 
+/// The group of a process that stays in our network namespace, for what of the network
+/// lies in files. No process's own id: those are from 999.
+pub const NETWORK_GROUP: u32 = 998;
+
 /// The wait before a process that ended is started again: from `WAIT`, doubled
 /// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
 /// a start every half a minute, and a start that fails a line as often. A run that
@@ -105,7 +109,8 @@ impl Drop for Child {
 }
 
 impl Child {
-    /// Spawns `command` as uid and gid `id`, with no groups and no capabilities,
+    /// Spawns `command` as uid and gid `id`, with no capabilities and no group but
+    /// [`NETWORK_GROUP`], and that only without `NEWNET` in `own`,
     /// once it joined the cgroup whose directory is `cgroup`, if any, has a namespace of
     /// its own of each kind in `own`, and has each of `fds` at the number paired with it
     /// and no other descriptor of the daemon's but its standard ones. Fails, and the
@@ -243,7 +248,8 @@ fn namespace_error(own: UnshareFlags) -> Option<io::Error> {
 /// `cgroup.procs` is `procs`, if any, leaves the daemon's namespaces of the kinds in
 /// `own` for new ones, checks that the numbers of `fds` are `unchanged`, puts each of its
 /// descriptors at the number paired with it, then drops every privilege for good, to uid
-/// and gid `id`. Raw system calls only.
+/// and gid `id`, and to no group but [`NETWORK_GROUP`] if it stays in our network. Raw
+/// system calls only.
 fn drop_privileges(
     procs: Option<BorrowedFd>,
     own: UnshareFlags,
@@ -266,7 +272,8 @@ fn drop_privileges(
         let mut fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(to) });
         dup2(unsafe { BorrowedFd::borrow_raw(from) }, &mut fd)?;
     }
-    set_thread_groups(&[])?;
+    let groups = [Gid::from_raw(NETWORK_GROUP)];
+    set_thread_groups(if own.contains(UnshareFlags::NEWNET) { &[] } else { &groups })?;
     // Needs CAP_SETPCAP, so before the uid changes. EINVAL past the last capability.
     for cap in 0..u64::BITS {
         match remove_capability_from_bounding_set(CapabilitySet::from_bits_retain(1 << cap)) {
