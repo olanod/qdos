@@ -11,18 +11,19 @@
 //! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
 //! draws the view again and again meanwhile.
 //!
-//! A scroll with more above or below has a pill there with a chevron, over what it shows,
-//! as a target ([`Part::Scroll`]): pressing it goes on by a page, which is what shows
-//! between the two pills, less a line. One that the user looks at stays once there is no
-//! more, dimmed, so that one press too many is not of what was under it. The pills of a
-//! scroll in another are clear of the other's, and no higher. It has none where it goes on
-//! past the other's edge: pressing the other's brings its own into view. Where there is
-//! no room for two, a pill takes half of it, even alone, so that none moves as the other
-//! comes.
+//! A scroll with more above or below has a pill there with a chevron, on a strip of its own, before
+//! which what is in the scroll fades into the ground, or on none ends. All of the strip is a target
+//! ([`Part::Scroll`]): pressing it goes on by a page, which is what shows between the two pills, less
+//! a line, or by less, for the first row that shows then to show whole. One that the user looks at
+//! stays once there is no more, dimmed, with no strip and over what shows there then, so that one press
+//! too many is not of what was under it. The pills of a scroll in another are clear of the other's, and
+//! no higher. It has none where it goes on past the other's edge: pressing the other's brings its own into
+//! view. Where there is no room for two, a pill takes half of it, even alone, so that none moves as the
+//! other comes. A strip takes a quarter of a low scroll at most, so that half of that is for what is in it.
 //!
-//! A pill is over what one may want to read, and is of use only to who is at its scroll, by the
-//! gaze or by the keys ([`Layout::attended`]). For who draws the view to fade the others, each is
-//! told apart ([`Pill`]), and stays a target.
+//! A pill at a side has no strip: it is over what one may want to read, and is of use only to who is
+//! at its scroll, by the gaze or by the keys ([`Layout::attended`]). For who draws the view to fade the
+//! others, each is told apart ([`Pill`]), and stays a target.
 //!
 //! Empty space below the last thing to see or to press, as a padding, is not more to go on for;
 //! but a scroll that goes on for such a thing goes to the end of that space too.
@@ -56,7 +57,7 @@ use s4_protocol::NodeId;
 
 use super::{Before, Inside, Pen, Pill, ROUNDING, View, contains, inset, intersect, raised, shifted, visible};
 use crate::{
-    Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
+    Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, SOLID, Target, Way,
     kept::{Scrolled, Seen},
     kinds::CONTROL_LINES,
     layout::{Item, Layout, Slice, Stands, Surface, What},
@@ -69,6 +70,11 @@ const PILL_WIDTH: f32 = 4.0;
 const PILL_HEIGHT: f32 = CONTROL_LINES;
 const PILL_GAP: f32 = 0.2;
 const PILL_SHARE: f32 = 1.0 / 3.0;
+/// One up or down is on a strip: how high that is, in lines, and how much of a low scroll it takes at most; and in how
+/// many of those lines what is in the scroll fades out.
+const STRIP: f32 = 2.0;
+const STRIP_SHARE: f32 = 1.0 / 4.0;
+const STRIP_FADES: f32 = 0.6;
 /// How far from a pill one looks who may mean it, in lines.
 const PILL_NEAR: f32 = 2.0;
 
@@ -389,13 +395,37 @@ impl Layout {
         [shows, all]
     }
 
-    /// How much of `scroll` a pill takes, at the top or at the bottom.
+    /// How much of `scroll` a pill takes, at the top or at the bottom, with its strip.
     fn pill(&self, scroll: &Item) -> f32 {
         let [[_, top], [_, bottom]] = scroll.along(scroll.rect);
-        ((PILL_HEIGHT + 2.0 * PILL_GAP) * self.line).min((bottom - top) * PILL_SHARE)
+        let (lines, share) =
+            if scroll.across { (PILL_HEIGHT + 2.0 * PILL_GAP, PILL_SHARE) } else { (STRIP, STRIP_SHARE) };
+        (lines * self.line).min((bottom - top) * share)
     }
 
-    /// How far a page of `scroll` goes: by what its pills leave, less a line.
+    /// How far a page of `scroll` goes that `way`: for the first row that shows then to show whole, if that is most
+    /// of a page and it does not come to its end.
+    pub(crate) fn to_row(&self, kept: &Kept, scroll: &Item, way: Way) -> f64 {
+        let page = self.page(scroll);
+        let at = scroll.node.and_then(|node| {
+            let at = self.place(Target { node, part: Part::Scroll(way) })?;
+            Some((at, kept.scrolls.get(&node)?)).filter(|_| !scroll.across)
+        });
+        let Some((at, is)) = at else { return page };
+        let [[_, top], [_, bottom]] = scroll.rect.map(|at| at.map(f64::from));
+        let (rows, [shows, _]) = (self.rows(at, scroll), self.extent(at));
+        let [before, after] = rows.beyond();
+        let past = rows.top_of(is.item) - rows.top() + is.past;
+        let first = top + past + f64::from(self.pill(scroll));
+        let (left, row) = match way {
+            Way::Up => (before + past, rows.at(first - page - LEAST) + 1),
+            Way::Down => (f64::from(shows) + after - bottom - past, rows.at(first + page + LEAST)),
+        };
+        let far = (rows.top_of(row) - first).abs();
+        if left > page && far >= page / 2.0 { far.min(page) } else { page }
+    }
+
+    /// How far a page of `scroll` goes at the most: by what its pills leave, less a line.
     pub(crate) fn page(&self, scroll: &Item) -> f64 {
         let [[_, top], [_, bottom]] = scroll.along(scroll.rect);
         let height = bottom - top;
@@ -428,9 +458,17 @@ impl Layout {
         let (from, to) = (up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start));
         let [[left, _], [right, _]] = scroll.along(intersect(around.room, rect));
         let [x, y] = around.gone;
+        let strip = |way, end: Option<[f32; 2]>| {
+            end.filter(|_| !scroll.across && scroll.node.is_some_and(|node| kept.more(node, way)))
+        };
+        let first = strip(Way::Up, up).map_or(f32::NEG_INFINITY, |[_, end]| end);
+        let last = strip(Way::Down, down).map_or(f32::INFINITY, |[start, _]| start);
+        let seen = intersect(around.seen, intersect(rect, [[f32::NEG_INFINITY, first], [f32::INFINITY, last]]));
         Inside {
             gone: if scroll.across { [x + offset, y] } else { [x, y + offset] },
-            clip: intersect(around.clip, rect),
+            // With no ground to fade into, what is in it ends where a strip begins.
+            clip: if around.bare { seen } else { intersect(around.clip, rect) },
+            seen,
             // It brings all that is up and down in it, and nothing aside.
             room: scroll.along([[left, f32::NEG_INFINITY], [right, f32::INFINITY]]),
             free: scroll.along([[free_left, from], [free_right, to]]),
@@ -460,7 +498,7 @@ impl Layout {
     }
 
     /// The scrolls that the user is at in `view`, drawn of this layout: those they look `at`, or near a
-    /// pill of, and if they go by the keys, those the focus is in; but none under what is open.
+    /// pill at a side of, and if they go by the keys, those the focus is in; but none under what is open.
     pub fn attended(&self, view: &View, kept: &Kept, at: Option<[f32; 2]>) -> BTreeSet<NodeId> {
         let reach = PILL_NEAR * self.line;
         let focus = kept.focus().filter(|_| kept.by_keys).and_then(|focus| self.place(focus));
@@ -487,7 +525,9 @@ impl Layout {
         view: &mut View,
         kept: &Kept,
     ) -> Option<()> {
-        let (Some(node), shows, line) = (scroll.node, within.clip, self.line) else { return Some(()) };
+        let shows = intersect(around.clip, shifted(scroll.rect, around.gone));
+        pen.clip = shows;
+        let (Some(node), line) = (scroll.node, self.line) else { return Some(()) };
         let [[left, _], [right, _]] = scroll.along(shows);
         let (middle, half) = ((left + right) / 2.0, (PILL_WIDTH * line).min(right - left) / 2.0);
         let icons =
@@ -497,18 +537,34 @@ impl Layout {
             let Some([top, bottom]) = end else { continue };
             let target = Target { node, part: Part::Scroll(way) };
             let high = bottom - top;
-            let gap = high * PILL_GAP / (PILL_HEIGHT + 2.0 * PILL_GAP);
-            let rect = scroll.along([[middle - half, top + gap], [middle + half, bottom - gap]]);
             let (more, focused) = (kept.more(node, way), kept.focus() == Some(target));
+            let gaps = match (scroll.across, way) {
+                (true, _) => [PILL_GAP / (PILL_HEIGHT + 2.0 * PILL_GAP); 2],
+                (false, Way::Up) => [PILL_GAP / STRIP, STRIP_FADES / STRIP],
+                (false, Way::Down) => [STRIP_FADES / STRIP, PILL_GAP / STRIP],
+            };
+            let [from, to] = [top + gaps[0] * high, bottom - gaps[1] * high];
+            let rect = scroll.along([[middle - half, from], [middle + half, to]]);
+            let strip = [[left, top], [right, bottom]];
+            // One with no more that way is over what shows, and leaves all of that free but for itself.
+            let hit = if scroll.across || !more { rect } else { strip };
             let before = Before::now(pen, view);
             // Dimmed as a disabled button is.
             let (fill, border, role) =
                 if more { (Role::Raised, Some(Role::Muted), Role::Text) } else { (Role::Surface, None, Role::Faint) };
             let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
-            let at = scroll.along([[middle, top + high / 2.0]; 2]);
-            let icon_at = inset(at, -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
+            let at = scroll.along([[middle, (from + to) / 2.0]; 2]);
+            let icon_at = inset(at, -(line / LINE_HEIGHT).min(to - from) / 2.0);
             pen.all_ink = true;
             let mut draw = || {
+                if more && !scroll.across && !within.bare {
+                    let [fades, full] = match way {
+                        Way::Up => [[[left, to], [right, bottom]], [[left, top], [right, to]]],
+                        Way::Down => [[[left, top], [right, from]], [[left, from], [right, bottom]]],
+                    };
+                    pen.fades(fades, within.ground, way == Way::Down)?;
+                    pen.mark(Quad { rect: full, slant: [0.0; 2], uv: SOLID, color: pen.color(within.ground) })?;
+                }
                 let raised = pen.rise(raised::pill(rect, target, around, focused, kept), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused)?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
@@ -524,11 +580,13 @@ impl Layout {
             let ink = before.ink..pen.level.ink.len();
             // The fill is the first of its colour: the shade, the focus's ring and the border are before it.
             let filled = pen.level.ink.iter().skip(ink.start).position(|quad| quad.color == pen.color(fill));
-            pen.level.pills.push(Pill { scroll: node, ink, rim: filled.unwrap_or_default(), rect });
-            let shown = visible(intersect(rect, shows));
+            if scroll.across {
+                pen.level.pills.push(Pill { scroll: node, ink, rim: filled.unwrap_or_default(), rect });
+            }
+            let shown = visible(intersect(hit, intersect(shows, around.seen)));
             pen.level.hits.extend(shown.map(|rect| (rect, Some(target))));
             view.targets.push((target, shown));
-            view.volumes.retain(|&(_, volume)| visible(intersect(volume, rect)).is_none());
+            view.volumes.retain(|&(_, volume)| visible(intersect(volume, hit)).is_none());
         }
         Some(())
     }

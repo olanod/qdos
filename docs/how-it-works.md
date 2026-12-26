@@ -419,16 +419,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
+  which takes the press, and what is in the scroll fades out before that. A scroll across
+  has them at its sides, ← and → go along it, and it glides. Cards
   side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
   dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
-  after the user last looked at its scroll or near it, unless they go by the keys there, and
-  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
-  from elsewhere. The select at one that is not there yet presses nothing
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
+  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
+  near it, unless they go by the keys there, and starts to come back as soon as they look
+  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
+  that is not there yet presses nothing, nor does one more at the place of a pill that
+  brought its scroll to the end, unless the user looked elsewhere on that panel since
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and

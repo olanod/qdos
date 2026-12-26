@@ -751,29 +751,30 @@ mod tests {
     /// but Enter then submits nothing, as the field does not show.
     #[test]
     fn a_field_typed_in_shows_clear_of_the_pills() {
-        let page = more_lines(view::scroll(), 14).child(field(""));
+        let page = more_lines(view::scroll(), 15).child(field(""));
         let (layout, mut kept, view) = shown(more_lines(page, 40));
         let (target, _) = view.targets()[0];
         let scroll = layout.items[0].node.unwrap();
-        // How far the field shows from the pills above and below it.
+        // Whether the field shows whole, between the pills above and below it.
         let clear = |view: &View| {
             let at = |target| view.targets().iter().find(|&&(at, _)| at == target).and_then(|&(_, shown)| shown);
             let [up, down] = [Way::Up, Way::Down].map(|way| at(Target { node: scroll, part: Part::Scroll(way) }));
             let [[_, top], [_, bottom]] = at(target)?;
-            Some((top - up?[1][1]).min(down?[0][1] - bottom))
+            assert!(up?[1][1] <= top && bottom <= down?[0][1]);
+            Some(near(bottom - top, ROW))
         };
         let mut covered = layout.draw(&mut kept);
         while !covered.shows(target) {
             covered = typed(&layout, &mut kept, &[Key::Down]);
         }
-        assert!(clear(&covered).unwrap() < 0.0);
+        assert_eq!(clear(&covered), Some(false));
         kept.look_at(Some(target));
-        assert!(clear(&redrawn(&layout, Some(target), &mut kept)).unwrap() < 0.0, "only looked at");
-        assert!(clear(&typed(&layout, &mut kept, &[Key::Select])).unwrap() > 0.0);
+        assert_eq!(clear(&redrawn(&layout, Some(target), &mut kept)), Some(false), "only looked at");
+        assert_eq!(clear(&typed(&layout, &mut kept, &[Key::Select])), Some(true));
         let away = typed(&layout, &mut kept, &[Key::PageDown; 3]);
         assert!(!away.shows(target) && kept.typing());
         let back = typed(&layout, &mut kept, &[Key::Char('x')]);
-        assert!(clear(&back).unwrap() > 0.0 && caret(&back).is_some());
+        assert!(clear(&back) == Some(true) && caret(&back).is_some());
         assert_eq!(kept.report(), Some(UiEvent::Input { node: target.node, value: "x".into() }));
         [Key::PageDown; 3].into_iter().for_each(|key| drop(sends(&layout, &mut kept, key, 1)));
         assert_eq!((sends(&layout, &mut kept, Key::Enter, 1), kept.typing()), (None, false), "out of sight");
