@@ -3541,16 +3541,18 @@ pub(crate) mod tests {
         steps.viewer.watch(start + Duration::from_secs(9));
         assert!(!lock(&steps.viewer.shared).shown.levels[0].pills[0].1);
         steps.select([x, y]);
-        assert!(steps.viewer.kept.is_on_way());
-        let (mut handed, mut last) = (0, lock(&steps.viewer.shared).shown.clone());
-        while steps.viewer.kept.is_on_way() {
+        assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides.from == 1.0);
+        let mut last = lock(&steps.viewer.shared).shown.clone();
+        for left in [0.6, 0.2, 0.0] {
+            // As of a time to come, so much is left whenever this gets to it.
+            steps.viewer.slides = Went { from: left, since: Duration::MAX };
             thread::sleep(steps.viewer.next_draw.saturating_duration_since(Instant::now()));
             steps.viewer.slide();
             let shown = lock(&steps.viewer.shared).shown.clone();
-            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink);
-            (handed, last) = (handed + 1, shown);
+            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink, "{left}");
+            assert_eq!(steps.viewer.kept.is_on_way(), left > 0.0);
+            last = shown;
         }
-        assert!(handed > 1, "{handed}");
     }
 
     /// As the app stops, what goes across is where it goes to: if it is on its way, and if it is only to set out.
