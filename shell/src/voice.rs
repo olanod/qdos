@@ -131,8 +131,8 @@ struct State {
     muted: bool,
     /// A field is to listen once the last text is there.
     again: bool,
-    /// The panel whose view they picked a field in last.
-    panel: usize,
+    /// The panel whose view they picked a field in last, since this process hears.
+    panel: Option<usize>,
     /// The panel before the user, once that is known.
     ahead: Option<usize>,
     going: Option<Going>,
@@ -201,8 +201,10 @@ pub(crate) enum Words {
 /// Why nothing hears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
-    /// No process hears, or it has no model at all.
+    /// The process that hears has no model at all.
     NoVoice,
+    /// No process hears, and none is to, as the user muted it.
+    Muted,
     /// No field has the focus.
     NoField,
     /// One for a password has it.
@@ -359,15 +361,15 @@ impl Voice {
     /// text is still to come.
     pub(crate) fn pick(&self, panel: usize) {
         let mut state = self.lock();
-        if mem::replace(&mut state.panel, panel) != panel {
+        if state.panel.replace(panel) != Some(panel) {
             state.again = !state.muted;
             state.finish();
         }
     }
 
-    /// Whether that was on this one.
+    /// Whether that was on this one, and for the process that hears now.
     pub(crate) fn picked_on(&self, panel: usize) -> bool {
-        self.lock().panel == panel
+        self.lock().panel == Some(panel)
     }
 
     /// Begins a dictation at `now` in the language the user chose, but not before all of the last is there,
@@ -537,6 +539,7 @@ impl Why {
     fn text(self) -> &'static str {
         match self {
             Why::NoVoice => "Speech isn't set up on this system",
+            Why::Muted => "Speech isn't available, and is muted",
             Why::NoField => "Choose a text field first",
             Why::Password => "Passwords can't be spoken",
             Why::NoMicrophone => "No microphone",
@@ -691,12 +694,13 @@ impl State {
 
     /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
     /// microphone. That is taken as closed at once: one that hangs may still have it open as an app speaks.
-    /// The thread that reads that ends too.
+    /// The thread that reads that ends too. No field listens to the next process until the user picks it anew.
     fn lets_go(&mut self, now: Instant) {
         if let Some(conduit) = self.conduit.take() {
             // It fails only if the conduit has ended.
             let _ = shutdown(&conduit, Shutdown::Both);
         }
+        (self.panel, self.again) = (None, false);
         self.ends(Err(Stopped::Cancelled), now);
     }
 }
@@ -864,6 +868,7 @@ pub(crate) mod tests {
         let languages = [Language::ENGLISH, Language::SPANISH, (*b"de").try_into().unwrap()];
         let whys = [
             Why::NoVoice,
+            Why::Muted,
             Why::NoField,
             Why::Password,
             Why::NoMicrophone,
@@ -1030,6 +1035,25 @@ pub(crate) mod tests {
         assert_eq!(speech.said(), Some(Said::Cut));
         // It is let go of.
         assert_eq!(says(&played.voice, late + SOON).err(), Some(Unsaid::Microphone));
+    }
+
+    /// One that ended, or was let go of as it hung, speaks again once it is started afresh.
+    #[test]
+    fn what_speaks_is_taken_up_again() {
+        for hangs in [true, false] {
+            let (played, mouth, speech) = speaks();
+            let mouth = hangs.then_some(mouth);
+            if hangs {
+                assert!(played.voice.listen(true, played.at).is_none());
+                assert!(played.voice.listen(true, played.at + Duration::from_secs(2)).is_some());
+                assert!(mouth.unwrap().is_let_go_of());
+            }
+            assert_eq!(speech.said(), Some(Said::Cut));
+            let (mut mouth, socket) = Mouth::new();
+            played.voice.speak_by(socket);
+            assert!(played.voice.keep(&good_morning()).is_some());
+            assert!(matches!(mouth.asked(), ToSpeaker::Keep { .. }));
+        }
     }
 
     /// The marker shows from the ask on, before the process that hears has said a word, through the
@@ -1342,10 +1366,12 @@ pub(crate) mod tests {
     }
 
     /// As the user picks a field on another panel, the microphone closes for the one they left, and listens
-    /// there once the last text is in; and not as they pick another on the same panel.
+    /// there once the last text is in, unless another process hears by then; and not as they pick another on the
+    /// same panel.
     #[test]
     fn a_field_on_another_panel_closes_it() {
         let mut played = Played::new();
+        played.voice.pick(0);
         played.listens();
         played.ear.hears_level(&played.voice, 90);
         played.voice.pick(0);
@@ -1353,7 +1379,17 @@ pub(crate) mod tests {
         played.voice.pick(1);
         assert!(matches!(played.ear.asked(), Ok(ToVoice::Finish { .. })));
         played.ear.hears(Heard::Closed);
-        played.shows(Some(Marker::Writes { then: true }));
+        let next = Some(Marker::Writes { then: true });
+        played.shows(next);
+        // Its text is there, but not taken yet, as another process takes the place of this one.
+        played.ear.hears(Heard::Sentence(Some(line("Peas."))));
+        played.ear.hears(Heard::Ended(Ok(())));
+        while played.voice.lock().going.is_some() {
+            thread::yield_now();
+        }
+        assert!(played.marker() == next && played.voice.picked_on(1));
+        let _ear = Ear::new(&played.voice, || ());
+        assert!(played.marker().is_none() && !played.voice.picked_on(1));
     }
 
     /// Another process that hears, as when the system started it again, takes the place of the last,

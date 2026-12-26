@@ -1762,18 +1762,19 @@ impl Viewer {
     }
 
     /// Has the user heard from `now` on in the field with the focus, in this `language`, or mutes it if they
-    /// are already.
+    /// are already, or if nothing hears: they may mean either, and the next process is not to take it for less.
     fn speak(&mut self, language: Language, now: Instant) {
         let picked = self.is_picked() && self.voice.language() == language;
         // One that is to close and has not still looks open to them.
         let closes = picked && self.speaks.as_ref().is_some_and(Dictation::finish_again);
         let listens = closes || picked && self.voice.may_listen();
-        if !self.takes_speech() {
+        if !self.voice.can_hear() {
+            self.voice.mute(true);
+            self.voice.says(Why::Muted, now);
+        } else if !self.takes_speech() {
             let secret = |Laid { layout, .. }: &Laid| self.kept.focus().is_some_and(|on| layout.is_password(on));
             let secret = self.shown.as_ref().is_some_and(secret);
             self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
-        } else if !self.voice.can_hear() {
-            self.voice.says(Why::NoVoice, now);
         } else {
             self.voice.speak_in(language);
             self.voice.mute(listens);
@@ -1804,8 +1805,9 @@ impl Viewer {
 
     /// Whether the field that the user picked is to listen. The microphone opens by this alone: in the field
     /// that they picked last, of all views, for as long as they are there (`Typing::picked` in `panels` says
-    /// until when), and once no press waits. It is not for a password, the user sees the marker, and they
-    /// have not muted it. If a dictation breaks off, or the field is full, they are to pick it anew.
+    /// until when) and the same process hears, and once no press waits. It is not for a password, the user sees
+    /// the marker, and they have not muted it. If a dictation breaks off, or the field is full, they are to pick it
+    /// anew.
     fn is_to_listen(&self) -> bool {
         self.holds_until.is_none() && self.may_listen()
     }
@@ -2234,7 +2236,7 @@ impl Viewer {
         let drawn = self.volumes_drawn();
         let (cut, place) = (self.left_out(&drawn), self.stand());
         let shown = match &self.shown {
-            Some(Laid { view, .. }) => {
+            Some(Laid { view, layout, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let app = Some(&*self.app).filter(|_| self.place.is_none() || self.named || ended);
                 let chrome = chrome(app, status, self.place.map(|place| (place, self.size)));
@@ -2253,8 +2255,13 @@ impl Viewer {
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
-                let holds_line = self.kept.holds_line();
-                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place, holds_line }
+                Shown {
+                    levels: levels.into(),
+                    boxes: drawn.boxes.into(),
+                    place: self.place,
+                    holds_line: self.kept.holds_line(),
+                    goes_back: !ended && layout.goes_back(view, &self.kept),
+                }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
@@ -3607,6 +3614,37 @@ pub(crate) mod tests {
             views.key(0, key, false);
         }
         until(views, &mut [server], |_| *demo.0.lock().unwrap() == state);
+    }
+
+    /// How far one went in, and back.
+    struct Deep(u64);
+
+    impl App for Deep {
+        type Message = u64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u64> {
+            let page = view::column().text(format!("{} deep", self.0));
+            let out = self.0.checked_sub(1);
+            let out = out.map(|to| panel::goes_back(view::button("Out", to), to).unwrap());
+            s4_rui::View::new(out.into_iter().fold(page, |page, out| page.child(out)))
+        }
+
+        fn update(&mut self, to: u64, _cx: &mut Cx<u64>) {
+            self.0 = to;
+        }
+    }
+
+    /// An Escape goes back in an app that says what does, as far as that goes, and the view says whether it does.
+    #[test]
+    fn an_escape_goes_back_in_the_app() {
+        let mut steps = Steps::new(Deep(2));
+        for goes in [true, true, false, false] {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            assert_eq!(shown.goes_back, goes);
+            steps.keys(&[Key::Escape]);
+            steps.settle();
+            steps.lay_out();
+        }
     }
 
     /// Through the view's thread: Tab and Shift+Tab move the focus among the
@@ -5133,8 +5171,8 @@ pub(crate) mod tests {
             thread::yield_now();
         }
         steps.viewer.heard(Instant::now());
-        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::NoVoice)));
-        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::Muted)));
+        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::Muted)));
         assert_eq!(pressed(&mut steps, space).0, " ");
         ear = Ear::new(&steps.viewer.voice, || ());
         joins.0.lock().unwrap().secret = true;
@@ -6220,12 +6258,81 @@ pub(crate) mod tests {
         says(&two, Why::BrokeOff);
         two.views.speak(0, Language::ENGLISH);
         two.taken();
-        says(&two, Why::NoVoice);
+        says(&two, Why::Muted);
         let mut ear = Ear::new(&two.views.voice, || ());
         two.views.speak(0, Language::ENGLISH);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
         two.keys(0, &typing("m"));
         two.gets(0, "Water them", 0);
+    }
+
+    /// The process that hears may end and be started again: no microphone opens until the user picks a field
+    /// anew. Not where they spoke, nor on another panel, where they went before the last text was in, nor where
+    /// they come back to as the window is in front again.
+    #[test]
+    fn no_field_listens_to_the_next_process_by_itself() {
+        type Leaves = fn(&mut Two, &mut Ear);
+        let leaves: [(Leaves, usize); 3] = [
+            (|_, _| (), 0),
+            (
+                |two, ear| {
+                    two.views.select(1, two.field, None);
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    two.taken();
+                },
+                1,
+            ),
+            (
+                |two, ear| {
+                    two.views.marker_seen(false);
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    ear.hears(Heard::Sentence(Some(Line::new("Water the").unwrap())));
+                    ear.hears(Heard::Ended(Ok(())));
+                    two.gets(0, "Water the", 0);
+                },
+                0,
+            ),
+        ];
+        for (leaves, panel) in leaves {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            leaves(&mut two, &mut ear);
+            drop(ear);
+            two.until(|two, _| !two.views.voice.can_hear());
+            let mut ear = Ear::new(&two.views.voice, || ());
+            two.views.marker_seen(true);
+            two.keys(panel, &[Key::Copy]);
+            two.taken();
+            assert!(ear.is_asked_nothing());
+            two.views.select(panel, two.field, None);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        }
+    }
+
+    /// What the user muted stays so for the next process that hears, also if they did as none was there: no field
+    /// that they pick listens until they ask for it.
+    #[test]
+    fn a_mute_holds_for_the_next_process() {
+        for hears in [true, false] {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            if hears {
+                two.views.speak(0, Language::ENGLISH);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+            }
+            drop(ear);
+            two.until(|two, _| !two.views.voice.can_hear());
+            if !hears {
+                two.views.speak(0, Language::ENGLISH);
+                two.until(|two, _| two.views.marker(Instant::now()) == Some(Marker::Says(Why::Muted)));
+            }
+            let mut ear = Ear::new(&two.views.voice, || ());
+            for panel in [1, 0] {
+                two.views.select(panel, two.field, None);
+                two.taken();
+            }
+            assert!(ear.is_asked_nothing());
+            two.views.speak(0, Language::ENGLISH);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        }
     }
 
     /// Where there is no model at all the marker says so, and nothing is asked again as the user types on,
@@ -6368,7 +6475,10 @@ pub(crate) mod tests {
     /// pick a field, it is cut, and the field listens, though the app wants to go on.
     #[test]
     fn an_app_speaks_until_the_user_does() {
-        use speaker::{Said::{Begun, Cut, Refused, Spoken}, ToSpeaker};
+        use speaker::{
+            Said::{Begun, Cut, Refused, Spoken},
+            ToSpeaker,
+        };
         let (mut views, (mut mouth, socket)) = (Views::for_window(|| (), Board::default()), Mouth::new());
         let mut ear = Ear::new(&views.voice, || ());
         views.connect(SPEAKER, socket, May::default());
@@ -6516,7 +6626,7 @@ pub(crate) mod tests {
         until(&two.views, &mut [], |_| !two.views.voice.can_hear());
         two.keys(0, &[Key::Escape]);
         two.views.speak(1, Language::ENGLISH);
-        marker(&mut two, Why::NoVoice);
+        marker(&mut two, Why::Muted);
         two.keys(1, &typing("peas"));
         two.gets(1, "peas", 0);
     }

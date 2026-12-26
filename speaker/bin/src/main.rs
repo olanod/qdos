@@ -33,11 +33,8 @@ fn main() -> ExitCode {
     }
     // SAFETY: the system starts each app with its connection at CONNECTION_FD, and so does the window.
     let connection = unsafe { OwnedFd::from_raw_fd(qdos::CONNECTION_FD) };
-    match speaker::run(connection, models, through) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("it ends: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    speaker::run(connection, models, through).unwrap_or_else(|error| {
+        eprintln!("it ends: {error}");
+        ExitCode::FAILURE
+    })
 }

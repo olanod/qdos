@@ -719,7 +719,9 @@ impl World {
         let (bound, steps) = (watch::BOUND.as_millis(), says.len());
         let frames = format!("frames take the GPU {took:.1} ms of {bound}");
         Some(if step > before {
-            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
+            // Under the bound it is these.
+            let late = if took > bound as f32 { "" } else { ", and some came late" };
+            format!("The world gives way by {step} of {steps} steps, as {frames}{late}. The last: {what}")
         } else {
             format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
         })
@@ -984,15 +986,15 @@ impl Weighs {
 }
 
 /// The steps by which a world gives way to the panels: what the log says that each leaves out more than the last, and
-/// from which on it leaves out what: the view on a thing's screen; high detail, but for that of the nearest thing which
-/// has both; all shades; that too; and each thing.
+/// from which on it leaves out what: high detail, but for that of the nearest thing which has both; all shades; the
+/// view on a thing's screen; the last high detail too; and each thing.
 struct Gives {
     /// The thing that has a view, or had the last.
     has_view: Option<usize>,
     says: Vec<String>,
-    view: usize,
     others: usize,
     shades: usize,
+    view: usize,
     nearest: usize,
     gone: Vec<usize>,
 }
@@ -1008,10 +1010,11 @@ impl Gives {
         others
     }
 
-    /// The steps for a world of these things, of which this one `has_view` on its screen, if one has: that goes first,
-    /// and its thing last of all. Else it goes by what is seen least: high detail, but for that of the nearest thing
-    /// which has both and isn't about the viewer; the shades; that too; and then thing by thing, the one of the most
-    /// triangles first, but what is about the viewer after the others.
+    /// The steps for a world of these things, of which this one `has_view` on its screen, if one has. It goes by what
+    /// is seen least: high detail, but for that of the nearest thing which has both and isn't about the viewer; the
+    /// shades; the view, without which the GPU has little less to do; the nearest's high detail; and then thing by
+    /// thing, the one of the most triangles first, but what is about the viewer after the others, and the thing that
+    /// has the view last.
     fn of(things: &[Weighs], has_view: Option<usize>) -> Gives {
         let both = || things.iter().filter(|thing| thing.more().is_some());
         // A ground of both is not what one looks at, near as it is.
@@ -1022,9 +1025,9 @@ impl Gives {
             says.extend(any.then_some(what));
             if any { says.len() } else { usize::MAX }
         };
-        let view = step(has_view.is_some(), "no thing's screen has a view".into());
         let others = step(both().count() > usize::from(nearest), "only the nearest thing is in high detail".into());
         let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
+        let view = step(has_view.is_some(), "no thing's screen has a view".into());
         let nearest = step(nearest, "the nearest thing is in low detail too".into());
         let mut by_weight: Vec<_> = (0..things.len()).collect();
         by_weight.sort_by_key(|&n| (has_view == Some(n), things[n].about, Reverse(things[n].least()[1])));
@@ -1032,7 +1035,7 @@ impl Gives {
         for n in by_weight {
             gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, things[n].least()[1]));
         }
-        Gives { has_view, says, view, others, shades, nearest, gone }
+        Gives { has_view, says, others, shades, view, nearest, gone }
     }
 }
 
@@ -1505,13 +1508,13 @@ pub(crate) mod tests {
             ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4", "thing 5"];
         let says = &gives.says;
         assert!(says.len() == 8 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
-        assert_eq!((gives.view, gives.others, gives.shades, gives.nearest), (usize::MAX, 1, 2, 3));
+        assert_eq!((gives.others, gives.shades, gives.view, gives.nearest), (1, 2, usize::MAX, 3));
         assert_eq!(gives.gone, [6, 5, 4, 7, 8]);
-        // The view on a thing's screen goes before all else, and that thing after all else.
+        // The view on a thing's screen goes before the nearest's detail, and that thing after all else.
         let mut gives = Gives::of(&things, None);
         assert!(gives.shows(&things, Some(2)));
-        assert!(gives.says.len() == 9 && gives.says[0].ends_with("has a view"), "{:?}", gives.says);
-        assert_eq!((gives.view, gives.others, gives.shades, gives.nearest), (1, 2, 3, 4));
+        assert!(gives.says.len() == 9 && gives.says[2].ends_with("has a view"), "{:?}", gives.says);
+        assert_eq!((gives.others, gives.shades, gives.view, gives.nearest), (1, 2, 3, 4));
         assert_eq!(gives.gone, [6, 5, 9, 7, 8]);
         // It stays so with another view there, with none, and as one comes back, until another thing has one.
         assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on)) && gives.gone[2] == 9);
