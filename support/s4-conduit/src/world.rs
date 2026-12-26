@@ -219,7 +219,8 @@ impl From<Move> for [f32; 3] {
 ///
 /// The first is as a finger or the button is put down there, with no way yet. Whatever the world does by itself should
 /// stop then until the end, as nothing is to move under a finger. So the app hears of each press beside the panels too,
-/// also of one on a [`screen`](Thing::screen), which is pressed all the same: an end with no way and no speed.
+/// also of one on a [`screen`](Thing::screen), which is pressed all the same: an end with no way and no speed. Add and
+/// take away nothing in answer to the first, or that press may be lost.
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
 /// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
