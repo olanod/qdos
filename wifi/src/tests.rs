@@ -5,14 +5,20 @@ use wpa2::Way;
 use super::*;
 
 /// The RSN element's body of an access point that offers the ciphers `to_all` and `to_one`
-/// and the ways `proofs`, each the last byte of a suite of the standard.
+/// and the ways `proofs`, each the last byte of a suite of the standard. Its orders are proven if
+/// it has WPA3.
 fn rsn(to_all: u8, to_one: &[u8], proofs: &[u8]) -> Vec<u8> {
     let suite = |&kind: &u8| [0x00, 0x0f, 0xac, kind];
     let list = |kinds: &[u8]| {
         let count = u16::try_from(kinds.len()).unwrap().to_le_bytes();
         [&count[..], &kinds.iter().flat_map(suite).collect::<Vec<_>>()].concat()
     };
-    [&[1, 0][..], &suite(&to_all), &list(to_one), &list(proofs), &[0, 0]].concat()
+    [&[1, 0][..], &suite(&to_all), &list(to_one), &list(proofs), &[if proofs.contains(&8) { 0x80 } else { 0 }, 0]].concat()
+}
+
+/// That of one with WPA3, with a key's name, and with the cipher `orders` for its orders to all.
+fn with_orders(orders: u8) -> Vec<u8> {
+    [&rsn(4, &[4], &[8])[..], &[1, 0], &[0xff; 16], &[0x00, 0x0f, 0xac, orders]].concat()
 }
 
 fn element(kind: u8, body: &[u8]) -> Vec<u8> {
@@ -29,8 +35,10 @@ fn network(name: &[u8], security: Security) -> Option<Network> {
 
 #[test]
 fn a_network_is_known_by_its_name_and_how_it_is_secured() {
-    use Security::{Open, Other, Wpa2};
+    use Security::{Open, Other, Wpa2, Wpa3};
     let name = element(SSID, b"home");
+    let wpa3 = rsn(4, &[4], &[8]);
+    let bare = wpa3.strip_suffix(&[0x80, 0]).unwrap();
     let wpa1 = element(221, &[0x00, 0x50, 0xf2, 1, 1, 0]);
     let cases = [
         (false, vec![], Open),
@@ -41,11 +49,19 @@ fn a_network_is_known_by_its_name_and_how_it_is_secured() {
         // Mixed with WPA3, with WPA, or with accounts.
         (true, vec![element(RSN, &rsn(4, &[4], &[2, 8]))], Wpa2),
         (true, vec![wpa1, element(RSN, &rsn(4, &[2, 4], &[1, 2]))], Wpa2),
-        // TKIP for all, or for one; accounts; WPA3 alone.
+        // TKIP for all, or for one; accounts; WPA3 alone with only its older way.
         (true, vec![element(RSN, &rsn(2, &[2, 4], &[2]))], Other),
         (true, vec![element(RSN, &rsn(4, &[2], &[2]))], Other),
         (true, vec![element(RSN, &rsn(4, &[4], &[1]))], Other),
-        (true, vec![element(RSN, &rsn(4, &[4], &[8]))], Other),
+        (true, vec![element(RSN, &wpa3)], Other),
+        (true, vec![element(RSN, &wpa3), element(RSNX, &[0x10])], Other),
+        // WPA3 alone: with a cipher for the orders to all, after a list of one, or with none named.
+        (true, vec![element(RSN, &wpa3), element(RSNX, &[0x20])], Wpa3),
+        (true, vec![element(RSN, &with_orders(6)), element(RSNX, &[0x31, 0])], Wpa3),
+        // A cipher for them that we don't have, and orders that aren't proven.
+        (true, vec![element(RSN, bare), element(RSNX, &[0x20])], Other),
+        (true, vec![element(RSN, &[bare, &[0x0c, 0]].concat()), element(RSNX, &[0x20])], Other),
+        (true, vec![element(RSN, &with_orders(12)), element(RSNX, &[0x20])], Other),
         // An element for security that says it isn't private has it all the same.
         (false, vec![element(RSN, &rsn(4, &[4], &[2]))], Wpa2),
     ];
@@ -165,30 +181,167 @@ fn an_answer_with_no_name_of_a_network_is_refused() {
     }
 }
 
-/// The longest messages are as long as they may be, and the handshake gets the elements that tell
-/// how the network is secured whole.
+const OURS: Address = [2; 6];
+const THEIRS: Address = [4; 6];
+
+fn wpa2_key() -> Secret {
+    Secret::Wpa2(NetworkKey::new(b"only for tests", b"home").unwrap())
+}
+
+fn wpa3_key() -> Secret {
+    Secret::Wpa3(sae::NetworkKey::new(b"only for tests", b"home").unwrap(), [[1; 32], [2; 32], [3; 32]].into())
+}
+
+fn join(secret: Secret, elements: Vec<u8>) -> Join {
+    Join { secret, ours: OURS, theirs: THEIRS, elements, nonce: [0xff; 32] }
+}
+
+/// The longest messages are as long as they may be.
 #[test]
 fn what_joining_needs_fits_its_messages() {
     let (system, joiner) = SystemJoinEnd::pair().unwrap();
     let joiner = JoinerEnd::try_from(joiner).unwrap();
-    let key = || NetworkKey::new(b"only for tests", b"home").unwrap();
-    let network = |elements| Join { key: key(), ours: [2; 6], theirs: [4; 6], elements, nonce: [0xff; 32] };
-    system.send(&Joining::Network(network(vec![0xff; ELEMENTS_MAX]))).unwrap();
-    let Joining::Network(join) = joiner.recv().unwrap() else { panic!("no network") };
-    assert!(join.handshake().is_none());
-    system.send(&Joining::Frame { frame: vec![0xff; FRAME_MAX], nonce: [0xff; 32] }).unwrap();
-    assert!(matches!(joiner.recv().unwrap(), Joining::Frame { frame, .. } if frame.len() == FRAME_MAX));
+    for secret in [wpa2_key(), wpa3_key()] {
+        system.send(&Joining::Network(join(secret, vec![0xff; ELEMENTS_MAX]))).unwrap();
+        let Joining::Network(join) = joiner.recv().unwrap() else { panic!("no network") };
+        // They don't say how it is secured.
+        assert!(Joiner::new(join).is_none());
+    }
+    system.send(&Joining::Handshake { frame: vec![0xff; FRAME_MAX], nonce: [0xff; 32] }).unwrap();
+    assert!(matches!(joiner.recv().unwrap(), Joining::Handshake { frame, .. } if frame.len() == FRAME_MAX));
 
     let group = || Some(GroupKey { index: 3, key: [0xff; 16], count: [0xff; 6] });
     let keys = wpa2::Keys { pair: Some([0xff; 16]), group: group(), orders: group() };
     let step = Step { answer: vec![0xff; wpa2::ANSWER_MAX], keys };
-    joiner.send(&Reply(Ok(step))).unwrap();
-    assert!(system.recv().unwrap().0.unwrap().keys.pair.is_some());
+    joiner.send(&Reply::Handshake(Ok(step))).unwrap();
+    assert!(matches!(system.recv().unwrap(), Reply::Handshake(Ok(step)) if step.keys.pair.is_some()));
+    joiner.send(&Reply::Exchange(Ok(Some(vec![0xff; joiner::MESSAGE_MAX])))).unwrap();
+    assert!(matches!(system.recv().unwrap(), Reply::Exchange(Ok(Some(message))) if message.len() == joiner::MESSAGE_MAX));
+}
 
-    // An access point's first frame is answered.
-    let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], &[2]))].concat();
-    let mut first = [0; 99];
-    first[..7].copy_from_slice(&[2, 3, 0, 95, 2, 0, 0x8a]);
-    let answer = network(elements).handshake().unwrap().receive(&first, [0; 32]).unwrap().answer;
-    assert!(answer.ends_with(Way::Wpa2.elements()));
+/// The answer to an access point's first frame of the handshake.
+fn answer_to_first(joiner: &mut Joiner, version: u8) -> Vec<u8> {
+    let mut frame = [0; 99];
+    frame[..7].copy_from_slice(&[2, 3, 0, 95, 2, 0, 0x88 | version]);
+    match joiner.receive(Joining::Handshake { frame: frame.to_vec(), nonce: [0; 32] }) {
+        Some(Reply::Handshake(Ok(step))) => step.answer,
+        _ => panic!("no answer"),
+    }
+}
+
+/// With WPA2 there is no exchange, but the handshake at once.
+#[test]
+fn a_network_of_wpa2_is_joined_by_the_handshake() {
+    let begin = || {
+        let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], &[2]))].concat();
+        Joiner::new(join(wpa2_key(), elements)).unwrap()
+    };
+    let (mut joiner, first) = begin();
+    assert!(matches!(first, Reply::Exchange(Ok(None))));
+    assert!(answer_to_first(&mut joiner, 2).ends_with(Way::Wpa2.elements()));
+    assert!(begin().0.receive(Joining::Exchange(vec![])).is_none());
+}
+
+/// Our side of the exchange as it begins, and our first message.
+fn exchange() -> (Joiner, Vec<u8>) {
+    let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], &[8])), element(RSNX, &[0x20])].concat();
+    match Joiner::new(join(wpa3_key(), elements)).unwrap() {
+        (joiner, Reply::Exchange(Ok(Some(message)))) => (joiner, message),
+        _ => panic!("no message"),
+    }
+}
+
+/// What the access point sends: a header, that it is SAE, the message's number, how it goes, and
+/// more.
+fn authentication(number: u16, status: u16, body: &[u8]) -> Vec<u8> {
+    [&[0; 24][..], &[3, 0], &number.to_le_bytes(), &status.to_le_bytes(), body].concat()
+}
+
+/// The access point's commit, with `password`.
+fn their_commit(password: &[u8]) -> sae::Commit {
+    let key = sae::NetworkKey::new(password, b"home").unwrap();
+    sae::Commit::new(&key, &THEIRS, &OURS, [[8; 48], [9; 48]]).unwrap()
+}
+
+fn sent(joiner: &mut Joiner, frame: Vec<u8>) -> Result<Option<Vec<u8>>, Failed> {
+    match joiner.receive(Joining::Exchange(frame)) {
+        Some(Reply::Exchange(sent)) => sent,
+        _ => panic!("no answer"),
+    }
+}
+
+/// An access point that is busy asks once for our commit with a token of its own.
+#[test]
+fn a_network_of_wpa3_is_joined_by_the_exchange_first() {
+    for busy in [false, true] {
+        let (mut joiner, first) = exchange();
+        assert_eq!(first[..4], [1, 0, 126, 0]);
+        let mut commit = first.clone();
+        if busy {
+            let token = element(255, &[&[93][..], &[7; 254]].concat());
+            let frame = authentication(1, 76, &[&[19, 0], &token[..]].concat());
+            commit = sent(&mut joiner, frame.clone()).unwrap().unwrap();
+            assert!(commit == [&first[..], &token].concat() && commit.len() == joiner::MESSAGE_MAX);
+        }
+        let theirs = their_commit(b"only for tests");
+        let confirm = sent(&mut joiner, authentication(1, 126, &theirs.message())).unwrap().unwrap();
+        assert_eq!(confirm[..4], [2, 0, 0, 0]);
+        let theirs = theirs.answer(&commit[4..]).unwrap();
+        assert!(theirs.answer(&confirm[4..]).is_ok());
+        assert_eq!(sent(&mut joiner, authentication(2, 0, &theirs.message())), Ok(None));
+        let answer = answer_to_first(&mut joiner, 0);
+        assert!(answer.ends_with(Way::Wpa3.elements()));
+    }
+}
+
+/// After any of these the exchange is over.
+#[test]
+fn an_exchange_that_goes_wrong_ends() {
+    let commit = || their_commit(b"only for tests").message();
+    let token = [&[19, 0][..], &element(255, &[93, 7])].concat();
+    let cases = [
+        (authentication(1, 126, &commit())[..29].to_vec(), Failed::Malformed),
+        (authentication(1, 126, &commit()[..97]), Failed::Sae(sae::Refused::Malformed)),
+        // Without the newer way, a confirm before the commit, and no token where one is to be.
+        (authentication(1, 0, &commit()), Failed::Malformed),
+        (authentication(2, 0, &[0; 34]), Failed::Malformed),
+        (authentication(1, 76, &[19, 0]), Failed::Malformed),
+        (authentication(1, 1, &[]), Failed::Refused(1)),
+    ];
+    for (frame, why) in cases {
+        let (mut joiner, _) = exchange();
+        assert_eq!(sent(&mut joiner, frame), Err(why));
+        assert!(!why.is_of_password());
+        assert!(joiner.receive(Joining::Exchange(authentication(1, 126, &commit()))).is_none());
+    }
+    // Another kind of authentication.
+    let mut open = authentication(1, 126, &commit());
+    open[24] = 0;
+    assert_eq!(sent(&mut exchange().0, open), Err(Failed::Malformed));
+    // A second token.
+    let (mut joiner, _) = exchange();
+    assert!(sent(&mut joiner, authentication(1, 76, &token)).is_ok());
+    assert_eq!(sent(&mut joiner, authentication(1, 76, &token)), Err(Failed::Refused(76)));
+    // The handshake before its turn.
+    let (mut joiner, _) = exchange();
+    assert!(joiner.receive(Joining::Handshake { frame: vec![0; 99], nonce: [0; 32] }).is_none());
+}
+
+/// An access point that knows another password says so, or its confirm does.
+#[test]
+fn an_exchange_with_another_password_fails() {
+    let theirs = their_commit(b"another password");
+    let confirmed = || {
+        let (mut joiner, first) = exchange();
+        let confirm = sent(&mut joiner, authentication(1, 126, &theirs.message())).unwrap().unwrap();
+        (joiner, first, confirm)
+    };
+    let (mut joiner, first, confirm) = confirmed();
+    let confirmation = theirs.answer(&first[4..]).unwrap();
+    assert!(confirmation.answer(&confirm[4..]).is_err());
+    for frame in [authentication(2, 0, &confirmation.message()), authentication(2, 15, &[])] {
+        let why = sent(&mut joiner, frame).unwrap_err();
+        assert!(why.is_of_password(), "{why}");
+        joiner = confirmed().0;
+    }
 }

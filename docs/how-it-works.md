@@ -841,9 +841,9 @@ may be another network behind the access point by now, a server is asked whether
 still counts. If joining fails, the interface is taken down, so that no address of the network
 is left, and listens again. It also does so if the connection after such a quick return lasts
 less than a minute: an access point that keeps sending us away would keep us from the others.
-Only networks with a WPA2 password count, as nothing would prove that an open one is ours. A
-radio that listens sends nothing, so nobody learns that we are there. The log never names a
-network, as that would tell where the device is.
+Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
+is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
+names a network, as that would tell where the device is.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -852,6 +852,13 @@ the device is. To join a network ends the connection before it. The password goe
 once it has let us in: a wrong one is never kept. A request that fails says why. If the store
 is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
+
+**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3 alone; one that
+offers WPA2 too is joined with that. Whoever records a handshake of WPA2 can try passwords on it for
+as long as they like. With the exchange each try takes one with us or the access point. It makes the
+handshake's key, new each time. The access point's orders, such as to leave, are proven with a key of
+their own then. It needs a driver that leaves the exchange to us, and an access point with the newer
+way to use the password (hash to element): how long the older one takes tells of the password.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
@@ -867,9 +874,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
 - **One reads what a look heard,** the network's name and how it is secured, one access point after
   the other, and is killed then. The strength comes from the kernel. A look reads the 512
   strongest access points, each up to 8 KiB, and logs how many it left out.
-- **One does the handshake,** and stays as long as the connection, for new keys. It knows the key
-  made of the network's password, but not the password, and only of the network that is
-  joined. So it has a uid of its own.
+- **One does the exchange and the handshake,** and stays as long as the connection, for new keys. It
+  knows what is made of the network's password, but not the password, and only of the network that
+  is joined. So it has a uid of its own.
 
 ## The companion
 

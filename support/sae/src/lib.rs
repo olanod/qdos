@@ -25,10 +25,11 @@ use std::fmt;
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
 use p256::{
-    FieldBytes, NistP256, ProjectivePoint, PublicKey, Scalar,
+    AffinePoint, FieldBytes, NistP256, ProjectivePoint, PublicKey, Scalar,
     elliptic_curve::{PrimeField, array::Array, consts::U48, ops::Reduce, sec1::ToSec1Point},
     hash2curve::MapToCurve,
 };
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -45,8 +46,8 @@ type Sent = [[u8; 32]; 3];
 
 /// What a network's password and its name make (the standard's PT). Who knows it can join, so it
 /// is to be kept like the password.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-pub struct NetworkKey(ProjectivePoint);
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct NetworkKey(AffinePoint);
 
 impl NetworkKey {
     /// None if `password` can't be one: as for WPA2 it has 8 to 63 characters of ASCII.
@@ -60,7 +61,8 @@ impl NetworkKey {
             seed.expand(purpose, &mut *value).ok()?;
             Some(NistP256::map_to_curve(Reduce::reduce(&Array::from(*value))))
         };
-        Some(Self(point(b"SAE Hash to Element u1 P1")? + point(b"SAE Hash to Element u2 P2")?))
+        let sum = point(b"SAE Hash to Element u1 P1")? + point(b"SAE Hash to Element u2 P2")?;
+        Some(Self(sum.to_affine()))
     }
 
     /// The pair's point (the standard's PWE).
@@ -184,7 +186,7 @@ impl fmt::Debug for PairKey {
 }
 
 /// Why a message was not taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refused {
     /// It is no message of SAE with our group.
     Malformed,

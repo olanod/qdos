@@ -1102,6 +1102,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "ecdsa"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
+dependencies = [
+ "der",
+ "digest 0.11.3",
+ "elliptic-curve",
+ "serdect",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "either"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1116,11 +1130,14 @@ dependencies = [
  "base16ct",
  "crypto-bigint",
  "crypto-common 0.2.2",
+ "digest 0.11.3",
  "ff",
  "group",
  "hybrid-array",
+ "pkcs8",
  "rand_core 0.10.1",
  "sec1",
+ "serdect",
  "subtle",
  "zeroize",
 ]
@@ -2471,10 +2488,12 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
+ "ecdsa",
  "elliptic-curve",
  "hash2curve",
  "primefield",
  "primeorder",
+ "serdect",
 ]
 
 [[package]]
@@ -2813,6 +2832,7 @@ checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
  "elliptic-curve",
  "primefield",
+ "serdect",
  "wnaf",
 ]
 
@@ -2984,6 +3004,7 @@ dependencies = [
  "rusty-drm",
  "rusty-input",
  "rusty-usb",
+ "sae",
  "serde",
  "sha2 0.11.3",
  "signal-hook 0.4.4",
@@ -3711,6 +3732,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "p256",
+ "serde",
  "sha2 0.11.3",
  "zeroize",
 ]
@@ -3744,6 +3766,7 @@ dependencies = [
  "ctutils",
  "der",
  "hybrid-array",
+ "serdect",
  "subtle",
  "zeroize",
 ]
@@ -5034,8 +5057,10 @@ version = "0.1.0"
 dependencies = [
  "conduits",
  "qdos",
+ "sae",
  "serde",
  "wpa2",
+ "zeroize",
 ]
 
 [[package]]

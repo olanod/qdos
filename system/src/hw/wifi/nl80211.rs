@@ -34,6 +34,8 @@ const NEW_SCAN_RESULTS: u8 = 34;
 const SCAN_ABORTED: u8 = 35;
 const NEW_KEY: u8 = 11;
 const SET_STATION: u8 = 18;
+const AUTHENTICATE: u8 = 37;
+const ASSOCIATE: u8 = 38;
 const CONNECT: u8 = 46;
 const ROAM: u8 = 47;
 const DISCONNECT: u8 = 48;
@@ -49,8 +51,11 @@ const WIPHY_FREQ: u16 = 38;
 const IE: u16 = 42;
 const BSS: u16 = 47;
 const SSID: u16 = 52;
+const FRAME: u16 = 51;
+const AUTH_TYPE: u16 = 53;
 const REASON_CODE: u16 = 54;
 const TIMED_OUT: u16 = 65;
+const USE_MFP: u16 = 66;
 const STA_FLAGS2: u16 = 67;
 const BY_ACCESS_POINT: u16 = 71;
 const CONTROL_PORT: u16 = 68;
@@ -60,6 +65,7 @@ const CIPHER_SUITES_PAIRWISE: u16 = 73;
 const CIPHER_SUITE_GROUP: u16 = 74;
 const WPA_VERSIONS: u16 = 75;
 const AKM_SUITES: u16 = 76;
+const AUTH_DATA: u16 = 156;
 const BSS_BSSID: u16 = 1;
 const BSS_FREQUENCY: u16 = 2;
 const BSS_CAPABILITY: u16 = 5;
@@ -69,10 +75,16 @@ const BSS_SIGNAL: u16 = 7;
 /// The bit of the capabilities that says that no frame goes in the clear.
 const PRIVACY: u16 = 1 << 4;
 
-/// What we join with: WPA2, AES-CCMP and a password, as `Way::elements` tells the access point.
-const WPA2: u32 = 2;
+/// What we join with, as `Way::elements` tells the access point: WPA2 or later, AES-CCMP, and a
+/// password as WPA2 or WPA3 has it. With WPA3 orders are proven, those to all by AES-CMAC.
+const RSN: u32 = 2;
 const CCMP: u32 = 0x000f_ac04;
 const PSK: u32 = 0x000f_ac02;
+const SAE: u32 = 0x000f_ac08;
+const CMAC: u32 = 0x000f_ac06;
+const PROTECTED: u32 = 1;
+/// The kind of authentication that is WPA3's exchange.
+const SAE_EXCHANGE: u32 = 4;
 /// The flag of a station whose data goes through.
 const AUTHORIZED: u32 = 1 << 1;
 
@@ -153,37 +165,56 @@ impl Nl80211 {
         Ok(Changes { socket, index: self.index, heard: VecDeque::new() })
     }
 
-    /// Starts to connect to an access point of the network `name`. How that went is one of the
-    /// [`Changes`]. Then only the frames of the handshake go through, until [`Self::open`].
-    pub async fn connect(&self, name: &Name, to: &AccessPoint) -> io::Result<()> {
+    /// Sends the access point `to` of the network `name` a message of WPA3's exchange. What that
+    /// answers is one of the [`Changes`].
+    pub async fn exchange(&self, name: &Name, to: &AccessPoint, message: &[u8]) -> io::Result<()> {
+        let attrs = [attr(AUTH_TYPE, &SAE_EXCHANGE.to_ne_bytes()), attr(AUTH_DATA, message)];
+        self.ask(AUTHENTICATE, 0, &[&target(name, to)[..], &attrs].concat()).await.map(drop)
+    }
+
+    /// Starts to connect to an access point of the network `name`: with WPA3 after its exchange.
+    /// How that went is one of the [`Changes`]. Then only the frames of the handshake go through,
+    /// until [`Self::open`].
+    pub async fn connect(&self, name: &Name, to: &AccessPoint, way: Way) -> io::Result<()> {
+        let (command, proof, protected) = match way {
+            Way::Wpa2 => (CONNECT, PSK, vec![]),
+            Way::Wpa3 => (ASSOCIATE, SAE, attr(USE_MFP, &PROTECTED.to_ne_bytes())),
+        };
         let attrs = [
-            attr(SSID, name.as_ref()),
-            attr(MAC, &to.address),
-            attr(WIPHY_FREQ, &to.frequency.to_ne_bytes()),
-            attr(IE, Way::Wpa2.elements()),
+            attr(IE, way.elements()),
             attr(PRIVATE, &[]),
             attr(CONTROL_PORT, &[]),
-            attr(WPA_VERSIONS, &WPA2.to_ne_bytes()),
+            attr(WPA_VERSIONS, &RSN.to_ne_bytes()),
             attr(CIPHER_SUITES_PAIRWISE, &CCMP.to_ne_bytes()),
             attr(CIPHER_SUITE_GROUP, &CCMP.to_ne_bytes()),
-            attr(AKM_SUITES, &PSK.to_ne_bytes()),
+            attr(AKM_SUITES, &proof.to_ne_bytes()),
+            protected,
         ];
-        self.ask(CONNECT, 0, &attrs).await.map(drop)
+        self.ask(command, 0, &[&target(name, to)[..], &attrs].concat()).await.map(drop)
     }
 
     /// Installs the key of what goes between us and the access point `to`. Its frames are counted
     /// from 0 then, so it must never be the key that is there already.
     pub async fn set_key(&self, to: &Address, key: &Key) -> io::Result<()> {
-        self.new_key(key, &[attr(KEY_IDX, &[0]), attr(MAC, to)]).await
+        self.new_key(key, CCMP, &[attr(KEY_IDX, &[0]), attr(MAC, to)]).await
     }
 
     /// Installs the key of what the access point sends to all.
     pub async fn set_group_key(&self, group: &GroupKey) -> io::Result<()> {
-        self.new_key(&group.key, &[attr(KEY_IDX, &[group.index]), attr(KEY_SEQ, &group.count)]).await
+        self.new_shared_key(group, CCMP).await
     }
 
-    async fn new_key(&self, key: &Key, attrs: &[Vec<u8>]) -> io::Result<()> {
-        let key = [attr(KEY_DATA, key), attr(KEY_CIPHER, &CCMP.to_ne_bytes())];
+    /// Installs the key that proves the access point's orders to all.
+    pub async fn set_orders_key(&self, orders: &GroupKey) -> io::Result<()> {
+        self.new_shared_key(orders, CMAC).await
+    }
+
+    async fn new_shared_key(&self, shared: &GroupKey, cipher: u32) -> io::Result<()> {
+        self.new_key(&shared.key, cipher, &[attr(KEY_IDX, &[shared.index]), attr(KEY_SEQ, &shared.count)]).await
+    }
+
+    async fn new_key(&self, key: &Key, cipher: u32, attrs: &[Vec<u8>]) -> io::Result<()> {
+        let key = [attr(KEY_DATA, key), attr(KEY_CIPHER, &cipher.to_ne_bytes())];
         self.ask(NEW_KEY, 0, &[&key, attrs].concat()).await.map(drop)
     }
 
@@ -194,7 +225,8 @@ impl Nl80211 {
         self.ask(SET_STATION, 0, &[attr(MAC, to), attr(STA_FLAGS2, &flags)]).await.map(drop)
     }
 
-    /// Ends the interface's connection, or what is left of it. The kernel forgets its keys.
+    /// Ends the interface's connection, or the try with WPA2. The kernel forgets its keys. What there
+    /// is of WPA3's exchange before a connection stays until the interface is taken down.
     pub async fn disconnect(&self) -> io::Result<()> {
         self.ask(DISCONNECT, 0, &[]).await.map(drop)
     }
@@ -203,6 +235,8 @@ impl Nl80211 {
 /// What happens to a connection.
 #[derive(Debug, PartialEq)]
 pub enum Change {
+    /// The access point answered a message of WPA3's exchange with this frame, not looked at.
+    Exchanged(Vec<u8>),
     /// It is there, with this access point.
     Connected(Address),
     /// The access point refused it, for the standard's reason of this number, or did not answer.
@@ -237,6 +271,11 @@ impl Changes {
     }
 }
 
+/// Which access point of which network is meant.
+fn target(name: &Name, to: &AccessPoint) -> [Vec<u8>; 3] {
+    [attr(SSID, name.as_ref()), attr(MAC, &to.address), attr(WIPHY_FREQ, &to.frequency.to_ne_bytes())]
+}
+
 /// A message of generic netlink: the command, version 1 and two bytes of nothing, then `attrs`.
 fn message(command: u8, attrs: &[u8]) -> Vec<u8> {
     [&[command, 1, 0, 0], attrs].concat()
@@ -268,7 +307,8 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
     let (command, attrs) = event(bytes, index)?;
     let number = |kind| Some(u16::from_ne_bytes(*find(attrs, kind)?.first_chunk()?));
     Some(match command {
-        CONNECT if find(attrs, TIMED_OUT).is_some() => Change::Refused(None),
+        AUTHENTICATE | ASSOCIATE | CONNECT if find(attrs, TIMED_OUT).is_some() => Change::Refused(None),
+        AUTHENTICATE => Change::Exchanged(find(attrs, FRAME)?.to_vec()),
         CONNECT => match number(STATUS_CODE)? {
             0 => Change::Connected(*find(attrs, MAC)?.first_chunk()?),
             status => Change::Refused(Some(status)),
@@ -343,6 +383,12 @@ mod tests {
         // The kernel gave up, as it hears nothing any more.
         assert_eq!(of_ours(DISCONNECT, &by_it[..1]), Some(Change::Ended(None)));
         assert_eq!(of_ours(ROAM, &[address]), Some(Change::Ended(None)));
+        assert_eq!(of_ours(AUTHENTICATE, &[attr(FRAME, b"a frame")]), Some(Change::Exchanged(b"a frame".to_vec())));
+        for command in [AUTHENTICATE, ASSOCIATE] {
+            assert_eq!(of_ours(command, &[attr(TIMED_OUT, &[])]), Some(Change::Refused(None)));
+        }
+        // `CONNECT` tells how it went.
+        assert_eq!(of_ours(ASSOCIATE, &[attr(FRAME, b"a frame")]), None);
         assert_eq!(of_ours(NEW_SCAN_RESULTS, &[]), None);
     }
 }
