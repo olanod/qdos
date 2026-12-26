@@ -424,10 +424,10 @@ const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
 fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let started_again = " INFO app: Started app test (pid ";
-    // Reaped by the supervisor, their parent once the stand-in is gone.
+    // The first two runs', reaped by the supervisor, their parent once the stand-in is gone.
     let reaped = |log: &str| {
-        let children = Vec::from_iter(children_reaped(log));
-        children.len() >= 2 && children.iter().all(|line| log.contains(line))
+        let children = Vec::from_iter(children_reaped(log).take(2));
+        children.len() == 2 && children.iter().all(|line| log.contains(line))
     };
     let mut before_stop = String::new();
     if vm.booted() {
