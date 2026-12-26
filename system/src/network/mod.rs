@@ -36,9 +36,14 @@ pub enum Iface {
     Removed(String),
 }
 
-/// Whether an interface in this state has a link: also if its driver can't tell.
-pub fn has_link(state: &LinkState) -> bool {
-    matches!(state, LinkState::Up | LinkState::Unknown)
+/// Whether an interface has a link: also if its driver can't tell, but for a radio, which is in
+/// no network then.
+pub fn has_link(info: &InterfaceInfo) -> bool {
+    match info.link_state {
+        LinkState::Up => true,
+        LinkState::Unknown => info.kind != InterfaceKind::Wifi,
+        LinkState::Down | LinkState::Dormant => false,
+    }
 }
 
 /// The name servers of the leases, for the resolvers, which look for them in
@@ -101,14 +106,14 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                     configured.insert(name, Configured { info, step, backoff: Backoff::default(), connected: None });
                     continue;
                 };
-                iface.info = info.clone();
-                if has_link(&info.link_state) {
+                let had_link = has_link(&std::mem::replace(&mut iface.info, info.clone()));
+                if has_link(&info) {
                     if iface.connected.is_none() {
                         iface.stop();
                         iface.backoff = Backoff::default();
                         iface.step = Some(steps.spawn(step(name, configure(info))));
                     }
-                } else if !matches!(iface.connected, Some((_, None))) {
+                } else if had_link && !matches!(iface.connected, Some((_, None))) {
                     info!("{name} has lost its link");
                     iface.stop();
                     if let Some((_, Some(lease))) = iface.connected.take() {
@@ -283,7 +288,7 @@ async fn configure(info: InterfaceInfo) -> io::Result<Option<dhcp::Lease>> {
     if is_wired {
         link::set_link_up(info.index).await?;
     }
-    if !has_link(&info.link_state) {
+    if !has_link(&info) {
         if is_wired {
             info!("{} is up, and waits for its link", info.name);
         }
