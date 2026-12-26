@@ -1,4 +1,4 @@
-//! How the user pulls at the world, by whatever they do it with.
+//! How far and how fast the user pulls at the world, by whatever they do it with.
 
 use std::{
     array, mem,
