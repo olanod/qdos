@@ -40,10 +40,11 @@ struct Keyboard {
 
 impl Keyboards {
     /// Takes `file`, the device `info`'s, if it is a keyboard, or some buttons, for those for the sound alone, which
-    /// many a keyboard has as a device of their own: in place of the one of its id, which was taken back.
+    /// many a keyboard has as a device of their own: in place of the one of its id, which was taken back. None of the
+    /// glasses' is taken: they send a volume key too with each press that is their select or recenter.
     pub fn add(&mut self, info: &DeviceInfo, file: OwnedFd) {
         let types = info.kind == DeviceKind::Keyboard;
-        if types || info.kind == DeviceKind::Buttons {
+        if info.glasses.is_none() && (types || info.kind == DeviceKind::Buttons) {
             self.remove(info.id);
             let which = if types { "its keys go to the panel ahead" } else { "only its keys for the sound count" };
             eprintln!("Keyboard {:?}: {which}", info.name);
@@ -324,6 +325,16 @@ mod tests {
         assert_eq!(keyboards.read([true]), [Typed::Sound(Turn::Mutes)]);
     }
 
+    /// The glasses' presses come as what they are for, and their keys are for nothing more.
+    #[test]
+    fn the_glasses_have_no_keys() {
+        let mut keyboards = Keyboards::default();
+        for kind in [DeviceKind::Buttons, DeviceKind::Keyboard] {
+            keyboards.add(&DeviceInfo { glasses: Some("1-1".into()), ..info(kind) }, pipe().0);
+        }
+        assert_eq!(keyboards.files().count(), 0);
+    }
+
     /// Meta+S is for the menu, wherever the layout has the s, once a press, and with nothing else held.
     #[test]
     fn meta_s_is_for_the_menu() {
@@ -391,7 +402,7 @@ mod tests {
     }
 
     fn info(kind: DeviceKind) -> DeviceInfo {
-        DeviceInfo { id: DeviceId(7), name: "keys".into(), kind }
+        DeviceInfo { id: DeviceId(7), name: "keys".into(), kind, glasses: None }
     }
 
     /// Records of key events, as a keyboard's file gives them.

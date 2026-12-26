@@ -257,7 +257,7 @@ impl Page {
         let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Switching off"]);
         let parts = parts.row(|row| row.gap(1.0).child(restart).child(off));
         let parts = if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts };
-        Ok(view::card().body(parts).build())
+        Ok(view::card().body(parts.build().width_units(WIDE)).build())
     }
 
     fn page(&self) -> Built {
@@ -320,6 +320,7 @@ impl App for Page {
         }
         let was_open = self.open;
         let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
+        let stood = self.sound.order();
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -339,8 +340,11 @@ impl App for Page {
             Message::Wifi(message) => self.wifi.update(message),
             message => return self.does(message),
         };
-        if turns {
+        // As another card comes or goes, something else can come under what the user looks at.
+        if turns || self.sound.order() != stood {
             self.came = was_open.then(Instant::now);
+        }
+        if turns {
             // On the sign an Enter too many only closes it again, as one on what goes back only does that.
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
         }

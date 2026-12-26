@@ -28,6 +28,8 @@ pub(super) struct Sound {
     muted: Option<bool>,
     /// The cards, those that can be set first, and of these the glasses'.
     outputs: Vec<Output>,
+    /// Whether the last press of the key for louder lifted the mute.
+    lifts: bool,
 }
 
 #[derive(Clone)]
@@ -43,11 +45,16 @@ fn says(message: Message) -> super::Message {
 
 impl Sound {
     pub(super) fn new(asks: Sender<Request>) -> Self {
-        Sound { asks, muted: None, outputs: Vec::new() }
+        Sound { asks, muted: None, outputs: Vec::new(), lifts: false }
     }
 
     pub(super) fn is_muted(&self) -> bool {
         self.muted == Some(true)
+    }
+
+    /// The cards as they stand on the page, and whether each has a slider, if they are there.
+    pub(super) fn order(&self) -> Option<Vec<(u32, bool)>> {
+        self.muted.map(|_| self.outputs.iter().map(|output| (output.card, output.loudness.is_some())).collect())
     }
 
     /// What was so may be no more, and comes anew.
@@ -88,13 +95,17 @@ impl Sound {
     }
 
     /// Does what a keyboard's key for the sound is for, with the first card that can be set. The louder one only lifts
-    /// a mute, as what is set may be loud already.
-    pub(super) fn turns(&self, turn: Turn) {
+    /// a mute, for as long as it is held, as what is set may be loud already.
+    pub(super) fn turns(&mut self, turn: Turn) {
         let Some(muted) = self.muted else { return };
         let first = self.outputs.first().and_then(|output| Some((output.card, u8::from(output.loudness?))));
         let by = |repeat| if repeat { REPEAT } else { STEP };
+        if turn == (Turn::Louder { repeat: false }) {
+            self.lifts = muted;
+        }
         match (turn, first) {
             (Turn::Mutes, _) => self.asks(Asked::Mute(!muted)),
+            (Turn::Louder { repeat: true }, _) if muted || self.lifts => {}
             (Turn::Louder { .. }, _) if muted => self.asks(Asked::Mute(false)),
             (Turn::Quieter { repeat }, Some((card, percent))) => self.sets(card, percent.saturating_sub(by(repeat))),
             (Turn::Louder { repeat }, Some((card, percent))) => self.sets(card, percent.saturating_add(by(repeat))),
@@ -134,7 +145,9 @@ impl Sound {
                 let set = move |percent| says(Message::Loudness(card, percent));
                 part.child(muted(name)).child(view::slider(0.0, 100.0, percent.into(), 1.0, set))
             }
-            None => part.child(muted(name)).child(muted("It can't be made quieter, so no app plays there.")),
+            None => part
+                .child(muted(name))
+                .child(muted("It can't be made quieter, so no app is given it. One that plays there may go on.")),
         };
         view::keyed(format!("card {card}"), part)
     }
@@ -142,7 +155,7 @@ impl Sound {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc::Receiver, time::Instant};
+    use std::sync::mpsc::Receiver;
 
     use qdos::{
         Event as Of, Power, Reply,
@@ -200,7 +213,11 @@ mod tests {
         assert_eq!(turns(vec![output(7, true, Some(98)), output(1, false, None)], louder), [Ok((7, 100))]);
         assert_eq!(turns(vec![], Mutes), [Err(true)]);
         assert_eq!(turns(vec![Event::Muted(true), output(7, true, Some(3))], quieter), [Ok((7, 0))]);
+        let held = Turn::Louder { repeat: true };
+        assert_eq!(turns(vec![], held), [], "it was not pressed for that");
         assert_eq!(turns(vec![], louder), [Err(false)], "no louder than it was");
+        assert_eq!(turns(vec![Event::Muted(false)], held), [], "nor as it is held on");
+        assert_eq!(turns(vec![Event::Muted(true)], Mutes), [Err(false)]);
         assert_eq!(turns(vec![Event::OutputGone(7)], Mutes), [Err(false)]);
         assert_eq!(turns(vec![], quieter), [Ok((3, 25))]);
         // It fails, and there is no other.
@@ -238,13 +255,19 @@ mod tests {
             hears(&mut page, [output(card, false, loudness)]);
             fits(&page);
         }
-        for came in [Some(Instant::now()), None] {
-            page.came = came;
+        for came in [true, false] {
+            if came {
+                // In the place of another.
+                hears(&mut page, [Event::OutputGone(6)]);
+            } else {
+                page.came = None;
+                hears(&mut page, [output(5, false, Some(10))]);
+            }
             for message in [Message::Loudness(5, 44.6), Message::Mute(false)] {
                 says_to(&mut page, says(message));
             }
-            let all = if came.is_some() { vec![] } else { vec![Ok((5, 45)), Err(false)] };
-            assert_eq!(asked(&asks), all, "not as the page has just come");
+            let all = if came { vec![] } else { vec![Ok((5, 45)), Err(false)] };
+            assert_eq!(asked(&asks), all, "not as something else has just come there");
         }
     }
 }

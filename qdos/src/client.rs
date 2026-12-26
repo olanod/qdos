@@ -233,7 +233,8 @@ mod tests {
     fn each_descriptor_comes_in_its_update() {
         let (app, sys) = connected();
         let [(r0, w0), (r1, w1), (r2, w2)] = [pipe(), pipe(), pipe()];
-        let keys = input::DeviceInfo { id: input::DeviceId(3), name: "keys".into(), kind: input::DeviceKind::Keyboard };
+        let (id, name, kind) = (input::DeviceId(3), "keys".into(), input::DeviceKind::Keyboard);
+        let keys = input::DeviceInfo { id, name, kind, glasses: None };
         let card0 = display::DisplayInfo { card: "card0".into(), connectors: vec![] };
         let vos = apps::Name::try_from("vos".to_string()).unwrap();
         for update in [

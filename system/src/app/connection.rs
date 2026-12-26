@@ -860,7 +860,8 @@ mod tests {
     }
 
     fn added(bus: &Bus, id: u32) {
-        let info = input::DeviceInfo { id: input::DeviceId(id), name: String::new(), kind: input::DeviceKind::Other };
+        let (name, kind) = (String::new(), input::DeviceKind::Other);
+        let info = input::DeviceInfo { id: input::DeviceId(id), name, kind, glasses: None };
         bus.lock().retain(format!("input/event{id}"), input::Event::DeviceAdded(info));
     }
 

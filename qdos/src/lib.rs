@@ -361,7 +361,8 @@ mod tests {
         // An input device's name is read into 256 bytes, each 3 at most once
         // decoded lossily.
         let name = "\u{fffd}".repeat(256);
-        let info = input::DeviceInfo { id: input::DeviceId(u32::MAX), name, kind: input::DeviceKind::Other };
+        let (id, kind) = (input::DeviceId(u32::MAX), input::DeviceKind::Other);
+        let info = input::DeviceInfo { id, name, kind, glasses: Some("1-1".into()) };
         Datagram::new(&ToUser::Update(Update::Input { info, fd: fd() })).unwrap();
     }
 }

@@ -597,7 +597,7 @@ fn rooted(root: &storage::MountInfo) -> String {
 
 fn added(device: &input::DeviceInfo) -> String {
     let kind = format!("{:?}", device.kind).to_lowercase();
-    format!("input {} added: {kind} {:?}", device.id.0, device.name)
+    format!("input {} added: {kind} {:?}{}", device.id.0, device.name, part_of(&device.glasses))
 }
 
 fn plugged(glasses: &glasses::GlassesInfo) -> String {
@@ -606,8 +606,11 @@ fn plugged(glasses: &glasses::GlassesInfo) -> String {
 
 fn heard(stream: &sound::StreamInfo) -> String {
     let way = format!("{:?}", stream.id.way).to_lowercase();
-    let glasses = stream.glasses.as_ref().map(|name| format!(", of glasses {name}")).unwrap_or_default();
-    format!("sound {} added: {way}{glasses}", stream.id)
+    format!("sound {} added: {way}{}", stream.id, part_of(&stream.glasses))
+}
+
+fn part_of(glasses: &Option<String>) -> String {
+    glasses.as_ref().map(|name| format!(", of glasses {name}")).unwrap_or_default()
 }
 
 fn ready(display: &display::DisplayInfo) -> String {
