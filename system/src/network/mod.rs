@@ -33,6 +33,8 @@ pub enum Iface {
     Added(InterfaceInfo),
     /// Its link state changed.
     Changed(InterfaceInfo),
+    /// It was taken down, after `Changed` if it had a link.
+    TakenDown(String),
     Removed(String),
 }
 
@@ -51,6 +53,10 @@ pub fn has_link(info: &InterfaceInfo) -> bool {
 /// network may read it, through its group, [`NETWORK_GROUP`].
 pub const RESOLV_CONF: &str = "/run/resolv.conf";
 
+/// How long an interface of Wi-Fi keeps its lease without a link, unless it is taken down: one that
+/// has its link again meanwhile is in the same network, as `hw/wifi` sees to.
+const GRACE: Duration = Duration::from_secs(3);
+
 /// An Ethernet or Wi-Fi interface that is configured, and stays so until it or its link is gone.
 struct Configured {
     info: InterfaceInfo,
@@ -65,7 +71,8 @@ struct Configured {
 /// Publishes what `inbox` reports about the interfaces, in the order reported, and
 /// configures those of Ethernet and Wi-Fi by DHCP, each again and again until it is gone: after a
 /// failure or a lease that ended it waits, up to 32 s. One that loses its link loses its
-/// lease, as it may come back in another network, and is configured anew then. The last
+/// lease, as it may come back in another network, and is configured anew then; one of Wi-Fi only
+/// after [`GRACE`], and if it is back before, a server is asked whether the lease still counts. The last
 /// state of each interface is retained until it is gone, and `Connected` while it is; the
 /// name servers of those connected are in [`RESOLV_CONF`]. Does not end by itself, not even
 /// once `inbox` is closed.
@@ -77,6 +84,13 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
         tokio::select! {
             Some(report) = inbox.recv() => {
                 let (info, event) = match report {
+                    Iface::TakenDown(name) => {
+                        if let Some(iface) = configured.get_mut(&name).filter(|iface| iface.in_grace()) {
+                            iface.stop();
+                            leave(&mut configured, &name, &mut name_servers, &bus).await;
+                        }
+                        continue;
+                    }
                     Iface::Added(info) => (info.clone(), Event::InterfaceUp(info)),
                     Iface::Changed(info) => (info.clone(), Event::LinkChanged(info)),
                     Iface::Removed(name) => {
@@ -106,28 +120,24 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                     configured.insert(name, Configured { info, step, backoff: Backoff::default(), connected: None });
                     continue;
                 };
-                let had_link = has_link(&std::mem::replace(&mut iface.info, info.clone()));
-                if has_link(&info) {
-                    if iface.connected.is_none() {
-                        iface.stop();
+                let next = iface.changed(info.clone());
+                if next != Next::Nothing {
+                    iface.stop();
+                }
+                match next {
+                    Next::Nothing => {}
+                    Next::Configure => {
                         iface.backoff = Backoff::default();
                         iface.step = Some(steps.spawn(step(name, configure(info))));
                     }
-                } else if had_link && !matches!(iface.connected, Some((_, None))) {
-                    info!("{name} has lost its link");
-                    iface.stop();
-                    let lease = iface.connected.take().and_then(|(_, lease)| lease);
-                    if let Some(lease) = &lease {
-                        remove_addr(&info, lease).await;
-                        write_name_servers(&configured, &mut name_servers).await;
+                    Next::Confirm(lease) => iface.step = Some(steps.spawn(step(name, confirm(info, lease)))),
+                    Next::Wait => {
+                        iface.step = Some(steps.spawn(step(name, async {
+                            sleep(GRACE).await;
+                            Ok(None)
+                        })));
                     }
-                    if let Err(e) = forget_ipv6(&name).await {
-                        warn!("{name}: resetting its IPv6 failed: {e}");
-                    }
-                    // Who is told finds nothing of the network any more.
-                    if lease.is_some() {
-                        disconnected(&bus, &name);
-                    }
+                    Next::Leave => leave(&mut configured, &name, &mut name_servers, &bus).await,
                 }
             }
             Some(done) = steps.join_next_with_id() => {
@@ -137,16 +147,19 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 let current = |iface: &&mut Configured| iface.step.as_ref().is_some_and(|step| step.id() == id);
                 let Some(iface) = configured.get_mut(&name).filter(current) else { continue };
                 iface.step = None;
+                if iface.in_grace() {
+                    leave(&mut configured, &name, &mut name_servers, &bus).await;
+                    continue;
+                }
                 let info = iface.info.clone();
-                let was = iface.connected.take();
+                let was = iface.connected.as_ref().map(|(since, _)| *since);
                 let result = match result {
                     Ok(Some(lease)) if was.is_none() => add_addr(&info, &lease).await.map(|()| Some(lease)),
                     result => result,
                 };
                 match result {
                     Ok(lease) => {
-                        let since = was.as_ref().map_or_else(Instant::now, |(since, _)| *since);
-                        iface.connected = Some((since, lease.clone()));
+                        iface.connected = Some((was.unwrap_or_else(Instant::now), lease.clone()));
                         if let Some(lease) = lease {
                             iface.step = Some(steps.spawn(step(name.clone(), hold(info, lease))));
                         }
@@ -157,10 +170,7 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                         }
                     }
                     Err(e) => {
-                        if let Some((_, Some(lease))) = &was {
-                            remove_addr(&info, lease).await;
-                        }
-                        let ran = was.as_ref().map_or(Duration::ZERO, |(since, _)| since.elapsed());
+                        let ran = was.map_or(Duration::ZERO, |since| since.elapsed());
                         let wait = iface.backoff.next(ran, false);
                         warn!("{name} is not configured: {e}; tried again in {} s", wait.as_secs());
                         iface.step = Some(steps.spawn(step(name.clone(), async move {
@@ -168,8 +178,8 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                             configure(info).await
                         })));
                         if was.is_some() {
-                            write_name_servers(&configured, &mut name_servers).await;
-                            disconnected(&bus, &name);
+                            // It may be in another network by now.
+                            leave(&mut configured, &name, &mut name_servers, &bus).await;
                         }
                     }
                 }
@@ -179,12 +189,63 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     }
 }
 
+/// What a change of its link leads to.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Nothing,
+    /// It gets a lease.
+    Configure,
+    /// Back in the network, it asks whether the lease still counts.
+    Confirm(dhcp::Lease),
+    /// It keeps its lease for [`GRACE`].
+    Wait,
+    /// It loses what it has of the network.
+    Leave,
+}
+
 impl Configured {
+    /// Its state is `info` now.
+    fn changed(&mut self, info: InterfaceInfo) -> Next {
+        let had_link = has_link(&std::mem::replace(&mut self.info, info));
+        match (&self.connected, had_link, has_link(&self.info)) {
+            (None, _, true) => Next::Configure,
+            (Some((_, Some(lease))), false, true) => Next::Confirm(lease.clone()),
+            (Some((_, Some(_))), true, false) if self.info.kind == InterfaceKind::Wifi => Next::Wait,
+            (None | Some((_, Some(_))), true, false) => Next::Leave,
+            _ => Next::Nothing,
+        }
+    }
+
     /// Ends what is being done to configure it.
     fn stop(&mut self) {
         if let Some(step) = self.step.take() {
             step.abort();
         }
+    }
+
+    /// Whether it still has a lease, but no link.
+    fn in_grace(&self) -> bool {
+        matches!(self.connected, Some((_, Some(_)))) && !has_link(&self.info)
+    }
+}
+
+/// Takes from the interface `name` what it has of the network that it is out of, or may be, and tells
+/// the apps then, so that they find nothing of it any more.
+async fn leave(configured: &mut BTreeMap<String, Configured>, name: &str, name_servers: &mut Vec<Ipv4Addr>, bus: &Bus) {
+    let Some(iface) = configured.get_mut(name) else { return };
+    if !has_link(&iface.info) {
+        info!("{name} has lost its link");
+    }
+    let lease = iface.connected.take().and_then(|(_, lease)| lease);
+    if let Some(lease) = &lease {
+        remove_addr(&iface.info, lease).await;
+        write_name_servers(configured, name_servers).await;
+    }
+    if let Err(e) = forget_ipv6(name).await {
+        warn!("{name}: resetting its IPv6 failed: {e}");
+    }
+    if lease.is_some() {
+        disconnected(bus, name);
     }
 }
 
@@ -329,6 +390,15 @@ async fn hold(info: InterfaceInfo, lease: dhcp::Lease) -> io::Result<Option<dhcp
     Ok(Some(renewed))
 }
 
+/// The same, but asks at once whether the lease still counts.
+async fn confirm(info: InterfaceInfo, lease: dhcp::Lease) -> io::Result<Option<dhcp::Lease>> {
+    let mac = parse_mac(&info.mac)?;
+    match dhcp::confirm(&lease, dhcp::check_lease(&lease, &mac, info.index)).await? {
+        Some(renewed) => Ok(Some(renewed)),
+        None => hold(info, lease).await,
+    }
+}
+
 /// Removes the address of `lease`, and with it the routes.
 async fn remove_addr(info: &InterfaceInfo, lease: &dhcp::Lease) {
     if let Err(e) = link::remove_addr(info.index, lease.client_ip, mask_to_prefix(lease.subnet_mask)).await {
@@ -420,6 +490,39 @@ mod tests {
         assert_eq!(retained, ["lora0 up Up", "lora1 up Dormant"]);
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
+    }
+
+    /// Wi-Fi keeps its lease for a moment without a link, a cable doesn't.
+    #[test]
+    fn a_link_that_comes_back_in_time_keeps_the_lease() {
+        let lease = dhcp::Lease {
+            client_ip: Ipv4Addr::new(10, 0, 0, 50),
+            subnet_mask: Ipv4Addr::new(255, 255, 255, 0),
+            gateway: None,
+            name_servers: vec![],
+            server_id: None,
+            ends: None,
+        };
+        for (kind, lost, back) in [
+            (InterfaceKind::Wifi, Next::Wait, Next::Confirm(lease.clone())),
+            (InterfaceKind::Ethernet, Next::Leave, Next::Configure),
+        ] {
+            let of = |link_state| InterfaceInfo { kind: kind.clone(), ..iface(link_state) };
+            let (info, backoff) = (of(LinkState::Dormant), Backoff::default());
+            let mut iface = Configured { info, step: None, backoff, connected: None };
+            assert_eq!(iface.changed(of(LinkState::Down)), Next::Nothing);
+            assert_eq!(iface.changed(of(LinkState::Up)), Next::Configure);
+            iface.connected = Some((Instant::now(), Some(lease.clone())));
+            assert_eq!(iface.changed(of(LinkState::Up)), Next::Nothing);
+            assert_eq!(iface.changed(of(LinkState::Down)), lost);
+            // As it is once the time is over, or the interface taken down.
+            assert!(iface.in_grace());
+            if lost == Next::Leave {
+                iface.connected = None;
+            }
+            assert_eq!(iface.changed(of(LinkState::Up)), back);
+            assert!(!iface.in_grace());
+        }
     }
 
     #[test]
