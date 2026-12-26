@@ -1037,6 +1037,25 @@ pub(crate) mod tests {
         assert_eq!(says(&played.voice, late + SOON).err(), Some(Unsaid::Microphone));
     }
 
+    /// One that ended, or was let go of as it hung, speaks again once it is started afresh.
+    #[test]
+    fn what_speaks_is_taken_up_again() {
+        for hangs in [true, false] {
+            let (played, mouth, speech) = speaks();
+            let mouth = hangs.then_some(mouth);
+            if hangs {
+                assert!(played.voice.listen(true, played.at).is_none());
+                assert!(played.voice.listen(true, played.at + Duration::from_secs(2)).is_some());
+                assert!(mouth.unwrap().is_let_go_of());
+            }
+            assert_eq!(speech.said(), Some(Said::Cut));
+            let (mut mouth, socket) = Mouth::new();
+            played.voice.speak_by(socket);
+            assert!(played.voice.keep(&good_morning()).is_some());
+            assert!(matches!(mouth.asked(), ToSpeaker::Keep { .. }));
+        }
+    }
+
     /// The marker shows from the ask on, before the process that hears has said a word, through the
     /// sentences, until it is muted and the last text is there; and says when the microphone has closed.
     #[test]

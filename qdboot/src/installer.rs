@@ -19,7 +19,7 @@ use std::{
 
 use crate::{
     apk::{self, Package},
-    board::{Board, Boot, FlashMib, PackageFile, RelativePath},
+    board::{Board, Boot, BuiltFile, FlashMib, PackageFile, RelativePath},
     distro::{self, Distro},
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
     image::{self, SlotImage},
@@ -462,8 +462,9 @@ fn empty(dir: &Path) -> Result<()> {
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one or a
 /// tarball only what the image is made of. Two that give the same file of `out_dir`
 /// are an error. A module the board has a file for is packed from that file instead,
-/// which must be built for the same kernel: have the package module's `vermagic`. The
-/// postmarketOS packages go to `out_dir` whole. Then the board's files.
+/// and its extra modules are packed with the package's: all must be built for the same
+/// kernel, that is, have the `vermagic` of the package's modules. The postmarketOS packages
+/// go to `out_dir` whole. Then the board's files.
 fn pack_packages(
     board: &Board,
     profile: &Path,
@@ -484,6 +485,8 @@ fn pack_packages(
     // Each read and checked against its pin before any package is fetched.
     let module_files = board.module_files.iter().map(|(name, m)| m.read().map(|ko| (&**name, (m, ko))));
     let mut module_files = module_files.collect::<io::Result<HashMap<_, _>>>()?;
+    let extra = board.extra_modules.iter().map(|(name, m)| m.read().map(|ko| (&**name, ko)));
+    let extra = extra.collect::<io::Result<BTreeMap<_, _>>>()?;
     // Each fetched as its turn comes, so that one is in memory at a time: its name,
     // and whether it is packed whole.
     let alpine = board.packages.iter().map(|p| (&**p, mirror.package(lock, p, ALPINE), true));
@@ -492,7 +495,7 @@ fn pack_packages(
     for (pkg, package, whole) in alpine.chain(debian).chain(tarballs) {
         let package = package?;
         let selection = match &board.modules {
-            Some(wanted) => Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?,
+            Some(wanted) => Selection::of(&package, wanted, &extra).map_err(|e| eyre!("{pkg}: {e}"))?,
             None => None,
         };
         let mut stored = HashSet::new();
@@ -506,11 +509,14 @@ fn pack_packages(
                 (_, Pack::Skip) => Ok(()),
                 (apk::Entry::File(file), Pack::Module(name)) => {
                     let mut ko = modules::unpack(&path, file)?;
+                    // Once: any module of the package has its `vermagic`.
+                    if stored.is_empty() {
+                        for (name, m) in &board.extra_modules {
+                            for_this_kernel(m, &extra[&**name], &ko)?;
+                        }
+                    }
                     if let Some((module_file, built)) = module_files.remove(name) {
-                        modules::same_vermagic(&built, &ko).map_err(|e| {
-                            let (file, recipe) = (module_file.file.display(), &module_file.recipe);
-                            io::Error::other(format!("{file}: {e}; rebuild it with `just {recipe}` for the profile's kernel"))
-                        })?;
+                        for_this_kernel(module_file, &built, &ko)?;
                         ko = built;
                     }
                     let path = PathBuf::from(format!("lib/modules/{name}.ko"));
@@ -543,12 +549,20 @@ fn pack_packages(
             }
         })?;
         if let Some(selection) = &selection {
-            let missing: Vec<_> = selection.names().filter(|m| !stored.contains(m)).collect();
+            if stored.is_empty() && !extra.is_empty() {
+                return Err(eyre!("{pkg}: no module of it is packed, to compare the extra ones with"));
+            }
+            let missing: Vec<_> = selection.names().filter(|m| !stored.contains(m) && !extra.contains_key(m)).collect();
             if !missing.is_empty() {
                 return Err(eyre!("{pkg}: modules.dep names files it lacks: {}", missing.join(", ")));
             }
             let names = order.get_or_insert_default();
             names.extend(selection.names().flat_map(|m| [m, "\n"]));
+            for (name, ko) in &extra {
+                let path = PathBuf::from(format!("lib/modules/{name}.ko"));
+                output.bytes(&path, ko)?;
+                report(Update::File(path))?;
+            }
         }
     }
     match (&board.modules, order) {
@@ -574,6 +588,14 @@ fn pack_packages(
         report(Update::File(file.path.0.clone()))?;
     }
     Ok(())
+}
+
+/// Fails unless `built`, the contents of `file`, is for the kernel that `ko` is a module of.
+fn for_this_kernel(file: &BuiltFile, built: &[u8], ko: &[u8]) -> io::Result<()> {
+    modules::same_vermagic(built, ko).map_err(|e| {
+        let (file, recipe) = (file.file.display(), &file.recipe);
+        io::Error::other(format!("{file}: {e}; rebuild it with `just {recipe}` for the profile's kernel"))
+    })
 }
 
 /// Copies the board's `bootloader` file, if it names one, to `out_dir`.
@@ -1079,20 +1101,28 @@ mod tests {
         assert_eq!(pack("pack", &order, &served).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
     }
 
-    /// A module file goes in place of the package's module if it matches its pin and
-    /// is built for the same kernel; if not, the error names the file and what to do.
+    /// A module file goes in place of the package's module, and an extra module with them, if
+    /// it matches its pin and is built for the same kernel; if not, the error names the file
+    /// and what to do.
     #[test]
-    fn a_module_file_takes_the_place_of_the_packages_module() {
+    fn a_module_file_takes_the_place_of_the_packages_module_and_an_extra_one_comes_with_them() {
         use crate::lock::testing::{Files, PINNED};
         const ELF: &[u8] = b"\x7fELF\0license=GPL\0vermagic=1.0-k SMP\0";
-        const BUILT: &[u8] = b"\x7fELF built\0vermagic=1.0-k SMP\0";
-        const OTHER: &[u8] = b"\x7fELF built\0vermagic=1.0-j SMP\0";
+        const BUILT: &[u8] = b"\x7fELF built\0depends=\0vermagic=1.0-k SMP\0";
+        const OTHER: &[u8] = b"\x7fELF built\0depends=\0vermagic=1.0-j SMP\0";
         let tarball = kernel_tarball(ELF);
         let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone())]);
         let module_file = |file: &Path, bytes: &[u8]| {
             let (file, sha256) = (file.display(), apk::sha256_hex(bytes));
             let module = format!("[module_file.btrfs]\nfile = \"{file}\"\nsha256 = \"{sha256}\"\nrecipe = \"btrfs_ko\"\n");
             board(&format!("[[tarball]]\n{}{module}", pin("k.tar.gz", &tarball)))
+        };
+        let extra = |file: &Path, bytes: &[u8]| {
+            let mut board = module_file(file, bytes);
+            let wlan = || "wlan".to_owned().try_into().unwrap();
+            board.modules.as_mut().unwrap().push(wlan());
+            board.extra_modules = std::mem::take(&mut board.module_files).into_values().map(|file| (wlan(), file)).collect();
+            board
         };
         let dir = scratch("module-file");
         let (built, other, missing) = (dir.join("built.ko"), dir.join("other.ko"), dir.join("missing.ko"));
@@ -1102,13 +1132,17 @@ mod tests {
         let (files, _) = pack("pack-module", &module_file(&built, BUILT), &served).unwrap();
         let file = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, data)| &data[..]);
         assert_eq!((file("lib/modules/btrfs.ko"), file("lib/modules/order")), (Some(BUILT), Some(&b"btrfs\n"[..])));
+        let (files, _) = pack("pack-module", &extra(&built, BUILT), &served).unwrap();
+        let files: Vec<_> = files.iter().map(|(name, data)| (name.as_str(), &data[..])).collect();
+        assert_eq!(files, [("lib/modules/btrfs.ko", ELF), ("lib/modules/wlan.ko", BUILT), ("lib/modules/order", b"btrfs\nwlan\n")]);
 
-        let wrong_kernel = "its vermagic is \"1.0-j SMP\", the package's module's \"1.0-k SMP\"; \
+        let wrong_kernel = "its vermagic is \"1.0-j SMP\", that of the package's modules \"1.0-k SMP\"; \
                             rebuild it with `just btrfs_ko` for the profile's kernel";
         for (board, file, hint) in [
             (module_file(&missing, BUILT), &missing, "; `just btrfs_ko` builds it"),
             (module_file(&built, OTHER), &built, "; rebuild it with `just btrfs_ko`, or update the pin if the recipe or its inputs changed"),
             (module_file(&other, OTHER), &other, wrong_kernel),
+            (extra(&other, OTHER), &other, wrong_kernel),
         ] {
             let err = pack("pack-module", &board, &served).err().unwrap().to_string();
             assert!(err.starts_with(&format!("{}: ", file.display())) && err.ends_with(hint), "{err}");
