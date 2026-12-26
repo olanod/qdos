@@ -136,7 +136,15 @@ impl Step {
 /// The action that turns a node on or off. It says which as a bool, kept as 1 or 0.
 pub(crate) const TOGGLE: &str = "s4.toggle";
 
+/// The command that takes the user back to where they were in the app, by its id.
+const BACK: &str = "qdos.back";
+
 impl Press {
+    /// Whether it takes the user back.
+    pub(crate) fn goes_back(&self) -> bool {
+        matches!(&self.does, Does::Run { command, .. } if command.as_str() == BACK)
+    }
+
     pub fn new(node: NodeId, part: Part, does: Does) -> Self {
         Press { target: Target { node, part }, group: node, selected: false, does }
     }

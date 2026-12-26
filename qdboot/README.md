@@ -100,6 +100,12 @@ recipe = "foo_module"       # the justfile recipe that builds it; `just binaries
                             # runs it when the file is missing
 ```
 
+A module the package hasn't, such as a driver from outside the kernel's tree, has the same
+keys under `[extra_module.foo]`. It is loaded after the modules that its own `depends`
+names (`modinfo`), which the kernel's build fills in only from that kernel's
+`Module.symvers`: build it with that file, and without `KBUILD_MODPOST_WARN`, or it is
+loaded too early and fails on the board.
+
 A file of the `libraries` is replaced the same way, by its path in the initrd:
 
 ```toml

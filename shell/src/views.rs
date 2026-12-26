@@ -2172,7 +2172,7 @@ impl Viewer {
         let drawn = self.volumes_drawn();
         let (cut, place) = (self.left_out(&drawn), self.stand());
         let shown = match &self.shown {
-            Some(Laid { view, .. }) => {
+            Some(Laid { view, layout, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let app = Some(&*self.app).filter(|_| self.place.is_none() || self.named || ended);
                 let chrome = chrome(app, status, self.place.map(|place| (place, self.size)));
@@ -2191,8 +2191,13 @@ impl Viewer {
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
-                let holds_line = self.kept.holds_line();
-                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place, holds_line }
+                Shown {
+                    levels: levels.into(),
+                    boxes: drawn.boxes.into(),
+                    place: self.place,
+                    holds_line: self.kept.holds_line(),
+                    goes_back: !ended && layout.goes_back(view, &self.kept),
+                }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
@@ -3436,6 +3441,37 @@ pub(crate) mod tests {
             views.key(0, key, false);
         }
         until(views, &mut [server], |_| *demo.0.lock().unwrap() == state);
+    }
+
+    /// How far one went in, and back.
+    struct Deep(u64);
+
+    impl App for Deep {
+        type Message = u64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u64> {
+            let page = view::column().text(format!("{} deep", self.0));
+            let out = self.0.checked_sub(1);
+            let out = out.map(|to| panel::goes_back(view::button("Out", to), to).unwrap());
+            s4_rui::View::new(out.into_iter().fold(page, |page, out| page.child(out)))
+        }
+
+        fn update(&mut self, to: u64, _cx: &mut Cx<u64>) {
+            self.0 = to;
+        }
+    }
+
+    /// An Escape goes back in an app that says what does, as far as that goes, and the view says whether it does.
+    #[test]
+    fn an_escape_goes_back_in_the_app() {
+        let mut steps = Steps::new(Deep(2));
+        for goes in [true, true, false, false] {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            assert_eq!(shown.goes_back, goes);
+            steps.keys(&[Key::Escape]);
+            steps.settle();
+            steps.lay_out();
+        }
     }
 
     /// Through the view's thread: Tab and Shift+Tab move the focus among the
@@ -6266,7 +6302,10 @@ pub(crate) mod tests {
     /// pick a field, it is cut, and the field listens, though the app wants to go on.
     #[test]
     fn an_app_speaks_until_the_user_does() {
-        use speaker::{Said::{Begun, Cut, Refused, Spoken}, ToSpeaker};
+        use speaker::{
+            Said::{Begun, Cut, Refused, Spoken},
+            ToSpeaker,
+        };
         let (mut views, (mut mouth, socket)) = (Views::for_window(|| (), Board::default()), Mouth::new());
         let mut ear = Ear::new(&views.voice, || ());
         views.connect(SPEAKER, socket, May::default());

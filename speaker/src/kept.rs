@@ -4,6 +4,7 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
+    mem,
     os::fd::OwnedFd,
     sync::mpsc::{Sender, channel},
     thread::{self, JoinHandle},
@@ -75,19 +76,22 @@ impl Sounds {
         if self.folder.is_some() {
             return Ok(());
         }
-        let (mut sounds, mut last) = read(&folder)?;
+        let mut sounds = read(&folder)?;
         let (changes, to_do) = channel();
         let thread = thread::Builder::new().name("folder".into()).spawn(move || {
-            for change in to_do {
-                // Its order at the next start: counted, as the clock may be wrong.
-                last = last.checked_add(Duration::from_secs(1)).unwrap_or(last);
+            let mut failed = false;
+            // The order of use, for the next start, is counted, as the clock may be wrong.
+            for (nth, change) in (1..).zip(to_do) {
+                let last = SystemTime::UNIX_EPOCH + Duration::from_secs(nth);
                 let done = match change {
                     Change::Made(name, sound) => write(&folder, &name, &sound, last),
                     Change::Used(name) => used(&folder, &name, last),
                     Change::Gone(name) => remove(&folder, &name),
                 };
-                if let Err(error) = done {
-                    eprintln!("the folder of what is kept can't be changed: {error}");
+                if let Err(error) = done
+                    && !mem::replace(&mut failed, true)
+                {
+                    eprintln!("the folder of what is kept can't be changed, now or later: {error}");
                 }
             }
         })?;
@@ -97,6 +101,10 @@ impl Sounds {
         }
         sounds.retain(|(name, _)| self.sounds.iter().all(|(made, _)| made != name));
         self.sounds.splice(..0, sounds);
+        // All are numbered afresh, so that none keeps a time that a wrong clock gave it.
+        for (name, _) in &self.sounds {
+            self.change(Change::Used(name.clone()));
+        }
         self.make_room();
         Ok(())
     }
@@ -150,8 +158,8 @@ fn remove(folder: &OwnedFd, name: &str) -> io::Result<()> {
     Ok(unlinkat(folder, name, AtFlags::empty())?)
 }
 
-/// All sounds in the folder, in the order of their use, and when the last was used. What is none goes.
-fn read(folder: &OwnedFd) -> io::Result<(Vec<Sound>, SystemTime)> {
+/// All sounds in the folder, in the order of their use. What is none goes.
+fn read(folder: &OwnedFd) -> io::Result<Vec<Sound>> {
     let mut sounds = Vec::new();
     for entry in Dir::read_from(folder)? {
         let entry = entry?;
@@ -170,8 +178,7 @@ fn read(folder: &OwnedFd) -> io::Result<(Vec<Sound>, SystemTime)> {
         }
     }
     sounds.sort_by_key(|&(used, ..)| used);
-    let last = sounds.last().map_or(SystemTime::UNIX_EPOCH, |&(used, ..)| used);
-    Ok((sounds.into_iter().map(|(_, name, sound)| (name, sound)).collect(), last))
+    Ok(sounds.into_iter().map(|(_, name, sound)| (name, sound)).collect())
 }
 
 /// One, and when it was used.
@@ -244,6 +251,20 @@ mod tests {
         assert_eq!(names(&kept), ["two", "one", "three"]);
         drop(kept);
         assert_eq!(names(&opened(folder.path())), ["two", "one", "three"]);
+    }
+
+    /// Also where a clock was far ahead once: from the next start on that is mended.
+    #[test]
+    fn the_order_needs_no_clock() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut kept = opened(folder.path());
+        ["one", "two"].into_iter().for_each(|name| kept.add(name.into(), vec![1]));
+        drop(kept);
+        // The last that ext4 holds.
+        let end = SystemTime::UNIX_EPOCH + Duration::from_secs(15_032_385_535);
+        File::open(folder.path().join("two")).unwrap().set_modified(end).unwrap();
+        opened(folder.path()).add("three".into(), vec![1]);
+        assert_eq!(names(&opened(folder.path())), ["one", "two", "three"]);
     }
 
     #[test]
