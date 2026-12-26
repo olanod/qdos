@@ -26,7 +26,7 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::ModifiersState,
+    keyboard::{Key, ModifiersState, NamedKey},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
@@ -37,6 +37,8 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 pub use apps::App;
 use apps::Apps;
 use front::Front;
+#[cfg(target_os = "android")]
+use phone::edges;
 #[cfg(target_os = "android")]
 pub use phone::{AndroidApp, run};
 
@@ -147,6 +149,12 @@ fn show(
     shell.failed.map_or_else(|| shell.apps.went(), Err)
 }
 
+/// How much of the window the system covers, of its pixels: nothing, on a desktop.
+#[cfg(not(target_os = "android"))]
+const fn edges() -> [f32; 4] {
+    [0.0; 4]
+}
+
 /// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
 /// it. None is `VOICE` or `SPEAKER`, or the shell would take the app for what hears or speaks.
 fn named(name: &str) -> Result<String> {
@@ -186,7 +194,7 @@ impl ApplicationHandler for Shell {
         };
         match resumed {
             Ok(open) => {
-                self.front.resize(open.window.inner_size().into());
+                self.front.resize(open.window.inner_size().into(), edges());
                 self.front.hidden(false);
                 self.open = Some(open);
             }
@@ -217,7 +225,19 @@ impl ApplicationHandler for Shell {
                     self.fail(desktop, e);
                 }
             }
-            event => self.told(event),
+            WindowEvent::KeyboardInput { event, .. } if event.logical_key == Key::Named(NamedKey::BrowserBack) => {
+                if event.state == ElementState::Released && !self.front.back() {
+                    #[cfg(target_os = "android")]
+                    phone::leave(desktop);
+                }
+            }
+            event => {
+                #[cfg(target_os = "android")]
+                if let WindowEvent::Resized(_) | WindowEvent::Focused(true) = event {
+                    phone::measure(desktop);
+                }
+                self.told(event);
+            }
         }
     }
 
@@ -225,10 +245,14 @@ impl ApplicationHandler for Shell {
     /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
     /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        phone::end_if_gone(desktop);
         self.speech.reap();
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
+                // Its dialog says so then: nobody closes a window there.
+                Err(_) if cfg!(target_os = "android") => return desktop.exit(),
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
@@ -236,9 +260,11 @@ impl ApplicationHandler for Shell {
             return desktop.exit();
         }
         self.apps.face(|app| self.front.faces(app, Instant::now()));
-        self.looks_behind();
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
+        // The system may tell what it covers only after the size.
+        self.front.resize(size, edges());
+        self.front.looks_behind(self.front.looks_past().and_then(|look| gpu.looked_on(look)));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
         let due = self.front.due(gpu.again()).filter(|_| !unseen);
@@ -281,7 +307,7 @@ impl Shell {
         let scale = self.open.as_ref().map_or(1.0, |open| open.window.scale_factor() as f32);
         let front = &mut self.front;
         match event {
-            WindowEvent::Resized(size) => front.resize(size.into()),
+            WindowEvent::Resized(size) => front.resize(size.into(), edges()),
             // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
             // is out of sight.
             WindowEvent::Occluded(hidden) => front.hidden(hidden),

@@ -526,7 +526,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **In a window:** `just window` shows the demo's view in a window of a desktop
   (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
   Android phone, where an app starts no programs, the library shows views from threads instead
-  (`App::Thread`), which nothing keeps from each other. The
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
+  There the panels keep clear of the phone's own bars, and Back leaves
+  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
+  (`panel::goes_back`), and an Escape presses that too. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
@@ -535,7 +538,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
+  top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
