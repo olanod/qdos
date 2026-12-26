@@ -176,7 +176,8 @@ impl Nl80211 {
     }
 
     /// Has the interface ask aloud for the network `name` on the channels of these `frequencies`, in
-    /// MHz, but not on one where the rules only let it listen; and waits until it has.
+    /// MHz, and waits until it has. Where the rules only let it listen the driver is to send nothing: the
+    /// kernel's own part for radios doesn't, but one that leaves scans to its chip has to see to it.
     pub async fn ask_for(&self, name: &Name, frequencies: &BTreeSet<u32>) -> io::Result<()> {
         let frequencies = frequencies.iter().zip(1..).flat_map(|(frequency, at)| attr(at, &frequency.to_ne_bytes()));
         let frequencies = attr(SCAN_FREQUENCIES, &frequencies.collect::<Vec<_>>());

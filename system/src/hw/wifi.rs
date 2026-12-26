@@ -61,8 +61,8 @@ const PROGRAM: &str = "/wifi";
 const ID: u32 = 997;
 /// The owner of the passwords, each by its network's name: those are the networks that we know.
 const SECRETS: &str = "wifi";
-/// Is kept before the password of a network that hides its name. No password has it.
-const HIDDEN: u8 = 0;
+/// A byte of marks is kept before a password if any is set. No password begins with one so low.
+const HIDDEN: u8 = 1;
 
 /// How long the entries of a scan may take to be read, all together.
 const READ: Duration = Duration::from_secs(5);
@@ -424,13 +424,7 @@ impl Choice {
     /// We are in: the password was right, and is kept.
     async fn keep(self) {
         let Self { name, password, hidden, answer } = self;
-        let kept = match password {
-            Some(password) => {
-                let secret = to_keep(&password, hidden);
-                secrets(move |secrets| secrets.set(name.as_ref(), secret)).await
-            }
-            None => Ok(()),
-        };
+        let kept = secrets(move |secrets| secrets.set(name.as_ref(), |kept| to_keep(kept, password.as_ref(), hidden))).await;
         let _ = answer.send(reply(kept));
     }
 }
@@ -447,7 +441,7 @@ async fn known() -> io::Result<Known> {
     let mut known = Known::default();
     for (name, secret) in secrets(Secrets::all).await? {
         let Ok(name) = Name::try_from(name) else { continue };
-        if secret.expose().starts_with(&[HIDDEN]) {
+        if marks_and_password(&secret).0 & HIDDEN != 0 {
             known.hidden.push(name.clone());
         }
         known.names.push(name);
@@ -455,14 +449,25 @@ async fn known() -> io::Result<Known> {
     Ok(known)
 }
 
-/// What is kept of a network: its password, and before it whether it is `hidden`.
-fn to_keep(password: &Password, hidden: bool) -> Secret {
-    Secret::new([&[HIDDEN][..usize::from(hidden)], password.expose().as_bytes()].concat())
+/// What to keep of a network that has let us in: the `password` that was given, or the one `kept`; and
+/// that it is `hidden`, for as long as it is kept. None if that is there already, or was forgotten
+/// meanwhile.
+fn to_keep(kept: Option<&Secret>, password: Option<&Password>, hidden: bool) -> Option<Secret> {
+    let (before, kept) = kept.map(marks_and_password).unzip();
+    let marks = before.unwrap_or(0) | if hidden { HIDDEN } else { 0 };
+    let password = password.map(|password| password.expose().as_bytes()).or(kept)?;
+    if (before, kept) == (Some(marks), Some(password)) {
+        return None;
+    }
+    let marks = Some(marks).filter(|marks| *marks != 0);
+    Some(Secret::new([marks.as_slice(), password].concat()))
 }
 
-/// The password in what is kept.
-fn password_of(kept: &Secret) -> &[u8] {
-    kept.expose().strip_prefix(&[HIDDEN]).unwrap_or(kept.expose())
+fn marks_and_password(kept: &Secret) -> (u8, &[u8]) {
+    match kept.expose().split_first() {
+        Some((marks, password)) if *marks < b' ' => (*marks, password),
+        _ => (0, kept.expose()),
+    }
 }
 
 /// Does something with the passwords, on a thread that may wait for the disk.
@@ -899,14 +904,27 @@ mod tests {
         assert_eq!([54_000, 9_999, 0, 10_000].map(&mut wait_after), [1, 2, 4, 1]);
     }
 
-    /// Whether a network hides its name is kept with its password. What was kept before that is only a
-    /// password.
+    /// The mark is set by a password given or kept, and stays with another password. What was kept before
+    /// there were marks is only a password.
     #[test]
     fn a_password_is_kept_with_whether_its_network_hides() {
         let password = Password::try_from("only for tests".to_owned()).unwrap();
-        for (hidden, kept) in [(false, &b"only for tests"[..]), (true, b"\0only for tests")] {
-            let secret = to_keep(&password, hidden);
-            assert_eq!((secret.expose(), password_of(&secret)), (kept, password.expose().as_bytes()));
+        let cases = [
+            (None, Some(&password), false, Some(&b"only for tests"[..])),
+            (None, Some(&password), true, Some(b"\x01only for tests")),
+            (Some(&b"another one"[..]), None, true, Some(b"\x01another one")),
+            (Some(b"\x01another one"), Some(&password), false, Some(b"\x01only for tests")),
+            (Some(b"\x01another one"), None, false, None),
+            (Some(b"another one"), None, false, None),
+            (None, None, true, None),
+        ];
+        for (kept, password, hidden, wanted) in cases {
+            let kept = kept.map(|kept| Secret::new(kept.into()));
+            let secret = to_keep(kept.as_ref(), password, hidden);
+            assert_eq!(secret.as_ref().map(Secret::expose), wanted);
+        }
+        for (kept, read) in [(&b"another one"[..], (0, &b"another one"[..])), (b"\x01another one", (1, b"another one"))] {
+            assert_eq!(marks_and_password(&Secret::new(kept.into())), read);
         }
     }
 

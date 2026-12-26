@@ -19,8 +19,9 @@ pub enum Request {
     /// known networks are joined again.
     ///
     /// Of a network that hides its name the user has to type that: then it is `hidden`, which is kept
-    /// with the password. The radio asks for it by its name, aloud, wherever it hears a network with a
-    /// password that hides its own. So say it only of one that does hide.
+    /// with the password until a `Forget`: to join it again without it changes nothing. The radio asks for
+    /// it by its name, aloud, wherever it hears a network with a password that hides its own. Who hears that
+    /// can pretend to be this network, and test passwords on our tries. So say it only of one that does hide.
     Join { name: Name, password: Option<Password>, hidden: bool },
     /// Deletes the password that is kept, and leaves the network if we are in it. Answered `Ok` once
     /// we are out of it.
@@ -53,8 +54,8 @@ pub enum Failure {
     Store,
 }
 
-/// A network that is heard, or known. Access points that agree in name and security are one. Those
-/// that hide their name are left out.
+/// A network that is heard, or known. Access points that agree in name and security are one. One
+/// that hides its name is there only if it is known, or has just told its name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub name: Name,

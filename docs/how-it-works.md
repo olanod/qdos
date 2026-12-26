@@ -862,10 +862,16 @@ names a network, as that would tell where the device is.
 find it. The user has to type its name, and say that it is hidden, which is kept with the password.
 If a look hears an access point that hides its name and has a password, the radio asks for the network
 by its name on that channel, if the rules let it send there; and again after each look, unless that
-access point has told its name. So whoever is near any such access point, or puts one up, can read the
-names of all the hidden networks that we know, with the radio's address, which is always the same.
-Where no access point hides its name nothing is asked, nor while we are in a network, nor for a list.
-Hiding protects nothing: whoever joins a network sends its name for all to read.
+access point has told its name. Where no access point hides its name nothing is asked, nor while we
+are in a network, nor for a list.
+
+This gives away more than an open name does. Whoever puts up an access point without a name, or is near
+one, reads the names of all the hidden networks that we know, after each look: about every half minute
+once the waits have grown. The radio's address in it is always the same, so the device can be followed.
+And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
+something to test passwords on, for as long as they like, also if the real network has WPA3. So a
+hidden network needs a long password. Hiding protects nothing: whoever joins a network sends its name
+for all to read.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has

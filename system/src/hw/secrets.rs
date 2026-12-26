@@ -52,16 +52,17 @@ impl Secrets {
         Ok(self.all()?.remove(name))
     }
 
-    /// Keeps the secret, in place of one of the same name, and returns once it is on the disk.
+    /// Keeps what `secret` makes of the one of this name that is there, in place of it, and returns
+    /// once it is on the disk. If it makes none, all stays as it is.
     /// If the file is damaged this fails, and leaves it as it is, for what may still be in it.
-    pub fn set(&self, name: &[u8], secret: Secret) -> io::Result<()> {
-        self.change(|all| _ = all.insert(name.to_vec(), secret))
+    pub fn set(&self, name: &[u8], secret: impl FnOnce(Option<&Secret>) -> Option<Secret>) -> io::Result<()> {
+        self.change(|all| secret(all.get(name)).map(|secret| all.insert(name.to_vec(), secret)).is_some())
     }
 
     /// Forgets the secret, if there is one, as [`Self::set`] keeps it. A damaged file that was put
     /// aside may have it too, and is deleted.
     pub fn remove(&self, name: &[u8]) -> io::Result<()> {
-        self.change(|all| _ = all.remove(name))?;
+        self.change(|all| all.remove(name).is_some())?;
         storage::delete_aside(&self.dir, self.owner)
     }
 
@@ -76,10 +77,13 @@ impl Secrets {
         }
     }
 
-    fn change(&self, change: impl FnOnce(&mut BTreeMap<Vec<u8>, Secret>)) -> io::Result<()> {
+    /// `change` says whether it changed any.
+    fn change(&self, change: impl FnOnce(&mut BTreeMap<Vec<u8>, Secret>) -> bool) -> io::Result<()> {
         let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.all()?;
-        change(&mut all);
+        if !change(&mut all) {
+            return Ok(());
+        }
         let bytes = Zeroizing::new(storage::encode(&all));
         if bytes.len() > storage::RECORD_MAX {
             return Err(io::Error::other(format!("{} has too many secrets", self.owner)));
@@ -117,7 +121,7 @@ mod tests {
     }
 
     fn set(store: &Secrets, name: &[u8], value: &str) {
-        store.set(name, Secret::new(value.into())).unwrap();
+        store.set(name, |_| Some(Secret::new(value.into()))).unwrap();
     }
 
     fn get(store: &Secrets, name: &[u8]) -> Option<String> {
@@ -144,6 +148,18 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&store.dir), mode(&store.dir.join("wifi"))), (0o700, 0o600));
         assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
+    }
+
+    /// So a forgotten one doesn't come back.
+    #[test]
+    fn a_secret_is_made_of_the_one_before() {
+        let store = empty("made");
+        let longer = |name| store.set(name, |kept| Some(Secret::new([kept?.expose(), b" and more"].concat()))).unwrap();
+        longer(b"home");
+        assert!(names(&store).is_empty());
+        set(&store, b"home", "first");
+        longer(b"home");
+        assert_eq!(get(&store, b"home").as_deref(), Some("first and more"));
     }
 
     #[test]
@@ -235,7 +251,7 @@ mod tests {
             for error in [
                 store.get(b"home").err().unwrap(),
                 store.all().err().unwrap(),
-                store.set(b"work", Secret::new(b"new".into())).unwrap_err(),
+                store.set(b"work", |_| Some(Secret::new(b"new".into()))).unwrap_err(),
                 store.remove(b"home").unwrap_err(),
             ] {
                 assert_eq!(error.to_string(), "the secrets of wifi are damaged");
@@ -248,7 +264,7 @@ mod tests {
     fn more_than_can_be_read_again_is_not_kept() {
         let store = empty("many");
         set(&store, b"home", "password");
-        assert!(store.set(b"big", Secret::new(vec![0; storage::RECORD_MAX])).is_err());
+        assert!(store.set(b"big", |_| Some(Secret::new(vec![0; storage::RECORD_MAX]))).is_err());
         assert_eq!(get(&store, b"home").as_deref(), Some("password"));
     }
 }
