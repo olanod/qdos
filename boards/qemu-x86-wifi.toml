@@ -1,12 +1,17 @@
 arch = "x86_64"
 rust_target = "x86_64-unknown-linux-gnu"
 features = ["distro-linux"]
+wifi = true
 # For the tests only: an x86 VM with two simulated radios, `wlan0` for the system, and
 # `wlan1` for an access point (`first` in user-test).
 alpine = "v3.24"
-# `linux-virt` has no Wi-Fi; `linux-lts` does. `hostapd` is the access point, and the last
-# four are what it is linked with. No other board has them.
-packages = ["linux-lts", "hostapd", "libnl3", "libssl3", "libcrypto3", "musl"]
+# `linux-virt` has no Wi-Fi; `linux-lts` does. `hostapd` is the access point, whose
+# network busybox gives addresses, and the last four are what they are linked with. No other
+# board has them.
+packages = [
+    "linux-lts", "hostapd", "iw", "busybox", "busybox-extras",
+    "libnl3", "libssl3", "libcrypto3", "musl",
+]
 
 # Loaded at boot in this order, each after what it needs (its modules.dep).
 modules = [
