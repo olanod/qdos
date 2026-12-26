@@ -143,8 +143,11 @@ and Reboot; `network`, the system's network: an app has none without it;
 device; `microphone` and `speaker`, the files of the sound streams that record, and of
 those that play; `world`, to show a 3D world behind the panels: the shell draws it for the
 one app that holds it, which needs a conduit to the shell; `say`, to have the shell say
-texts aloud, over such a conduit too: it opens no sound stream. One app at most holds each,
-but for `power`, `network` and `say` (#13).
+texts aloud, over such a conduit too: it opens no sound stream; `keep`, a folder of the
+app's own on the root. One app at most holds each, but for `power`, `network`, `say` and
+`keep` (#13).
+An app runs as a user whose number follows from its name: two names with one number are
+refused, and an app renamed starts with an empty folder.
 An app is essential unless it says `optional = true`: an update's trial (`qd.trial`)
 commits only once every essential app has said it is ready, and one that fails
 before rolls the update back. Two apps have a conduit between them if either names the other in `conduits`
