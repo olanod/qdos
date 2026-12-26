@@ -1,0 +1,15 @@
+[package]
+name = "wpa2"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# It reads what anyone in reach can send. The calculations are RustCrypto's.
+[dependencies]
+aes-kw = { version = "0.3", default-features = false, features = ["zeroize"] }
+hmac = { version = "0.13", features = ["zeroize"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+sha1 = { version = "0.11", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1", features = ["derive"] }

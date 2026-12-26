@@ -52,6 +52,10 @@ impl Sway {
         self.drawn = time;
         let rests = self.at == [0.0; 2] && self.swing() == 0.0;
         let on = on.filter(|(screen, _)| rests || self.on.as_ref() == Some(screen));
+        if on.is_some_and(|(screen, _)| self.on != Some(screen)) {
+            // That one opens now, also if the last did just before.
+            self.swung = None;
+        }
         self.on = on.map(|(screen, _)| screen);
         self.about = on.map_or(self.about, |(_, middle)| middle);
         if leans == Some(Leans::Holds) {
@@ -222,6 +226,17 @@ mod tests {
                 assert_eq!((sway.about, sway.takes().is_some()), (THERE, shows == 1.0));
             }
         }
+        // At rest it swings about the next at once, as about the first.
+        let mut sway = Sway::default();
+        goes(&mut sway, 500, MIDDLE, true);
+        assert!(!sway.goes_on());
+        sway.goes(sway.drawn + FRAME, MIDDLE, Some(((8, 0), THERE)), 1.0);
+        assert!(sway.goes_on() && sway.about == THERE);
+        let far = (0..600).filter_map(|_| {
+            sway.goes(sway.drawn + FRAME, MIDDLE, Some(((8, 0), THERE)), 1.0);
+            sway.goes_on().then(|| sway.swing().abs())
+        });
+        assert!((0.9..1.01).contains(&far.fold(0.0, f32::max)));
         let mut sway = Sway::default();
         goes(&mut sway, 500, right, true);
         sway.goes(sway.drawn + FRAME, right, Some((SCREEN, THERE)), 1.0);
