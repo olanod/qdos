@@ -173,9 +173,9 @@ impl Opening {
         [0, 1, 2].map(|n| self.origin[n] + Opening::AT * self.axes[2][n])
     }
 
-    /// Whether who is at the world's eye can read it.
-    pub fn is_open(&self) -> bool {
-        self.shows(self.within([0.0; 3])) > 0.5
+    /// How much of it shows to who is at the world's eye, of 1.
+    pub fn shows_ahead(&self) -> f32 {
+        self.shows(self.within([0.0; 3]))
     }
 
     /// This, where `place` takes it.

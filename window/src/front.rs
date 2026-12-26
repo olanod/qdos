@@ -160,16 +160,18 @@ impl Front {
         self.views.world().or_else(|| self.world.clone())
     }
 
-    /// How the user leans, for this `world` to sway. Not if nothing in it is to be looked into, or they want no motion.
+    /// How the user leans, for this `world` to sway: to where the mouse is, if something in it is to be looked into and
+    /// they want motion. While a finger or the mouse has hold of anything all stays as it is, whatever comes or goes.
     fn leans(&self, world: Option<&Things>) -> Option<Leans> {
-        world.filter(|world| self.sways && !world.floor && world.small.is_some()).map(|_| self.lean())
+        let world = world?;
+        if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
+            return Some(Leans::Holds);
+        }
+        let may_sway = self.sways && !world.floor && world.small.is_some();
+        may_sway.then(|| self.lean())
     }
 
-    /// To where the mouse is; and not while a finger, or the mouse's button, holds something.
     fn lean(&self) -> Leans {
-        if self.pulls || !self.fingers.is_empty() {
-            return Leans::Holds;
-        }
         Leans::To(self.mouse.map_or([0.0; 2], |at| self.look.leans(at)))
     }
 
@@ -1247,11 +1249,14 @@ pub(crate) mod tests {
             front.point(at);
             assert_eq!(front.lean(), Leans::To(to), "{at:?}");
         }
-        for (phase, leans) in [(TouchPhase::Started, Leans::Holds), (TouchPhase::Ended, Leans::To([0.5, -0.5]))] {
+        // Also if nothing in the world is to be looked into, or not any more.
+        let world = Things::default();
+        for (phase, leans) in [(TouchPhase::Started, Some(Leans::Holds)), (TouchPhase::Ended, None)] {
             front.touch(1, phase, [200.0, 300.0], 1.0);
-            assert_eq!(front.lean(), leans);
+            assert_eq!((front.leans(Some(&world)), front.leans(None)), (leans, None));
         }
-        assert_eq!(front.leans(Some(&Things::default())), None, "nothing in it is to be looked into");
+        front.pull_world([0.0, 0.0, 1.0], None);
+        assert_eq!(front.leans(Some(&world)), Some(Leans::Holds), "the wheel pulls it");
     }
 
     /// Of two fingers, each taps what it is on there, the second also as the first still is on the window.
