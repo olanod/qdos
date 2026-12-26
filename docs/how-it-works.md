@@ -428,12 +428,14 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
-  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). If the
-  process that hears ends, no field listens to the next one until the user picks it anew, and a mute holds. No
-  app is told that the user speaks, and nothing said is logged. In a window the same process
-  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
-  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
+  user. If the process doesn't say so within 2 s of being asked to close it, it hangs: the shell lets go of
+  it, and the marker says that it is being stopped. Where the marker can't be seen, with the display gone,
+  or the window hidden or not in front, nothing listens; the field does again once it can
+  ([voice.rs](../shell/src/voice.rs)). If the process that hears ends, no field listens
+  to the next one until the user picks it anew, and a mute holds. No app is told that the user speaks, and
+  nothing said is logged. In a window the same process hears, if the window's `Settings` name it. It is
+  started with `desktop` then, and takes the microphone that the user chose for their desktop from its
+  sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
