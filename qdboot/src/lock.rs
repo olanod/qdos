@@ -1188,7 +1188,8 @@ mod tests {
         let cache = scratch("tries");
         let bytes = [0, 1, 2, 3, 4].map(|at| {
             let byte = &"hello"[at..=at];
-            format!("HTTP/1.1 206 Partial Content\r\ncontent-length: 1\r\ncontent-range: bytes {at}-{at}/5\r\n\r\n{byte}")
+            let head = format!("content-length: 1\r\nconnection: close\r\ncontent-range: bytes {at}-{at}/5");
+            format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n{byte}")
         });
         let bytes = bytes.each_ref().map(String::as_str);
         let err = error(from_server(&cache, &bytes[..PINNED_TRIES]).0);
