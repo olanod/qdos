@@ -92,11 +92,16 @@ async fn set_again(
     tell: &impl Fn(Told),
 ) -> Result<()> {
     let events = AsyncFd::new(mixer.events()?)?;
-    let (mut now, mut to) = (0, 0);
-    // What others set comes back as the target.
-    let mut told = None;
     mixer.silence()?;
     tell(Told::Silent(mixer.info()?));
+    if target.changed().await.is_err() {
+        return Ok(());
+    }
+    // What a card set itself to as it came is no button's doing.
+    mixer.silence()?;
+    let (mut now, mut to) = (0, *target.borrow_and_update());
+    // What others set comes back as the target.
+    let mut told = None;
     loop {
         if now != to {
             now = mixer.go(now, to)?;
@@ -284,7 +289,8 @@ impl<C: Levels> Mixer<C> {
             *value = is;
         }
         let least = self.volumes.iter().map(|(_, volume, value)| volume.percent(*value)).min();
-        if is_changed && is_silent {
+        // Also if no volume was changed: it may have been a switch.
+        if is_silent {
             self.silence()?;
         }
         Ok(least.filter(|_| is_changed))
@@ -399,6 +405,11 @@ mod tests {
             assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
             assert_eq!(mixer.controls.switched.take(), [0], "it was heard for a moment");
         }
+        // The device's own mute button, pressed again.
+        mixer.controls.values.borrow_mut()[2] = 1;
+        assert_eq!(mixer.set_by_others(true), Ok(None));
+        assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
+        assert_eq!(mixer.controls.switched.take(), [0]);
     }
 
     /// One that a button of the device turned off.
