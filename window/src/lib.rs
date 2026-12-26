@@ -4,10 +4,13 @@
 //! docs/how-it-works.md, "In a window".
 
 mod apps;
+#[cfg(not(target_os = "android"))]
 mod clipboard;
 mod front;
 mod keys;
 mod look;
+#[cfg(target_os = "android")]
+mod phone;
 mod requests;
 mod size;
 
@@ -16,7 +19,7 @@ use std::{array, error::Error, process::Command, time::Instant};
 use ash::{prelude::VkResult, vk::SurfaceKHR};
 use qdos_shell::{
     Result, failed, gpu,
-    views::{May, SPEAKER, VOICE},
+    views::{Clipboard, May, SPEAKER, VOICE},
 };
 use winit::{
     application::ApplicationHandler,
@@ -24,14 +27,18 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
-    platform::wayland::WindowAttributesExtWayland,
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
 
+#[cfg(not(target_os = "android"))]
+use winit::platform::wayland::WindowAttributesExtWayland;
+
+pub use apps::App;
 use apps::Apps;
-use clipboard::Clipboard;
 use front::Front;
+#[cfg(target_os = "android")]
+pub use phone::{AndroidApp, run};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -88,27 +95,34 @@ impl Settings {
     }
 }
 
-/// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
+/// Runs `apps`, each with the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. It is not closed over what an app
 /// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
 /// and the window says so once none is left. None can be named `voice` or `speaker`: the `Settings` say
 /// what hears and what speaks.
-pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+#[cfg(not(target_os = "android"))]
+pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, impl Into<App>)>) -> Result<()> {
+    let events = EventLoop::with_user_event().build()?;
+    let clipboard = clipboard::Clipboard::new(events.owned_display_handle())?;
+    show(events, clipboard, settings, apps)
+}
+
+/// Does what `run` says, with what the system has for it.
+fn show(
+    events: EventLoop<()>,
+    clipboard: impl Clipboard + 'static,
+    mut settings: Settings,
+    apps: impl IntoIterator<Item = (impl AsRef<str>, impl Into<App>)>,
+) -> Result<()> {
     let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
-    let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
     let wake = move || {
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(
-            settings.size,
-            settings.always_world,
-            wake.clone(),
-            Clipboard::new(events.owned_display_handle())?,
-        ),
+        front: Front::new(settings.size, settings.always_world, wake.clone(), clipboard),
         settings,
         apps: Apps::default(),
         speech: Apps::default(),
@@ -303,10 +317,12 @@ impl Open {
     fn new(settings: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
         let [size, least] = settings.sizes();
         // A NUL in either makes winit panic.
-        let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
-        let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
+        let name = |text: &str| text.replace('\0', "");
+        let window = Window::default_attributes().with_title(name(&settings.title));
+        let window = window.with_inner_size(size).with_min_inner_size(least);
         // The class on X11 too.
-        let window = window.with_name(&id, &id);
+        #[cfg(not(target_os = "android"))]
+        let window = window.with_name(name(&settings.id), name(&settings.id));
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let display = window.display_handle()?.as_raw();
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
