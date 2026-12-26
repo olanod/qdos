@@ -390,7 +390,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). When the app switches off or takes away what has
-  the focus, nothing has it, and Tab and the arrows go on from that place. A value the user
+  the focus, nothing has it, and Tab and the arrows go on from that place. A dialog that
+  closes gives the focus back, but not if what is under it says anything else by then. A value the user
   gives, as by turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. The line of a splitter has a grip: a
   press there takes the line, which alone goes with the look, by twentieths of the room,

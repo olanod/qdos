@@ -97,6 +97,11 @@ impl Stand {
     pub(crate) fn answers(&self) -> bool {
         !self.under && self.over != Some(Over::Beside(While::Focused))
     }
+
+    /// Whether the item `at` its index is on it, or on what is over it.
+    pub(crate) fn holds(&self, at: usize) -> bool {
+        (self.root.unwrap_or_default()..self.end).contains(&at)
+    }
 }
 
 impl Layout {
