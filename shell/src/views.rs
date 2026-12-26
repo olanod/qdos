@@ -140,7 +140,7 @@ use speech::{
 
 use crate::{
     clock,
-    gpu::{Looked, Picture, Things},
+    gpu::{Fills, Looked, Picture, Things},
     keymap::Keymap,
     on_screen::OnScreen,
     pad::{Does, Pad},
@@ -211,6 +211,8 @@ const CLEAR: f32 = 40.0;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
 const PLATE: [f32; 2] = [16.0, 2.0];
+/// How far the chrome of a panel at the top goes over that one's upper edge, with its plate, in its pixels.
+pub const OVER_EDGE: f32 = panels::LINE_HEIGHT * CHROME / 2.0 + PLATE[1];
 const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
@@ -1308,6 +1310,9 @@ impl Viewer {
         }
         if !self.changed {
             self.settle(client);
+            if pictured {
+                self.shows_on_screen();
+            }
             if self.draw() || pictured && self.shown.is_some() {
                 self.hand_over(false);
             }
@@ -1368,6 +1373,7 @@ impl Viewer {
         self.changed |= screen.is_none() && self.stands.screen().is_some();
         if let Some(things) = &mut things {
             things.small = screen.map(|screen| screen.small.clone());
+            things.pictures = self.on_things();
         } else {
             *self.shared.rests() = None;
         }
@@ -1375,11 +1381,21 @@ impl Viewer {
         drop(last);
     }
 
-    /// Gives them the view on a screen as last drawn, for the next of them.
+    /// Gives them the view on a screen as last drawn, and the pictures that came for others, for the next of them.
     fn shows_on_screen(&self) {
         if let Some(things) = &mut *self.shared.world() {
             things.small = self.on_screen.as_ref().map(|screen| screen.small.clone());
+            things.pictures = self.on_things();
         }
+    }
+
+    /// The pictures that fill things' screens, as far as they came.
+    fn on_things(&self) -> Arc<[Fills]> {
+        let fills = self.stands.pictures().filter_map(|(node, screen, of)| {
+            let picture = self.pictures.iter().find(|picture| picture.of == of)?.clone();
+            Some(Fills { node, screen: screen.into(), picture })
+        });
+        fills.collect()
     }
 
     /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
@@ -3937,6 +3953,48 @@ pub(crate) mod tests {
         steps.settle();
         steps.lay_out();
         assert!(steps.viewer.pictures.is_empty() && picture.upgrade().is_none());
+    }
+
+    /// Its pictures, each on the screen of a thing of its own; the first is another once its button is pressed.
+    struct Frames([Picture; 3]);
+
+    impl App for Frames {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let (model, groups) = board();
+            let body = Body::new(&model, &groups.each_ref()).unwrap();
+            let frame = |picture: &Picture| {
+                thing(&body, models::Pose::IDENTITY).unwrap().screen("front", view::image("Beans", picture))
+            };
+            let world = self.0[..2].iter().fold(world().unwrap(), |world, picture| world.child(frame(picture)));
+            s4_rui::View::new(view::column().button("Next", ()).child(world))
+        }
+
+        fn update(&mut self, _next: (), _cx: &mut Cx<()>) {
+            self.0.swap(0, 2);
+        }
+    }
+
+    /// The frames have the picture of each thing's screen as its file came, and another in its place in the same world.
+    #[test]
+    fn things_have_pictures_as_these_come() {
+        let [beans, peas, chard] = [1, 2, 3].map(|width| png(width, 1));
+        let mut steps = Steps::connected(Frames([beans.clone(), peas.clone(), chard.clone()]));
+        steps.lay_out();
+        steps.settle();
+        let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
+        let of = |things: &Things| things.pictures.iter().map(|on| on.picture.of).collect::<Vec<_>>();
+        let first = world(&steps);
+        assert_eq!((of(&first), first.small.is_none()), (vec![beans.reference(), peas.reference()], true));
+        assert!(first.iter().map(|thing| thing.node).eq(first.pictures.iter().map(|on| on.node)));
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+        steps.lay_out();
+        steps.settle();
+        let next = world(&steps);
+        assert_eq!(of(&next), [chard.reference(), peas.reference()]);
+        assert!(next.are(&first) && Arc::ptr_eq(&next.pictures[1].picture, &first.pictures[1].picture));
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view
@@ -7742,7 +7800,7 @@ pub(crate) mod tests {
     }
 
     /// The chrome is above its panel, on its plate: the app's name, then its status after it,
-    /// bright.
+    /// bright. That of one at the top goes `OVER_EDGE` over its edge.
     #[test]
     fn the_chrome_is_above_the_panel() {
         let [name, both] = [None, Some("stopped")].map(|status| chrome(Some("demo"), status, None));
@@ -7756,6 +7814,9 @@ pub(crate) mod tests {
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
         assert!(status.iter().all(|quad| quad.rect[0][0] > name_right && quad.color == Role::Text.color()));
+        let at_top = chrome(Some("demo"), None, Some((panel::Place::Top, ONE)));
+        let high = at_top.iter().map(|quad| quad.rect[0][1]).fold(0.0, f32::min);
+        assert!((high + OVER_EDGE).abs() < 0.01, "{high}");
     }
 
     /// A demo-like view: a volume of one box, which its pose flow turns a step at
