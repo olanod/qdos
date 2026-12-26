@@ -268,7 +268,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
         self.front.resize(size, edges());
-        self.front.looks_behind(self.front.looks_past().and_then(|look| gpu.looked_on(look)));
+        self.front.looks_behind(|look| gpu.looked_on(look));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
         let due = self.front.due(gpu.again()).filter(|_| !unseen);
@@ -296,10 +296,10 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
-    /// Tells the front where the pointer is on what a screen in the world shows, if it is on that.
+    /// Tells the front where the pointer and the fingers are on what a screen in the world shows, if they are on that.
     fn looks_behind(&mut self) {
         let Some(open) = &self.open else { return };
-        self.front.looks_behind(self.front.looks_past().and_then(|look| open.gpu.looked_on(look)));
+        self.front.looks_behind(|look| open.gpu.looked_on(look));
     }
 
     /// Ends what hears once the shell has let go of it, as if it hangs: only so its microphone is closed for sure.
