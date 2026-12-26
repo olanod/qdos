@@ -394,7 +394,9 @@ fn run(connection: OwnedFd) -> Result<End> {
                     _ => {}
                 },
                 Update::Reply { id, reply } => views.replied(id, reply),
-                Update::Event(event @ (Event::Network(_) | Event::Sound(_))) => views.hears(Some(event)),
+                Update::Event(event @ (Event::Network(_) | Event::Sound(_) | Event::Wifi(_))) => {
+                    views.hears(Some(event))
+                }
                 Update::Lagged => views.hears(None),
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
                 _ => {}

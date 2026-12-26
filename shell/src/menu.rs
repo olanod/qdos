@@ -180,6 +180,13 @@ enum Message {
     Forget,
 }
 
+impl Message {
+    /// Whether it mutes the sound or the microphone.
+    fn mutes(&self) -> bool {
+        matches!(self, Message::Sound(sound::Message::Mute(true)) | Message::Listens(false))
+    }
+}
+
 fn muted(text: impl Into<String>) -> Node<Message> {
     view::text(text).variant(TextVariant::Muted)
 }
@@ -205,6 +212,12 @@ impl Page {
     /// Whether the microphone may listen, if there is any.
     fn listens(&self) -> Option<bool> {
         self.voice.can_hear().then(|| !self.voice.is_muted())
+    }
+
+    /// What the first page has over its last buttons, in this order: whether a radio, the sound's cards, and whether a
+    /// microphone.
+    fn stands(&self) -> (bool, Option<Vec<(u32, bool)>>, bool) {
+        (self.wifi.is_connected().is_some(), self.sound.order(), self.listens().is_some())
     }
 
     fn sign(&self) -> Built {
@@ -292,7 +305,7 @@ impl Page {
         match said {
             Told::Reply(Request::Wifi(asked), reply) => return self.wifi.told(asked, reply),
             Told::Reply(Request::Power(_), Reply::Refused) => self.power = Asks::Refused,
-            Told::Event(Event::Network(event)) => self.wifi.hears(event),
+            Told::Event(event @ (Event::Network(_) | Event::Wifi(_))) => self.wifi.hears(event),
             Told::Event(Event::Sound(event)) => self.sound.hears(event),
             Told::Reply(..) | Told::Event(_) => {}
             Told::Lagged => {
@@ -320,7 +333,7 @@ impl App for Page {
         }
         let was_open = self.open;
         let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
-        let stood = self.sound.order();
+        let stood = self.stands();
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -334,14 +347,14 @@ impl App for Page {
             Message::Wifi(_) | Message::Sound(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => {
                 return;
             }
-            // What was pressed twice was not chosen on the page that came by the first.
-            Message::Sound(_) | Message::Listens(_) if just_came => return,
+            // What was pressed twice was not chosen on the page that came by the first. To mute is never wrong.
+            Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => return,
             Message::Wifi(message) if message.is_press() && just_came => return,
             Message::Wifi(message) => self.wifi.update(message),
             message => return self.does(message),
         };
-        // As another card comes or goes, something else can come under what the user looks at.
-        if turns || self.sound.order() != stood {
+        // As a part comes or goes, something else can come under what the user looks at.
+        if turns || self.stands() != stood {
             self.came = was_open.then(Instant::now);
         }
         if turns {

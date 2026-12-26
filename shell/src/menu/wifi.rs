@@ -1,12 +1,12 @@
 //! The menu's pages for Wi-Fi: the networks that are heard and those that are known, one of them to join or
 //! forget, and one that hides its name. A password shows only if the user asks for it, and is never logged.
 
-use std::sync::mpsc::Sender;
+use std::{collections::BTreeMap, sync::mpsc::Sender};
 
 use qdos::{
-    Reply, Request,
-    network::{Event, InterfaceKind},
-    wifi::{Failure, Name, Network, Password, Request as Asked, Security},
+    Event, Reply, Request,
+    network::{self, InterfaceKind},
+    wifi::{self, Failure, Name, Network, Password, Request as Asked, Security},
 };
 use s4_conduit::{
     panel::goes_back,
@@ -29,9 +29,9 @@ const PASSWORD: &str = "password";
 
 pub(super) struct Wifi {
     asks: Sender<Request>,
-    /// The radio, by its interface, if there is one, and whether that is connected.
-    radio: Option<(String, bool)>,
-    /// Those told last, and whether the radio listens for more.
+    /// Each by its interface.
+    radios: BTreeMap<String, Radio>,
+    /// Those told last, first the one that a radio is in, and whether the radio listens for more.
     networks: Vec<Network>,
     listens: bool,
     /// The one that is being joined; and what to ask for once it is forgotten, if it is joined anew.
@@ -41,6 +41,13 @@ pub(super) struct Wifi {
     at: Option<Page>,
     /// Why what was asked for last was not done, as the system has it, and as it shows.
     failed: Option<(Option<Failure>, String)>,
+}
+
+#[derive(Default)]
+struct Radio {
+    /// The network that it is in, and whether it has an address there.
+    network: Option<Name>,
+    connected: bool,
 }
 
 enum Page {
@@ -147,6 +154,11 @@ fn shown(name: &Name) -> String {
     visible(&String::from_utf8_lossy(name.as_ref()))
 }
 
+/// Whether one so secured can be joined.
+fn has_password(security: Security) -> bool {
+    matches!(security, Security::Wpa2 | Security::Wpa3)
+}
+
 /// Why it was not done: refused, if by none of these.
 fn says_why(why: Option<Failure>) -> &'static str {
     match why {
@@ -166,12 +178,27 @@ fn says_why(why: Option<Failure>) -> &'static str {
 impl Wifi {
     pub(super) fn new(asks: Sender<Request>) -> Self {
         let (networks, listens) = (Vec::new(), false);
-        Wifi { asks, radio: None, networks, listens, joins: None, then: None, at: None, failed: None }
+        Wifi { asks, radios: BTreeMap::new(), networks, listens, joins: None, then: None, at: None, failed: None }
+    }
+
+    /// The radio that the page is about: the first that is connected, or else in a network, or else there.
+    fn radio(&self) -> Option<&Radio> {
+        self.radios.values().min_by_key(|radio| (!radio.connected, radio.network.is_none()))
     }
 
     /// Whether there is a connection, if there is a radio.
     pub(super) fn is_connected(&self) -> Option<bool> {
-        self.radio.as_ref().map(|&(_, connected)| connected)
+        self.radio().map(|radio| radio.connected)
+    }
+
+    /// The network that the radio is in.
+    fn joined(&self) -> Option<&Name> {
+        self.radio()?.network.as_ref()
+    }
+
+    /// Whether it is this one: another can have the same name, but no password.
+    fn is_joined(&self, network: &Network) -> bool {
+        has_password(network.security) && self.joined() == Some(&network.name)
     }
 
     /// The menu closed: what was typed is gone.
@@ -179,41 +206,48 @@ impl Wifi {
         (self.at, self.failed) = (None, None);
     }
 
-    /// What was so of the radio may be no more, and comes anew.
+    /// What was so of the radios may be no more, and comes anew.
     pub(super) fn begins_anew(&mut self) {
-        self.radio = None;
+        self.radios.clear();
     }
 
     pub(super) fn hears(&mut self, event: Event) {
-        let (interface, connected) = match event {
-            Event::InterfaceUp(info) if info.kind == InterfaceKind::Wifi => {
-                return self.radio = Some((info.name, false));
+        match event {
+            Event::Network(network::Event::InterfaceUp(info)) if info.kind == InterfaceKind::Wifi => {
+                self.radios.insert(info.name, Radio::default());
             }
-            Event::InterfaceDown(name) => {
-                self.radio.take_if(|(radio, _)| *radio == name);
-                return;
+            Event::Network(network::Event::InterfaceDown(name)) => _ = self.radios.remove(&name),
+            Event::Network(network::Event::Connected { interface }) => self.of(&interface, |of| of.connected = true),
+            Event::Network(network::Event::Disconnected { interface }) => {
+                self.of(&interface, |of| of.connected = false);
             }
-            Event::Connected { interface } => (interface, true),
-            Event::Disconnected { interface } => (interface, false),
-            _ => return,
-        };
-        if let Some((radio, is_connected)) = &mut self.radio
-            && *radio == interface
-        {
-            *is_connected = connected;
-            if !connected {
-                self.is_in(None);
-            }
+            Event::Wifi(wifi::Event::Joined { interface, name }) => self.of(&interface, |of| of.network = Some(name)),
+            Event::Wifi(wifi::Event::Left { interface }) => self.of(&interface, |of| of.network = None),
+            _ => {}
+        }
+        self.arranges();
+    }
+
+    /// Has the radio of this `interface` changed, if it is one.
+    fn of(&mut self, interface: &str, change: impl FnOnce(&mut Radio)) {
+        if let Some(radio) = self.radios.get_mut(interface) {
+            change(radio);
         }
     }
 
-    /// The radio is in the network of this `name`, or in none.
-    fn is_in(&mut self, name: Option<&Name>) {
-        self.networks.iter_mut().for_each(|network| network.joined = Some(&network.name) == name);
+    /// Has the network that the radio is in first in the list, also if the system's is from before it was joined.
+    fn arranges(&mut self) {
+        let Some(name) = self.joined().cloned() else { return };
+        if !self.networks.iter().any(|network| self.is_joined(network)) {
+            // As the system has one that isn't heard.
+            let security = Security::Wpa2;
+            self.networks.push(Network { name: name.clone(), security, strength: None, known: true, joined: true });
+        }
+        self.networks.sort_by_key(|network| network.name != name || !has_password(network.security));
     }
 
     /// What says that it is in one: it may still wait for an address there.
-    fn joined(&self) -> &'static str {
+    fn says_joined(&self) -> &'static str {
         if self.is_connected() == Some(true) { "Connected" } else { "Joined, no address yet" }
     }
 
@@ -261,8 +295,8 @@ impl Wifi {
                 self.at = (!on_list).then_some(Page::Networks);
             }
             Message::Picks(name) => {
-                let is_known = |network: &Network| network.name == name && (network.known || network.joined);
-                let known = self.networks.iter().any(is_known);
+                let known = self.networks.iter().any(|network| network.name == name && network.known);
+                let known = known || self.joined() == Some(&name);
                 self.at = Some(if known { Page::Known(name) } else { Page::Joins(Form::of(name)) });
             }
             Message::Another => self.at = Some(Page::Joins(Form { hides: true, ..Form::default() })),
@@ -302,8 +336,9 @@ impl Wifi {
 
     /// Takes the system's `reply` to what was `asked`; whether another page shows then.
     pub(super) fn told(&mut self, asked: Asked, reply: Reply) -> bool {
-        if let (Asked::Join { name, .. }, Reply::Ok) = (&asked, &reply) {
-            self.is_in(Some(name));
+        if let (Asked::Forget(name), Reply::Ok) = (&asked, &reply) {
+            self.networks.iter_mut().filter(|network| network.name == *name).for_each(|network| network.known = false);
+            self.networks.retain(|network| network.known || network.strength.is_some());
         }
         let name = match asked {
             Asked::List => {
@@ -331,6 +366,7 @@ impl Wifi {
         let why = match reply {
             Reply::Networks(networks) => {
                 self.networks = networks;
+                self.arranges();
                 return false;
             }
             Reply::Ok => {
@@ -385,11 +421,11 @@ impl Wifi {
     /// The menu's row for it, if there is a radio.
     pub(super) fn row(&self) -> Option<Built> {
         let connected = self.is_connected()?;
-        let joined = self.networks.iter().find(|network| network.joined);
-        let status = match (&self.joins, connected) {
+        let status = match (&self.joins, self.joined()) {
             (Some(name), _) => format!("Joining {}", shown(name)),
-            (None, false) => joined.map_or("Not connected", |_| self.joined()).into(),
-            (None, true) => joined.map_or(self.joined().into(), |network| shown(&network.name)),
+            (None, Some(name)) if connected => shown(name),
+            (None, None) if !connected => "Not connected".into(),
+            _ => self.says_joined().into(),
         };
         let label = view::text("Wi-Fi").icon(if connected { Icon::Wifi } else { Icon::WifiOff }).grow(1.0);
         let forward = view::text("").icon(Icon::Forward).variant(TextVariant::Muted);
@@ -433,23 +469,24 @@ impl Wifi {
 
     /// One in the list: to press, if it can be joined.
     fn network(&self, network: &Network) -> Built {
-        let Network { name, security, strength, known, joined } = network;
+        let Network { name, security, strength, known, .. } = network;
+        let joined = self.is_joined(network);
         let heard = match strength {
             None => "Out of reach",
             Some(..=1) => "Weak signal",
             Some(2..=3) => "Good signal",
             Some(_) => "Strong signal",
         };
-        let has_password = matches!(security, Security::Wpa2 | Security::Wpa3);
+        let has_password = has_password(*security);
         let about = match security {
             _ if self.joins.as_ref() == Some(name) => "Joining …".into(),
-            _ if *joined => self.joined().into(),
+            _ if joined => self.says_joined().into(),
             _ if *known => format!("{heard}, saved"),
             Security::Open => "Open: can't be joined yet".into(),
             Security::Other => "Can't be joined yet".into(),
             _ => heard.into(),
         };
-        let can = *known || *joined || has_password;
+        let can = *known || has_password;
         let label = if can { view::text(shown(name)) } else { muted(shown(name)) };
         let row = view::row().gap(1.0).align(CrossAlign::Center);
         let row = row.child(view::column().child(label).child(muted(about)).build().grow(1.0));
@@ -460,9 +497,9 @@ impl Wifi {
     }
 
     fn known(&self, name: &Name) -> Built {
-        let joined = self.networks.iter().any(|network| network.name == *name && network.joined);
+        let joined = self.joined() == Some(name);
         let page = view::column().gap(0.75);
-        let page = self.why(if joined { page.child(muted(self.joined())) } else { page });
+        let page = self.why(if joined { page.child(muted(self.says_joined())) } else { page });
         let row = view::row().gap(1.0);
         let join = view::button("Join", says(Message::Rejoin(name.clone()))).variant(ButtonVariant::Primary);
         // It stays while one is joined, as the focus may be on it.
@@ -539,6 +576,16 @@ mod tests {
     fn told(page: &mut Menu, message: Message) {
         page.came = None;
         says_to(page, says(message));
+    }
+
+    fn up(name: &str, kind: InterfaceKind) -> network::Event {
+        let (name, mac) = (name.into(), "02:00:00:00:00:01".into());
+        network::Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state: LinkState::Up, index: 2, mtu: 1500 })
+    }
+
+    fn tell(page: &mut Menu, event: impl Into<Event>) {
+        page.menu.says(Told::Event(event.into()));
+        says_to(page, super::super::Message::Look);
     }
 
     fn replied(page: &mut Menu, asked: Asked, reply: Reply) {
@@ -701,25 +748,39 @@ mod tests {
         }
     }
 
-    /// The network that is joined is the one that the reply is about, before the list comes anew, and until the radio
-    /// is in none; and it is said if there is no address yet.
+    /// The network that the system says a radio is in stands first at once, named on the first page too, also if the
+    /// list is from before, one that hides its name; until the radio is out of it. An open one of the same name is
+    /// another. One that is forgotten is so before the list comes anew.
     #[test]
-    fn the_network_that_is_joined_is_the_last() {
-        let mut networks = ["Upstairs", "Workshop"].map(|name| network(name, Security::Wpa2, true));
-        networks[0].joined = true;
+    fn the_network_that_is_joined_is_the_one_told() {
+        let networks = [("Upstairs", Security::Open), ("Workshop", Security::Wpa2), ("Upstairs", Security::Wpa3)];
+        let networks = networks.map(|(name, security)| network(name, security, false));
         let (mut page, _asks) = listed(networks.to_vec());
-        page.wifi.radio = Some(("wlan0".into(), false));
-        replied(&mut page, join("Workshop", None, false), Reply::Ok);
-        let joined = |page: &Menu| -> Vec<_> { page.wifi.networks.iter().map(|network| network.joined).collect() };
-        assert_eq!((joined(&page), page.wifi.joined()), (vec![false, true], "Joined, no address yet"));
-        for (event, is) in [
-            (Event::Connected { interface: "wlan0".into() }, true),
-            (Event::Disconnected { interface: "wlan0".into() }, false),
-        ] {
-            page.menu.says(Told::Event(qdos::Event::Network(event)));
-            says_to(&mut page, super::super::Message::Look);
-            assert_eq!((joined(&page), page.wifi.is_connected()), (vec![false, is], Some(is)));
+        let interface = || "wlan0".to_string();
+        tell(&mut page, up("wlan0", InterfaceKind::Wifi));
+        let first = |page: &Menu| {
+            let first = &page.wifi.networks[0];
+            (page.wifi.is_joined(first).then(|| shown(&first.name)), first.security, page.wifi.networks.len())
+        };
+        for (name, security, len) in [("Upstairs", Security::Wpa3, 3), ("Garden House", Security::Wpa2, 4)] {
+            tell(&mut page, wifi::Event::Joined { interface: interface(), name: named(name) });
+            assert_eq!(
+                (first(&page), page.wifi.says_joined()),
+                ((Some(name.into()), security, len), "Joined, no address yet")
+            );
+            tell(&mut page, network::Event::Connected { interface: interface() });
+            assert_eq!((first(&page).0, page.wifi.says_joined()), (Some(name.into()), "Connected"));
+            // A look from before says nothing of it.
+            replied(&mut page, Asked::List, Reply::Networks(networks.to_vec()));
+            assert_eq!(first(&page), (Some(name.into()), security, len));
+            // It may join the same one again so soon that it keeps its address.
+            tell(&mut page, wifi::Event::Left { interface: interface() });
+            assert_eq!((first(&page).0, page.wifi.joined(), page.wifi.is_connected()), (None, None, Some(true)));
+            tell(&mut page, network::Event::Disconnected { interface: interface() });
         }
+        assert_eq!(page.wifi.networks.len(), 4);
+        replied(&mut page, Asked::Forget(named("Garden House")), Reply::Ok);
+        assert_eq!(page.wifi.networks.len(), 3);
     }
 
     /// As the menu closes, what was typed is gone, though it is open again at once; and what is pressed right behind
@@ -736,28 +797,30 @@ mod tests {
         assert!(page.wifi.at.is_none() && asked(&asks).is_empty());
     }
 
-    /// The menu knows of a radio, whether that is connected, and nothing of another interface.
+    /// The menu knows of each radio, whether one is connected, and nothing of another interface; also once one of
+    /// two is gone.
     #[test]
-    fn the_radio_is_the_one_that_is_told() {
+    fn the_radios_are_those_that_are_told() {
+        use network::Event::{Connected, Disconnected, InterfaceDown};
         let (mut page, _asks) = menu(Voice::default());
-        let up = |name: &str, kind| {
-            let (name, mac) = (name.into(), "02:00:00:00:00:01".into());
-            Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state: LinkState::Up, index: 2, mtu: 1500 })
+        let mut is = |event: network::Event, connected: Option<bool>| {
+            tell(&mut page, event);
+            assert_eq!((page.wifi.is_connected(), page.stands().0), (connected, connected.is_some()));
         };
-        let mut is = |told, connected| {
-            page.menu.says(told);
-            says_to(&mut page, super::super::Message::Look);
-            assert_eq!(page.wifi.is_connected(), connected);
-        };
-        let [wlan0, eth0] = ["wlan0", "eth0"].map(|name| move || name.to_string());
-        let of = |event| Told::Event(qdos::Event::Network(event));
-        is(of(up("eth0", InterfaceKind::Ethernet)), None);
-        is(of(up("wlan0", InterfaceKind::Wifi)), Some(false));
-        is(of(Event::Connected { interface: eth0() }), Some(false));
-        is(of(Event::Connected { interface: wlan0() }), Some(true));
-        is(of(Event::InterfaceDown(eth0())), Some(true));
-        is(of(Event::Disconnected { interface: wlan0() }), Some(false));
-        is(Told::Lagged, None);
+        let [wlan0, wlan1, eth0] = ["wlan0", "wlan1", "eth0"].map(|name| move || name.to_string());
+        is(up("eth0", InterfaceKind::Ethernet), None);
+        is(up("wlan1", InterfaceKind::Wifi), Some(false));
+        is(Connected { interface: eth0() }, Some(false));
+        is(Connected { interface: wlan1() }, Some(true));
+        is(InterfaceDown(eth0()), Some(true));
+        is(up("wlan0", InterfaceKind::Wifi), Some(true));
+        is(InterfaceDown(wlan0()), Some(true));
+        is(Disconnected { interface: wlan1() }, Some(false));
+        is(InterfaceDown(wlan1()), None);
+        is(up("wlan0", InterfaceKind::Wifi), Some(false));
+        page.menu.says(Told::Lagged);
+        says_to(&mut page, super::super::Message::Look);
+        assert_eq!(page.wifi.is_connected(), None);
     }
 
     /// Each page has room for all it says, with the longest name and whatever went wrong; and of the networks only
