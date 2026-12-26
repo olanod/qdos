@@ -98,6 +98,8 @@ pub struct Front {
     focused: bool,
     /// Whether a world may sway, as far as the user wants motion.
     pub sways: bool,
+    /// How far they lean as they tilt a phone, right and up, of 1.
+    pub tilted: [f32; 2],
 }
 
 /// What the window shows: since when, from where, what is seen on each panel, whether that
@@ -148,6 +150,7 @@ impl Front {
             hidden: false,
             focused: false,
             sways: true,
+            tilted: [0.0; 2],
         }
     }
 
@@ -168,11 +171,22 @@ impl Front {
         if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
             return Some(Leans::Holds);
         }
-        (self.sways && world.may_sway()).then(|| self.lean())
+        self.may_sway(world).then(|| self.lean())
     }
 
+    fn may_sway(&self, world: &Things) -> bool {
+        self.sways && world.may_sway()
+    }
+
+    /// Whether it matters how they lean: with the window in front.
+    #[cfg(target_os = "android")]
+    pub fn may_lean(&self) -> bool {
+        self.focused && !self.hidden && self.world().is_some_and(|world| self.may_sway(&world))
+    }
+
+    /// To where the mouse is, or as they tilt the phone.
     fn lean(&self) -> Leans {
-        Leans::To(self.mouse.map_or([0.0; 2], |at| self.look.leans(at)))
+        Leans::To(self.mouse.map_or(self.tilted, |at| self.look.leans(at)))
     }
 
     /// Says where the world that shows rests by now, if it does.
@@ -1071,6 +1085,41 @@ pub(crate) mod tests {
         assert!((3..12).contains(&row), "what goes with the finger, and not far on by itself: {row}");
     }
 
+    /// One put down on the strip of a pill, which is as wide as the list, moves the list as anywhere in it, and
+    /// lifted where it was put down it presses the pill.
+    #[test]
+    fn a_finger_moves_a_list_by_its_strip() {
+        use TouchPhase::*;
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        let [x, y] = seen(&front.look, SIZE, 0, VIEWPORT, [200.0, VIEWPORT.pixel_height as f32 - 20.0]);
+        let mut shows = |ways: &[f32]| {
+            front.touch(1, Started, [x, y], 1.0);
+            ways.iter().for_each(|up| front.touch(1, Moved, [x, y - up], 1.0));
+            front.touch(1, Ended, [x, y - ways.last().unwrap_or(&0.0)], 1.0);
+            rest(&mut front, &woken);
+            assert!(pressed.try_recv().is_err());
+            click(&mut front, SIZE, 0, row(2.0));
+            pressed.recv_timeout(SOON).unwrap()
+        };
+        assert_eq!(shows(&[40.0, 80.0, 40.0, 0.0]), 2, "there and back");
+        let paged = shows(&[]);
+        assert!(paged > 9, "{paged}");
+        let moved = shows(&[40.0, 80.0]);
+        assert!((paged + 1..paged + 9).contains(&moved), "{paged} {moved}");
+        // Tapped on to its end, and once more.
+        let mut tap = || {
+            front.touch(1, Started, [x, y], 1.0);
+            front.touch(1, Ended, [x, y], 1.0);
+            rest(&mut front, &woken);
+            front.open[0].as_ref().unwrap().levels[0].ink.clone()
+        };
+        let mut last = tap();
+        while mem::replace(&mut last, tap()) != last {}
+        assert!(pressed.try_recv().is_err());
+        tap();
+        assert_eq!(pressed.recv_timeout(SOON), Ok(39), "what is there now");
+    }
+
     /// A flick goes all its way, too, if all of it is told of between two frames. And what a finger holds stays as it is,
     /// also if that takes longer than a swipe is waited for.
     #[test]
@@ -1261,6 +1310,9 @@ pub(crate) mod tests {
             front.point(at);
             assert_eq!(front.lean(), Leans::To(to), "{at:?}");
         }
+        front.point(None);
+        front.tilted = [0.5, -0.5];
+        assert_eq!(front.lean(), Leans::To([0.5, -0.5]), "there is no mouse");
         // Also if nothing in the world is to be looked into, or not any more.
         let world = Things::default();
         for (phase, leans) in [(TouchPhase::Started, Some(Leans::Holds)), (TouchPhase::Ended, None)] {

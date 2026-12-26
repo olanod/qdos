@@ -52,6 +52,36 @@ fn the_focus_is_a_ring_within_its_target() {
     assert_eq!(fills(&view), [Role::Panel, Role::Focus, Role::Panel].map(Role::color));
 }
 
+/// On a panel with no ground, what is behind something to press with no fill still shows once that has the focus: all
+/// of the ring is at its edge and in its corners. But a button is filled, of one line or more and wherever it is, as
+/// its corners are large; and so is what is on a ground, as it may stand out before that.
+#[test]
+fn the_ring_hides_nothing_behind_what_is_on_no_ground() {
+    let command = s4_rui::Command::new("open", "Open", ()).unwrap();
+    let area = |text| view::column().text(text).build().width_units(20.0).height_units(2.0).invoke("open").unwrap();
+    let ghost = |text| view::button(text, ()).variant(ButtonVariant::Ghost).build();
+    let wraps = "Later or never";
+    // There it is a little higher than twice its radius, as numbers are rounded.
+    let down = view::column().gap(0.0).child(view::column().build().height_units(19.964 / f64::from(LINE)));
+    let page = view::column().command(command).unwrap().child(down.child(ghost("Later")));
+    let page = page.child(area("Open")).child(view::card().body(area("Within")));
+    let layout = laid_out(&document(page.child(ghost(wraps).width_units(8.0))));
+    let [[_, top], [_, bottom]] = around(&layout, wraps).rect;
+    assert!(bottom - top > 2.5 * LINE && near(around(&layout, "Later").rect[0][1], 19.964));
+    // Whether no more is drawn over the middle of it for its focus.
+    let is_open = |layout: &Layout, text| {
+        let on = around(layout, text);
+        let [[left, top], [right, bottom]] = on.rect;
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let over = |focus| all(&drawn(layout, focus)).iter().filter(|quad| contains(&quad.rect, middle)).count();
+        assert!(all(&drawn(layout, on.target())).iter().any(|quad| quad.color == Role::Focus.color()), "{text}");
+        over(on.target()) == over(None)
+    };
+    let open = |layout: &Layout| ["Open", "Within", "Later", wraps].map(|text| is_open(layout, text));
+    assert_eq!(open(&layout), [false; 4]);
+    assert_eq!(open(&layout.clear()), [true, false, false, false]);
+}
+
 /// What is over another view has the surface and the edge of what opens over the rest, and what is
 /// on it goes by that.
 #[test]
@@ -85,6 +115,7 @@ fn a_surface_s_quads_are_its_shape() {
             over_ink: false,
             dimmed: false,
             plated: false,
+            bare: false,
             caret: None,
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
@@ -246,11 +277,11 @@ fn a_tall_list_scrolls_to_its_focus() {
         };
         let row = |index| Some(row(list, index));
         // Ten lines of list, five rows: the selected row is its last clear of what scrolls it.
-        assert_eq!(shown(None), (47..=52).collect::<Vec<_>>());
-        assert_eq!(shown(row(80)), (77..=82).collect::<Vec<_>>());
-        assert_eq!(shown(row(79)), (77..=82).collect::<Vec<_>>());
-        assert_eq!(shown(row(3)), (1..=6).collect::<Vec<_>>());
-        assert_eq!(shown(None), (1..=6).collect::<Vec<_>>());
+        assert_eq!(shown(None), [48, 49, 50]);
+        assert_eq!(shown(row(80)), [78, 79, 80]);
+        assert_eq!(shown(row(79)), [78, 79, 80]);
+        assert_eq!(shown(row(3)), [3, 4, 5]);
+        assert_eq!(shown(None), [3, 4, 5]);
     }
 }
 
@@ -284,9 +315,9 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
     let list = list_of(&layout);
     let mut kept = Kept::default();
     let view = layout.draw(&mut kept);
-    assert_eq!(rows(&view), (49..=51).collect::<Vec<_>>());
+    assert_eq!(rows(&view), [49, 50]);
     let focused = redrawn(&layout, Some(row(list, 10)), &mut kept);
-    assert_eq!(rows(&focused), (9..=11).collect::<Vec<_>>());
+    assert_eq!(rows(&focused), [10, 11]);
     assert_in_panel(&focused);
 
     // A list with no height of its own: it is the outer scroll that moves.
@@ -323,7 +354,7 @@ fn a_tall_target_fills_its_scroll() {
     let layout = laid_out(&document(lead(5).child(tall).text("end")));
     let tall = around(&layout, "Tall").target().unwrap();
     let mut kept = Kept::default();
-    let gaze = [EM, HEIGHT - LINE];
+    let gaze = [EM, HEIGHT - 3.0 * LINE];
     assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
     let view = redrawn(&layout, Some(tall), &mut kept);
     assert_eq!([gaze, [EM, 3.0 * LINE]].map(|at| view.target(at)), [Some(tall); 2]);
@@ -342,14 +373,14 @@ fn scrolls_move_when_the_focus_or_the_selection_does() {
     let mut kept = Kept::default();
     let view = redrawn(&layout, Some(row(list, 50)), &mut kept);
     // The user scrolls down 3 rows, then past the end.
-    assert_eq!(rows(&view), (46..=52).collect::<Vec<_>>());
+    assert_eq!(rows(&view), [47, 48, 49, 50]);
     scroll(&mut kept, list, 3.0 * ROW);
-    assert_eq!(rows(&layout.draw(&mut kept)), (49..=55).collect::<Vec<_>>());
+    assert_eq!(rows(&layout.draw(&mut kept)), [50, 51, 52, 53]);
     scroll(&mut kept, list, 1e9);
-    assert_eq!(rows(&layout.draw(&mut kept)), (94..=99).collect::<Vec<_>>());
+    assert_eq!(rows(&layout.draw(&mut kept)), (95..=99).collect::<Vec<_>>());
     // The app selects row 5.
     let layout = laid_out(&document(view::column().text("Title").child(planets(5))));
-    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), (3..=9).collect::<Vec<_>>());
+    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), [5, 6, 7, 8]);
 }
 
 /// A scroll's content starts at its top, whatever it justifies, so that all of

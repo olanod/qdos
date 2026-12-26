@@ -239,11 +239,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. Where no view can be read,
-  it does so about a picture on a screen: the one in view that looks largest as the world comes to rest, and that one
-  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
-  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
-  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse, or as a phone is tilted
+  from how it is held, for which its gyroscope is at work only while a screen in the world shows a view or a picture.
+  Where no view can be read, it does so about a picture on a screen: the one in view that looks largest as the world
+  comes to rest, and that one until it is gone or looks small, also as the app gives it another picture. What is in the
+  sky stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if
+  the user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -425,16 +426,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
+  which takes the press, and what is in the scroll fades out before that. A scroll across
+  has them at its sides, ← and → go along it, and it glides. Cards
   side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
   dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
-  after the user last looked at its scroll or near it, unless they go by the keys there, and
-  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
-  from elsewhere. The select at one that is not there yet presses nothing
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
+  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
+  near it, unless they go by the keys there, and starts to come back as soon as they look
+  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
+  that is not there yet presses nothing, nor does one more at the place of a pill that
+  brought its scroll to the end, unless the user looked elsewhere on that panel since
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
@@ -656,10 +661,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
+(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
+chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
+without a source. That is to be settled before an image goes public (#236). A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
-it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
+Wi-Fi driver opens its own there. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
 shell"). A profile can replace a file of these libraries as it does a module: the
@@ -849,11 +857,29 @@ When a connection ends, it joins the same access point again at once, and keeps 
 if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
 may be another network behind the access point by now, a server is asked whether the lease
 still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and listens again. It also does so if the connection after such a quick return lasts
-less than a minute: an access point that keeps sending us away would keep us from the others.
+is left, and the next access point is tried; after the last one it listens again. A connection after
+such a quick return that lasts less than a minute is given up in the same way, as an access point may
+keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
+start over.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
-names a network, as that would tell where the device is.
+is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
+A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
+network, as that would tell where the device is.
+
+**A hidden network** leaves its name out of what it sends, or sends zeros, so listening doesn't
+find it. The user has to type its name, and say that it is hidden, which is kept with the password.
+If a look hears an access point that hides its name and has a password, the radio asks for the network
+by its name on that channel, if the rules let it send there; and again after each look, unless that
+access point has told its name. Where no access point hides its name nothing is asked, nor while we
+are in a network, nor for a list.
+
+This gives away more than an open name does. Whoever puts up an access point without a name, or is near
+one, reads the names of all the hidden networks that we know, after each look: about every half minute
+once the waits have grown. The radio's address in it is always the same, so the device can be followed.
+And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
+something to test passwords on, for as long as they like, unless we joined the real network by WPA3
+before. So a hidden network needs a long password. Hiding protects nothing: whoever joins a network
+sends its name for all to read.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -871,6 +897,14 @@ the handshake's key, new each time. The access point's orders, such as to leave,
 of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
 access point with the newer way to use the password (hash to element): how long the older one takes
 tells of the password.
+
+**Once joined by WPA3, a network isn't joined by WPA2 any more,** as anyone could pretend to be it with
+only WPA2. That is kept with its password, and holds for every access point of that name and every radio
+of ours, also one that can't do WPA3. If the network is heard with only WPA2, its access point may have
+been changed, so an app that asks to join it is told, also one that gives the password anew: somebody
+who pretends to be the network can have the user asked for it. Only to forget the network lifts this. If
+that WPA3 let us in can't be written down, the network is not protected until it does so again. Of a
+name that is heard with both, access points with WPA3 are tried first.
 
 An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
 and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
@@ -940,6 +974,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
+  It reads what every access point near it sends, and binds to any USB device that has its
+  ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
 - **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
   owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
   process can read them, and it shows none in its log. They are not encrypted yet, so

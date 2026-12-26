@@ -34,7 +34,7 @@ use wpa2::{Address, GroupKey, Keys, Refused, Step, Way};
 use super::{
     Confined, SECRETS,
     nl80211::{AccessPoint, Change, Changes, Nl80211},
-    within,
+    marks_and_password, within,
 };
 use crate::{
     hw::{link, secrets::Secrets},
@@ -160,7 +160,7 @@ async fn secret(network: Network, password: Option<Password>) -> io::Result<Secr
         None => {
             let kept = Secrets::of(SECRETS).get(network.name.as_ref())?;
             let kept = kept.ok_or_else(|| io::Error::other("its password is not known any more"))?;
-            secret_of(&network, kept.expose())
+            secret_of(&network, marks_and_password(&kept).1)
         }
     });
     made.await.map_err(io::Error::other)?
@@ -314,6 +314,10 @@ impl Connection<'_> {
             return Err(match change {
                 Change::Connected(to) if to == self.theirs => return Ok(()),
                 Change::Connected(_) => io::Error::other("it was connected to another access point"),
+                // "Unspecified": the A7Z's chip seems to say it too if no answer came.
+                Change::Refused(Some(1)) => {
+                    io::Error::other("the access point does not answer, or refuses us without a reason (status 1)")
+                }
                 Change::Refused(Some(status)) => io::Error::other(format!("the access point refused it (status {status})")),
                 Change::Refused(None) => silent(),
                 // One before this one.
