@@ -235,7 +235,7 @@ binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
     let apps = ((open ({{ distro_file }})).app? | default {} | values); \
     let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
-    for built in ([$cfg.module_file? $library_files] | compact | each { values } | flatten) { \
+    for built in ([$cfg.module_file? $cfg.extra_module? $library_files] | compact | each { values } | flatten) { \
         if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
     }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \

@@ -89,9 +89,8 @@ The device tree is a file of the kernel package (`dtb`), or one beside the profi
 `modules` is required with a boot section. Its order is the load order, each
 module after what it depends on. The initrd holds exactly those, unpacked, as
 `lib/modules/<name>.ko`, and `lib/modules/order` names them in load order. A module
-of `modules` built apart is packed from its file, in place of the package's if that has
-it, once it matches its pin and the `vermagic` of the package's modules. One that the
-package hasn't is loaded after what its own `depends` names (`modinfo`):
+of `modules` built apart is packed in place of the package's, once it matches its pin
+and the package module's `vermagic`:
 
 ```toml
 [module_file.foo]
@@ -100,6 +99,12 @@ sha256 = "…"
 recipe = "foo_module"       # the justfile recipe that builds it; `just binaries`
                             # runs it when the file is missing
 ```
+
+A module the package hasn't, such as a driver from outside the kernel's tree, has the same
+keys under `[extra_module.foo]`. It is loaded after the modules that its own `depends`
+names (`modinfo`), which the kernel's build fills in only from that kernel's
+`Module.symvers`: build it with that file, and without `KBUILD_MODPOST_WARN`, or it is
+loaded too early and fails on the board.
 
 A file of the `libraries` is replaced the same way, by its path in the initrd:
 
