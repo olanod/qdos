@@ -1085,6 +1085,41 @@ pub(crate) mod tests {
         assert!((3..12).contains(&row), "what goes with the finger, and not far on by itself: {row}");
     }
 
+    /// One put down on the strip of a pill, which is as wide as the list, moves the list as anywhere in it, and
+    /// lifted where it was put down it presses the pill.
+    #[test]
+    fn a_finger_moves_a_list_by_its_strip() {
+        use TouchPhase::*;
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        let [x, y] = seen(&front.look, SIZE, 0, VIEWPORT, [200.0, VIEWPORT.pixel_height as f32 - 20.0]);
+        let mut shows = |ways: &[f32]| {
+            front.touch(1, Started, [x, y], 1.0);
+            ways.iter().for_each(|up| front.touch(1, Moved, [x, y - up], 1.0));
+            front.touch(1, Ended, [x, y - ways.last().unwrap_or(&0.0)], 1.0);
+            rest(&mut front, &woken);
+            assert!(pressed.try_recv().is_err());
+            click(&mut front, SIZE, 0, row(2.0));
+            pressed.recv_timeout(SOON).unwrap()
+        };
+        assert_eq!(shows(&[40.0, 80.0, 40.0, 0.0]), 2, "there and back");
+        let paged = shows(&[]);
+        assert!(paged > 9, "{paged}");
+        let moved = shows(&[40.0, 80.0]);
+        assert!((paged + 1..paged + 9).contains(&moved), "{paged} {moved}");
+        // Tapped on to its end, and once more.
+        let mut tap = || {
+            front.touch(1, Started, [x, y], 1.0);
+            front.touch(1, Ended, [x, y], 1.0);
+            rest(&mut front, &woken);
+            front.open[0].as_ref().unwrap().levels[0].ink.clone()
+        };
+        let mut last = tap();
+        while mem::replace(&mut last, tap()) != last {}
+        assert!(pressed.try_recv().is_err());
+        tap();
+        assert_eq!(pressed.recv_timeout(SOON), Ok(39), "what is there now");
+    }
+
     /// A flick goes all its way, too, if all of it is told of between two frames. And what a finger holds stays as it is,
     /// also if that takes longer than a swipe is waited for.
     #[test]

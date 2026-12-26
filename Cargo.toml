@@ -33,6 +33,7 @@ members = [
   "support/pictures",
   "support/link",
   "support/wpa2",
+  "support/sae",
   "support/esprom",
   "support/tty",
   "support/udisks",

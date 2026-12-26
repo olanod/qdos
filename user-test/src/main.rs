@@ -47,7 +47,9 @@ use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
     net::{
-        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, ipproto, listen,
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType,
+        addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque},
+        connect, ipproto, listen,
         netdevice::name_to_index, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
     },
     process::{Pid, Signal, getpid, kill_process},
@@ -800,14 +802,23 @@ enum AtReady {
 /// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
-/// the kernel command line, or that of the system. Returns why it failed.
+/// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
+/// alone or `both`. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
+    // It is busy, and so asks for a token.
+    let wpa3 = "ieee80211w=2\nsae_pwe=1\nsae_anti_clogging_threshold=0\n";
+    match std::env::var("wpa").as_deref() {
+        Ok("3") => access_point = access_point.replace("WPA-PSK", "SAE") + wpa3,
+        Ok("both") => access_point = access_point.replace("WPA-PSK", "WPA-PSK SAE") + "ieee80211w=1\nsae_pwe=2\n",
+        _ => {}
+    }
+    println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
+    let impostor = access_point.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
-    let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
         .and_then(|()| {
@@ -832,9 +843,11 @@ fn first() -> std::io::Error {
 
 /// Runs the access point, stops it with its fifth lease, opens it again, and has it send the system
 /// away with the seventh. Prints the system's addresses in its network before it stops, after, and
-/// once the system was sent away, as `addresses …: …`. With `moves` on the kernel command line it
-/// sends the system away with the second lease, and has another network behind it then. Until it
-/// does it announces an IPv6 router with each lease.
+/// once the system was sent away, as `addresses …: …`, and its routes before it stops. With WPA3
+/// alone it forgets the system then without a word, and with the second lease somebody else says
+/// goodbye in its name. With `moves` on the kernel command line it sends the system away with the
+/// second lease, and has another network behind it then. Until it does it announces an IPv6 router
+/// with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
@@ -842,6 +855,7 @@ fn open_access_point() -> std::io::Result<()> {
     let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
     let moves = std::env::var_os("moves").is_some();
     let away = if moves { 2 } else { 7 };
+    let proves = std::env::var("wpa").is_ok_and(|wpa| wpa == "3");
     let (mut leases, mut last) = (0, None::<Instant>);
     while let Some(line) = lines.next() {
         let line = line?;
@@ -862,13 +876,18 @@ fn open_access_point() -> std::io::Result<()> {
                 (server, lines) = serve_addresses(1)?;
             }
             // What `hostapd_cli` would send.
-            UnixDatagram::unbound()?.send_to(b"DEAUTHENTICATE 02:00:00:00:00:00", "/run/hostapd/wlan2")?;
+            let goodbye = format!("DEAUTHENTICATE 02:00:00:00:00:00{}", if proves { " tx=0" } else { "" });
+            UnixDatagram::unbound()?.send_to(goodbye.as_bytes(), "/run/hostapd/wlan2")?;
+        }
+        if leases == 2 && proves {
+            forge_goodbye()?;
         }
         if leases == away + 1 {
             println!("addresses back in it: {}", addresses()?.join(" "));
         }
         if leases == 5 && !moves {
             println!("addresses in the network: {}", addresses()?.join(" "));
+            println!("routes: {}; ways out by IPv6: {}", routes("route")?.join(", "), routes("ipv6_route")?.join(", "));
             kill_process(Pid::from_child(&access_point), Signal::TERM)?;
             access_point.wait()?;
             // The system keeps them for 3 s, and takes a moment to notice.
@@ -881,6 +900,34 @@ fn open_access_point() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Says goodbye to the system in the access point's name, as anyone can, without proof.
+fn forge_goodbye() -> std::io::Result<()> {
+    let add = ["dev", "wlan2", "interface", "add", "wlan3", "type", "monitor"];
+    Command::new("/usr/sbin/iw").args(add).status()?;
+    Command::new("/bin/busybox").args(["ip", "link", "set", "wlan3", "up"]).status()?;
+    let socket = socket(AddressFamily::PACKET, SocketType::RAW, None)?;
+    let to = Interface(name_to_index(&socket, "wlan3")?);
+    let (system, access_point) = ([2, 0, 0, 0, 0, 0], [2, 0, 0, 0, 2, 0]);
+    // What the radio is told of the frame: nothing. Then the frame: its kind, to whom, from whom,
+    // of which access point, and the reason, that we aren't connected.
+    let radio = [0, 0, 8, 0, 0, 0, 0, 0];
+    let frame = [&[0xc0, 0, 0, 0][..], &system, &access_point, &access_point, &[0, 0], &[7, 0]].concat();
+    sendto(&socket, &[&radio[..], &frame].concat(), SendFlags::empty(), &to)?;
+    Ok(())
+}
+
+/// The address of the interface of this index, for whole frames: a `sockaddr_ll`.
+struct Interface(u32);
+
+// SAFETY: the pointer is to as many bytes as are said, which outlive the call.
+unsafe impl SocketAddrArg for Interface {
+    unsafe fn with_sockaddr<R>(&self, f: impl FnOnce(*const SocketAddrOpaque, SocketAddrLen) -> R) -> R {
+        // The family, no protocol, the index, and 12 bytes that sending doesn't need.
+        let address = [17u16.to_ne_bytes().to_vec(), vec![0; 2], self.0.to_ne_bytes().to_vec(), vec![0; 12]].concat();
+        f(address.as_ptr().cast(), address.len() as SocketAddrLen)
+    }
 }
 
 /// Tells the system of a router with the prefix 2001:db8::/64, of which it makes itself an address.
@@ -906,6 +953,28 @@ fn addresses() -> std::io::Result<Vec<String>> {
     let (v4, v6) = (fs::read_to_string("/proc/1/net/fib_trie")?, fs::read_to_string("/proc/1/net/if_inet6")?);
     let v4 = v4.contains("10.9.0.2").then(|| "10.9.0.2".into());
     Ok(v4.into_iter().chain(v6.lines().filter(|line| line.starts_with("20010db8")).map(String::from)).collect())
+}
+
+/// The interface and the number of each of the system's routes in the kernel's `list`, that with the
+/// lowest number, which is taken, first: by IPv4 of all, as QEMU's network leads nowhere further; by
+/// IPv6 of the default ones.
+fn routes(list: &str) -> std::io::Result<Vec<String>> {
+    let all = fs::read_to_string(format!("/proc/1/net/{list}"))?;
+    let route = |line: &str| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields[..] {
+            // The first line has titles, so no number there.
+            [interface, _, _, _, _, _, number, _, _, _, _] => Some((number.parse().ok()?, interface.to_owned())),
+            // To where, how much of it counts, from where, how much of that counts, and by which router.
+            [to, "00", _, _, _, number, _, _, _, interface] if to.bytes().all(|c| c == b'0') && interface != "lo" => {
+                Some((u32::from_str_radix(number, 16).ok()?, interface.to_owned()))
+            }
+            _ => None,
+        }
+    };
+    let mut routes: Vec<_> = all.lines().filter_map(route).collect();
+    routes.sort();
+    Ok(routes.into_iter().map(|(number, interface)| format!("{interface} {number}")).collect())
 }
 
 /// The password of the access point.

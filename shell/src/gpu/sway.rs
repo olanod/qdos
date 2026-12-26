@@ -30,11 +30,12 @@ const OPENS: [f32; 2] = [0.6, 0.3];
 const LONGEST: Duration = Duration::from_millis(50);
 
 /// The screen of a thing that a world may sway about: its thing, and which of the screens of that it is; where its middle
-/// is from the eye; and how much of it shows to that. All of it does from 1 on.
+/// is from the eye, and whether that is in view; and how much of it shows to the eye. All of it does from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct About {
     pub screen: (NodeId, u8),
     pub middle: [f32; 3],
+    pub in_view: bool,
     pub shows: f32,
 }
 
@@ -72,7 +73,7 @@ impl Sway {
             (self.speed, self.goes_on) = ([0.0; 2], false);
             return;
         }
-        let leans = leans.filter(|_| on.is_some_and(|on| calm * on.shows.min(1.0) > self.opens(on.screen)));
+        let leans = leans.filter(|_| on.is_some_and(|on| self.opens(&About { shows: calm * on.shows.min(1.0), ..on })));
         if leans.is_none() {
             // From where the swing has it.
             self.at[0] += self.swing();
@@ -106,21 +107,19 @@ impl Sway {
         self.on == Some(screen)
     }
 
-    /// How much of this one is to show.
-    fn opens(&self, screen: (NodeId, u8)) -> f32 {
-        OPENS[usize::from(self.is_on(screen) && self.swung.is_some())]
+    /// Whether it may sway about this one: enough of it shows, and its middle is in view, unless it does so already.
+    fn opens(&self, on: &About) -> bool {
+        let sways = self.swung.is_some() && self.is_on(on.screen);
+        on.shows > OPENS[usize::from(sways)] && (on.in_view || sways)
     }
 
     /// What it is to sway about: the view, if that can be read; else the picture that it does already, so that it doesn't
-    /// go to and fro as they pass each other; else the largest. It stays with one that closes until the next opens.
+    /// go to and fro as they pass each other; else the largest.
     fn next(&self, view: Option<About>, pictures: &[About]) -> Option<About> {
-        let opens = |on: &About| on.shows > self.opens(on.screen);
-        let pictures = || pictures.iter().copied();
-        let open = || pictures().filter(opens);
-        view.filter(opens)
+        let open = || pictures.iter().copied().filter(|on| self.opens(on));
+        view.filter(|on| self.opens(on))
             .or_else(|| open().find(|on| self.is_on(on.screen) && self.swung.is_some()))
             .or_else(|| open().max_by(|a, b| a.shows.total_cmp(&b.shows)))
-            .or_else(|| view.into_iter().chain(pictures()).find(|on| self.is_on(on.screen)))
     }
 
     /// Whether the next frame has it elsewhere.
@@ -158,7 +157,7 @@ mod tests {
     const FRAME: Duration = Duration::from_millis(10);
     const ABOUT: [f32; 3] = [0.3, -0.2, -2.0];
     const SCREEN: (NodeId, u8) = (7, 0);
-    const VIEW: About = About { screen: SCREEN, middle: ABOUT, shows: 1.0 };
+    const VIEW: About = About { screen: SCREEN, middle: ABOUT, in_view: true, shows: 1.0 };
     const MIDDLE: Option<Leans> = Some(Leans::To([0.0; 2]));
 
     /// So many frames on, how far right the eye went round the screen, and up, in each, to the `MOST`.
@@ -241,7 +240,7 @@ mod tests {
     fn it_goes_to_another_screen_softly() {
         const THERE: [f32; 3] = [2.0, 0.0, -3.0];
         let right = Some(Leans::To([1.0, 0.0]));
-        let on = |screen, shows| About { screen, middle: THERE, shows };
+        let on = |screen, shows| About { screen, middle: THERE, in_view: true, shows };
         for (screen, without) in [((8, 0), 0), ((7, 1), 0), ((8, 0), 2), (SCREEN, 2)] {
             for (shows, is_view) in [(1.0, true), (0.0, true), (1.0, false)] {
                 let next = on(screen, shows);
@@ -296,11 +295,13 @@ mod tests {
     }
 
     /// Without a view it sways about the largest picture, and stays with that while others pass it, until it is gone. A
-    /// view that can be read comes first. Pictures too small to matter don't count.
+    /// view that can be read comes first. What is too small to matter doesn't count, nor what is out of view, unless the
+    /// world sways about that already.
     #[test]
     fn it_sways_about_a_picture() {
-        let picture = |node, shows| About { screen: (node, 0), middle: [node as f32, 0.0, -3.0], shows };
-        let far = About { shows: 0.1, ..VIEW };
+        let picture = |node, shows| About { screen: (node, 0), middle: [node as f32, 0.0, -3.0], in_view: true, shows };
+        let (far, past) = (About { shows: 0.1, ..VIEW }, About { in_view: false, ..VIEW });
+        let behind = |node, shows| About { in_view: false, ..picture(node, shows) };
         let mut sway = Sway::default();
         for (view, pictures, on) in [
             (None, &[picture(1, 0.5), picture(2, 0.4)][..], None),
@@ -310,7 +311,12 @@ mod tests {
             (None, &[picture(1, 2.5), picture(3, 1.2)], Some(1)),
             (Some(VIEW), &[picture(1, 2.5)], Some(VIEW.screen.0)),
             (Some(far), &[picture(1, 2.5)], Some(1)),
+            (Some(past), &[behind(1, 1.0)], Some(1)),
             (None, &[], None),
+            (Some(past), &[behind(1, 2.5)], None),
+            (Some(past), &[behind(1, 2.5), picture(2, 1.2)], Some(2)),
+            (Some(VIEW), &[], Some(VIEW.screen.0)),
+            (Some(past), &[picture(2, 1.2)], Some(VIEW.screen.0)),
         ] {
             let last = sway.on.map(|(node, _)| node);
             let right = Some(Leans::To([1.0, 0.0]));
@@ -331,7 +337,7 @@ mod tests {
         goes(&mut sway, 310, MIDDLE, true);
         let pictures = [picture(1), picture(2)];
         fn picture(node: NodeId) -> About {
-            About { screen: (node, 0), middle: [0.0, 0.0, -3.0], shows: 1.5 }
+            About { screen: (node, 0), middle: [0.0, 0.0, -3.0], in_view: true, shows: 1.5 }
         }
         for view in [None, Some(VIEW)] {
             // The way there, and then: how often it began.

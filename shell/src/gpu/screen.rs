@@ -14,7 +14,8 @@ use spatial::Matrix;
 use super::{Picture, Told, moves::Place, sway::About, world};
 use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Went, multiply};
 
-/// How many `ch` of body text go across a view on a screen, and how many lines down at the most.
+/// How many `ch` of body text go across a view on a screen, and how many lines down at the most. With `MARGIN`, apps
+/// go by them too: [`models::screen_around`].
 const COLUMNS: u32 = 18;
 const ROWS: u32 = 24;
 /// The size of the largest, in text.
@@ -120,13 +121,14 @@ impl<'a> On<'a> {
 
     /// What a world may sway about, if this is on the thing of this `node`: more of it shows the larger it looks to who
     /// is at the world's eye.
-    pub fn about(&self, node: NodeId) -> About {
+    pub fn about(&self, node: NodeId, eyes: &[Eye]) -> About {
         let On { nth, screen: Screen { corner, across, down, .. }, place } = self;
         let middle = place.at(array::from_fn(|n| corner[n] + (across[n] + down[n]) / 2.0));
         let away = dot(middle, middle).sqrt();
         // Its area, as far as that faces them.
         let area = dot(cross(place.along(*across), place.along(*down)), middle) / away;
-        About { screen: (node, *nth), middle, shows: area.max(0.0).sqrt() / away / LARGE }
+        let shows = area.max(0.0).sqrt() / away / LARGE;
+        About { screen: (node, *nth), middle, shows, in_view: is_in_view(middle, eyes) }
     }
 }
 
@@ -256,9 +258,10 @@ impl Opening {
     const AT: f32 = IN * PIXEL / FLAT - RADIUS;
 
     /// What a world may sway about: as much of it shows as who is at the world's eye can read of it.
-    pub fn about(&self) -> About {
+    pub fn about(&self, eyes: &[Eye]) -> About {
         let middle = [0, 1, 2].map(|n| self.origin[n] + Opening::AT * self.axes[2][n]);
-        About { screen: self.screen(), middle, shows: self.reads(self.within([0.0; 3])) }
+        let shows = self.reads(self.within([0.0; 3]));
+        About { screen: self.screen(), middle, shows, in_view: is_in_view(middle, eyes) }
     }
 
     /// This, where `place` takes it.
@@ -358,6 +361,15 @@ pub(super) struct Pane {
     ground: [f32; 4],
 }
 
+/// Whether one of these `eyes` sees what is `at` this place in the world.
+fn is_in_view(at: [f32; 3], eyes: &[Eye]) -> bool {
+    eyes.iter().any(|eye| {
+        let to = |n: usize| dot([0, 1, 2].map(|c| eye.world_behind[c][n]), at) + eye.world_behind[3][n];
+        let away = to(3);
+        away > 0.0 && to(0).abs() < away && to(1).abs() < away
+    })
+}
+
 fn ground() -> [f32; 4] {
     GROUND.color().map(|part| f32::from(part) / 255.0)
 }
@@ -373,12 +385,12 @@ fn cross([a, b, c]: [f32; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{
-        f32::consts::{FRAC_PI_2, PI},
+        f32::consts::{FRAC_PI_2, FRAC_PI_4, PI},
         time::Duration,
     };
 
     use glasses::Quat;
-    use models::{Corner, Detail, Placed, Pose, Screen, name};
+    use models::{Corner, Detail, Placed, Pose, Screen, name, screen_around};
     use panels::{Kept, Layout};
     use s4_conduit::{
         s4_protocol::{Document, Route},
@@ -423,15 +435,20 @@ pub(crate) mod tests {
         Glass::of(&model, &groups.map(Arc::new), "front").unwrap()
     }
 
-    /// The view on a board so far ahead of the eye, in the world's metres, turned so far about its middle.
-    fn opening(away: f32, turned: f32) -> Opening {
+    fn small() -> Arc<Small> {
         let glass = glass();
         let view = Layout::empty(glass.room()).draw(&mut Kept::default());
+        Arc::new(Small::new(7, glass, 3, view.levels()))
+    }
+
+    /// The view on a board so far ahead of the eye, in the world's metres, turned so far about its middle.
+    fn opening(away: f32, turned: f32) -> Opening {
+        let small = small();
         let (sin, cos) = (turned / 2.0).sin_cos();
         let middle = Pose { at: [0.0, 0.0, -away], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
-        let on = Pose { at: glass.middle.map(|c| -c), ..Pose::IDENTITY };
+        let on = Pose { at: small.glass.middle.map(|c| -c), ..Pose::IDENTITY };
         let place = Place::new(&middle).of(&on);
-        Arc::new(Small::new(7, glass, 3, view.levels())).at(&[place, place], 1.0).unwrap()
+        small.at(&[place, place], 1.0).unwrap()
     }
 
     /// Where the eye looks on it, towards what is so far to the right and up there.
@@ -443,19 +460,32 @@ pub(crate) mod tests {
     }
 
     /// A picture shows the more the larger it looks: as one in a room that one looks into does, not one far away, from
-    /// the edge or from behind. The world is to go about its middle.
+    /// the edge or from behind. The world is to go about its middle, and as with a view that is in view or not.
     #[test]
     fn a_picture_shows_as_large_as_it_looks() {
         let (model, _) = board();
+        let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, FRAC_PI_4, None, &[const { None }; PANELS]);
+        let eyes = scene.eyes([1280, 800]);
         let about = |away: f32, turned: f32| {
             let (sin, cos) = (turned / 2.0).sin_cos();
             let pose = Pose { at: [0.0, 0.0, -away], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
-            On::of(&model, "front", &[Place::new(&pose); 2]).unwrap().about(7)
+            On::of(&model, "front", &[Place::new(&pose); 2]).unwrap().about(7, &eyes)
         };
         let near = about(4.0, 0.0);
         assert_eq!((near.screen, near.middle), ((7, 0), [0.0, 0.0, 0.51 - 4.0]));
         for (away, turned, shows) in [(8.0, 0.0, 1.0..2.0), (45.0, 0.0, 0.0..0.3), (8.0, PI, 0.0..1e-3)] {
             assert!(shows.contains(&about(away, turned).shows), "{away} {turned}: {}", about(away, turned).shows);
+        }
+        // The same one, as they look past it or behind them, turned to face them.
+        for (at, turned, in_view) in
+            [([0.0, 0.0, -4.0], 0.0, true), ([4.0, 0.0, -4.0], -0.8, false), ([0.0, 0.0, 4.0], PI, false)]
+        {
+            let (sin, cos) = (turned / 2.0f32).sin_cos();
+            let places = [Place::new(&Pose { at, turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY }); 2];
+            let picture = On::of(&model, "front", &places).unwrap().about(7, &eyes);
+            let view = small().at(&places, 1.0).unwrap().about(&eyes);
+            assert!(picture.shows > 1.0 && view.shows > 0.6, "{at:?}: {} {}", picture.shows, view.shows);
+            assert_eq!((picture.in_view, view.in_view), (in_view, in_view), "{at:?}");
         }
         assert!(about(8.0, 1.0).shows < about(8.0, 0.0).shows && about(8.0, FRAC_PI_2).shows < 0.6);
     }
@@ -480,6 +510,18 @@ pub(crate) mod tests {
         // One with no room for a line.
         model.screens[0].down = [0.0, -0.05, 0.0];
         assert_eq!(Glass::of(&model, &groups, "front"), None);
+    }
+
+    /// A view has the size that an app made the screen around, to about a pixel, up to its most height.
+    #[test]
+    fn a_view_is_as_large_as_its_screen_was_made_for() {
+        for (view, round) in [([0.4, 0.3], 0.0), ([0.4, 0.3], 0.1), ([1.05, 0.7], 0.06), ([0.2, 0.52], 0.02)] {
+            let glass = Glass { size: screen_around(view, round), radius: round, ..glass() };
+            let (room, pixel) = (glass.room(), glass.pixel());
+            let is = [room.pixel_width, room.pixel_height].map(|side| side as f32 * pixel);
+            assert!((0..2).all(|n| (is[n] - view[n]).abs() < 1.1 * pixel), "{is:?} {view:?}");
+            assert!((IN * pixel * 17.0 / view[0] - 1.0).abs() < 0.05);
+        }
     }
 
     /// The look is on the pixel that shows where it goes, and as far as that is; on none past the round edge.

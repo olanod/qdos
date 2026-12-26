@@ -341,14 +341,16 @@ fn a_cable_is_pulled_and_plugged_in() {
     vm.check(&[], &told);
 }
 
-/// Of two simulated radios one is an access point, out of the system's sight. Once the system
-/// knows its network it joins that with the other, gets an address, and stays in it as the access
-/// point changes the key of its frames to all. Once the access point is stopped it is out of the
-/// network, has no address of it any more, and joins it again as that is back. Sent away for a
-/// moment, it is back at once with the same addresses, and stays connected; but if there is another
-/// network behind the access point by then, it takes nothing of the old one along. It doesn't
-/// listen before it knows the network, and doesn't join an access point with the network's name that
-/// lacks its password, but the next one. Its log never has the password, or the key made of it.
+/// Of two simulated radios one is an access point, out of the system's sight, with WPA2, WPA3 or
+/// both. Once the system knows its network it joins that with the other, gets an address, and stays
+/// in it as the access point changes the key of its frames to all. Once the access point is stopped
+/// it is out of the network, has no address of it any more, and joins it again as that is back. Sent
+/// away for a moment, it is back at once with the same addresses, and stays connected; but if there
+/// is another network behind the access point by then, it takes nothing of the old one along. It
+/// doesn't listen before it knows the network, takes the cable first, and doesn't join an access
+/// point with the network's name that lacks its password, but the next one. With WPA3 a goodbye
+/// that somebody else sends in the access point's name changes nothing, and if the access point has
+/// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -364,10 +366,17 @@ fn a_known_network_is_joined() {
         "granted: got: connected wlan0",
     ];
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
+    let refused_by_wpa3 = ["the access point refused WPA3's exchange (status 15), as with a wrong password"];
+    let with_both = ["wpa_key_mgmt=WPA-PSK SAE", "; it has WPA2 too, which isn't tried"];
     let addresses = [
         "addresses in the network: 10.9.0.2 20010db8",
+        "routes: eth0 100, wlan0 600, wlan0 600; ways out by IPv6: eth0 1024, wlan0 2048",
         "addresses after it: .",
         "addresses back in it: 10.9.0.2 20010db8",
+    ];
+    let unproven = [
+        "wlan0: a goodbye came without proof, but the access point still knows us",
+        "the access point does not know us any more",
     ];
     let moved = ["wlan0 is not configured: DHCP NAK", "Configured wlan0 via DHCP: 10.9.1.2/24"];
     // How often it joins, is out of the network, and the app is told that it is connected, and isn't.
@@ -379,7 +388,14 @@ fn a_known_network_is_joined() {
         ("", [&heard[..], &refused, &joined, &addresses].concat(), [3, 2, 2, 1]),
         // Not the impostor alone is tried.
         ("password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat(), [0; 4]),
-        ("moves=1", [&heard[..], &refused, &joined, &moved].concat(), [2, 1, 2, 1]),
+        // With both it takes WPA3.
+        (
+            "moves=1 wpa=both",
+            [&heard[..], &refused_by_wpa3, &joined, &moved, &with_both].concat(),
+            [2, 1, 2, 1],
+        ),
+        ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses, &unproven].concat(), [3, 2, 2, 1]),
+        ("wpa=3 password=another-one", [&heard[..], &refused_by_wpa3].concat(), [0; 4]),
     ]
     .into_iter()
     .enumerate()
@@ -387,18 +403,22 @@ fn a_known_network_is_joined() {
         let words = format!("rdinit=/apps/granted {word}");
         let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
         let wanted = [&both, &wanted[..]].concat();
+        // With another password it is refused by both.
+        let tried = |log: &str| boot != 5 || log.matches(refused_by_wpa3[0]).count() > 1;
         if vm.booted() {
             // A look takes 4 s, one that lacks the password 5 s, and a lease is given every 6 s.
-            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && counts(log) == times;
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && counts(log) == times && tried(log);
             vm.wait_until(Duration::from_secs(120), done);
             vm.end("ctrl-alt-delete");
         }
         vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
         vm.check(&wanted, &[]);
         let log = vm.log();
-        assert_eq!(counts(&log), times, "in boot {boot}");
+        assert!(counts(&log) == times && tried(&log), "in boot {boot}: {:?}", counts(&log));
         assert_eq!(log.contains("listens for"), boot > 0);
-        if boot == 1 {
+        // What an access point says of a failed handshake of WPA2.
+        assert!(boot < 3 || !log.contains("POSSIBLE-PSK-MISMATCH"), "WPA2 was tried in boot {boot}");
+        if [1, 4].contains(&boot) {
             // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all
             // don't come through.
             let keys = log.matches("WPA: group key handshake completed").count();
@@ -407,6 +427,7 @@ fn a_known_network_is_joined() {
         if let Some((_, after)) = log.split_once(moved[0]) {
             assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
         }
+        assert!(!log.contains("the radio doesn't say"), "the handshake's last answer counts as not sent");
         assert_no_password(&log);
     }
 }

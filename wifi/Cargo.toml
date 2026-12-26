@@ -10,5 +10,7 @@ publish = false
 [dependencies]
 conduits = { path = "../support/conduits" }
 qdos = { path = "../qdos" }
+sae = { path = "../support/sae" }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
 wpa2 = { path = "../support/wpa2" }
+zeroize = { version = "1", features = ["serde"] }

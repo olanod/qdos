@@ -328,7 +328,8 @@ impl<M> Thing<M> {
     /// all of them count to the room that a view has for pictures ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
     ///
     /// Any other view fills it, cut by its outline, with some 18 characters across, and stands in its middle, up and
-    /// down; if it is too high for that, its end is cut off. The user reads it only from near by: from further off, or
+    /// down; if it is too high for that, its end is cut off. How large a screen is for a view of some size,
+    /// [`models::screen_around`] says. The user reads it only from near by: from further off, or
     /// far aside, and while the world goes elsewhere, the model's own screen shows.
     ///
     /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind

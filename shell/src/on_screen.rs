@@ -91,6 +91,8 @@ impl OnScreen {
         let on = self.on()?;
         self.kept.release();
         let event = self.layout.select(&self.view, &mut self.kept, Some(on));
+        // No key goes here. The mark of the focus would be there for a moment, and hide what is behind a large button.
+        self.kept.focus_on(None);
         self.comes_up = self.kept.pressed().map(|_| now + HELD);
         Some((event?, self.drawing))
     }
@@ -99,7 +101,6 @@ impl OnScreen {
     pub fn come_up(&mut self) {
         self.comes_up = None;
         self.kept.release();
-        self.kept.focus_on(None);
     }
 
     /// Draws it again if it changed: whether it did.
@@ -125,6 +126,11 @@ impl OnScreen {
 
     fn buttons(&self) -> impl Iterator<Item = (Target, Rect, Option<&WidgetInstance>)> {
         buttons(&self.document, &self.layout, &self.view)
+    }
+
+    #[cfg(test)]
+    pub fn levels(&self) -> &[panels::Level] {
+        self.view.levels()
     }
 
     /// The middles of what there is to look on.
