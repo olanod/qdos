@@ -1,6 +1,11 @@
 //! The kernel's interface to Wi-Fi, nl80211: as Wi-Fi uses it.
 
-use std::{collections::VecDeque, io, os::fd::OwnedFd, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    io,
+    os::fd::OwnedFd,
+    time::Duration,
+};
 
 use rustix::net::{
     self, SendFlags,
@@ -62,6 +67,8 @@ const KEY_CIPHER: u16 = 9;
 const KEY_SEQ: u16 = 10;
 const WIPHY_FREQ: u16 = 38;
 const IE: u16 = 42;
+const SCAN_FREQUENCIES: u16 = 44;
+const SCAN_SSIDS: u16 = 45;
 const BSS: u16 = 47;
 const SUPPORTED_COMMANDS: u16 = 50;
 const SSID: u16 = 52;
@@ -164,10 +171,23 @@ impl Nl80211 {
 
     /// Has the interface listen on every channel that the rules leave open, and waits until
     /// it has. Without a network's name in the request, it sends nothing.
-    pub async fn scan(&self) -> io::Result<()> {
+    pub async fn listen(&self) -> io::Result<()> {
+        self.scan(&[]).await
+    }
+
+    /// Has the interface ask aloud for the network `name` on the channels of these `frequencies`, in
+    /// MHz, and waits until it has. Where the rules only let it listen the driver is to send nothing: the
+    /// kernel's own part for radios doesn't, but one that leaves scans to its chip has to see to it.
+    pub async fn ask_for(&self, name: &Name, frequencies: &BTreeSet<u32>) -> io::Result<()> {
+        let frequencies = frequencies.iter().zip(1..).flat_map(|(frequency, at)| attr(at, &frequency.to_ne_bytes()));
+        let frequencies = attr(SCAN_FREQUENCIES, &frequencies.collect::<Vec<_>>());
+        self.scan(&[attr(SCAN_SSIDS, &attr(1, name.as_ref())), frequencies]).await
+    }
+
+    async fn scan(&self, how: &[Vec<u8>]) -> io::Result<()> {
         // Before the scan begins, so that its end is not missed.
         let events = AsyncFd::with_interest(link::listen(Some(GENERIC), self.scans)?, Interest::READABLE)?;
-        self.ask(TRIGGER_SCAN, 0, &[]).await?;
+        self.ask(TRIGGER_SCAN, 0, how).await?;
         let ended = async {
             let mut buf = vec![0; 64 << 10];
             loop {

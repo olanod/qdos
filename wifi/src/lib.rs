@@ -61,8 +61,9 @@ impl Message for Entry {
 /// What an entry says.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
-    /// None if it doesn't tell a name, as of a hidden network.
-    pub network: Option<Network>,
+    /// None if it hides its name.
+    pub name: Option<Name>,
+    pub security: Security,
     /// It is joined by WPA3, and has WPA2 too.
     pub wpa2_too: bool,
 }
@@ -169,7 +170,7 @@ impl Entry {
             None if !self.private => (Security::Open, false),
             None => (Security::Other, false),
         };
-        Answer { network: name.map(|name| Network { name, security }), wpa2_too }
+        Answer { name, security, wpa2_too }
     }
 }
 

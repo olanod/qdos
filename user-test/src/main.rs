@@ -205,19 +205,20 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang | Test::Wifi) | None => {}
+        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
-        Some(Test::Wifi) => AtReady::Choose,
+        Some(Test::Wifi | Test::Hidden) => AtReady::Choose,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
     eprintln!("connected: version {VERSION}");
-    let mut given = Given::default();
+    // One less, as `ready` counts too then.
+    let mut given = Given { chosen: if matches!(test, Some(Test::Hidden)) { HIDDEN - 1 } else { 0 }, ..Given::default() };
     loop {
         let polled: Vec<u32> = given.devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
         let devices = polled.iter().map(|id| given.devices[id].0.as_fd());
@@ -264,12 +265,15 @@ struct Given {
     chosen: usize,
 }
 
-/// The requests about Wi-Fi after so many were answered.
+const HIDDEN: usize = 20;
+
+/// The requests about Wi-Fi after so many were answered. Those of `Test::Hidden` begin at `HIDDEN`.
 fn choose(answered: usize) -> Vec<wifi::Request> {
-    let join = |name: &str, password: Option<&str>| {
+    let join_one = |name: &str, password: Option<&str>, hidden| {
         let name = name.as_bytes().to_vec().try_into().unwrap();
-        wifi::Request::Join { name, password: password.map(|password| password.to_owned().try_into().unwrap()) }
+        wifi::Request::Join { name, password: password.map(|password| password.to_owned().try_into().unwrap()), hidden }
     };
+    let join = |name, password| join_one(name, password, false);
     let forget = wifi::Request::Forget(NETWORK.as_bytes().to_vec().try_into().unwrap());
     match answered {
         0 | 4 | 6 | 10 => vec![wifi::Request::List],
@@ -278,6 +282,11 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         3 => vec![join(NETWORK, Some("a wrong one"))],
         5 => vec![join(NETWORK, Some(PASSWORD))],
         7 => vec![wifi::Request::List, forget, join("nowhere", Some(PASSWORD))],
+        // A network that hides its name: not said, for as long as the access point takes to open.
+        HIDDEN..26 => vec![join(NETWORK, Some(PASSWORD))],
+        26 => vec![join_one(NETWORK, Some("a wrong one"), true)],
+        27 => vec![join_one(NETWORK, Some(PASSWORD), true)],
+        28 => vec![wifi::Request::List],
         _ => vec![],
     }
 }
@@ -661,6 +670,8 @@ enum Test {
     Hang,
     /// Chooses a Wi-Fi network and forgets it, which the system then doesn't know from the start.
     Wifi,
+    /// Joins one that hides its name, which the system doesn't know from the start either.
+    Hidden,
 }
 
 impl Test {
@@ -684,6 +695,7 @@ impl Test {
             "unready" => Test::Unready,
             "hang" => Test::Hang,
             "wifi" => Test::Wifi,
+            "hidden" => Test::Hidden,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -803,7 +815,8 @@ enum AtReady {
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
-/// alone or `both`. Returns why it failed.
+/// alone or `both`. As `hidden` says there they hide their name: by `1` an empty one, by `2` zeros.
+/// Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
@@ -813,6 +826,9 @@ fn first() -> std::io::Error {
         Ok("3") => access_point = access_point.replace("WPA-PSK", "SAE") + wpa3,
         Ok("both") => access_point = access_point.replace("WPA-PSK", "WPA-PSK SAE") + "ieee80211w=1\nsae_pwe=2\n",
         _ => {}
+    }
+    if let Ok(hidden) = std::env::var("hidden") {
+        access_point += &format!("ignore_broadcast_ssid={hidden}\n");
     }
     println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
     let impostor = access_point.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
@@ -1031,7 +1047,7 @@ fn know_network() -> std::io::Result<()> {
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi)) {
+    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi | Test::Hidden)) {
         return Ok(());
     }
     // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.

@@ -353,8 +353,8 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_known_network_is_joined() {
-    let test = "a_known_network_is_joined";
+fn wifi_joins_a_known_network() {
+    let test = "wifi_joins_a_known_network";
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
@@ -432,6 +432,52 @@ fn a_known_network_is_joined() {
     }
 }
 
+/// An app says the name of a network that hides it, and the system joins it, then after each boot by
+/// itself, and again after a loss. It asks for it only once it was said to be hidden, and only if some
+/// access point hides its name.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn wifi_joins_a_hidden_network() {
+    let test = "wifi_joins_a_hidden_network";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let asks = "wlan0: asks for 1 hidden network(s) on 1 channel(s)";
+    let not_heard = "granted: got: reply ";
+    let joined = "wlan0: joined a known network";
+    let itself = ["wlan0: listens for 1 known network(s)", joined, "addresses back in it: 10.9.0.2 20010db8"];
+    let in_it = "networks: \"qdos-test\" Wpa2, strength Some(4), known true, joined true";
+    for (boot, (words, wanted)) in [
+        ("qd.user-test=granted:hidden hidden=1", vec![asks, "Wifi(WrongPassword)", joined, in_it]),
+        ("hidden=1", [&itself[..], &[asks]].concat()),
+        ("hidden=2 wpa=3", [&itself[..], &[asks]].concat()),
+        // It hides no more.
+        ("", itself.to_vec()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let words = format!("rdinit=/apps/granted QDOS_LOG=debug {words}");
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
+        if vm.booted() {
+            vm.wait_until(Duration::from_secs(120), |log| wanted.iter().all(|line| log.contains(line)));
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&wanted, &[]);
+        let log = vm.log();
+        if boot == 0 {
+            let (before, _) = log.split_once(asks).unwrap();
+            let (_, open) = before.split_once("wlan2: AP-ENABLED").expect("it was asked for before it was there");
+            // At least one whole look heard it and didn't ask.
+            let not_heard = open.lines().filter(|line| line.contains(not_heard) && line.ends_with("Wifi(NotHeard)"));
+            assert!(not_heard.count() >= 2, "the access point opened too late");
+        }
+        assert_eq!(log.contains("hidden network"), boot < 3, "in boot {boot}");
+        assert_no_password(&log);
+    }
+}
+
 /// The log has neither the network's password nor the first bytes of the key made of it.
 fn assert_no_password(log: &str) {
     for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
@@ -452,9 +498,9 @@ fn assert_no_password(log: &str) {
 /// just before is made all the same, and so is what is asked for just after.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_network_is_chosen_and_forgotten() {
+fn wifi_is_chosen_and_forgotten() {
     let words = "rdinit=/apps/granted qd.user-test=granted:wifi";
-    let mut vm = boot_two_apps("a_network_is_chosen_and_forgotten", words, &[]);
+    let mut vm = boot_two_apps("wifi_is_chosen_and_forgotten", words, &[]);
     let listed = |known| format!("networks: \"qdos-test\" Wpa2, strength Some(4), known {known}, joined {known}");
     let answers = [
         "Wifi(NoPassword)",
