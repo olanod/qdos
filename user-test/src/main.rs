@@ -47,7 +47,9 @@ use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
     net::{
-        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, ipproto, listen,
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType,
+        addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque},
+        connect, ipproto, listen,
         netdevice::name_to_index, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
     },
     process::{Pid, Signal, getpid, kill_process},
@@ -841,9 +843,11 @@ fn first() -> std::io::Error {
 
 /// Runs the access point, stops it with its fifth lease, opens it again, and has it send the system
 /// away with the seventh. Prints the system's addresses in its network before it stops, after, and
-/// once the system was sent away, as `addresses …: …`, and its routes before it stops. With
-/// `moves` on the kernel command line it sends the system away with the second lease, and has another
-/// network behind it then. Until it does it announces an IPv6 router with each lease.
+/// once the system was sent away, as `addresses …: …`, and its routes before it stops. With WPA3
+/// alone it forgets the system then without a word, and with the second lease somebody else says
+/// goodbye in its name. With `moves` on the kernel command line it sends the system away with the
+/// second lease, and has another network behind it then. Until it does it announces an IPv6 router
+/// with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
@@ -851,6 +855,7 @@ fn open_access_point() -> std::io::Result<()> {
     let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
     let moves = std::env::var_os("moves").is_some();
     let away = if moves { 2 } else { 7 };
+    let proves = std::env::var("wpa").is_ok_and(|wpa| wpa == "3");
     let (mut leases, mut last) = (0, None::<Instant>);
     while let Some(line) = lines.next() {
         let line = line?;
@@ -871,7 +876,11 @@ fn open_access_point() -> std::io::Result<()> {
                 (server, lines) = serve_addresses(1)?;
             }
             // What `hostapd_cli` would send.
-            UnixDatagram::unbound()?.send_to(b"DEAUTHENTICATE 02:00:00:00:00:00", "/run/hostapd/wlan2")?;
+            let goodbye = format!("DEAUTHENTICATE 02:00:00:00:00:00{}", if proves { " tx=0" } else { "" });
+            UnixDatagram::unbound()?.send_to(goodbye.as_bytes(), "/run/hostapd/wlan2")?;
+        }
+        if leases == 2 && proves {
+            forge_goodbye()?;
         }
         if leases == away + 1 {
             println!("addresses back in it: {}", addresses()?.join(" "));
@@ -891,6 +900,34 @@ fn open_access_point() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Says goodbye to the system in the access point's name, as anyone can, without proof.
+fn forge_goodbye() -> std::io::Result<()> {
+    let add = ["dev", "wlan2", "interface", "add", "wlan3", "type", "monitor"];
+    Command::new("/usr/sbin/iw").args(add).status()?;
+    Command::new("/bin/busybox").args(["ip", "link", "set", "wlan3", "up"]).status()?;
+    let socket = socket(AddressFamily::PACKET, SocketType::RAW, None)?;
+    let to = Interface(name_to_index(&socket, "wlan3")?);
+    let (system, access_point) = ([2, 0, 0, 0, 0, 0], [2, 0, 0, 0, 2, 0]);
+    // What the radio is told of the frame: nothing. Then the frame: its kind, to whom, from whom,
+    // of which access point, and the reason, that we aren't connected.
+    let radio = [0, 0, 8, 0, 0, 0, 0, 0];
+    let frame = [&[0xc0, 0, 0, 0][..], &system, &access_point, &access_point, &[0, 0], &[7, 0]].concat();
+    sendto(&socket, &[&radio[..], &frame].concat(), SendFlags::empty(), &to)?;
+    Ok(())
+}
+
+/// The address of the interface of this index, for whole frames: a `sockaddr_ll`.
+struct Interface(u32);
+
+// SAFETY: the pointer is to as many bytes as are said, which outlive the call.
+unsafe impl SocketAddrArg for Interface {
+    unsafe fn with_sockaddr<R>(&self, f: impl FnOnce(*const SocketAddrOpaque, SocketAddrLen) -> R) -> R {
+        // The family, no protocol, the index, and 12 bytes that sending doesn't need.
+        let address = [17u16.to_ne_bytes().to_vec(), vec![0; 2], self.0.to_ne_bytes().to_vec(), vec![0; 12]].concat();
+        f(address.as_ptr().cast(), address.len() as SocketAddrLen)
+    }
 }
 
 /// Tells the system of a router with the prefix 2001:db8::/64, of which it makes itself an address.

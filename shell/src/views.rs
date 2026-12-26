@@ -1389,11 +1389,11 @@ impl Viewer {
         }
     }
 
-    /// The pictures that fill things' screens, as far as they came.
+    /// The pictures that fill things' screens, and those that are still to come.
     fn on_things(&self) -> Arc<[Fills]> {
-        let fills = self.stands.pictures().filter_map(|(node, screen, of)| {
-            let picture = self.pictures.iter().find(|picture| picture.of == of)?.clone();
-            Some(Fills { node, screen: screen.into(), picture })
+        let fills = self.stands.pictures().map(|(node, screen, of)| {
+            let picture = self.pictures.iter().find(|picture| picture.of == of).cloned();
+            Fills { node, screen: screen.into(), picture }
         });
         fills.collect()
     }
@@ -3541,16 +3541,18 @@ pub(crate) mod tests {
         steps.viewer.watch(start + Duration::from_secs(9));
         assert!(!lock(&steps.viewer.shared).shown.levels[0].pills[0].1);
         steps.select([x, y]);
-        assert!(steps.viewer.kept.is_on_way());
-        let (mut handed, mut last) = (0, lock(&steps.viewer.shared).shown.clone());
-        while steps.viewer.kept.is_on_way() {
+        assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides.from == 1.0);
+        let mut last = lock(&steps.viewer.shared).shown.clone();
+        for left in [0.6, 0.2, 0.0] {
+            // As of a time to come, so much is left whenever this gets to it.
+            steps.viewer.slides = Went { from: left, since: Duration::MAX };
             thread::sleep(steps.viewer.next_draw.saturating_duration_since(Instant::now()));
             steps.viewer.slide();
             let shown = lock(&steps.viewer.shared).shown.clone();
-            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink);
-            (handed, last) = (handed + 1, shown);
+            assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink, "{left}");
+            assert_eq!(steps.viewer.kept.is_on_way(), left > 0.0);
+            last = shown;
         }
-        assert!(handed > 1, "{handed}");
     }
 
     /// As the app stops, what goes across is where it goes to: if it is on its way, and if it is only to set out.
@@ -4011,17 +4013,26 @@ pub(crate) mod tests {
         steps.lay_out();
         steps.settle();
         let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
-        let of = |things: &Things| things.pictures.iter().map(|on| on.picture.of).collect::<Vec<_>>();
+        let of =
+            |things: &Things| things.pictures.iter().filter_map(|on| Some(on.picture.as_ref()?.of)).collect::<Vec<_>>();
         let first = world(&steps);
         assert_eq!((of(&first), first.small.is_none()), (vec![beans.reference(), peas.reference()], true));
         assert!(first.iter().map(|thing| thing.node).eq(first.pictures.iter().map(|on| on.node)));
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
+        // The next one is still to come: its thing has none until then.
+        let nodes = |things: &Things| things.pictures.iter().map(|on| on.node).collect::<Vec<_>>();
+        assert_eq!(nodes(&world(&steps)), nodes(&first));
+        let mut there = Things::new(false, []);
+        assert!(!there.may_sway());
+        there.pictures = first.pictures.clone();
+        assert!(there.may_sway());
         steps.lay_out();
         steps.settle();
         let next = world(&steps);
         assert_eq!(of(&next), [chard.reference(), peas.reference()]);
-        assert!(next.are(&first) && Arc::ptr_eq(&next.pictures[1].picture, &first.pictures[1].picture));
+        let second = |things: &Things| things.pictures[1].picture.clone().unwrap();
+        assert!(next.are(&first) && Arc::ptr_eq(&second(&next), &second(&first)));
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view

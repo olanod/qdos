@@ -378,12 +378,12 @@ fn a_view_shows_on_a_things_screen() {
     }
 }
 
-/// In a window a world sways about the screen that shows a view, once as that comes, and as the user leans: thing and
-/// view are as if they stood turned about the middle of that. In glasses, and with the shell's floor, they stay; and
-/// what is in the sky always does, also with a view on it.
+/// In a window a world sways about the screen that shows a view or a picture, once as that comes, and as the user
+/// leans: thing and view are as if they stood turned about the middle of that. In glasses, and with the shell's floor,
+/// they stay; and what is in the sky always does, also with one on it.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
-fn a_world_sways_about_a_view() {
+fn a_world_sways_about_a_view_or_a_picture() {
     let (card, gpu) = open();
     let (model, groups) = board();
     let (model, groups) = (Arc::new(model), groups.map(Arc::new));
@@ -392,12 +392,12 @@ fn a_world_sways_about_a_view() {
     let nothing = Panels::default();
     let millis = Duration::from_millis;
     let scene = |time, leans| Scene { reticle: None, leans, ..Scene::new(time, turned(0.0), FOV, None, &nothing) };
-    let made = |floor, in_sky, turn: f32| {
+    let made = |floor, in_sky, is_view: bool, turn: f32| {
         // The middle of the screen is so far before that of the thing, and all is turned about that.
         let (out, (sin, cos)) = (0.51, turn.sin_cos());
         let to = |x: f32, z: f32| [x * cos + z * sin, z * cos - x * sin - 2.3 + out];
         let ([x, z], [aside, behind]) = (to(0.0, -out), to(-1.3, -2.2));
-        let hangs = frame(2, [aside, 0.0, behind], turn);
+        let hangs = Thing { in_sky, ..frame(2, [aside, 0.0, behind], turn) };
         let (sin, cos) = (turn / 2.0).sin_cos();
         let pose = Pose { at: [x, -1.0, z], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
         let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose, in_sky };
@@ -405,34 +405,48 @@ fn a_world_sways_about_a_view() {
         let pose = Pose { at: [6.5, 1.0, -20.0], scale: [2.0; 3], ..Pose::IDENTITY };
         let far = Thing { node: 1, nth: 1, pose, in_sky: true, ..a_cube() };
         let mut things = Things::new(floor, [thing, far, hangs]);
-        things.small = Some(small.clone());
-        things.pictures = [fills(2, &pink)].into();
+        // The picture beside looks smaller.
+        things.small = is_view.then(|| small.clone());
+        things.pictures = (!is_view).then(|| fills(0, &pink)).into_iter().chain([fills(2, &pink)]).collect();
         let world = begun(&card, &gpu, &things);
         hung(&card, &gpu, &scene(Duration::ZERO, None), &world);
         world
     };
     let right = Some(Leans::To([1.0, 0.0]));
     let far = -2.7_f32.to_radians();
-    for (floor, in_sky, leans, turn) in
-        [(false, false, None, 0.0), (true, false, right, 0.0), (false, true, right, 0.0), (false, false, right, far)]
-    {
-        let world = made(floor, in_sky, 0.0);
-        let mut places = vec![Place::new(&Pose::IDENTITY); PLACES];
+    for (floor, in_sky, is_view, leans, turn) in [
+        (false, false, true, None, 0.0),
+        (true, false, true, right, 0.0),
+        (false, true, true, right, 0.0),
+        (false, false, true, right, far),
+        (true, false, false, right, 0.0),
+        (false, false, false, right, far),
+    ] {
+        let world = made(floor, in_sky, is_view, 0.0);
+        let (eyes, mut places) = (scene(Duration::ZERO, None).eyes(SIZE), vec![Place::new(&Pose::IDENTITY); PLACES]);
         let swings = (0..500).filter(|n| {
-            world.places(millis(10 * n), leans, &mut places);
+            world.places(millis(10 * n), leans, &eyes, &mut places);
             world.goes_on()
         });
         assert_eq!(swings.count() > 0, turn != 0.0);
         let is = seen(&card, &gpu, &scene(millis(5000), leans), &world);
-        let of = seen(&card, &gpu, &scene(millis(5000), None), &made(floor, in_sky, turn));
+        let of = seen(&card, &gpu, &scene(millis(5000), None), &made(floor, in_sky, is_view, turn));
         assert!(is.iter().filter(|[r, g, b]| r.min(b) > &230 && g < &25).count() > 500);
-        assert!(near_all(&is, &of) && !world.goes_on(), "{floor} {in_sky} {leans:?}");
+        assert!(near_all(&is, &of) && !world.goes_on(), "{floor} {in_sky} {is_view} {leans:?}");
+        if !is_view && !floor {
+            // It stays there as that picture is to be another, which is still to come: the other one is there by now.
+            let next = Fills { picture: None, ..fills(0, &pink) };
+            world.fills([next, fills(2, &pink)].into());
+            hung(&card, &gpu, &scene(millis(5010), leans), &world);
+            world.places(millis(5010), leans, &eyes, &mut places);
+            assert!(!world.goes_on());
+        }
     }
 }
 
 /// This picture, on the screen of a `board` of this node.
 fn fills(node: u64, png: &s4_rui::Picture) -> Fills {
-    let picture = Arc::new(Picture::new(png.reference(), Bytes(png.bytes().to_vec())).unwrap());
+    let picture = Some(Arc::new(Picture::new(png.reference(), Bytes(png.bytes().to_vec())).unwrap()));
     Fills { node, screen: "front".into(), picture }
 }
 
@@ -447,7 +461,7 @@ fn frame(node: u64, [x, y, z]: [f32; 3], turn: f32) -> Thing {
 /// Draws the world until its pictures are there, and says how many frames that took.
 fn hung(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: &Arc<World>) -> usize {
     let (mut target, _) = buffer(card, gpu, 64, 64);
-    let comes = || world.pictures().iter().any(|on| on.picture.comes());
+    let comes = || world.pictures().iter().any(|on| on.picture.as_ref().is_some_and(|picture| picture.comes()));
     iter::from_fn(|| comes().then(|| drawn(gpu.draw(&mut target, scene, Some(world)).unwrap()))).count()
 }
 
@@ -513,7 +527,7 @@ fn pictures_fill_things_screens() {
     let mut next = png(2).bytes().to_vec();
     next.truncate(60);
     let broken =
-        Fills { picture: Arc::new(Picture::new(png(2).reference(), Bytes(next)).unwrap()), ..fills(2, &png(2)) };
+        Fills { picture: Some(Arc::new(Picture::new(png(2).reference(), Bytes(next)).unwrap())), ..fills(2, &png(2)) };
     let large = painted([2000, 1000], |_| [0.0, 0.0, 1.0, 1.0]);
     things.pictures = [fills(1, &large), broken].into();
     assert!(Arc::ptr_eq(backdrop.world(Some(&things)).unwrap(), &world));
