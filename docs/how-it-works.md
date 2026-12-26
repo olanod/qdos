@@ -64,7 +64,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below. The events of the
+  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
+  ("Wi-Fi"). The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -827,19 +828,27 @@ time through a restart, until an honest answer.
 ### Wi-Fi
 
 The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
-there are none, no radio listens. Then each wireless interface listens on every channel that the
-rules for the radio leave open, until a known network is heard, with a wait between two looks of
-1 s and up to 32 s. It tries the strongest three access points of each known network, and is
-configured as an Ethernet interface is once one let it in. When a connection ends, it joins the
-same access point again at once, and keeps its addresses if that takes no more than 3 s. The
-apps see the link go and come, but stay connected. As there may be another network behind the
-access point by now, a server is asked whether the lease still counts. If joining fails, the
-interface is taken down, so that no address of the network is left, and listens again. It also
-does so if the connection after such a quick return lasts less than a minute: an access point
-that keeps sending us away would keep us from the others. Only networks with a WPA2 password
-count, as nothing would prove that an open one is ours. A radio that listens sends nothing, so
-nobody learns that we are there. The log never names a network, as that would tell where the
-device is.
+there are none, no radio listens unless an app asks for a list. Then each wireless interface
+listens on every channel that the rules for the radio leave open, until a known network is
+heard, with a wait between two looks of 1 s and up to 32 s. It tries the strongest three access
+points of each known network, and is configured as an Ethernet interface is once one let it in.
+When a connection ends, it joins the same access point again at once, and keeps its addresses
+if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
+may be another network behind the access point by now, a server is asked whether the lease
+still counts. If joining fails, the interface is taken down, so that no address of the network
+is left, and listens again. It also does so if the connection after such a quick return lasts
+less than a minute: an access point that keeps sending us away would keep us from the others.
+Only networks with a WPA2 password count, as nothing would prove that an open one is ours. A
+radio that listens sends nothing, so nobody learns that we are there. The log never names a
+network, as that would tell where the device is.
+
+**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
+it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
+what one look hears, and the known networks; only the app that asks gets it, as it tells where
+the device is. To join a network ends the connection before it. The password goes to the store
+once it has let us in: a wrong one is never kept. A request that fails says why. If the store
+is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
+(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as

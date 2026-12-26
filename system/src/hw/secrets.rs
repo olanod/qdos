@@ -59,9 +59,31 @@ impl Secrets {
     /// Keeps the secret, in place of one of the same name, and returns once it is on the disk.
     /// If the file is damaged this fails, and leaves it as it is, for what may still be in it.
     pub fn set(&self, name: &[u8], secret: Secret) -> io::Result<()> {
+        self.change(|all| _ = all.insert(name.to_vec(), secret))
+    }
+
+    /// Forgets the secret, if there is one, as [`Self::set`] keeps it. A damaged file that was put
+    /// aside may have it too, and is deleted.
+    pub fn remove(&self, name: &[u8]) -> io::Result<()> {
+        self.change(|all| _ = all.remove(name))?;
+        storage::delete_aside(&self.dir, self.owner)
+    }
+
+    /// If the file is damaged it is put aside, and there are no secrets then. If not, one that was
+    /// put aside before is deleted.
+    pub fn start_over(&self) -> io::Result<()> {
+        let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.load() {
+            Err(e) if e.kind() == ErrorKind::InvalidData => storage::put_aside(&self.dir, self.owner),
+            Err(e) => Err(e),
+            Ok(_) => storage::delete_aside(&self.dir, self.owner),
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut BTreeMap<Vec<u8>, Secret>)) -> io::Result<()> {
         let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.load()?;
-        all.insert(name.to_vec(), secret);
+        change(&mut all);
         let bytes = Zeroizing::new(storage::encode(&all));
         if bytes.len() > storage::RECORD_MAX {
             return Err(io::Error::other(format!("{} has too many secrets", self.owner)));
@@ -124,6 +146,40 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_forgotten_alone() {
+        let store = empty("forgotten");
+        store.remove(b"home").unwrap();
+        set(&store, b"home", "first");
+        set(&store, b"work", "other");
+        store.remove(b"home").unwrap();
+        assert_eq!(store.names().unwrap(), [b"work"]);
+        assert_eq!(get(&store, b"work").as_deref(), Some("other"));
+    }
+
+    /// Only a damaged file is put aside, until something is forgotten or it starts over again.
+    #[test]
+    fn to_start_over_puts_a_damaged_file_aside() {
+        let store = empty("start over");
+        store.start_over().unwrap();
+        set(&store, b"home", "password");
+        store.start_over().unwrap();
+        assert_eq!(get(&store, b"home").as_deref(), Some("password"));
+        fs::write(store.dir.join("wifi"), b"damaged").unwrap();
+        store.start_over().unwrap();
+        assert!(store.names().unwrap().is_empty());
+        let aside = store.dir.join("wifi.damaged");
+        assert_eq!(fs::read(&aside).unwrap(), b"damaged");
+        set(&store, b"home", "new");
+        assert_eq!(get(&store, b"home").as_deref(), Some("new"));
+        store.start_over().unwrap();
+        assert!(!aside.exists());
+        fs::write(&aside, b"damaged").unwrap();
+        store.remove(b"work").unwrap();
+        assert!(!aside.exists());
+        assert_eq!(get(&store, b"home").as_deref(), Some("new"));
+    }
+
+    #[test]
     fn secrets_set_at_once_are_all_kept() {
         let store = empty("at once");
         std::thread::scope(|scope| {
@@ -179,6 +235,7 @@ mod tests {
                 store.get(b"home").err().unwrap(),
                 store.names().unwrap_err(),
                 store.set(b"work", Secret::new(b"new".into())).unwrap_err(),
+                store.remove(b"home").unwrap_err(),
             ] {
                 assert_eq!(error.to_string(), "the secrets of wifi are damaged");
             }

@@ -69,10 +69,18 @@ pub enum Event {
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
 /// a second open of it is not its master; an input device one app grabs, the
 /// others do not hear; a render node is one user's; an interface one file claims;
-/// most sound streams open once; and the user stands in one world at a time. Until the
-/// system shares them (#13).
-pub const EXCLUSIVE: [Grant; 7] =
-    [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses, Grant::Microphone, Grant::Speaker, Grant::World];
+/// most sound streams open once; the user stands in one world at a time; and one app is
+/// enough to be told the passwords of networks. Until the system shares them (#13).
+pub const EXCLUSIVE: [Grant; 8] = [
+    Grant::Display,
+    Grant::Input,
+    Grant::Gpu,
+    Grant::Glasses,
+    Grant::Microphone,
+    Grant::Speaker,
+    Grant::World,
+    Grant::Wifi,
+];
 
 /// Why apps are not ones a system runs.
 #[derive(Debug, PartialEq)]
@@ -190,6 +198,9 @@ pub enum Grant {
     /// A folder of the app's own on the root, for its files from one start to the next
     /// ([`Update::Folder`](crate::Update::Folder)).
     Keep,
+    /// To list the Wi-Fi networks, join one and forget it ([`wifi`](crate::wifi)): without it that is
+    /// `Refused`. It is the shell's, so that no other app is told a password.
+    Wifi,
 }
 
 impl fmt::Display for Grant {
@@ -206,6 +217,7 @@ impl fmt::Display for Grant {
             Grant::Say => "say",
             Grant::World => "world",
             Grant::Keep => "keep",
+            Grant::Wifi => "wifi",
         };
         f.write_str(name)
     }

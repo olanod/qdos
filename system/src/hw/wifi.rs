@@ -3,16 +3,18 @@
 //! (`wifi/`): one for each look, and one for each connection.
 //!
 //! A look only listens: it sends nothing, so it is allowed on every channel that the rules
-//! for the radio leave open, and tells nobody that we are there. None is made without a
-//! network that we know.
+//! for the radio leave open, and tells nobody that we are there. One is made only for a
+//! network that we know, or as an app asks what there is.
 
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
-    io,
+    collections::{BTreeMap, HashMap, HashSet},
+    future::pending,
+    io::{self, ErrorKind},
     os::fd::{AsFd, AsRawFd},
     path::Path,
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,23 +22,31 @@ use conduits::{
     Conduit, Message,
     tokio::{recv, send},
 };
-use qdos::network::InterfaceInfo;
+use qdos::{
+    Reply,
+    network::InterfaceInfo,
+    wifi::{Failure, Network as Listed, Password, Request},
+};
 use rustix::thread::UnshareFlags;
 use tokio::{
     io::unix::AsyncFd,
-    sync::watch,
-    task::AbortHandle,
+    sync::{Mutex, mpsc, oneshot, watch},
+    task::{AbortHandle, spawn_blocking},
     time::{sleep, timeout},
 };
 use tracing::{info, warn};
 use wifi::{ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
 
 use self::{
-    join::{Ended, join},
+    join::{Ended, Entrance, is_of_password, join},
     nl80211::{AccessPoint, Nl80211},
 };
-use super::{confined_cgroup, link, secrets::Secrets};
+use super::{
+    confined_cgroup, link,
+    secrets::{Secret, Secrets},
+};
 use crate::{
+    app::AboutWifi,
     child::{Backoff, Child, Exit, STABLE},
     network::link::set_link_up,
 };
@@ -59,71 +69,427 @@ const ENTRIES_MAX: usize = 512;
 /// anyone can take the name, and each takes up to 20 s to fail.
 const TRIES: usize = 3;
 
+/// The most networks that are listed, besides those that we know.
+const LISTED: usize = 64;
+
 /// The wireless interfaces, each with the task that keeps it in a network we know.
 pub struct Wifi {
-    known: watch::Sender<Vec<Name>>,
-    attended: HashMap<String, AbortHandle>,
+    /// Whether `/qdos` is there, with what we know.
+    mounted: watch::Sender<bool>,
+    attended: BTreeMap<String, Attended>,
+}
+
+struct Attended {
+    task: AbortHandle,
+    asked: mpsc::Sender<AboutWifi>,
 }
 
 impl Wifi {
     /// None if the image lacks the program that reads what is heard.
     pub fn new() -> Option<Self> {
-        Path::new(PROGRAM).exists().then(|| Self { known: watch::Sender::default(), attended: HashMap::new() })
+        Path::new(PROGRAM).exists().then(|| Self { mounted: watch::Sender::default(), attended: BTreeMap::new() })
     }
 
-    /// Learns which networks we know, now that `/qdos` is there.
+    /// Learns that `/qdos` is there.
     pub fn root_mounted(&self) {
-        match Secrets::of(SECRETS).names() {
-            Ok(names) => _ = self.known.send_replace(names.into_iter().flat_map(Name::try_from).collect()),
-            Err(e) => warn!("No Wi-Fi network is known: {e}"),
-        }
+        self.mounted.send_replace(true);
     }
 
     pub fn added(&mut self, info: &InterfaceInfo) {
-        let task = tokio::spawn(attend(info.clone(), self.known.subscribe()));
-        self.attended.insert(info.name.clone(), task.abort_handle());
+        let (tell, asked) = mpsc::channel(4);
+        let (info, mounted) = (info.clone(), self.mounted.subscribe());
+        let name = info.name.clone();
+        let task = tokio::spawn(Attendant { info, mounted, asked, radio: Radio::default() }.attend()).abort_handle();
+        self.attended.insert(name, Attended { task, asked: tell });
     }
 
     pub fn removed(&mut self, name: &str) {
-        if let Some(task) = self.attended.remove(name) {
-            task.abort();
+        if let Some(attended) = self.attended.remove(name) {
+            attended.task.abort();
+        }
+    }
+
+    /// Does what an app asks, with the first interface if there are several. But each forgets a
+    /// network, as each may be in it.
+    pub fn ask(&self, AboutWifi { request, answer }: AboutWifi) {
+        let Some(first) = self.attended.values().next() else {
+            let _ = answer.send(Reply::Wifi(Failure::NoRadio));
+            return;
+        };
+        // If there is no room the answer is dropped, which refuses it.
+        if !matches!(request, Request::Forget(_)) {
+            let _ = first.asked.try_send(AboutWifi { request, answer });
+            return;
+        }
+        let ask = |attended: &Attended| {
+            let (answer, answered) = oneshot::channel();
+            let _ = attended.asked.try_send(AboutWifi { request: request.clone(), answer });
+            answered
+        };
+        let answers: Vec<_> = self.attended.values().map(ask).collect();
+        tokio::spawn(async move {
+            let mut all = Reply::Ok;
+            for answered in answers {
+                let reply = answered.await.unwrap_or(Reply::Refused);
+                if matches!(all, Reply::Ok) {
+                    all = reply;
+                }
+            }
+            let _ = answer.send(all);
+        });
+    }
+}
+
+/// What the tasks of an interface share.
+#[derive(Clone, Default)]
+struct Radio {
+    /// Held while the radio listens, or lets itself in: it can't do both at once.
+    air: Arc<Mutex<()>>,
+    /// The network that we are in.
+    joined: watch::Sender<Option<Name>>,
+}
+
+/// Keeps an interface in a network that we know.
+struct Attendant {
+    info: InterfaceInfo,
+    mounted: watch::Receiver<bool>,
+    asked: mpsc::Receiver<AboutWifi>,
+    radio: Radio,
+}
+
+/// A network that the user chose.
+struct Choice {
+    name: Name,
+    /// None if it is kept.
+    password: Option<Password>,
+    answer: oneshot::Sender<Reply>,
+}
+
+/// What requests have a connection end for.
+#[derive(Default)]
+struct Next {
+    /// Its network is forgotten: these are answered once we are out of it.
+    forgotten: Vec<oneshot::Sender<Reply>>,
+    join: Option<Choice>,
+}
+
+impl Next {
+    fn is_some(&self) -> bool {
+        self.join.is_some() || !self.forgotten.is_empty()
+    }
+
+    /// The password of `name` is deleted, while we are in the network `current` or try to.
+    fn forget(&mut self, name: &Name, current: Option<&Name>, answer: oneshot::Sender<Reply>) {
+        // It would be kept again.
+        self.join.take_if(|choice| choice.name == *name);
+        if current == Some(name) {
+            self.forgotten.push(answer);
+        } else {
+            let _ = answer.send(Reply::Ok);
         }
     }
 }
 
-/// Once there are networks that are known, looks for one and joins it, again and again: after a
-/// look without one, and after a connection that ended, it waits, up to 32 s.
-async fn attend(info: InterfaceInfo, mut known: watch::Receiver<Vec<Name>>) {
-    let interface = &info.name;
-    let (mut backoff, mut told) = (Backoff::default(), None);
-    // Fails once the devices' task has ended, as the system stops.
-    let Ok(known) = known.wait_for(|known| !known.is_empty()).await.map(|known| known.clone()) else { return };
-    info!("{interface}: listens for {} known network(s)", known.len());
-    loop {
-        // A task of its own, which ends its process also if this one is aborted.
-        let looked = tokio::spawn(look(interface.clone(), info.index)).await.map_err(io::Error::other).flatten();
-        let mut lasted = Duration::ZERO;
-        match looked {
-            Ok(heard) => {
-                let networks = heard.iter().map(|heard| &heard.network).collect::<HashSet<_>>().len();
-                let known: Vec<_> = heard.into_iter().filter(|heard| heard.is_one_of(&known)).collect();
-                // Their names would tell where we are, and can hold anything.
-                match known.first() {
-                    Some(strongest) => {
-                        let signal = strongest.access_point.signal / 100;
-                        info!("{interface}: {networks} network(s) heard, a known one among them, at {signal} dBm");
-                    }
-                    None if told != Some(networks) => {
-                        info!("{interface}: {networks} network(s) heard, no known one among them");
-                    }
-                    None => {}
-                }
-                told = Some(networks);
-                lasted = join_one(&info, known).await;
+impl Attendant {
+    /// Looks for a network that is known, or was chosen, and joins it, again and again: after a look
+    /// without one, and after a connection that ended, it waits, up to 32 s. While there is none it
+    /// waits until there is.
+    async fn attend(mut self) {
+        let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
+        let mut choice = None;
+        loop {
+            let known = known().await.unwrap_or_else(|e| {
+                warn!("No Wi-Fi network is known: {e}");
+                vec![]
+            });
+            if known.is_empty() && choice.is_none() {
+                choice = self.rest(None).await;
+                continue;
             }
-            Err(e) => warn!("{interface}: no networks heard: {e}"),
+            let interface = &self.info.name;
+            if known.len() != listens_for {
+                listens_for = known.len();
+                info!("{interface}: listens for {listens_for} known network(s)");
+            }
+            let air = self.radio.air.lock().await;
+            // A task of its own, which ends its process also if this one is aborted.
+            let looked = tokio::spawn(look(interface.clone(), self.info.index)).await.map_err(io::Error::other).flatten();
+            drop(air);
+            let mut lasted = Duration::ZERO;
+            match (looked, choice.take()) {
+                (Ok(heard), Some(chosen)) => {
+                    let (joinable, other): (Vec<_>, Vec<_>) = heard
+                        .into_iter()
+                        .filter(|heard| heard.network.name == chosen.name)
+                        .partition(|heard| heard.network.security == Security::Wpa2);
+                    match joinable.is_empty() {
+                        true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
+                        false => (lasted, choice) = self.join_one(joinable, Some(chosen)).await,
+                    }
+                    backoff = Backoff::default();
+                }
+                (Ok(heard), None) => {
+                    let networks = heard.iter().map(|heard| &heard.network).collect::<HashSet<_>>().len();
+                    let known: Vec<_> = heard.into_iter().filter(|heard| heard.is_one_of(&known)).collect();
+                    // Their names would tell where we are, and can hold anything.
+                    match known.first() {
+                        Some(strongest) => {
+                            let signal = strongest.access_point.signal / 100;
+                            info!("{interface}: {networks} network(s) heard, a known one among them, at {signal} dBm");
+                        }
+                        None if told != Some(networks) => {
+                            info!("{interface}: {networks} network(s) heard, no known one among them");
+                        }
+                        None => {}
+                    }
+                    told = Some(networks);
+                    (lasted, choice) = self.join_one(known, None).await;
+                }
+                (Err(e), chosen) => {
+                    warn!("{interface}: no networks heard: {e}");
+                    if let Some(chosen) = chosen {
+                        chosen.failed(Failure::NoRadio);
+                    }
+                }
+            }
+            if choice.is_none() {
+                choice = self.rest(Some(backoff.next(lasted, false))).await;
+            }
         }
-        sleep(backoff.next(lasted, false)).await;
+    }
+
+    /// Joins the first of the networks that can be, the one of `choice` if there is one, and returns
+    /// once we are out of it, with how long we were in it, and what the user chose instead.
+    async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
+        keep_first(&mut heard);
+        let mut failure = Failure::NoAnswer;
+        for Heard { network, access_point } in heard {
+            let (mut lasted, mut again) = (Duration::ZERO, false);
+            let next = loop {
+                let (Ended { after, why }, next) = self.join(&network.name, &access_point, &mut choice).await;
+                if after.is_zero() {
+                    warn!("{}: a known network is not joined: {why}", self.info.name);
+                    if is_of_password(&why) {
+                        failure = Failure::WrongPassword;
+                    }
+                    break next;
+                }
+                warn!("{}: out of the network after {} s: {why}", self.info.name, after.as_secs());
+                lasted = after;
+                // At the same access point, without a look: if that lets us in soon, the interface
+                // still has its addresses. But one that ends us each time is not to keep us from the
+                // others.
+                if next.is_some() || again && after < STABLE {
+                    break next;
+                }
+                again = true;
+            };
+            // Before any other network, so that no address of this one is left. Not while a list is
+            // made, which that would cut short.
+            let air = self.radio.air.lock().await;
+            if let Err(e) = link::set_down(self.info.index).await {
+                warn!("{}: not taken down after the connection: {e}", self.info.name);
+            }
+            drop(air);
+            let ends = next.is_some();
+            for answer in next.forgotten {
+                let _ = answer.send(Reply::Ok);
+            }
+            if ends || !lasted.is_zero() {
+                return (lasted, next.join);
+            }
+        }
+        if let Some(choice) = choice {
+            choice.failed(failure);
+        }
+        (Duration::ZERO, None)
+    }
+
+    /// One connection, until it ends or a request ends it. Answers `choice` once we are in.
+    async fn join(&mut self, name: &Name, to: &AccessPoint, choice: &mut Option<Choice>) -> (Ended, Next) {
+        let (told, mut entered) = mpsc::channel(1);
+        let (leave, left) = oneshot::channel();
+        let mut leave = Some(leave);
+        let password = choice.as_ref().and_then(|choice| choice.password.clone());
+        let entrance = Entrance { told, air: self.radio.air.clone().lock_owned().await };
+        // A task of its own, as above.
+        let mut joined = tokio::spawn(join(self.info.clone(), name.clone(), password, to.clone(), entrance, left));
+        let mut next = Next::default();
+        let ended = loop {
+            tokio::select! {
+                // First that we got in, then that we are out.
+                biased;
+                Some(()) = entered.recv() => {
+                    self.radio.joined.send_replace(Some(name.clone()));
+                    if let Some(choice) = choice.take() {
+                        choice.keep().await;
+                    }
+                }
+                ended = &mut joined => break ended,
+                Some(asked) = self.asked.recv() => {
+                    self.handle(asked, Some(name), &mut next).await;
+                    if next.is_some() {
+                        // Not kept either, should we get in at this moment.
+                        *choice = None;
+                        leave = None;
+                    }
+                }
+            }
+        };
+        drop(leave);
+        self.radio.joined.send_replace(None);
+        (ended.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) }), next)
+    }
+
+    /// Does what is asked for `wait`, or until `/qdos` is there. Returns earlier if a network is
+    /// chosen, with that.
+    async fn rest(&mut self, wait: Option<Duration>) -> Option<Choice> {
+        let over = async {
+            match wait {
+                Some(wait) => sleep(wait).await,
+                None => pending().await,
+            }
+        };
+        tokio::pin!(over);
+        loop {
+            tokio::select! {
+                () = &mut over => return None,
+                Ok(()) = self.mounted.changed() => return None,
+                Some(asked) = self.asked.recv() => {
+                    let mut next = Next::default();
+                    self.handle(asked, None, &mut next).await;
+                    if next.join.is_some() {
+                        return next.join;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Does what an app asks, while we are in the network `current` or try to. `next` becomes what
+    /// that is to end for.
+    async fn handle(&self, AboutWifi { request, answer }: AboutWifi, current: Option<&Name>, next: &mut Next) {
+        match request {
+            Request::List => _ = tokio::spawn(list(self.info.clone(), self.radio.clone(), answer)),
+            Request::Join { name, password } => {
+                let choice = Choice { name, password, answer };
+                // Before we leave the network that we are in.
+                match known().await {
+                    Err(e) => choice.failed(failure(&e)),
+                    Ok(known) if choice.password.is_none() && !known.contains(&choice.name) => {
+                        choice.failed(Failure::NoPassword);
+                    }
+                    Ok(_) => next.join = Some(choice),
+                }
+            }
+            Request::Forget(name) => {
+                let forgotten = name.clone();
+                match secrets(move |secrets| secrets.remove(forgotten.as_ref())).await {
+                    Ok(()) => next.forget(&name, current, answer),
+                    failed => _ = answer.send(reply(failed)),
+                }
+            }
+            Request::StartOver => _ = answer.send(reply(secrets(Secrets::start_over).await)),
+        }
+    }
+}
+
+impl Choice {
+    fn failed(self, why: Failure) {
+        let _ = self.answer.send(Reply::Wifi(why));
+    }
+
+    /// We are in: the password was right, and is kept.
+    async fn keep(self) {
+        let Self { name, password, answer } = self;
+        let kept = match password {
+            Some(password) => {
+                let secret = Secret::new(password.expose().into());
+                secrets(move |secrets| secrets.set(name.as_ref(), secret)).await
+            }
+            None => Ok(()),
+        };
+        let _ = answer.send(reply(kept));
+    }
+}
+
+/// The networks whose password we have.
+async fn known() -> io::Result<Vec<Name>> {
+    Ok(secrets(Secrets::names).await?.into_iter().flat_map(Name::try_from).collect())
+}
+
+/// Does something with the passwords, on a thread that may wait for the disk.
+async fn secrets<T: Send + 'static>(work: impl FnOnce(&Secrets) -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    spawn_blocking(move || work(&Secrets::of(SECRETS))).await.map_err(io::Error::other)?
+}
+
+/// What an app is told of a change of the passwords.
+fn reply(changed: io::Result<()>) -> Reply {
+    match changed {
+        Ok(()) => Reply::Ok,
+        Err(e) => Reply::Wifi(failure(&e)),
+    }
+}
+
+/// What an app is told of the passwords' failure, which is logged.
+fn failure(e: &io::Error) -> Failure {
+    warn!("The Wi-Fi passwords: {e}");
+    match e.kind() {
+        ErrorKind::InvalidData => Failure::Damaged,
+        _ => Failure::Store,
+    }
+}
+
+/// Listens, also while we are in a network, and answers with what is heard and known.
+async fn list(info: InterfaceInfo, radio: Radio, answer: oneshot::Sender<Reply>) {
+    let _air = radio.air.lock().await;
+    // The app may have gone while others used the radio.
+    if answer.is_closed() {
+        return;
+    }
+    let reply = match (look(info.name.clone(), info.index).await, known().await) {
+        (Ok(heard), known) => Reply::Networks(listed(heard, &known.unwrap_or_default(), radio.joined.borrow().as_ref())),
+        (Err(e), _) => {
+            warn!("{}: no networks heard: {e}", info.name);
+            Reply::Wifi(Failure::NoRadio)
+        }
+    };
+    let _ = answer.send(reply);
+}
+
+/// Each network of those `heard`, the strongest first, then the others that are `known`; but before
+/// all the one that we have `joined`.
+fn listed(heard: Vec<Heard>, known: &[Name], joined: Option<&Name>) -> Vec<Listed> {
+    let mut seen = HashSet::new();
+    let heard = heard.into_iter().filter(|heard| seen.insert(heard.network.clone())).take(LISTED);
+    let heard = heard.map(|heard| (Some(strength(heard.access_point.signal)), heard.network));
+    let mut all: Vec<_> = heard.collect();
+    for name in known {
+        let network = Network { name: name.clone(), security: Security::Wpa2 };
+        if all.iter().all(|(_, other)| *other != network) {
+            all.push((None, network));
+        }
+    }
+    let ours = |network: &Network, name: &Name| network.security == Security::Wpa2 && network.name == *name;
+    let listed = all.into_iter().map(|(strength, network)| Listed {
+        strength,
+        known: known.iter().any(|name| ours(&network, name)),
+        joined: joined.is_some_and(|name| ours(&network, name)),
+        name: network.name,
+        security: network.security,
+    });
+    let mut listed: Vec<_> = listed.collect();
+    listed.sort_by_key(|network| !network.joined);
+    listed
+}
+
+/// Of a signal in hundredths of a dBm, from 1 to 4.
+fn strength(signal: i32) -> u8 {
+    match signal / 100 {
+        -60.. => 4,
+        -70.. => 3,
+        -80.. => 2,
+        _ => 1,
     }
 }
 
@@ -137,47 +503,13 @@ fn keep_first(known: &mut Vec<Heard>) {
     });
 }
 
-/// Joins the first of the networks that can be, and returns once we are out of it, with how long
-/// we were in it.
-async fn join_one(info: &InterfaceInfo, mut known: Vec<Heard>) -> Duration {
-    keep_first(&mut known);
-    for Heard { network, access_point } in known {
-        let (mut lasted, mut again) = (Duration::ZERO, false);
-        loop {
-            // A task of its own, as above.
-            let joined = tokio::spawn(join(info.clone(), network.name.clone(), access_point.clone())).await;
-            let Ended { after, why } = joined.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) });
-            if after.is_zero() {
-                warn!("{}: a known network is not joined: {why}", info.name);
-                break;
-            }
-            warn!("{}: out of the network after {} s: {why}", info.name, after.as_secs());
-            lasted = after;
-            // At the same access point, without a look: if that lets us in soon, the interface still
-            // has its addresses. But one that ends us each time is not to keep us from the others.
-            if again && after < STABLE {
-                break;
-            }
-            again = true;
-        }
-        // Before any other network, so that no address of this one is left.
-        if let Err(e) = link::set_down(info.index).await {
-            warn!("{}: not taken down after the connection: {e}", info.name);
-        }
-        if !lasted.is_zero() {
-            return lasted;
-        }
-    }
-    Duration::ZERO
-}
-
 /// An access point that was heard, and its network.
 ///
 /// The network comes from the process that read it, which
 /// an access point may have taken over: then it can be any other, and we may try to join
 /// that access point as one that we know. No more than if it had simply given itself that
 /// name, as each can: the handshake fails where the password isn't known. The name serves for
-/// nothing but to tell the networks that we know, and later for the user to choose by.
+/// nothing but to tell the networks that we know, and for the user to choose by.
 struct Heard {
     network: Network,
     access_point: AccessPoint,
@@ -284,6 +616,7 @@ mod tests {
     use super::*;
     use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType, socketpair};
     use std::os::fd::OwnedFd;
+    use tokio::sync::oneshot::error::TryRecvError;
     use wifi::Entry;
 
     fn heard(elements: Vec<u8>, signal: i32) -> AccessPoint {
@@ -298,6 +631,107 @@ mod tests {
     fn sockets() -> (AsyncFd<SystemEnd>, OwnedFd) {
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
         (AsyncFd::new(SystemEnd::try_from(ours).unwrap()).unwrap(), theirs)
+    }
+
+    /// A choice of the network `name`, and where its answer comes.
+    fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
+        let (answer, answered) = oneshot::channel();
+        (Choice { name: Name::try_from(name.as_bytes().to_vec()).unwrap(), password: None, answer }, answered)
+    }
+
+    /// Whichever comes first: to join another network and to forget the one that we are in are both
+    /// done.
+    #[test]
+    fn a_network_is_forgotten_and_another_joined() {
+        for forgotten_first in [true, false] {
+            let mut next = Next::default();
+            let (ours, _) = choice("ours");
+            let (other, mut joined) = choice("other");
+            let (answer, mut forgotten) = oneshot::channel();
+            if forgotten_first {
+                next.forget(&ours.name, Some(&ours.name), answer);
+                next.join = Some(other);
+            } else {
+                next.join = Some(other);
+                next.forget(&ours.name, Some(&ours.name), answer);
+            }
+            assert!(next.join.is_some());
+            assert!(matches!(joined.try_recv(), Err(TryRecvError::Empty)));
+            // Told once we are out of it.
+            assert!(matches!(forgotten.try_recv(), Err(TryRecvError::Empty)));
+            assert_eq!(next.forgotten.len(), 1);
+        }
+    }
+
+    /// One that we are not in is forgotten at once. If it was to be joined next, it isn't.
+    #[test]
+    fn a_forgotten_network_is_not_joined_next() {
+        let (other, mut joined) = choice("other");
+        let (name, (ours, _)) = (other.name.clone(), choice("ours"));
+        let (answer, mut forgotten) = oneshot::channel();
+        let mut next = Next { join: Some(other), ..Next::default() };
+        next.forget(&name, Some(&ours.name), answer);
+        assert!(!next.is_some());
+        assert!(matches!(forgotten.try_recv(), Ok(Reply::Ok)));
+        assert!(matches!(joined.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    /// Each interface is asked to forget a network, and the answer is Ok only if each has. For the
+    /// rest the first is asked.
+    #[tokio::test]
+    async fn every_interface_forgets_a_network() {
+        let (mut wifi, mut asked) = (Wifi { mounted: watch::Sender::default(), attended: BTreeMap::new() }, vec![]);
+        for name in ["wlan0", "wlan1"] {
+            let (tell, told) = mpsc::channel(1);
+            let task = tokio::spawn(async {}).abort_handle();
+            wifi.attended.insert(name.into(), Attended { task, asked: tell });
+            asked.push(told);
+        }
+        let ask = |request| {
+            let (answer, answered) = oneshot::channel();
+            wifi.ask(AboutWifi { request, answer });
+            answered
+        };
+        let (Choice { name, .. }, _) = choice("ours");
+        for (second, all) in [(Reply::Ok, true), (Reply::Refused, false)] {
+            let answered = ask(Request::Forget(name.clone()));
+            for (asked, reply) in asked.iter_mut().zip([Reply::Ok, second]) {
+                let AboutWifi { request, answer } = asked.try_recv().unwrap();
+                assert_eq!(request, Request::Forget(name.clone()));
+                answer.send(reply).unwrap();
+            }
+            assert_eq!(matches!(answered.await, Ok(Reply::Ok)), all);
+        }
+        drop(ask(Request::List));
+        assert_eq!(asked[0].try_recv().unwrap().request, Request::List);
+        assert!(asked[1].try_recv().is_err());
+    }
+
+    #[test]
+    fn the_list_has_each_network_once_and_ours_first() {
+        let name = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
+        let heard = |of: &str, security, signal| Heard {
+            network: Network { name: name(of), security },
+            access_point: AccessPoint { signal, ..heard(vec![], 0) },
+        };
+        let all = vec![
+            heard("near", Security::Open, -4000),
+            // Has the name of ours, but not its security.
+            heard("ours", Security::Open, -5000),
+            heard("ours", Security::Wpa2, -6500),
+            heard("near", Security::Open, -7000),
+            heard("far", Security::Other, -9000),
+        ];
+        let entry = |of, security, strength, known, joined| Listed { name: name(of), security, strength, known, joined };
+        assert_eq!(listed(all, &[name("away"), name("ours")], Some(&name("ours"))), [
+            entry("ours", Security::Wpa2, Some(3), true, true),
+            entry("near", Security::Open, Some(4), false, false),
+            entry("ours", Security::Open, Some(4), false, false),
+            entry("far", Security::Other, Some(1), false, false),
+            entry("away", Security::Wpa2, None, true, false),
+        ]);
+        let many = (0..100).map(|n| heard(&n.to_string(), Security::Wpa2, 0)).collect();
+        assert_eq!(listed(many, &[name("99")], None).len(), LISTED + 1);
     }
 
     #[tokio::test]

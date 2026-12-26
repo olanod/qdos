@@ -6,13 +6,19 @@
 //! The kernel lets nothing but the handshake through before that is done, and the link counts as
 //! dormant until then, so that nobody asks for an address too early.
 
-use std::{convert::Infallible, io, os::fd::OwnedFd, time::Duration};
+use std::{
+    convert::Infallible,
+    io::{self, ErrorKind},
+    os::fd::OwnedFd,
+    time::Duration,
+};
 
 use conduits::tokio::{recv, send};
-use qdos::network::InterfaceInfo;
+use qdos::{network::InterfaceInfo, wifi::Password};
 use rustix::net::{self, RecvFlags, SendFlags, SocketType};
 use tokio::{
     io::unix::AsyncFd,
+    sync::{OwnedMutexGuard, mpsc, oneshot},
     task::spawn_blocking,
     time::{Instant, sleep, sleep_until, timeout},
 };
@@ -56,15 +62,43 @@ pub struct Ended {
     pub why: io::Error,
 }
 
-/// Joins the network `name` at the access point `to`, and returns once we are out of it.
-pub async fn join(info: InterfaceInfo, name: Name, to: AccessPoint) -> Ended {
+/// Whether the password may be wrong, by why we didn't get in. The kernel can refuse something by
+/// the same kind of error, but gives a number with it.
+pub fn is_of_password(why: &io::Error) -> bool {
+    why.kind() == ErrorKind::PermissionDenied && why.raw_os_error().is_none()
+}
+
+/// What is done once we are in: `told` is, and then others may use the radio again.
+pub struct Entrance {
+    pub told: mpsc::Sender<()>,
+    pub air: OwnedMutexGuard<()>,
+}
+
+/// Joins the network `name` at the access point `to`, with `password` or else the one that is kept,
+/// and returns once we are out of it: at the latest soon after `leave` is dropped.
+pub async fn join(
+    info: InterfaceInfo,
+    name: Name,
+    password: Option<Password>,
+    to: AccessPoint,
+    entrance: Entrance,
+    leave: oneshot::Receiver<Infallible>,
+) -> Ended {
     let mut since = None;
-    let Err(why) = stay(&info, name, to, &mut since).await;
+    let Err(why) = stay(&info, name, password, to, entrance, leave, &mut since).await;
     Ended { after: since.map_or(Duration::ZERO, |since: Instant| since.elapsed()), why }
 }
 
 /// `since` is when we got in.
-async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Option<Instant>) -> io::Result<Infallible> {
+async fn stay(
+    info: &InterfaceInfo,
+    name: Name,
+    password: Option<Password>,
+    to: AccessPoint,
+    entrance: Entrance,
+    leave: oneshot::Receiver<Infallible>,
+    since: &mut Option<Instant>,
+) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
     // It was taken down after another network, and a socket of an interface that is down fails.
@@ -76,28 +110,50 @@ async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Opt
     // The kernel may take a moment to notice that the link of the connection before is gone, and
     // would take the new one for that.
     wait_for_link(info, false).await?;
-    let key = network_key(name.clone()).await?;
+    let key = network_key(name.clone(), password).await?;
     let process = Confined::start(&format!("wifi-join-{}", info.name), ID, &[JOIN])?;
-    let mut connection = Connection { info, ours, theirs, nl80211, changes, frames, process, since, connected: false };
-    let ended = connection.run(&name, to, key).await;
+    let mut connection = Connection {
+        info,
+        name,
+        ours,
+        theirs,
+        nl80211,
+        changes,
+        frames,
+        process,
+        since,
+        entrance: Some(entrance),
+        connected: false,
+    };
+    let ended = tokio::select! {
+        ended = connection.run(to, key) => ended,
+        _ = leave => Err(io::Error::other("we leave it, as we were asked")),
+    };
     connection.end().await;
     connection.process.end().await;
     ended
 }
 
-/// The key that the password of the network `name` makes. The password goes no further.
-async fn network_key(name: Name) -> io::Result<NetworkKey> {
+/// The key that `password` makes for the network `name`, or the password that is kept. Neither goes
+/// any further.
+async fn network_key(name: Name, password: Option<Password>) -> io::Result<NetworkKey> {
     let made = spawn_blocking(move || {
-        let password = Secrets::of(SECRETS).get(name.as_ref())?;
-        let password = password.ok_or_else(|| io::Error::other("its password is not known any more"))?;
-        NetworkKey::new(password.expose(), name.as_ref())
-            .ok_or_else(|| io::Error::other("what is kept as its password can be none"))
+        let key = match password {
+            Some(password) => NetworkKey::new(password.expose().as_bytes(), name.as_ref()),
+            None => {
+                let kept = Secrets::of(SECRETS).get(name.as_ref())?;
+                let kept = kept.ok_or_else(|| io::Error::other("its password is not known any more"))?;
+                NetworkKey::new(kept.expose(), name.as_ref())
+            }
+        };
+        key.ok_or_else(|| io::Error::other("what is kept as its password can be none"))
     });
     made.await.map_err(io::Error::other)?
 }
 
 struct Connection<'a> {
     info: &'a InterfaceInfo,
+    name: Name,
     ours: Address,
     theirs: Address,
     nl80211: Nl80211,
@@ -105,13 +161,15 @@ struct Connection<'a> {
     frames: AsyncFd<OwnedFd>,
     process: Confined<SystemJoinEnd>,
     since: &'a mut Option<Instant>,
+    /// Until we are in.
+    entrance: Option<Entrance>,
     /// Whether the kernel has a connection.
     connected: bool,
 }
 
 impl Connection<'_> {
-    async fn run(&mut self, name: &Name, to: AccessPoint, key: NetworkKey) -> io::Result<Infallible> {
-        self.nl80211.connect(name, &to).await?;
+    async fn run(&mut self, to: AccessPoint, key: NetworkKey) -> io::Result<Infallible> {
+        self.nl80211.connect(&self.name, &to).await?;
         timeout(CONNECT, self.connected()).await.map_err(|_| io::Error::other("the access point does not answer"))??;
         let join = Join { key, ours: self.ours, theirs: self.theirs, elements: to.entry.elements, nonce: random()? };
         if let Err(what) = within(REPLY, send(&self.process.socket, &Joining::Network(join))).await {
@@ -123,7 +181,8 @@ impl Connection<'_> {
                 change = self.changes.next() => return Err(self.ended(change?)),
                 frame = receive(&self.frames, &self.ours, &self.theirs) => self.answer(frame?).await?,
                 () = sleep_until(deadline), if self.since.is_none() => {
-                    return Err(io::Error::other("the handshake took too long, as with a wrong password"));
+                    let why = "the handshake took too long, as with a wrong password";
+                    return Err(io::Error::new(ErrorKind::PermissionDenied, why));
                 }
             }
         }
@@ -167,7 +226,10 @@ impl Connection<'_> {
             Change::Ended(Some(reason)) => format!("the access point ended it (reason {reason})"),
             _ => "the connection is gone".into(),
         };
-        io::Error::other(if self.since.is_some() { why } else { format!("{why}, as with a wrong password") })
+        match self.since {
+            Some(_) => io::Error::other(why),
+            None => io::Error::new(ErrorKind::PermissionDenied, format!("{why}, as with a wrong password")),
+        }
     }
 
     /// Does what the process says about a frame of the access point.
@@ -212,6 +274,10 @@ impl Connection<'_> {
             wait_for_link(self.info, true).await?;
             *self.since = Some(Instant::now());
             info!("{}: joined a known network", self.info.name);
+            if let Some(Entrance { told, air }) = self.entrance.take() {
+                let _ = told.try_send(());
+                drop(air);
+            }
         }
         Ok(())
     }
@@ -262,6 +328,14 @@ mod tests {
 
     const OURS: Address = [2, 0, 0, 0, 0, 1];
     const THEIRS: Address = [2, 0, 0, 0, 0, 2];
+
+    /// A kernel that refuses something says nothing about the password.
+    #[test]
+    fn only_the_access_point_tells_of_a_wrong_password() {
+        assert!(is_of_password(&io::Error::new(ErrorKind::PermissionDenied, "as with a wrong password")));
+        assert!(!is_of_password(&rustix::io::Errno::PERM.into()));
+        assert!(!is_of_password(&io::Error::other("the access point does not answer")));
+    }
 
     /// Only what the access point sends to us is read. What it sends to all, another's, and what
     /// is too short are left out.
