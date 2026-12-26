@@ -115,11 +115,10 @@ path = "lib/firmware/powervr/LICENSE.powervr"
 [boot]
 image = "qdos-a7z.img"
 kernel = "Image"
-# a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. Both go,
-# for the release's own tree, once DockSeed carries the A7Z's
-# (DockSeed/a7s-linux-mainline#1); theirs will need the empty /dram node added for
-# `sunxi_boot_arisc` below. It has no SD UHS modes, which left the card at 1.8 V
-# through a reset.
+# a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
+# lines of a7z.dts say when it can shrink; it needs its empty /dram node for
+# `sunxi_boot_arisc` below, whatever it is built on. It has no SD UHS modes, which left
+# the card at 1.8 V through a reset.
 dtb_file = "a7z.dtb"
 # The mainline console's name, then the early console the tree's stdout-path names.
 # Every boot that came up had clocks and power domains kept on, and CPU idle off:
