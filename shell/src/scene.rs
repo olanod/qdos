@@ -115,6 +115,14 @@ pub const fn sized(pixels: [u32; 2]) -> Viewport {
     size
 }
 
+/// The size of a panel so `wide`, in pixels, with as many whole lines as `high` has room for, but for no more text
+/// than `VIEWPORT` has.
+pub fn reaching(wide: u32, high: u32) -> Viewport {
+    let size = viewport([wide, high]);
+    let rows = size.rows.min(VIEWPORT.columns * VIEWPORT.rows / size.columns.max(1));
+    Viewport { rows, pixel_height: (rows as f32 * LINE_HEIGHT * BODY).ceil() as u32, ..size }
+}
+
 /// What the keys on the screen have of it, for text of the same size.
 pub(crate) const PAD: Viewport = {
     let (columns, rows) = (55, 11);
