@@ -791,7 +791,7 @@ half the lease on it asks for the lease again. If none is given by its end, or i
 refuses, the address goes, and with it the routes, and it starts over. An interface that
 has an address already, as in a container, is left as it is.
 
-Without a cable the system waits for one. If it is pulled, the address goes at once. When
+Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
