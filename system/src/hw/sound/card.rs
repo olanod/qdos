@@ -93,12 +93,13 @@ async fn set_again(
 ) -> Result<()> {
     let events = AsyncFd::new(mixer.events()?)?;
     let (mut now, mut to) = (0, 0);
-    mixer.set(now)?;
+    // What others set comes back as the target.
+    let mut told = None;
+    mixer.silence()?;
     tell(Told::Silent(mixer.info()?));
     loop {
         if now != to {
-            now = step(now, to);
-            mixer.set(now)?;
+            now = mixer.go(now, to)?;
             if now == to {
                 debug!("Sound card {card} is at {now} of 100: {:?}", mixer.values());
             }
@@ -113,16 +114,22 @@ async fn set_again(
             changed = target.changed() => match changed {
                 Ok(()) => {
                     to = *target.borrow_and_update();
-                    if now == to {
-                        mixer.settle(now)?;
+                    if told.take() == Some(to) {
+                        // It stays as they did it: of several volumes some can be louder.
+                        mixer.switch(to > 0)?;
+                    } else if now == to {
+                        mixer.go(now, to)?;
                     }
                 }
                 Err(_) => return Ok(()),
             },
             ready = events.readable() => {
                 let mut ready = ready?;
-                if mixer.controls.changed()? && let Some(set) = mixer.set_by_others()? {
-                    (now, to) = (set, set);
+                let is_silent = *target.borrow() == 0;
+                if mixer.controls.changed()? && let Some(set) = mixer.set_by_others(is_silent)? {
+                    now = if is_silent { 0 } else { set };
+                    to = now;
+                    told = Some(set);
                     tell(Told::Set(set));
                 }
                 ready.clear_ready();
@@ -135,7 +142,7 @@ async fn set_again(
 /// Silences a card that failed, until it is gone: what plays on it goes on, as an app's copy of a stream
 /// can't be taken back.
 async fn keep_silent<C: Levels>(mixer: &mut Mixer<C>, target: &watch::Receiver<u8>) {
-    while target.has_changed().is_ok() && mixer.set(0) != Err(Error::Gone) {
+    while target.has_changed().is_ok() && mixer.silence() != Err(Error::Gone) {
         sleep(AGAIN).await;
     }
 }
@@ -222,9 +229,23 @@ impl Mixer<Controls> {
 }
 
 impl<C: Levels> Mixer<C> {
-    /// The switches come last, so that they turn on at the least volume, and off at it.
-    fn set(&mut self, percent: u8) -> rusty_alsa::Result<()> {
-        self.set_volumes(percent).and(self.switch(percent > 0))
+    /// One step of the way, and how loud it is then. The switches turn on only on the way up: one that a
+    /// button of the device turned off stays so on the way down.
+    fn go(&mut self, now: u8, to: u8) -> rusty_alsa::Result<u8> {
+        let next = step(now, to);
+        if next == 0 {
+            self.silence()?;
+        } else {
+            self.set_volumes(next)?;
+            if now <= to {
+                self.switch(true)?;
+            }
+        }
+        Ok(next)
+    }
+
+    fn silence(&mut self) -> rusty_alsa::Result<()> {
+        self.set_volumes(0).and(self.switch(false))
     }
 
     /// Sets all, also after one failed: the others are to be silent all the same.
@@ -253,14 +274,9 @@ impl<C: Levels> Mixer<C> {
         self.volumes.iter().map(|(.., value)| *value).collect()
     }
 
-    /// Leaves the volumes as others set them, which may need the switches. But what is to be silent is.
-    fn settle(&mut self, percent: u8) -> rusty_alsa::Result<()> {
-        if percent > 0 { self.switch(true) } else { self.set(0) }
-    }
-
     /// How loud it is, if a volume has another value than we set. Of several it is the least: they are all set
-    /// to that at the next change, and none is to get louder by it.
-    fn set_by_others(&mut self) -> rusty_alsa::Result<Option<u8>> {
+    /// to that at the next change, and none is to get louder by it. What `is_silent` is so again at once.
+    fn set_by_others(&mut self, is_silent: bool) -> rusty_alsa::Result<Option<u8>> {
         let mut is_changed = false;
         for (control, _, value) in &mut self.volumes {
             let is = self.controls.value(control)?;
@@ -268,6 +284,9 @@ impl<C: Levels> Mixer<C> {
             *value = is;
         }
         let least = self.volumes.iter().map(|(_, volume, value)| volume.percent(*value)).min();
+        if is_changed && is_silent {
+            self.silence()?;
+        }
         Ok(least.filter(|_| is_changed))
     }
 }
@@ -306,6 +325,8 @@ mod tests {
     struct Card {
         values: RefCell<Vec<i64>>,
         broken: Cell<usize>,
+        /// What the switch was set to.
+        switched: RefCell<Vec<i64>>,
     }
 
     impl Levels for Card {
@@ -317,6 +338,9 @@ mod tests {
                 return Err(Error::InvalidParam);
             }
             self.values.borrow_mut()[*control] = to;
+            if *control == 2 {
+                self.switched.borrow_mut().push(to);
+            }
             Ok(())
         }
 
@@ -327,13 +351,20 @@ mod tests {
 
     /// Of two volumes and a switch, at 50.
     fn mixer() -> Mixer<Card> {
-        let controls = Card { values: vec![0; 3].into(), broken: 0.into() };
+        let controls = Card { values: vec![0; 3].into(), broken: 0.into(), switched: vec![].into() };
         let volume = Volume { min: 0, max: 100, decibels: None };
         let volumes = vec![(0, volume, 0), (1, volume, 0)];
         let mut mixer = Mixer { controls, volumes, switches: vec![2], can_be_silent: true };
-        mixer.set(50).unwrap();
+        go(&mut mixer, 0, 50);
         assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1]);
+        mixer.controls.switched.take();
         mixer
+    }
+
+    fn go(mixer: &mut Mixer<Card>, mut now: u8, to: u8) {
+        while now != to {
+            now = mixer.go(now, to).unwrap();
+        }
     }
 
     #[test]
@@ -347,24 +378,40 @@ mod tests {
     #[test]
     fn what_others_set_makes_nothing_else_louder() {
         let mut mixer = mixer();
-        assert_eq!(mixer.set_by_others(), Ok(None));
+        assert_eq!(mixer.set_by_others(false), Ok(None));
         mixer.controls.values.borrow_mut()[0] = 100;
-        assert_eq!(mixer.set_by_others(), Ok(Some(50)));
-        assert_eq!(mixer.set_by_others(), Ok(None));
-        mixer.settle(50).unwrap();
+        assert_eq!(mixer.set_by_others(false), Ok(Some(50)));
+        assert_eq!(mixer.set_by_others(false), Ok(None));
         assert_eq!(*mixer.controls.values.borrow(), [100, 50, 1], "it is left as it was set");
-        mixer.set(52).unwrap();
-        assert_eq!(*mixer.controls.values.borrow(), [52, 52, 1]);
+        // The same number, picked by the user.
+        assert_eq!(mixer.go(50, 50), Ok(50));
+        assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1]);
     }
 
     #[test]
     fn what_is_silent_stays_so_whatever_others_set() {
         let mut mixer = mixer();
-        mixer.set(0).unwrap();
-        *mixer.controls.values.borrow_mut() = vec![40, 0, 1];
-        assert_eq!(mixer.set_by_others(), Ok(Some(0)));
-        mixer.settle(0).unwrap();
-        assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
+        go(&mut mixer, 50, 0);
+        assert_eq!(mixer.controls.switched.take(), [0]);
+        for (set, told) in [([60, 60, 0], 60), ([40, 0, 1], 0)] {
+            *mixer.controls.values.borrow_mut() = set.into();
+            assert_eq!(mixer.set_by_others(true), Ok(Some(told)));
+            assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
+            assert_eq!(mixer.controls.switched.take(), [0], "it was heard for a moment");
+        }
+    }
+
+    /// One that a button of the device turned off.
+    #[test]
+    fn only_the_way_up_turns_a_switch_on() {
+        let mut mixer = mixer();
+        mixer.controls.values.borrow_mut()[2] = 0;
+        go(&mut mixer, 50, 30);
+        assert!(mixer.controls.switched.take().is_empty());
+        go(&mut mixer, 30, 0);
+        assert_eq!(mixer.controls.switched.take(), [0]);
+        go(&mut mixer, 0, 4);
+        assert_eq!(mixer.controls.switched.take(), [1, 1]);
     }
 
     /// One that can't be set keeps no other from it, and is tried again until its card is silent.
@@ -372,7 +419,7 @@ mod tests {
     async fn a_card_that_failed_is_silenced_again_and_again() {
         let mut mixer = mixer();
         mixer.controls.broken.set(3);
-        assert_eq!(mixer.set(0), Err(Error::InvalidParam));
+        assert_eq!(mixer.silence(), Err(Error::InvalidParam));
         assert_eq!(*mixer.controls.values.borrow(), [50, 0, 0]);
         let (tell, target) = watch::channel(50);
         let began = tokio::time::Instant::now();
