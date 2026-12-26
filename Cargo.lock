@@ -2871,6 +2871,7 @@ dependencies = [
  "glasses",
  "jni",
  "models",
+ "ndk-sys",
  "panels",
  "portal",
  "qdos",

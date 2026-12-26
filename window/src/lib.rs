@@ -14,6 +14,8 @@ mod phone;
 mod pull;
 mod requests;
 mod size;
+#[cfg(any(target_os = "android", test))]
+mod tilt;
 
 use std::{
     array,
@@ -287,6 +289,11 @@ impl ApplicationHandler for Shell {
             return desktop.exit();
         }
         self.apps.face(|app| self.front.faces(app, Instant::now()));
+        #[cfg(target_os = "android")]
+        {
+            phone::follows_tilt(self.front.may_lean());
+            self.front.tilted = phone::leans();
+        }
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.

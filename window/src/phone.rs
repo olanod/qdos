@@ -1,12 +1,14 @@
 //! The window as an app of an Android phone, whose whole screen it has.
 
 use std::{
-    process,
+    mem::MaybeUninit,
+    process, ptr,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::Ordering,
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{TryRecvError, channel},
     },
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 
@@ -18,7 +20,7 @@ pub use winit::platform::android::activity::AndroidApp;
 use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
 use winit::platform::android::{ActiveEventLoopExtAndroid, EventLoopBuilderExtAndroid};
 
-use crate::{App, MOVES, Settings, show};
+use crate::{App, MOVES, Settings, show, tilt::Tilt};
 
 jni::bind_java_type! { Context => "android.content.Context" }
 jni::bind_java_type! {
@@ -42,9 +44,16 @@ jni::bind_java_type! {
 }
 jni::bind_java_type! {
     View => "android.view.View",
-    type_map { Insets => "android.view.WindowInsets" },
-    methods { fn get_root_window_insets() -> Insets }
+    type_map {
+        Insets => "android.view.WindowInsets",
+        Screen => "android.view.Display",
+    },
+    methods {
+        fn get_root_window_insets() -> Insets,
+        fn get_display() -> Screen,
+    }
 }
+jni::bind_java_type! { Screen => "android.view.Display", methods { fn get_rotation() -> jint } }
 jni::bind_java_type! {
     Insets => "android.view.WindowInsets",
     methods {
@@ -132,18 +141,23 @@ pub fn edges() -> [f32; 4] {
     EDGES.lock().map_or([0.0; 4], |edges| *edges)
 }
 
-/// Has [`edges`] and [`MOVES`] be as they are now, soon, and the window look at them. Only the thread that is for what
+/// By how many quarters what the phone shows is turned.
+static QUARTERS: AtomicU32 = AtomicU32::new(0);
+
+/// Has [`edges`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the thread that is for what
 /// the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
         let measured = call(&phone, |env, activity| {
             MOVES.store(Animator::are_animators_enabled(env)?, Ordering::Relaxed);
-            let covered = activity.get_window(env)?.get_decor_view(env)?.get_root_window_insets(env)?;
+            let view = activity.get_window(env)?.get_decor_view(env)?;
+            let covered = view.get_root_window_insets(env)?;
             // It is on no screen yet.
             if covered.is_null() {
                 return Ok(edges());
             }
+            QUARTERS.store(view.get_display(env)?.get_rotation(env)? as u32, Ordering::Relaxed);
             let now = [
                 covered.get_system_window_inset_left(env)?,
                 covered.get_system_window_inset_top(env)?,
@@ -164,6 +178,86 @@ pub fn measure(desktop: &ActiveEventLoop) {
             Err(error) => eprintln!("the phone: {error}"),
         }
     }));
+}
+
+/// Whether it is followed how the phone is tilted, and how far the user leans by that.
+static FOLLOWS: AtomicBool = AtomicBool::new(false);
+static LEANS: Mutex<[f32; 2]> = Mutex::new([0.0; 2]);
+
+pub fn leans() -> [f32; 2] {
+    LEANS.lock().map_or([0.0; 2], |leans| *leans)
+}
+
+/// Has [`leans`] follow how the phone is tilted, or not: its sensor is at work only while this has it so. A phone
+/// without one is never tilted.
+pub fn follows_tilt(follows: bool) {
+    static THREAD: OnceLock<Thread> = OnceLock::new();
+    if FOLLOWS.swap(follows, Ordering::Relaxed) != follows && follows {
+        THREAD.get_or_init(|| thread::spawn(follow).thread().clone()).unpark();
+    }
+}
+
+/// Follows it for good, on a thread of its own.
+fn follow() {
+    use ndk_sys::*;
+    /// How long from one time that the sensor tells to the next, in microseconds: a phone asks nobody for that.
+    const EVERY: i32 = 20_000;
+    // SAFETY: the looper is this thread's own, which never ends, and with it the queue; the manager and the sensor are
+    // the phone's, for good. Either may be none.
+    let (sensor, queue) = unsafe {
+        let looper = ALooper_prepare(0);
+        let manager = ASensorManager_getInstance();
+        if manager.is_null() {
+            return;
+        }
+        let sensor = ASensorManager_getDefaultSensor(manager, ASENSOR_TYPE_GYROSCOPE);
+        if sensor.is_null() {
+            return;
+        }
+        (sensor, ASensorManager_createEventQueue(manager, looper, 1, None, ptr::null_mut()))
+    };
+    if queue.is_null() {
+        return;
+    }
+    loop {
+        // SAFETY: the queue and the sensor are as above.
+        unsafe { ASensorEventQueue_registerSensor(queue, sensor, EVERY, 0) };
+        let (mut tilt, mut last) = (Tilt::default(), None);
+        while FOLLOWS.load(Ordering::Relaxed) {
+            // SAFETY: the looper is this thread's, and may be told of nothing it asks for.
+            unsafe { ALooper_pollOnce(SOON.as_millis() as i32, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+            let mut event = MaybeUninit::<ASensorEvent>::uninit();
+            // SAFETY: there is room for one event, which is there if it says so.
+            while unsafe { ASensorEventQueue_getEvents(queue, event.as_mut_ptr(), 1) } == 1 {
+                // SAFETY: as the gyroscope's it holds how fast the phone turns.
+                let (now, [x, y, ..]) = unsafe {
+                    let event = event.assume_init();
+                    (Duration::from_nanos(event.timestamp as u64), event.__bindgen_anon_1.__bindgen_anon_1.data)
+                };
+                let past = last.replace(now).map_or(Duration::ZERO, |last| now.saturating_sub(last));
+                tilt.turns([x, y], past.min(SOON), QUARTERS.load(Ordering::Relaxed));
+            }
+            lean(tilt.leans());
+        }
+        // SAFETY: as above.
+        unsafe { ASensorEventQueue_disableSensor(queue, sensor) };
+        lean([0.0; 2]);
+        while !FOLLOWS.load(Ordering::Relaxed) {
+            thread::park();
+        }
+    }
+}
+
+/// The user leans so, and the window looks at that if it is news.
+fn lean(leans: [f32; 2]) {
+    if let Ok(mut last) = LEANS.lock()
+        && *last != leans
+    {
+        *last = leans;
+        if let Some(window) = WINDOW.get() {
+            let _ = window.send_event(());
+        }
+    }
 }
 
 /// Ends the process if the phone has done away with the activity while the window was still open, as after a swipe
