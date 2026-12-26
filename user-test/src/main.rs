@@ -472,6 +472,7 @@ fn line(update: &Update) -> String {
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
+        Event::System(system::Event::ClockSet) => "clock set".into(),
         Event::Storage(storage::Event::Root(root)) => rooted(root),
         Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),

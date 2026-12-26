@@ -2813,6 +2813,7 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "signal-hook 0.4.4",
+ "sntp",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3825,6 +3826,10 @@ checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "sntp"
+version = "0.1.0"
 
 [[package]]
 name = "socket2"

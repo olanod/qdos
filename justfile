@@ -10,9 +10,10 @@ x86 := "x86_64-unknown-linux-gnu"
 
 # ── Build ────────────────────────────────────────────────────────
 
+# The daemon's clock is never earlier than the commit's date.
 # Build the system daemon, or `package` (eyra, static-linked). `profile`: release | quick.
 build target=x86 features="distro-linux" profile="release" package="qdos-system":
-    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p {{ package }} \
+    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; $env.QDOS_DATE = (git log -1 --format=%ct); cargo build -p {{ package }} \
         --features "{{ features }}" \
         --profile {{ profile }} --target {{ target }}
 
@@ -102,6 +103,7 @@ test:
     cargo clippy -p portal -- -D warnings
     cargo clippy -p pinned -- -D warnings
     cargo clippy -p pulse -- -D warnings
+    cargo clippy -p sntp -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
     cargo clippy -p speaker -- -D warnings
