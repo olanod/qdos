@@ -253,7 +253,10 @@ impl Voice {
         let begun = ShellEnd::try_from(socket).map_err(|e| e.to_string()).and_then(|conduit| {
             let (conduit, state) = (Arc::new(conduit), Arc::downgrade(&self.0));
             let kept = conduit.clone();
-            let read = move || read(&conduit, &state, &wakes);
+            let read = move || {
+                cores::leave();
+                read(&conduit, &state, &wakes)
+            };
             thread::Builder::new().name("voice".into()).spawn(read).map_err(|e| e.to_string())?;
             Ok(kept)
         });

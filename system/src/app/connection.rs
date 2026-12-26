@@ -10,8 +10,7 @@
 //! `glasses` as an `Update::Glasses`, with a file of their device, and each sound
 //! stream's to one granted `microphone` or `speaker`, by its way, as an
 //! `Update::Sound`, with the stream's file. The connection
-//! holds an open file of each to take it back. The root's `Root` goes to one granted
-//! `keep` as an `Update::Folder`, with its folder on it.
+//! holds an open file of each to take it back.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
 //! the rules in `qdos::apps` ("Conduits"). No other app hears of them,
@@ -32,7 +31,7 @@ use qdos::{
     apps::{App, Grant, Name},
     display,
     files::NoFile,
-    glasses, input, sound, storage, system,
+    glasses, input, sound, system,
 };
 use rustix::fs::fstat;
 use tokio::{
@@ -53,7 +52,7 @@ use super::{
 };
 use crate::bus::{Bus, Sent};
 
-/// A device an app can be given, or the app's own folder.
+/// A device an app can be given.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
     Input(input::DeviceId),
@@ -61,8 +60,6 @@ pub enum Device {
     /// Glasses, by their device's name.
     Glasses(String),
     Sound(sound::StreamId),
-    /// This app's folder.
-    Folder(Name),
 }
 
 impl fmt::Display for Device {
@@ -72,7 +69,6 @@ impl fmt::Display for Device {
             Device::Card(card) => write!(f, "display {card}"),
             Device::Glasses(name) => write!(f, "glasses {name}"),
             Device::Sound(id) => write!(f, "sound {id}"),
-            Device::Folder(app) => write!(f, "folder {app}"),
         }
     }
 }
@@ -104,8 +100,6 @@ pub type Open = Box<dyn FnMut(&Device) -> io::Result<(OwnedFd, OwnedFd)> + Send>
 ///   the app to be sent a copy of it again. Dropped, at the end of the app's run, it
 ///   leaves the app's own copy to the kill that follows; one passed on to another app
 ///   keeps the stream busy.
-/// - The app's folder's is its mount, and the descriptor is not taken back: it is good for
-///   as long as the app has it.
 struct Held {
     app: Name,
     device: Device,
@@ -129,7 +123,7 @@ impl Drop for Held {
                 Ok(()) | Err(rusty_input::Error::Disconnected) => Ok(()),
                 Err(e) => Err(e.to_string()),
             },
-            Device::Card(_) | Device::Sound(_) | Device::Folder(_) => Ok(()),
+            Device::Card(_) | Device::Sound(_) => Ok(()),
             Device::Glasses(_) => super::glasses::revoke(&self.file).map_err(|e| e.to_string()),
         };
         if let Err(e) = revoked {
@@ -376,8 +370,7 @@ impl Connection {
     ///
     /// - an event of a kind the app was not granted;
     /// - a message over the limit, which the app would refuse and is never cut;
-    /// - a device that cannot be opened, which is not announced (without the folder, the
-    ///   root still is);
+    /// - a device that cannot be opened, which is not announced;
     /// - a device the app was not given, which is not taken back.
     ///
     /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
@@ -414,12 +407,6 @@ impl Connection {
             Update::Event(Event::Sound(sound::Event::Added(info))) => {
                 let (held, fd) = self.give(Device::Sound(info.id))?;
                 (Update::Sound { info, fd }, held)
-            }
-            Update::Event(Event::Storage(storage::Event::Root(root))) if self.app.grants.contains(&Grant::Keep) => {
-                match self.give(Device::Folder(self.app.name.clone())) {
-                    Some((held, folder)) => (Update::Folder { root, folder }, held),
-                    None => (Update::Event(storage::Event::Root(root).into()), None),
-                }
             }
             update => (update, None),
         };
@@ -515,7 +502,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 11] = [
+    const ALL: [Grant; 10] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
@@ -526,7 +513,6 @@ mod tests {
         Grant::Speaker,
         Grant::Say,
         Grant::World,
-        Grant::Keep,
     ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
@@ -731,8 +717,7 @@ mod tests {
                 | Update::Display { lease: fd, .. }
                 | Update::Glasses { fd, .. }
                 | Update::Sound { fd, .. }
-                | Update::Conduit { socket: fd, .. }
-                | Update::Folder { folder: fd, .. },
+                | Update::Conduit { socket: fd, .. },
             ) = msg
             else {
                 return Some(short);
@@ -767,8 +752,6 @@ mod tests {
             Update::Glasses { info, .. } => format!("glasses {}", info.name),
             Update::Sound { info, .. } => format!("sound {}", info.id),
             Update::Conduit { app, .. } => format!("opened {app}"),
-            Update::Folder { root, .. } => format!("folder on {}", root.part.name),
-            Update::Event(Event::Storage(storage::Event::Root(root))) => format!("root {}", root.part.name),
             Update::Event(Event::Glasses(glasses::Event::Removed { name })) => format!("unplugged {name}"),
             Update::Event(Event::Sound(sound::Event::Removed(id))) => format!("silent {id}"),
             Update::Event(Event::System(event)) => format!("{event:?}"),
@@ -829,12 +812,6 @@ mod tests {
 
     fn system_ready(bus: &Bus) {
         bus.lock().retain("system/ready", system::Event::Ready);
-    }
-
-    fn mounted(bus: &Bus) {
-        let part = storage::PartInfo { name: "vda6".into(), dev_path: "/dev/vda6".into(), size_bytes: 0 };
-        let (label, fs_uuid, mount_point) = ("data".into(), String::new(), "/qdos".into());
-        bus.lock().retain("storage/root", storage::Event::Root(storage::MountInfo { part, label, fs_uuid, mount_point }));
     }
 
     fn running(bus: &Bus, app: &str) {
@@ -1302,30 +1279,6 @@ mod tests {
         assert_eq!(t.peer.all().await, ["changed Virtual-1", "removed 3"]);
         assert_eq!(t.opened.lock().unwrap().len(), 1);
         t.served.abort();
-    }
-
-    /// The root comes to an app granted `keep` with its folder, in the state too, and anew
-    /// after `Lagged`; to one without the grant, or whose folder cannot be opened, alone.
-    #[tokio::test]
-    async fn the_root_comes_with_the_apps_folder() {
-        let folder = Device::Folder(name("test"));
-        let cases: [(&[Grant], &[Device], &str, usize); 3] = [
-            (&[Grant::Keep], &[], "folder on vda6 +fd", 3),
-            (&[Grant::Power], &[], "root vda6", 0),
-            (&[Grant::Keep], &[folder], "root vda6", 0),
-        ];
-        for (granted, broken, root, opened) in cases {
-            let t = self::granted(granted, broken);
-            mounted(&t.bus);
-            t.peer.hello();
-            assert_eq!(t.peer.all().await, ["hello", root]);
-            mounted(&t.bus);
-            assert_eq!(t.peer.all().await, [root]);
-            changed(&t.bus, 20);
-            assert_eq!(t.peer.all().await, ["lagged", root]);
-            assert_eq!(t.opened.lock().unwrap().len(), opened);
-            t.served.abort();
-        }
     }
 
     /// A card whose `Ready` is over the limit is opened, and not held, as it is

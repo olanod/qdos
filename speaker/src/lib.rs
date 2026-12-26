@@ -23,6 +23,7 @@ mod maker;
 mod model;
 mod numbers;
 mod process;
+mod speakers;
 mod text;
 
 use std::{
@@ -34,7 +35,7 @@ use body::Body;
 use english::English;
 use model::Model;
 use pinned::Pinned;
-pub use process::run;
+pub use process::{Through, run};
 pub use speech::speaker::{TEXT_MAX, Voice};
 
 /// Samples a second of the sound, which is in one channel.

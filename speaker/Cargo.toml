@@ -9,12 +9,14 @@ description = "Says a text"
 
 [dependencies]
 conduits = { path = "../support/conduits" }
+cores = { path = "../support/cores" }
 pinned = { path = "../support/pinned" }
 pulse = { path = "../support/pulse" }
 qdos = { path = "../qdos" }
 rten = { version = "0.28", features = ["random"] }
 rten-tensor = "0.28"
 rustix = { workspace = true, features = ["event"] }
+rusty-alsa = { path = "../support/rusty-alsa" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 speech = { path = "../support/speech" }

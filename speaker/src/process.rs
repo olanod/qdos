@@ -1,5 +1,6 @@
-//! The process: an app that a desktop's window starts, with a conduit to the shell. Until the shell has a
-//! text for it, it waits, with no stream to the speakers open and no model in memory. No text goes to a log.
+//! The process: an app that the system starts, with the grant `speaker` and a conduit to the shell, or that a
+//! desktop's window starts, with the conduit alone. Until the shell has a text for it, it waits, with no sound
+//! begun and no model in memory. No text goes to a log.
 
 use std::{
     io::{self, ErrorKind},
@@ -10,8 +11,12 @@ use std::{
 };
 
 use conduits::{Error, TrySend};
-use pulse::Player;
-use qdos::{Event, System, Update, system};
+use cores::Work;
+use qdos::{
+    Event, System, Update,
+    sound::{self, StreamInfo, Way},
+    system,
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -19,8 +24,9 @@ use rustix::{
 use speech::speaker::{FromSpeaker, Said, SpeakerEnd, ToSpeaker};
 
 use crate::{
-    RATE, Speaker,
+    Speaker,
     maker::{Maker, Piece},
+    speakers::{self, Speakers},
 };
 
 /// The app that may have it speak, whoever else gets a conduit.
@@ -32,35 +38,33 @@ const REST: Duration = Duration::from_secs(120);
 /// So long the speakers may take none of the sound, or not say that all is played.
 const LATE: Duration = Duration::from_secs(3);
 
-/// What plays the sound, of [`RATE`] samples a second. Readable once it takes more, or played all.
-/// Dropped, it is silent at once.
-trait Speakers: AsFd {
-    /// Plays what it has room for of these, after those before: how many.
-    fn write(&mut self, samples: &[i16]) -> io::Result<usize>;
-    /// Whether all is played, once there is no more.
-    fn is_done(&mut self) -> io::Result<bool>;
+/// Whose speakers it speaks through.
+pub enum Through {
+    /// Those that the system gives it, by its grant.
+    System,
+    /// Those that the user chose for their desktop, which its sound server has.
+    Desktop,
 }
 
-impl Speakers for Player {
-    fn write(&mut self, samples: &[i16]) -> io::Result<usize> {
-        self.write(samples)
-    }
-
-    fn is_done(&mut self) -> io::Result<bool> {
-        self.is_done()
-    }
-}
-
-type Open = Box<dyn Fn() -> io::Result<Box<dyn Speakers>>>;
-
-/// Runs until the system stops, over `connection`, which a desktop's window gives the app in the system's
-/// place, and speaks through the desktop's speakers. The model is in the folder `models`. Fails as the
-/// connection does, or the conduit of a shell that runs.
-pub fn run(connection: OwnedFd, models: PathBuf) -> Result<(), qdos::Error> {
+/// Runs until the system stops, over `connection`, which the system gave the app, or the window of a desktop
+/// in its place. The model is in the folder `models`. Fails as the connection does, or the conduit of a shell
+/// that runs.
+pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<(), qdos::Error> {
     let system = System::connect(connection)?;
     system.ready()?;
-    let maker = Maker::new(move || Speaker::load(&models), REST)?;
-    let mut process = Process::new(maker, Box::new(|| Ok(Box::new(Player::start("Speech", RATE as u32)?))));
+    let (open, on_a_device): (Open, bool) = match through {
+        Through::System => (|streams| first(streams, speakers::open), true),
+        Through::Desktop => (|_| speakers::of_desktop(), false),
+    };
+    let load = move || {
+        // On the thread that makes the sound: the one that plays it is on any.
+        if on_a_device {
+            cores::keep_to(Work::Speaking);
+        }
+        Speaker::load(&models)
+    };
+    let maker = Maker::new(load, REST)?;
+    let mut process = Process::new(maker, open);
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -75,11 +79,17 @@ pub fn run(connection: OwnedFd, models: PathBuf) -> Result<(), qdos::Error> {
 
 struct Process {
     maker: Maker,
+    /// What opens the speakers, of the `streams` if they are the system's.
     open: Open,
+    /// The speakers that the system gave, the best first.
+    streams: Vec<Stream>,
     /// The conduit of the shell that runs now.
     shell: Option<SpeakerEnd>,
     speech: Option<Speech>,
 }
+
+type Stream = (StreamInfo, OwnedFd);
+type Open = fn(&[Stream]) -> io::Result<Box<dyn Speakers>>;
 
 /// The text that is being said.
 struct Speech {
@@ -99,7 +109,7 @@ struct Speech {
 
 impl Process {
     fn new(maker: Maker, open: Open) -> Self {
-        Self { maker, open, shell: None, speech: None }
+        Self { maker, open, streams: Vec::new(), shell: None, speech: None }
     }
 
     /// Waits until there may be something to do.
@@ -109,7 +119,7 @@ impl Process {
         let until = plays.and_then(|speech| Timespec::try_from(LATE.saturating_sub(speech.since.elapsed())).ok());
         let mut on = vec![PollFd::new(system, PollFlags::IN), PollFd::new(&self.maker, PollFlags::IN)];
         on.extend(self.shell.iter().map(|shell| PollFd::new(shell, PollFlags::IN)));
-        on.extend(plays.iter().flat_map(|speech| &speech.speakers).map(|to| PollFd::new(to, PollFlags::IN)));
+        on.extend(plays.iter().flat_map(|speech| &speech.speakers).map(|speakers| speakers.waits()));
         match poll(&mut on, until.as_ref()) {
             Ok(_) | Err(Errno::INTR) => Ok(()),
             Err(error) => Err(error.into()),
@@ -117,11 +127,21 @@ impl Process {
     }
 
     fn update(&mut self, update: Update) {
-        if let Update::Conduit { app, socket, .. } = update
-            && &*app == SHELL
-        {
-            self.leave();
-            self.shell = SpeakerEnd::try_from(socket).inspect_err(|error| eprintln!("the conduit: {error}")).ok();
+        match update {
+            Update::Sound { info, fd } if info.id.way == Way::Speaker => {
+                self.streams.retain(|(known, _)| known.id != info.id);
+                self.streams.push((info, fd));
+                // The glasses' first.
+                self.streams.sort_by_key(|(info, _)| (info.glasses.is_none(), info.id.card, info.id.device));
+            }
+            Update::Event(Event::Sound(sound::Event::Removed(id))) => self.streams.retain(|(info, _)| info.id != id),
+            // They all come again. One that plays goes on.
+            Update::Lagged => self.streams.clear(),
+            Update::Conduit { app, socket, .. } if &*app == SHELL => {
+                self.leave();
+                self.shell = SpeakerEnd::try_from(socket).inspect_err(|error| eprintln!("the conduit: {error}")).ok();
+            }
+            _ => {}
         }
     }
 
@@ -170,7 +190,7 @@ impl Process {
     fn speak(&mut self) -> Result<(), Error> {
         let Some(speech) = &mut self.speech else { return Ok(()) };
         let (id, had_begun) = (speech.id, speech.begun);
-        let went = speech.go_on(&self.open);
+        let went = speech.go_on(|| (self.open)(&self.streams));
         let begun = speech.begun;
         if begun && !had_begun {
             self.tell(id, Said::Begun)?;
@@ -213,7 +233,7 @@ impl Speech {
 
     /// Plays on, without a wait but for the speakers to open: whether all is played. Fails if the text can't
     /// be said, or its sound not be played.
-    fn go_on(&mut self, open: &Open) -> io::Result<bool> {
+    fn go_on(&mut self, open: impl Fn() -> io::Result<Box<dyn Speakers>>) -> io::Result<bool> {
         if self.plays() && self.since.elapsed() >= LATE {
             return Err(io::Error::new(ErrorKind::TimedOut, "the speakers take no more"));
         }
@@ -246,17 +266,29 @@ impl Speech {
     }
 }
 
+/// The first of the `streams` that opens.
+fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Speakers>>) -> io::Result<Box<dyn Speakers>> {
+    let say = |info: &StreamInfo, error: &io::Error| eprintln!("the speakers {}: {error}", info.id);
+    let opened = streams.iter().find_map(|(info, file)| open(file).inspect_err(|error| say(info, error)).ok());
+    opened.ok_or_else(|| io::Error::new(ErrorKind::NotFound, "there are no speakers"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::maker::tests::{Words, text};
-    use qdos::{FromUser, SystemEnd, ToUser, VERSION, apps::Name};
+    use qdos::{FromUser, SystemEnd, ToUser, VERSION, apps::Name, sound::StreamId};
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::speaker::{ShellEnd, Voice};
-    use std::{os::fd::BorrowedFd, thread};
+    use std::{fs::File, thread};
 
     fn sockets() -> (OwnedFd, OwnedFd) {
         socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
+    }
+
+    fn sound(card: u32, glasses: Option<&str>, fd: OwnedFd) -> Update {
+        let id = StreamId { card, device: 0, way: Way::Speaker };
+        Update::Sound { info: StreamInfo { id, glasses: glasses.map(Into::into) }, fd }
     }
 
     /// Speakers whose other end a test holds. They take up to ten samples for each byte that it sends, and
@@ -264,6 +296,12 @@ mod tests {
     struct Stand(OwnedFd);
 
     impl Stand {
+        /// Of a stream that is a socket.
+        fn open(file: &OwnedFd) -> io::Result<Box<dyn Speakers>> {
+            rustix::net::sockopt::socket_type(file)?;
+            Ok(Box::new(Self(file.try_clone()?)))
+        }
+
         fn asked(&self) -> io::Result<bool> {
             match recv(&self.0, &mut [0], RecvFlags::DONTWAIT) {
                 Ok((0, _)) => Err(ErrorKind::ConnectionAborted.into()),
@@ -275,6 +313,10 @@ mod tests {
     }
 
     impl Speakers for Stand {
+        fn waits(&self) -> PollFd<'_> {
+            PollFd::new(&self.0, PollFlags::IN)
+        }
+
         fn write(&mut self, samples: &[i16]) -> io::Result<usize> {
             let some = if self.asked()? { samples.len().min(10) } else { 0 };
             if some > 0 {
@@ -288,12 +330,6 @@ mod tests {
         }
     }
 
-    impl AsFd for Stand {
-        fn as_fd(&self) -> BorrowedFd<'_> {
-            self.0.as_fd()
-        }
-    }
-
     /// The process with a shell, and the other end of its speakers.
     struct Test {
         process: Process,
@@ -304,8 +340,9 @@ mod tests {
     impl Test {
         fn new() -> Self {
             let (theirs, speakers) = sockets();
-            let open: Open = Box::new(move || Ok(Box::new(Stand(theirs.try_clone()?))));
-            let mut process = Process::new(Maker::new(|| Ok(Words), REST).unwrap(), open);
+            let mut process =
+                Process::new(Maker::new(|| Ok(Words), REST).unwrap(), |streams| first(streams, Stand::open));
+            process.update(sound(1, Some("1-1"), theirs));
             let (shell, end) = ShellEnd::pair().unwrap();
             process.shell = Some(end);
             Self { process, shell, speakers }
@@ -382,9 +419,50 @@ mod tests {
         let mut test = Test::new();
         test.say(1, "no");
         assert_eq!(test.said(), (1, Said::Refused));
-        test.process.open = Box::new(|| Err(ErrorKind::NotFound.into()));
+        test.process.streams.clear();
         test.say(2, "one");
         assert_eq!(test.said(), (2, Said::Refused), "without speakers");
+        test.process.update(sound(0, None, File::open("/dev/null").unwrap().into()));
+        test.say(3, "one");
+        assert_eq!(test.said(), (3, Said::Refused), "with none that opens");
+    }
+
+    #[test]
+    fn speakers_that_go_cut_the_text_and_it_speaks_again_once_they_are_back() {
+        let mut test = Test::new();
+        for (id, words, played) in [(1, "one two three", 10), (2, "one", 10)] {
+            test.say(id, words);
+            test.plays(played);
+            assert_eq!(test.said(), (id, Said::Begun));
+            // They go in the middle of the first text, and as the end of the second still plays.
+            let (theirs, speakers) = sockets();
+            test.speakers = speakers;
+            assert_eq!(test.said(), (id, Said::Cut));
+            let gone = StreamId { card: 1, device: 0, way: Way::Speaker };
+            test.process.update(Update::Event(Event::Sound(sound::Event::Removed(gone))));
+            test.say(10 + id, "one");
+            assert_eq!(test.said(), (10 + id, Said::Refused));
+            test.process.update(sound(1, Some("1-1"), theirs));
+        }
+        test.say(3, "one");
+        test.plays(10);
+        send(&test.speakers, &[0], SendFlags::empty()).unwrap();
+        assert_eq!([test.said(), test.said()], [(3, Said::Begun), (3, Said::Spoken)]);
+    }
+
+    #[test]
+    fn the_glasses_speakers_go_first() {
+        let mut test = Test::new();
+        let (theirs, _other) = sockets();
+        test.process.update(sound(0, None, theirs));
+        // It only plays, and so is none of its own.
+        let microphone = StreamId { card: 0, device: 0, way: Way::Microphone };
+        let info = StreamInfo { id: microphone, glasses: Some("1-1".into()) };
+        test.process.update(Update::Sound { info, fd: File::open("/dev/null").unwrap().into() });
+        assert_eq!(test.process.streams.len(), 2);
+        test.say(1, "one");
+        test.plays(10);
+        assert_eq!(test.said(), (1, Said::Begun));
     }
 
     #[test]
@@ -397,12 +475,11 @@ mod tests {
         assert_eq!(test.said(), (1, Said::Cut));
     }
 
-    /// The desktop's speakers are never opened here: there is no model.
     #[test]
     fn it_serves_each_shell_until_the_system_stops() {
         let (system, app) = sockets();
         let system = SystemEnd::try_from(system).unwrap();
-        let process = thread::spawn(move || run(app, PathBuf::new()));
+        let process = thread::spawn(move || run(app, PathBuf::new(), Through::System));
         assert_eq!(system.recv().unwrap(), FromUser::Hello { version: VERSION });
         system.send(&ToUser::Hello { version: VERSION }).unwrap();
         assert_eq!(system.recv().unwrap(), FromUser::Ready);

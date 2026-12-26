@@ -577,7 +577,10 @@ impl Views {
         let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, ..viewer };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
-            thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
+            thread::Builder::new().name(format!("view {app}")).spawn(move || {
+                cores::leave();
+                viewer.run(socket, &inputs)
+            })?;
             Ok(giver)
         });
         match spawned {
