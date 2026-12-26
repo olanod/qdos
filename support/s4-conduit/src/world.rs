@@ -179,14 +179,35 @@ pub fn arrives<M>(
     world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
 }
 
-/// How far the user pulled at a world since they began, and how fast, by whatever they do it with.
+/// How the user pulls at a world, by whatever they do it with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pull {
-    /// To the right and up, in radians as in the middle of what they see; and how often the world came twice as near,
-    /// or if negative, went twice as far away.
-    pub by: [f32; 3],
-    /// How fast that went as they let go, in the same a second; none until then.
-    pub speed: Option<[f32; 3]>,
+    /// How far they did since they began.
+    pub by: Move,
+    /// How fast as they let go, in a second; none until then.
+    pub speed: Option<Move>,
+}
+
+/// How far, or how fast, a world is pulled.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Move {
+    /// In radians, as in the middle of what the user sees, and `up` too.
+    pub right: f32,
+    pub up: f32,
+    /// How often it came twice as near, or if negative, went twice as far away.
+    pub nearer: f32,
+}
+
+impl From<[f32; 3]> for Move {
+    fn from([right, up, nearer]: [f32; 3]) -> Move {
+        Move { right, up, nearer }
+    }
+}
+
+impl From<Move> for [f32; 3] {
+    fn from(Move { right, up, nearer }: Move) -> [f32; 3] {
+        [right, up, nearer]
+    }
 }
 
 /// The same `world`, but its app is told as the user pulls at it where no panel is, by the message that `map` makes of
@@ -194,7 +215,8 @@ pub struct Pull {
 /// say, as by a way without any time ([`goes`]).
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
-/// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew.
+/// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
+/// began before the app asked it doesn't hear of.
 ///
 /// ```
 /// use s4_conduit::{
@@ -430,10 +452,16 @@ pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
     if is_there { tells(world, ARRIVES, numbers(at)) } else { None }
 }
 
-/// What tells the app of the view with this `root` how the user pulls at its world, if it asks for that.
-pub(crate) fn pulls(root: &WidgetInstance, Pull { by, speed }: Pull) -> Option<UiEvent> {
+/// Whether the app of the view with this `root` asks to be told as the user pulls at its world.
+pub(crate) fn is_pulled(root: &WidgetInstance) -> bool {
+    root.children.iter().find(|child| is(child, WORLD)).is_some_and(|world| asks(world, PULLED))
+}
+
+/// What tells it how they do, if it asks for that, and at which node.
+pub(crate) fn pulls(root: &WidgetInstance, Pull { by, speed }: Pull) -> Option<(NodeId, UiEvent)> {
     let world = root.children.iter().find(|child| is(child, WORLD))?;
-    tells(world, PULLED, floats(by.into_iter().chain(speed.into_iter().flatten())))
+    let numbers = [by].into_iter().chain(speed).flat_map(<[f32; 3]>::from);
+    Some((world.id, tells(world, PULLED, floats(numbers))?))
 }
 
 /// What tells the app this `value` at its `world`, if it asks for what has this `name`.
@@ -493,8 +521,8 @@ fn pose(value: &Value) -> Option<Pose> {
 
 fn pull(value: &Value) -> Option<Pull> {
     match read(value)?[..] {
-        [right, up, nearer] => Some(Pull { by: [right, up, nearer], speed: None }),
-        [right, up, nearer, a, b, c] => Some(Pull { by: [right, up, nearer], speed: Some([a, b, c]) }),
+        [a, b, c] => Some(Pull { by: [a, b, c].into(), speed: None }),
+        [a, b, c, d, e, f] => Some(Pull { by: [a, b, c].into(), speed: Some([d, e, f].into()) }),
         _ => None,
     }
 }

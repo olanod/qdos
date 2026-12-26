@@ -240,7 +240,7 @@ struct Shared {
     unsettled: AtomicBool,
     world: Mutex<Option<Things>>,
     rests: Mutex<Option<Pose>>,
-    pulls: Mutex<Option<VecDeque<Pull>>>,
+    pulls: Mutex<Option<Pulls>>,
     cpu: AtomicU64,
 }
 
@@ -254,7 +254,7 @@ impl Shared {
         self.rests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn pulls(&self) -> MutexGuard<'_, Option<VecDeque<Pull>>> {
+    fn pulls(&self) -> MutexGuard<'_, Option<Pulls>> {
         self.pulls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -264,6 +264,29 @@ impl Shared {
         self.waiting.load(Ordering::Acquire) > 0
             || self.typing.load(Ordering::Relaxed)
             || self.lost.load(Ordering::Relaxed)
+    }
+}
+
+/// How the user pulls at a world, from when its app asked for that on.
+#[derive(Default)]
+struct Pulls {
+    /// Whether they do so now, and began since.
+    goes_on: bool,
+    /// What the app has yet to take, in order: it may have been told of the first already.
+    waits: VecDeque<Pull>,
+}
+
+impl Pulls {
+    fn goes(&mut self, pull: Pull) {
+        if !self.goes_on {
+            return;
+        }
+        self.goes_on = pull.speed.is_none();
+        let is_full = self.waits.len() >= PULLS;
+        match self.waits.back_mut() {
+            Some(last) if last.speed.is_none() || is_full => *last = pull,
+            _ => self.waits.push_back(pull),
+        }
     }
 }
 
@@ -651,17 +674,18 @@ impl Views {
         self.worlds().any(|view| view.shared.pulls().is_some())
     }
 
-    /// Tells it that they do, as far as this, if it is.
+    /// The user begins to pull at it, of which its app is [`pulled`](Views::pulled) on.
+    pub fn begins_pull(&self) {
+        self.worlds().filter_map(|view| view.shared.pulls().as_mut().map(|pulls| pulls.goes_on = true)).for_each(drop);
+    }
+
+    /// Tells its app that they pulled so far by now, if it is told of that and was as they began.
     pub fn pulled(&self, pull: Pull) {
         for view in self.worlds() {
-            let Some(pulls) = &mut *view.shared.pulls() else { continue };
-            // It may have been told that the first began, and then is to know its end.
-            let is_full = pulls.len() >= PULLS;
-            match pulls.back_mut() {
-                Some(last) if last.speed.is_none() || is_full => *last = pull,
-                _ => pulls.push_back(pull),
+            if let Some(pulls) = &mut *view.shared.pulls() {
+                pulls.goes(pull);
+                view.inputs.wakes();
             }
-            view.inputs.wakes();
         }
     }
 
@@ -1100,9 +1124,9 @@ impl Viewer {
         loop {
             let draws = self.posed || self.kept.is_on_way();
             let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
-            // A report or a size there was no room for, or a pull before which the app has yet to take another.
-            let is_pulled = self.shared.pulls().as_ref().is_some_and(|pulls| !pulls.is_empty());
-            let waits = self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some() || is_pulled;
+            // A report, a pull or a size there was no room for.
+            let pulls = !client.is_pull_open() && self.shared.pulls().as_ref().is_some_and(|of| !of.waits.is_empty());
+            let waits = self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some() || pulls;
             let again = waits.then(|| Instant::now() + RELAYOUT);
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
@@ -2142,11 +2166,12 @@ impl Viewer {
         {
             self.goes.1 = true;
         }
-        if let Some(pulls) = &mut *self.shared.pulls()
-            && let Some(&pull) = pulls.front()
-            && client.pulled(pull).map_err(|e| ended(&e))?
-        {
-            pulls.pop_front();
+        if let Some(Pulls { waits, .. }) = &mut *self.shared.pulls() {
+            while let Some(&pull) = waits.front()
+                && client.pulled(pull).map_err(|e| ended(&e))?
+            {
+                waits.pop_front();
+            }
         }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
@@ -2403,7 +2428,7 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
             Subscriptions, Tone, ViewContext, view,
         },
-        world::{Body, arrives, goes, pulled, thing, without_floor, world},
+        world::{Body, Move, arrives, goes, pulled, thing, without_floor, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
@@ -2912,51 +2937,108 @@ pub(crate) mod tests {
         assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
     }
 
-    /// Whose world is pulled at, and whom it tells how.
-    struct Pulled(mpsc::Sender<Pull>);
+    /// Whose world is pulled at, whom it tells how, and how long it shows: it goes elsewhere all the while, and for
+    /// part of it a card shows too, or if it `stops`, it doesn't ask to be told.
+    struct Pulled {
+        tells: mpsc::Sender<Pull>,
+        stops: bool,
+        ticks: u16,
+    }
 
     impl App for Pulled {
-        type Message = Pull;
+        type Message = Option<Pull>;
 
-        fn view(&self, _context: &ViewContext) -> s4_rui::View<Pull> {
-            s4_rui::View::new(view::column().text("a garden").child(pulled(world().unwrap(), |pull| pull).unwrap()))
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
+            let is_odd = (self.ticks / 8) % 2 == 1;
+            let world = goes(without_floor().unwrap(), &[(right(self.ticks.into()), Duration::ZERO)]);
+            let page = view::column().text("a garden");
+            let page = if is_odd { page.text("a card") } else { page };
+            s4_rui::View::new(page.child(if is_odd && self.stops { world } else { pulled(world, Some).unwrap() }))
         }
 
-        fn update(&mut self, pull: Pull, _cx: &mut Cx<Pull>) {
-            self.0.send(pull).unwrap();
+        fn update(&mut self, pull: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
+            match pull {
+                Some(pull) => self.tells.send(pull).unwrap(),
+                None => self.ticks = (self.ticks + 1) % 32,
+            }
+        }
+
+        fn subscriptions(&self) -> Subscriptions<Option<Pull>> {
+            Subscriptions::new().timer("goes", 10, |_| None)
         }
     }
 
-    /// An app that is slow hears only the last of what goes on, but how each pull ended, in order; or if there are too
-    /// many, that of the first ones and of the last.
+    /// It, once it shows; and what it tells.
+    fn pulled_at(stops: bool) -> (Views, Server, mpsc::Receiver<Pull>) {
+        let mut views = Views::default();
+        let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, May { have_world: true, ..May::default() });
+        let mut demo = Server::new(view, Pulled { tells, stops, ticks: 0 }).unwrap();
+        until(&views, &mut [&mut demo], |_| views.is_pulled());
+        (views, demo, told)
+    }
+
+    fn pulls(right: f32) -> Pull {
+        Pull { by: [right, 0.0, 0.0].into(), speed: None }
+    }
+
+    fn ends(right: f32) -> Pull {
+        Pull { speed: Some(Move::default()), ..pulls(right) }
+    }
+
+    /// However often its view changes meanwhile, an app hears once how each pull ended, in order.
     #[test]
     fn an_app_hears_how_each_pull_ended() {
-        let mut views = Views::default();
-        let _other = connect(&mut views, "other", Counter::default());
-        assert!(!views.is_pulled());
-        let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
-        views.connect("demo", shell, May { have_world: true, ..May::default() });
-        let mut demo = Server::new(view, Pulled(tell)).unwrap();
-        until(&views, &mut [&mut demo], |shown| views.is_pulled() && says(shown, 1, "demo", None));
-        let goes = |by| Pull { by: [by, 0.0, 0.0], speed: None };
-        let ends = |by| Pull { speed: Some([0.0; 3]), ..goes(by) };
-        let mut hears = |pulls: &[Pull], last| {
-            pulls.iter().for_each(|&pull| views.pulled(pull));
-            let mut heard = Vec::new();
+        let (views, mut demo, told) = pulled_at(false);
+        let mut heard = Vec::new();
+        for nth in 0..100 {
+            views.begins_pull();
+            [pulls(0.5), ends(nth as f32)].into_iter().for_each(|pull| views.pulled(pull));
             until(&views, &mut [&mut demo], |_| {
-                heard.extend(told.try_iter());
-                heard.last() == Some(&last)
+                heard.extend(told.try_iter().filter(|pull| pull.speed.is_some()));
+                heard.len() > nth
             });
-            heard
+        }
+        assert_eq!(heard, (0..100).map(|nth| ends(nth as f32)).collect::<Vec<_>>());
+    }
+
+    /// Of what goes on an app hears the last, but how each pull ended, and of too many the first and the last; and
+    /// of none that began before it asked.
+    #[test]
+    fn pulls_wait_for_an_app() {
+        let mut waits = Pulls::default();
+        let mut goes = |begins: bool, pull| {
+            waits.goes_on |= begins;
+            waits.goes(pull);
+            waits.waits.iter().copied().collect::<Vec<_>>()
         };
-        assert_eq!(hears(&[goes(1.0)], goes(1.0)), [goes(1.0)]);
-        let heard = hears(&[goes(2.0), goes(3.0), ends(4.0), goes(1.0), goes(5.0), ends(6.0), goes(7.0)], goes(7.0));
-        // Its thread may have taken one of them before the next came.
-        let all_ends = |heard: &[Pull]| heard.iter().filter(|pull| pull.speed.is_some()).copied().collect::<Vec<_>>();
-        assert_eq!(all_ends(&heard), [ends(4.0), ends(6.0)], "{heard:?}");
-        let many: Vec<_> = (0..40).map(|by| ends(by as f32)).collect();
-        let heard = hears(&many, many[39]);
-        assert!(heard[0] == many[0] && (PULLS..many.len()).contains(&heard.len()), "{heard:?}");
+        assert_eq!([goes(false, pulls(1.0)), goes(false, ends(2.0))], [[], []]);
+        goes(true, pulls(1.0));
+        assert_eq!(goes(false, pulls(2.0)), [pulls(2.0)]);
+        assert_eq!(goes(false, ends(3.0)), [ends(3.0)]);
+        assert_eq!(goes(false, ends(4.0)), [ends(3.0)], "it is over");
+        assert_eq!(goes(true, pulls(1.0)), [ends(3.0), pulls(1.0)]);
+        (5..40).for_each(|nth| _ = goes(true, ends(nth as f32)));
+        let all = goes(true, ends(40.0));
+        assert_eq!((all.len(), all[0], all[PULLS - 1]), (PULLS, ends(3.0), ends(40.0)));
+    }
+
+    /// One that asks anew in the midst of a pull hears of the next only.
+    #[test]
+    fn an_app_that_asks_anew_hears_of_the_next_pull() {
+        let (views, mut demo, told) = pulled_at(true);
+        views.begins_pull();
+        until(&views, &mut [&mut demo], |_| !views.is_pulled());
+        until(&views, &mut [&mut demo], |_| views.is_pulled());
+        views.pulled(ends(1.0));
+        views.begins_pull();
+        views.pulled(ends(2.0));
+        let mut heard = None;
+        until(&views, &mut [&mut demo], |_| {
+            heard = heard.or(told.try_iter().next());
+            heard.is_some()
+        });
+        assert_eq!(heard, Some(ends(2.0)));
     }
 
     /// A notice is on its panel, above its middle and clear of the reticle there.
