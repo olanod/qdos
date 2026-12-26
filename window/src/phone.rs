@@ -4,7 +4,7 @@ use std::{
     process,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::Ordering,
         mpsc::{TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -18,7 +18,7 @@ pub use winit::platform::android::activity::AndroidApp;
 use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
 use winit::platform::android::{ActiveEventLoopExtAndroid, EventLoopBuilderExtAndroid};
 
-use crate::{App, Settings, show};
+use crate::{App, MOVES, Settings, show};
 
 jni::bind_java_type! { Context => "android.content.Context" }
 jni::bind_java_type! {
@@ -132,14 +132,7 @@ pub fn edges() -> [f32; 4] {
     EDGES.lock().map_or([0.0; 4], |edges| *edges)
 }
 
-/// Whether the user has the phone show motion.
-static MOVES: AtomicBool = AtomicBool::new(true);
-
-pub fn moves() -> bool {
-    MOVES.load(Ordering::Relaxed)
-}
-
-/// Has [`edges`] and [`moves`] be as they are now, soon, and the window look at them. Only the thread that is for what
+/// Has [`edges`] and [`MOVES`] be as they are now, soon, and the window look at them. Only the thread that is for what
 /// the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop) {
     let phone = desktop.android_app().clone();

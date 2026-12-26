@@ -1,6 +1,6 @@
 //! A file that the user chooses in their desktop's own dialog, which its portal opens
-//! (`org.freedesktop.portal.FileChooser`), and a notice that their desktop shows, over the bus of
-//! the user's session.
+//! (`org.freedesktop.portal.FileChooser`), a notice that their desktop shows, and whether they want
+//! less motion, over the bus of the user's session.
 //!
 //! The bus is the user's own, and is believed. But any program of the session may send to this one
 //! over it, so what comes is read only as far as this:
@@ -43,8 +43,8 @@ use wire::{Message, Reader};
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 /// What shows notices, by its name on the bus.
 const NOTICES: &str = "org.freedesktop.Notifications";
-/// How long it may take to do so. It may have to start first.
-const SHOWS: Duration = Duration::from_secs(5);
+/// How long either may take, but for a dialog. It may have to start first.
+const SOON: Duration = Duration::from_secs(5);
 
 pub type Failure = Box<dyn Error + Send + Sync>;
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -61,8 +61,15 @@ pub fn choose(title: &str, endings: &[String], wanted: impl Fn() -> bool) -> Res
 /// what it prints. In the `text` a `<` or `&` may begin markup. It fails if nothing has shown it
 /// within 5 s.
 pub fn notice(program: &str, text: &str) -> Result<()> {
-    let until = Instant::now() + SHOWS;
+    let until = Instant::now() + SOON;
     notice_on(&addresses(), program, text, || Instant::now() < until)
+}
+
+/// Whether the user has their desktop show less motion. It fails if nothing has said so within 5 s, or
+/// the desktop doesn't know.
+pub fn wants_less_motion() -> Result<bool> {
+    let until = Instant::now() + SOON;
+    wants_less_motion_on(&addresses(), || Instant::now() < until)
 }
 
 /// Where the bus of the user's session is.
@@ -90,6 +97,27 @@ fn notice_on(addresses: &str, program: &str, text: &str, wanted: impl Fn() -> bo
     bus.wait(|message| match message.kind {
         _ if message.answers != Some(call) => None,
         wire::REPLY => Some(Ok(())),
+        wire::ERROR => Some(Err(message.failed())),
+        _ => None,
+    })?
+}
+
+fn wants_less_motion_on(addresses: &str, wanted: impl Fn() -> bool) -> Result<bool> {
+    let mut bus = Bus::connect(addresses, wanted)?;
+    bus.ask("Hello", "", |_| {})?;
+    let settings = [PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings"];
+    let call = bus.call(settings, "ReadOne", "ss", |call| {
+        call.text("org.freedesktop.appearance");
+        call.text("reduced-motion");
+    })?;
+    // Whoever says so: only how much moves hangs on it.
+    bus.wait(|mut message| match message.kind {
+        _ if message.answers != Some(call) => None,
+        wire::REPLY => {
+            let is_number = message.types == "v" && message.body.types() == Some("u");
+            let says = is_number.then(|| message.body.number()).flatten();
+            Some(says.map(|says| says == 1).ok_or_else(|| "the desktop's answer is malformed".into()))
+        }
         wire::ERROR => Some(Err(message.failed())),
         _ => None,
     })?
@@ -339,7 +367,7 @@ pub(crate) mod tests {
             while let Some(call) = receive(&mut app) {
                 let (method, id) = (Message::of(&call).unwrap().member.unwrap(), number(&call));
                 let replies = match method {
-                    "OpenFile" | "Notify" => calls(&call),
+                    "OpenFile" | "Notify" | "ReadOne" => calls(&call),
                     "StartServiceByName" => vec![fails(id, BUS)],
                     "GetNameOwner" if calls(&call).is_empty() => vec![fails(id, BUS)],
                     // Neither a stranger's word counts, nor what the bus says to another call.
@@ -503,6 +531,32 @@ pub(crate) mod tests {
         assert_eq!(ended.unwrap_err().to_string(), "it is no longer wanted");
     }
 
+    /// It is asked of the portal's settings; and what is no answer to that is an error.
+    #[test]
+    fn a_desktop_says_whether_less_moves() {
+        let says = |types: &'static str, number: u32| {
+            let calls = move |call: &[u8]| {
+                let Message { types: asks, mut body, .. } = Message::of(call).unwrap();
+                assert_eq!(asks, "ss");
+                assert_eq!([body.text(), body.text()], [Some("org.freedesktop.appearance"), Some("reduced-motion")]);
+                let mut value = Writer::default();
+                value.types(types);
+                value.align(4);
+                value.number(number);
+                let answers = |fields: &mut Writer| {
+                    fields.field(5, "u");
+                    fields.number(self::number(call));
+                };
+                vec![reply(self::number(call) + 1, OWNER, None, None), message(REPLY, OWNER, answers, "v", &value.0)]
+            };
+            let until = Instant::now() + SOON;
+            wants_less_motion_on(&a_bus(calls), || Instant::now() < until)
+        };
+        assert_eq!([0, 1, 2].map(|number| says("u", number).unwrap()), [false, true, false]);
+        assert_eq!(says("i", 1).unwrap_err().to_string(), "the desktop's answer is malformed");
+        assert!(wants_less_motion_on("", || true).is_err(), "no bus");
+    }
+
     /// It says whose it is and what the matter is, and stays; and one that isn't shown is an error.
     #[test]
     fn a_notice_is_shown_until_it_is_closed() {
@@ -517,7 +571,7 @@ pub(crate) mod tests {
                 assert_eq!((body.number(), body.is_read()), (Some(0), true));
                 vec![reply(number(call) + 1, STRANGER, None, None), answers(number(call))]
             };
-            let until = Instant::now() + SHOWS;
+            let until = Instant::now() + SOON;
             notice_on(&a_bus(calls), "Notes", "No screen", || Instant::now() < until).map_err(|e| e.to_string())
         };
         assert_eq!(shown(|call| reply(call, STRANGER, None, None)), Ok(()));

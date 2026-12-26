@@ -15,7 +15,13 @@ mod pull;
 mod requests;
 mod size;
 
-use std::{array, error::Error, process::Command, time::Instant};
+use std::{
+    array,
+    error::Error,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 use ash::{prelude::VkResult, vk::SurfaceKHR};
 use qdos_shell::{
@@ -39,9 +45,9 @@ pub use apps::App;
 use apps::Apps;
 use front::Front;
 #[cfg(target_os = "android")]
-pub use phone::{AndroidApp, run};
+use phone::edges;
 #[cfg(target_os = "android")]
-use phone::{edges, moves};
+pub use phone::{AndroidApp, run};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -63,7 +69,7 @@ pub struct Settings {
     /// while no app has a world.
     pub always_world: bool,
     /// Whether a world sways a little about what a screen in it shows, with the mouse and as that opens: only so it
-    /// looks deep on one picture for both eyes. Not for a user who wants no motion; on Android their phone says so too.
+    /// looks deep on one picture for both eyes. Not for a user who wants no motion, as the system says too.
     pub sways: bool,
     /// The name of the app that may have a world, if any.
     pub may_have_world: Option<String>,
@@ -162,10 +168,13 @@ const fn edges() -> [f32; 4] {
     [0.0; 4]
 }
 
-/// Whether the user has the system show motion: a desktop isn't asked.
+/// Whether the user has the system show motion, as it said last.
+static MOVES: AtomicBool = AtomicBool::new(true);
+
+/// Asks the desktop for that. One that doesn't know has all move.
 #[cfg(not(target_os = "android"))]
-const fn moves() -> bool {
-    true
+fn asks_for_motion() {
+    std::thread::spawn(|| MOVES.store(!portal::wants_less_motion().unwrap_or(false), Ordering::Relaxed));
 }
 
 /// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
@@ -249,6 +258,10 @@ impl ApplicationHandler for Shell {
                 if let WindowEvent::Resized(_) | WindowEvent::Focused(true) = event {
                     phone::measure(desktop);
                 }
+                #[cfg(not(target_os = "android"))]
+                if let WindowEvent::Focused(true) = event {
+                    asks_for_motion();
+                }
                 self.told(event);
             }
         }
@@ -278,7 +291,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
         self.front.resize(size, edges());
-        self.front.sways = self.settings.sways && moves();
+        self.front.sways = self.settings.sways && MOVES.load(Ordering::Relaxed);
         self.front.looks_behind(|look| gpu.looked_on(look));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
