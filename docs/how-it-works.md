@@ -864,7 +864,9 @@ way to use the password (hash to element): how long the older one takes tells of
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
 dormant. A key is installed once: an access point that repeats a frame is answered, but the
 key that came with it isn't installed again, which would have the radio repeat itself (the
-KRACK attack). If a request to install one gets no answer, the connection ends.
+KRACK attack). If a request to install one gets no answer, the connection ends. The handshake's last
+answer has to go out before its key is there, as the access point can't read it otherwise. So we wait
+until the driver has sent it, or for 200 ms.
 
 Anyone in reach can make up what an access point sends. So the system process doesn't look at
 it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no

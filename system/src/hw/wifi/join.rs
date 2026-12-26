@@ -8,15 +8,19 @@
 
 use std::{
     convert::Infallible,
+    ffi::c_int,
     io::{self, ErrorKind},
     ops::RangeInclusive,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, OwnedFd},
     time::Duration,
 };
 
 use conduits::tokio::{recv, send};
 use qdos::{network::InterfaceInfo, wifi::Password};
-use rustix::net::{self, RecvFlags, SendFlags, SocketType};
+use rustix::{
+    ioctl::{Getter, Opcode, ioctl},
+    net::{self, RecvFlags, SendFlags, SocketType},
+};
 use tokio::{
     io::unix::AsyncFd,
     sync::{OwnedMutexGuard, mpsc, oneshot},
@@ -46,6 +50,8 @@ const ID: u32 = 996;
 const EXCHANGE: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the radio may take to send an answer, before the key that came with it is installed.
+const SENT: Duration = Duration::from_millis(200);
 /// How long the kernel may take to end a connection.
 const DISCONNECT: Duration = Duration::from_secs(2);
 /// How long the process may take for a frame.
@@ -58,6 +64,9 @@ const LINK: Duration = Duration::from_secs(5);
 /// The kind of the handshake's packets (ethertype), and their Ethernet header.
 const EAPOL: u16 = 0x888e;
 const HEADER: usize = 14;
+
+/// `SIOCOUTQ`: how much of what went into a socket isn't sent yet.
+const UNSENT: Opcode = 0x5411;
 
 /// A connection that ended, or never was.
 pub struct Ended {
@@ -310,6 +319,16 @@ impl Connection<'_> {
 
     async fn install(&mut self, keys: Keys) -> io::Result<()> {
         if let Some(key) = &keys.pair {
+            // A driver may take the answer and the key by different ways. With the key there first the
+            // answer would go out encrypted, which the access point can't read yet.
+            let begun = Instant::now();
+            match timeout(SENT, sent(&self.frames)).await {
+                Ok(sent) => {
+                    sent?;
+                    debug!("{}: the handshake's last answer was sent after {} µs", self.info.name, begun.elapsed().as_micros());
+                }
+                Err(_) => warn!("{}: the radio doesn't say that it has sent the handshake's last answer", self.info.name),
+            }
             self.nl80211.set_key(&self.theirs, key).await?;
         }
         let fits = |key: &Option<GroupKey>, numbers| key.iter().all(|key| RangeInclusive::contains(&numbers, &key.index));
@@ -382,6 +401,15 @@ async fn receive(socket: &AsyncFd<OwnedFd>, ours: &Address, theirs: &Address) ->
     }
 }
 
+/// Waits until all that went into the socket is sent, as far as the driver tells.
+async fn sent(socket: &impl AsFd) -> io::Result<()> {
+    // SAFETY: SIOCOUTQ writes an int.
+    while unsafe { ioctl(socket, Getter::<UNSENT, c_int>::new()) }? > 0 {
+        sleep(Duration::from_millis(1)).await;
+    }
+    Ok(())
+}
+
 /// What is in a packet of the handshake, if `theirs` sent it to `ours`.
 fn payload<'a>(packet: &'a [u8], ours: &Address, theirs: &Address) -> Option<&'a [u8]> {
     packet.strip_prefix(&ours[..])?.strip_prefix(&theirs[..])?.strip_prefix(&EAPOL.to_be_bytes()[..])
@@ -422,5 +450,17 @@ mod tests {
         }
         let socket = AsyncFd::new(socket).unwrap();
         assert_eq!(receive(&socket, &OURS, &THEIRS).await.unwrap(), b"frame");
+    }
+
+    /// A socket pair holds what was sent until it is received, as a driver does until the radio has
+    /// sent it.
+    #[tokio::test]
+    async fn an_answer_counts_as_sent_once_nothing_holds_it() {
+        let (socket, radio) = socketpair(AddressFamily::UNIX, SocketType::DGRAM, SocketFlags::CLOEXEC, None).unwrap();
+        sent(&socket).await.unwrap();
+        net::send(&socket, b"answer", SendFlags::empty()).unwrap();
+        timeout(Duration::from_millis(20), sent(&socket)).await.unwrap_err();
+        net::recv(&radio, &mut [0; 6][..], RecvFlags::empty()).unwrap();
+        sent(&socket).await.unwrap();
     }
 }
