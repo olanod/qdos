@@ -24,6 +24,7 @@ pub fn listen(protocol: Option<Protocol>, group: u32) -> io::Result<OwnedFd> {
     net::bind(&socket, &SocketAddrNetlink::new(0, groups))?;
     Ok(socket)
 }
+
 /// The index of the interface that `message` tells of, and whether that has a link; none if
 /// the message is another.
 pub fn parse(message: &[u8]) -> Option<(u32, bool)> {

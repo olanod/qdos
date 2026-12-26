@@ -1,12 +1,12 @@
 //! Requests to the kernel over netlink. A message has a header of 16 bytes, then what its
 //! kind says, which ends in attributes: each a length, a kind and as many bytes.
 
-use std::{io, iter};
+use std::{io, iter, time::Duration};
 
 use rustix::net::{
     self, AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, netlink::SocketAddrNetlink,
 };
-use tokio::task::spawn_blocking;
+use tokio::{task::spawn_blocking, time::timeout};
 
 /// Asks for all there are, each in a message of its own.
 pub const DUMP: u16 = 0x300;
@@ -20,10 +20,14 @@ const DONE: u16 = 3;
 /// Twice what the kernel puts into one datagram of many answers.
 const DATAGRAM: usize = 64 << 10;
 
+/// How long the kernel may take for one: a driver may start its device meanwhile.
+const ANSWER: Duration = Duration::from_secs(10);
+
 /// Sends a request of `kind` with `flags` and `body`, on a socket of its own, and gives the
-/// bodies of the messages that answer it.
+/// bodies of the messages that answer it. After `ANSWER` it fails, and the kernel may still do
+/// what it was asked.
 pub async fn request(protocol: Option<Protocol>, kind: u16, flags: u16, body: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
-    spawn_blocking(move || {
+    let asked = spawn_blocking(move || {
         let kernel = SocketAddrNetlink::new(0, 0);
         let socket = net::socket_with(AddressFamily::NETLINK, SocketType::DGRAM, SocketFlags::CLOEXEC, protocol)?;
         net::bind(&socket, &kernel)?;
@@ -45,9 +49,11 @@ pub async fn request(protocol: Option<Protocol>, kind: u16, flags: u16, body: Ve
                 };
             }
         }
-    })
-    .await
-    .map_err(io::Error::other)?
+    });
+    match timeout(ANSWER, asked).await {
+        Ok(answered) => answered.map_err(io::Error::other)?,
+        Err(_) => Err(io::Error::other("the kernel does not answer")),
+    }
 }
 
 /// The kind of each message of a datagram, and its body.
