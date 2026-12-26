@@ -36,14 +36,18 @@ struct Corner {
     @location(2) haze: vec4<f32>,
 }
 
-// How much haze is before what is at `at`. It thickens faster and faster, and leaves an eighth of
-// what is 60 m away; but it lies low, and every 4 m above the eye it is thinner by two thirds.
+// How much haze is before what is at `at`.
 fn hazed(at: vec3<f32>) -> f32 {
-    let way = at - world.eye;
+    return haze(at - world.eye, world.gone);
+}
+
+// How much there is on this way from the eye, with so much of it near and far. It thickens faster and faster, and
+// leaves an eighth of what is 60 m away; but it lies low, and every 4 m above the eye it is thinner by two thirds.
+fn haze(way: vec3<f32>, gone: f32) -> f32 {
     let up = max(way.y / 4.0, 0.001);
     // How thick it is on the way there, on average.
     let far = 0.024 * length(way) * (1.0 - exp(-up)) / up;
-    return 1.0 - (1.0 - world.gone) * exp(-far * far);
+    return 1.0 - (1.0 - gone) * exp(-far * far);
 }
 
 @vertex
@@ -154,6 +158,51 @@ fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
     return vec4(lit.color * falls.rgb + falls.a * lit.haze.a + lit.haze.rgb, 1.0);
 }
 
+// A picture that fills a thing's screen, which is drawn over that.
+struct Filled {
+    clip: mat4x4<f32>,
+    // The eye, the haze near and far, and its colour, as `World` has them.
+    eye: vec3<f32>,
+    gone: f32,
+    horizon: vec4<f32>,
+    // How far across the picture, and how far down, a place in the screen's part is, from 0 to 1.
+    across: vec4<f32>,
+    down: vec4<f32>,
+}
+var<immediate> filled: Filled;
+
+// Its colours are multiplied by its alpha.
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var clamped: sampler;
+
+struct Hung {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // The screen's own colour.
+    @location(1) color: vec3<f32>,
+    @location(2) haze: f32,
+}
+
+@vertex
+fn vs_picture(point: Point, place: Place) -> Hung {
+    let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
+    let here = vec4(point.at, 1.0);
+    let uv = vec2(dot(filled.across, here), dot(filled.down, here));
+    return Hung(nearer(filled.clip * vec4(at, 1.0)), uv, point.color.rgb, haze(at - filled.eye, filled.gone));
+}
+
+// It gives its own light, as a screen does.
+@fragment
+fn fs_picture(hung: Hung) -> @location(0) vec4<f32> {
+    let texel = textureSample(picture, clamped, hung.uv);
+    return vec4(mix(texel.rgb + (1.0 - texel.a) * hung.color, filled.horizon.rgb, hung.haze), 1.0);
+}
+
+// A thousandth nearer than the screen that is at `position`: over that, and under what is before it.
+fn nearer(position: vec4<f32>) -> vec4<f32> {
+    return vec4(position.xy, 1.001 * position.z, position.w);
+}
+
 // The ground of a view on a thing's screen, which is drawn over that.
 struct Pane {
     clip: mat4x4<f32>,
@@ -177,11 +226,8 @@ struct Within {
 @vertex
 fn vs_pane(point: Point, place: Place) -> Within {
     let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
-    var position = pane.clip * vec4(at, 1.0);
-    // A thousandth nearer than the screen: over that, and under what is before it.
-    position.z *= 1.001;
     let here = vec4(point.at, 1.0);
-    return Within(position, vec2(dot(pane.right, here), dot(pane.up, here)));
+    return Within(nearer(pane.clip * vec4(at, 1.0)), vec2(dot(pane.right, here), dot(pane.up, here)));
 }
 
 // In the shade of the edge, the more the nearer to it.

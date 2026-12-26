@@ -2,13 +2,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::Arc,
 };
 
 use models::{Group, Model, Name};
 use s4_conduit::{
     AHEAD_BYTES, Bytes, WORLD_BYTES,
-    s4_protocol::{NodeId, WidgetInstance},
+    s4_protocol::{CoreWidget, NodeId, PictureRef, WidgetInstance},
     world::{Named, World},
 };
 
@@ -28,7 +29,7 @@ pub struct Stands {
     shows: Vec<(Named, Thing)>,
     /// The same, as given last.
     given: Option<Things>,
-    /// The first of these whose screen is to show a view.
+    /// The first of these whose screen is to show a view that is more than a picture.
     glass: Option<(NodeId, Glass)>,
 }
 
@@ -87,12 +88,20 @@ impl Stands {
         self.things()
     }
 
-    /// The view that shows on a thing's screen, and that thing, if one does.
+    /// The view that shows on a thing's screen, and that thing, if one does. A picture alone is none.
     pub fn screen(&self) -> Option<(NodeId, &Glass, &WidgetInstance)> {
         let (node, glass) = self.glass.as_ref()?;
         let mut things = self.named.iter().flat_map(|world| &world.things);
         let (_, view) = things.find(|thing| thing.node == *node)?.screen.as_ref()?;
         Some((*node, glass, view))
+    }
+
+    /// The pictures that fill things' screens: of which thing, and on its screen of which name.
+    pub fn pictures(&self) -> impl Iterator<Item = (NodeId, &str, PictureRef)> {
+        self.named.iter().flat_map(|world| &world.things).filter_map(|thing| {
+            let (screen, view) = thing.screen.as_ref()?;
+            Some((thing.node, &**screen, picture(view)?))
+        })
     }
 
     /// Takes in that the file called `name`, of a body that is named ahead, does not come: the things to show.
@@ -139,10 +148,20 @@ impl Stands {
             seen => seen.and_then(Result::ok),
         };
         self.glass = None;
-        if let Some((nth, named, name)) =
-            (0..).zip(things).find_map(|(nth, named)| Some((nth, named, &named.screen.as_ref()?.0)))
-            && let Some((_, thing)) = shows.iter().find(|(shown, _)| shown.node == named.node)
-        {
+        let mut has_view = false;
+        for (nth, named) in things.iter().enumerate() {
+            let Some((name, view)) = &named.screen else { continue };
+            let is_picture = picture(view).is_some();
+            if !is_picture && mem::replace(&mut has_view, true) {
+                continue;
+            }
+            let Some((_, thing)) = shows.iter().find(|(shown, _)| shown.node == named.node) else { continue };
+            if is_picture {
+                if thing.model.screens.iter().all(|screen| screen.name != *name) {
+                    refused.push(format!("thing {nth} of the world has no screen {name:?}"));
+                }
+                continue;
+            }
             self.glass = Glass::of(&thing.model, &thing.groups, name).map(|glass| (named.node, glass));
             if self.glass.is_none() {
                 refused.push(format!("thing {nth} of the world has no screen {name:?} with room for a line"));
@@ -192,6 +211,12 @@ impl Stands {
         let groups = names.iter().map(group).collect::<Option<Result<_, _>>>()?;
         Some(groups.map(|groups| Thing { node, nth, model, groups, pose }))
     }
+}
+
+/// The picture that this view is, if it is nothing else.
+fn picture(view: &WidgetInstance) -> Option<PictureRef> {
+    let is_image = CoreWidget::from_type(&view.kind) == Some(CoreWidget::Image) && view.children.is_empty();
+    PictureRef::all_in(view).pop().filter(|_| is_image)
 }
 
 #[cfg(test)]
@@ -492,6 +517,28 @@ mod tests {
         assert_eq!(shows(&stands), None);
         stands.named(world(vec![named(7, "back", 5)]));
         assert!(shows(&stands).is_none() && refused(&stands)[0].contains("no screen \"back\""));
+    }
+
+    /// Any number of things have a picture on their screens, and the first with another view shows that, though one
+    /// with a picture is before it. An image without a picture is another view: its alt shows.
+    #[test]
+    fn things_screens_have_pictures() {
+        let (model, groups) = board();
+        let files = model.files(&groups.each_ref()).unwrap();
+        let image = TypeRef::new(Identifier::new("s4.image").unwrap(), CORE_MAJOR).unwrap();
+        let of = |width| PictureRef { digest: [width as u8; 32], width, height: 1 };
+        let named = |node, screen: &str, of: Option<PictureRef>| {
+            let mut view = WidgetInstance::leaf(node, image.clone());
+            view.props.extend(of.map(|of| ("picture".into(), of.into())));
+            Named { screen: Some((screen.into(), view)), ..thing(node, &files, 0.0) }
+        };
+        let mut stands = Stands::default();
+        let things = [named(1, "front", Some(of(1))), named(2, "front", None), named(3, "back", Some(of(3)))];
+        stands.named(world(things.to_vec()));
+        files.iter().for_each(|file| _ = came(&mut stands, file));
+        assert_eq!(stands.pictures().collect::<Vec<_>>(), [(1, "front", of(1)), (3, "back", of(3))]);
+        assert_eq!(stands.screen().map(|(node, ..)| node), Some(2));
+        assert_eq!(refused(&stands), ["thing 2 of the world has no screen \"back\""]);
     }
 
     /// One whose files are not a model and the groups that it names is not drawn, and the others are.

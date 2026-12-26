@@ -222,7 +222,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows a view.
+  a world shows such a view.
+- **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
+  the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
+  It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
+  smaller levels keep thin lines calm, also as they are seen aslant.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its

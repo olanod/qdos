@@ -30,7 +30,7 @@ use super::{
     moves::{Moves, Place},
     picture::{PART, lock},
     pipeline,
-    screen::{Looked, Opening, Pane, Small},
+    screen::{Filled, Fills, Hung, Looked, Opening, Pane, Small},
     set_layout, shader,
     sight::{Seen, Sight, shows},
     staged,
@@ -184,14 +184,14 @@ impl Shade {
 
 /// What `world.wgsl` is told of a frame, as it lays it out.
 #[repr(C)]
-struct Told {
-    clip: Matrix,
-    eye: [f32; 3],
+pub(super) struct Told {
+    pub clip: Matrix,
+    pub eye: [f32; 3],
     drift: f32,
-    horizon: [f32; 3],
+    pub horizon: [f32; 3],
     sky_to: f32,
     sway: [f32; 2],
-    gone: f32,
+    pub gone: f32,
 }
 
 /// The things of a world, and whether the shell's floor is under them. Others are other `Things`, also if
@@ -206,6 +206,8 @@ pub struct Things {
     pub seen: Option<Seen>,
     /// The view on the screen of one of them. They are the same things as it changes.
     pub small: Option<Arc<Small>>,
+    /// The pictures that fill others' screens. They are the same things as these change.
+    pub pictures: Arc<[Fills]>,
     /// Why others are not among them, for the log.
     pub refused: Arc<[String]>,
 }
@@ -213,7 +215,8 @@ pub struct Things {
 impl Things {
     pub fn new(floor: bool, each: impl IntoIterator<Item = Thing>) -> Things {
         let each = each.into_iter().collect();
-        Things { floor, each, plays: Arc::default(), seen: None, small: None, refused: Arc::default() }
+        let (plays, pictures, refused) = Default::default();
+        Things { floor, each, plays, seen: None, small: None, pictures, refused }
     }
 
     /// Whether they are these, and not only like them; but none are as good as none. A world that is to be seen from
@@ -270,12 +273,13 @@ impl Backdrop {
     /// Begins to make the first, of these `things`, for `gpu`.
     pub fn begin(gpu: &Gpu, things: &Things) -> Backdrop {
         let (device, memory, render_pass) = (gpu.device.clone(), gpu.memory, gpu.render_pass);
+        let of_picture = gpu.texture_layout;
         let ((ask, asked), (next, made)) = (mpsc::channel(), mpsc::channel());
         let _ = ask.send(Asked::Make(things.clone(), next));
         let makes = move || {
             cores::leave();
             // SAFETY: the GPU's own, which is valid for good.
-            let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
+            let ground = unsafe { Ground::new(device, memory, render_pass, of_picture, Textures::compute()) };
             let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };
             let ground = Arc::new(ground);
             // Of what is not drawn at all, of what is left out for the panels, and of clips.
@@ -385,10 +389,11 @@ impl Backdrop {
             Some(things) if things.are(&self.things) => {
                 let plays = !Arc::ptr_eq(&things.plays, &self.things.plays);
                 (self.things.plays, self.things.seen) = (things.plays.clone(), things.seen.clone());
-                self.things.small = things.small.clone();
+                (self.things.small, self.things.pictures) = (things.small.clone(), things.pictures.clone());
                 // The next is told as it comes: those that show may still have other clips, and be elsewhere.
                 if self.made.is_none() {
                     lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+                    world.fills(self.things.pictures.clone());
                     if world.shows(self.things.small.clone()) {
                         self.watch.changed(world.steps());
                     }
@@ -413,6 +418,7 @@ impl Backdrop {
         // It may come while no view shows, and that be back in it.
         world.goes_last(self.world.as_ref().and_then(|last| last.last_to_go()));
         world.shows(self.things.small.clone());
+        world.fills(self.things.pictures.clone());
         let (step, steps) = (self.watch.step(), world.steps());
         if let Some(last) = step.min(steps).checked_sub(1) {
             let what = &lock(&world.gives).says[last];
@@ -470,8 +476,8 @@ pub struct Thing {
 struct Ground {
     device: Arc<ash::Device>,
     memory: vk::PhysicalDeviceMemoryProperties,
-    /// Of the sky, the floor, the shades, the things and the ground of a view on a screen, in the order that they are
-    /// drawn in.
+    /// Of the sky, the floor, the shades, the things, the pictures on their screens and the ground of a view on one, in
+    /// the order that they are drawn in.
     pipelines: Vec<Pipeline>,
     sky: Drawn,
     floor: Drawn,
@@ -488,11 +494,12 @@ impl Ground {
     /// That with these pictures, of which nothing is copied yet.
     ///
     /// # Safety
-    /// `device` is valid, `memory` its GPU's, and `render_pass` its.
+    /// `device` is valid, `memory` its GPU's, and `render_pass` its, and `of_picture`, the layout of a picture's set.
     unsafe fn new(
         device: Arc<ash::Device>,
         memory: vk::PhysicalDeviceMemoryProperties,
         render_pass: vk::RenderPass,
+        of_picture: vk::DescriptorSetLayout,
         Textures { tiles, leaves, sky, clouds, light }: Textures,
     ) -> Result<Ground> {
         // As `world.wgsl` has them.
@@ -518,28 +525,38 @@ impl Ground {
             // Before the rest that may fail, so that all of it goes with it.
             let (pipelines, left, sight) = (Vec::new(), Mutex::new(left), Mutex::default());
             let mut ground = Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight };
-            let sets = &[layout];
+            let (sets, of_picture) = (&[layout], &[of_picture]);
             for draws in [
-                draws(shader!("world", "vs_sky"), shader!("world", "fs_sky")),
-                draws(shader!("world", "vs_floor"), shader!("world", "fs_floor")),
+                Draws { sets, ..draws(shader!("world", "vs_sky"), shader!("world", "fs_sky")) },
+                Draws { sets, ..draws(shader!("world", "vs_floor"), shader!("world", "fs_floor")) },
                 Draws {
+                    sets,
                     bindings: &[Shade::BINDING],
                     blended: true,
                     ..draws(shader!("world", "vs_shade"), shader!("world", "fs_shade"))
                 },
                 Draws {
+                    sets,
                     bindings: &[Corner::BINDING, Place::BINDING],
                     closed: true,
                     ..draws(shader!("world", "vs_thing"), shader!("world", "fs_thing"))
                 },
                 Draws {
+                    sets: of_picture,
+                    bindings: &[Corner::BINDING, Place::BINDING],
+                    constants: size_of::<Hung>(),
+                    closed: true,
+                    ..draws(shader!("world", "vs_picture"), shader!("world", "fs_picture"))
+                },
+                Draws {
+                    sets,
                     bindings: &[Corner::BINDING, Place::BINDING],
                     constants: size_of::<Pane>(),
                     blended: true,
                     ..draws(shader!("world", "vs_pane"), shader!("world", "fs_pane"))
                 },
             ] {
-                ground.pipelines.push(pipeline(&ground.device, render_pass, &Draws { sets, ..draws })?);
+                ground.pipelines.push(pipeline(&ground.device, render_pass, &draws)?);
             }
             Ok(ground)
         }
@@ -618,6 +635,9 @@ pub struct World {
     small: Mutex<Option<Arc<Small>>>,
     /// Where that was in the last frame, if it showed.
     opening: Mutex<Option<Opening>>,
+    /// The pictures on others' screens, and those that are there, as the last frame had them.
+    pictures: Mutex<Arc<[Fills]>>,
+    filled: Mutex<Vec<Filled>>,
     /// The same as the GPU's time goes to them, and the steps by which the world gives way to the panels.
     weighs: Vec<Weighs>,
     gives: Mutex<Gives>,
@@ -659,8 +679,8 @@ impl World {
         }
         let gives = Mutex::new(Gives::of(&weighs, None));
         let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
-        let (small, opening) = (Mutex::default(), Mutex::default());
-        (World { ground, floor, stands, small, opening, weighs, gives, goes_on, step }, faults)
+        let (small, opening, pictures, filled) = Default::default();
+        (World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, goes_on, step }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -691,6 +711,15 @@ impl World {
         let node = small.as_ref().map(|small| small.node);
         *lock(&self.small) = small;
         self.goes_last(node)
+    }
+
+    /// Has these pictures fill its things' screens from the next frame on.
+    fn fills(&self, pictures: Arc<[Fills]>) {
+        *lock(&self.pictures) = pictures;
+    }
+
+    pub(super) fn pictures(&self) -> Arc<[Fills]> {
+        lock(&self.pictures).clone()
     }
 
     /// Has the thing of this node be the last to go, as the one with a view on its screen: whether it wasn't.
@@ -760,7 +789,8 @@ impl World {
     fn goes_on(&self) -> bool {
         let comes = lock(&self.small).is_some();
         let sight = lock(&self.ground.sight);
-        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.calm() < 1.0
+        let pictured = lock(&self.pictures).iter().any(|on| on.picture.comes());
+        self.goes_on.load(Ordering::Relaxed) || pictured || sight.goes_on() || comes && sight.calm() < 1.0
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
@@ -775,10 +805,11 @@ impl World {
         };
         let gives = lock(&self.gives);
         let (small, mut opening) = (lock(&self.small).clone().filter(|_| step < gives.view), None);
+        let (pictures, mut filled) = (self.pictures(), Vec::new());
         let high = in_high(&self.weighs, &gives, step, &seen);
         let ([seen, _], from) = (seen, Place::new(&seen[0]));
         let each = gives.gone.iter().zip(high);
-        for (stands, (&gone, high)) in lock(&self.stands).iter_mut().zip(each) {
+        for (nth, (stands, (&gone, high))) in lock(&self.stands).iter_mut().zip(each).enumerate() {
             stands.high = high;
             let Stands { node, model, pose, plays, moves, .. } = stands;
             let (to, rest) = left.split_at_mut(model.parts.len());
@@ -793,11 +824,17 @@ impl World {
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
                     opening = screen.and_then(|_| small.at(&places, calm));
                 }
+                if let Some(Fills { screen, picture, .. }) =
+                    pictures.iter().find(|on| on.node == stands.node && on.picture.is_there())
+                {
+                    filled.extend(Filled::on(nth, &stands.model, screen, picture, &places));
+                }
             }
             stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
         lock(&self.opening).clone_from(&opening);
+        *lock(&self.filled) = filled;
         opening
     }
 
@@ -841,22 +878,42 @@ impl World {
                 }
             }
         }
-        // Then the ground of the view, over the screen that has one.
+        let draws_screen = |drawn: &Drawn, screen| {
+            for &(_, instance, Range { start, end }) in drawn.screen(screen) {
+                // SAFETY: as above; its mesh is bound.
+                unsafe { device.cmd_draw_indexed(commands, end - start, 1, start, 0, instance) };
+            }
+        };
+        // Then the pictures, each over its screen: those that are there, which the frame uses.
+        let &Pipeline { layout, handle } = &pipelines[4];
+        for on in &*lock(&self.filled) {
+            let Stands { ball: (middle, radius), .. } = stands[on.thing];
+            let set = on.picture.set().filter(|_| shows(&told.clip, middle, radius));
+            let (Some(set), Some(drawn)) = (set, stands[on.thing].detail()) else { continue };
+            // SAFETY: as above.
+            unsafe {
+                let graphics = vk::PipelineBindPoint::GRAPHICS;
+                device.cmd_bind_pipeline(commands, graphics, handle);
+                device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[set], &[]);
+                device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&on.told(&told)));
+                drawn.mesh.bind(commands);
+            }
+            draws_screen(drawn, on.screen);
+        }
+        // And the ground of the view, over the screen that has one.
         let opening = lock(&self.opening);
         let Some((opening, pane)) = opening.as_ref().and_then(|opening| Some((opening, opening.pane(eye)?))) else {
             return;
         };
-        let ((node, screen), &Pipeline { layout, handle }) = (opening.screen(), &pipelines[4]);
+        let ((node, on), &Pipeline { layout, handle }) = (opening.screen(), &pipelines[5]);
         let Some(drawn) = stands.iter().find(|stands| stands.node == node).and_then(Stands::detail) else { return };
         // SAFETY: as above.
         unsafe {
             device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, handle);
             device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&pane));
             drawn.mesh.bind(commands);
-            for (_, instance, Range { start, end }) in drawn.screen(screen) {
-                device.cmd_draw_indexed(commands, end - start, 1, *start, 0, *instance);
-            }
         }
+        draws_screen(drawn, on);
     }
 }
 
