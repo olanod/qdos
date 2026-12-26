@@ -62,7 +62,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just t` / `just test` | every test that needs no VM |
 | `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
 | `just build_musl <board> <profile> <package>` | build a package for the board's architecture, linked dynamically against the musl of its Alpine `libraries`, as `just binaries` does for an app with `musl = true` |
-| `just i` / `just install [board] [profile] [distro]` | build + pack an image into `out/` for a board profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) and a distro profile in `distros/` (`dev`, `shell`, `bare`), or the path of one elsewhere (`../app/distro.toml`) |
+| `just i` / `just install [board] [profile] [distro]` | build + pack an image into `out/` for a board profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-x86-wifi`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) and a distro profile in `distros/` (`dev`, `shell`, `bare`), or the path of one elsewhere (`../app/distro.toml`) |
 | `just binaries [board] [profile] [distro]` | build only what the image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
 | `just dtb <tree> [board]` | build the device tree a board carries, `boards/<board>.dtb`, from its `.dts` against the kernel source `tree` (`a7z`: DockSeed's patched tree at the pinned release's commit), with 32 KiB of room for U-Boot |
@@ -71,6 +71,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
 | `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, apps that misbehave, two apps with different grants, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
+| `just smoke_wifi [profile]` | boot an x86 VM with two simulated radios, one of them an access point; only this board's image has `hostapd` |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and again on a card written anew, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
 | `just window [app]` | show an app's view in a window of this desktop (`qdos-demo` by default), with dictation and speech once `just hears` and `just says` have fetched the models |

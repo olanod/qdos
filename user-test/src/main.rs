@@ -14,6 +14,8 @@
 //! given it sends its app's name, and prints each name the app at the other end
 //! sends. Once an interface is connected, or is not any more, it prints what it reaches of
 //! the network. Given a folder, it tries to get out of it, and counts its runs there.
+//!
+//! As the kernel's first program, with `rdinit=/apps/<app>`, it is no app: see [`first`].
 
 use std::{
     collections::BTreeMap,
@@ -23,8 +25,9 @@ use std::{
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
+    process::Command,
     thread,
     time::Duration,
 };
@@ -58,6 +61,10 @@ impl Message for Greeting {
 type Greetings = Conduit<Greeting, Greeting>;
 
 fn main() {
+    if rustix::process::getpid().is_init() {
+        eprintln!("first: {}", first());
+        return;
+    }
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     for key in ["Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"] {
         match status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':')) {
@@ -719,6 +726,27 @@ enum AtReady {
     Silent,
     Exit(u8),
     Hang,
+}
+
+/// Has `hostapd` open an access point on `wlan1` once that is there, then becomes the
+/// system: only what starts before that has the rights for it. Returns why it failed.
+fn first() -> std::io::Error {
+    // The root is read-only later.
+    if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
+        return e;
+    }
+    // SAFETY: the process has one thread.
+    match unsafe { fork() } {
+        0 => {
+            // `/sys` is mounted, and the radios' driver loaded, by the system.
+            while !fs::exists("/sys/class/net/wlan1").unwrap_or(false) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec()
+        }
+        -1 => std::io::Error::last_os_error(),
+        _ => Command::new("/init").args(std::env::args_os().skip(1)).exec(),
+    }
 }
 
 unsafe extern "C" {
