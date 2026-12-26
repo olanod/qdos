@@ -149,7 +149,8 @@ impl Apps {
         self.running.iter().any(|app| app.name == name)
     }
 
-    /// Ends the one that has the `name`, if it runs, without asking it to: it is let go of by `reap`.
+    /// Ends the one that has the `name`, if it runs, without asking it to: it is let go of by `reap`. What it
+    /// started itself runs on, as the program does behind a script that doesn't `exec` it.
     pub fn kill(&mut self, name: &str) {
         self.running.iter_mut().filter(|app| app.name == name).for_each(|app| app.runs.kill());
     }

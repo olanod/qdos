@@ -64,7 +64,8 @@ pub struct Settings {
     /// The name of the app that may have a world, if any.
     pub may_have_world: Option<String>,
     /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
-    /// without a microphone until they ask. Without it they only type.
+    /// without a microphone until they ask. Without it they only type. It is to be the program itself, not one
+    /// that starts it: if it hangs, only this process is ended.
     pub voice: Option<Command>,
     /// What speaks for the apps, such as `qdos-speaker <the models' folder>`, and the name of the one that
     /// may have it speak, if any.

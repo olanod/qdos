@@ -365,7 +365,7 @@ fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
 /// each of its runs. The daemon starts it again after a second, afresh: the new
 /// process gets its Hello, the state, and its lease and keyboard again. `other`, which has the
 /// microphone, is ended each time their conduit is, though a signal stopped it, and is started
-/// again, too.
+/// again, too, each time after a second: that is no failure of its own.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
@@ -379,6 +379,8 @@ fn an_app_that_exits_is_started_again() {
         "app: App other: starting again in 1 s",
         " INFO app: Started app other (pid ",
         "other: hangs",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
     ];
     // A run after the first that the daemon started, as its pid shows, and that got
     // all it should, its lease and keyboard among them.
