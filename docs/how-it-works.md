@@ -230,6 +230,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
   smaller levels keep thin lines calm, also as they are seen aslant.
+- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
+  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
+  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
+  user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -555,9 +560,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   may press too, as two thumbs type. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. An app whose view says so
-  (`panel::stands`) has its panel at the side: at the right of the window, or below once that
+  follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
+  pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
+  whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
   top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,

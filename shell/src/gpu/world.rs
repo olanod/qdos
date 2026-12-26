@@ -34,11 +34,12 @@ use super::{
     set_layout, shader,
     sight::{Seen, Sight, shows},
     staged,
+    sway::Sway,
 };
 use crate::{
     Result,
     rare::{self, Rare},
-    scene::Eye,
+    scene::{Eye, Leans},
     watch::{self, Watch},
 };
 
@@ -490,6 +491,8 @@ struct Ground {
     left: Mutex<Vec<Staging>>,
     /// From where the world that shows is seen. It goes on as its things change.
     sight: Mutex<Sight>,
+    /// How it sways. So does that.
+    sway: Mutex<Sway>,
 }
 
 impl Ground {
@@ -525,8 +528,10 @@ impl Ground {
                 device.destroy_sampler(sampler, None);
             })?;
             // Before the rest that may fail, so that all of it goes with it.
-            let (pipelines, left, sight) = (Vec::new(), Mutex::new(left), Mutex::default());
-            let mut ground = Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight };
+            let (pipelines, left) = (Vec::new(), Mutex::new(left));
+            let (sight, sway) = Default::default();
+            let mut ground =
+                Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight, sway };
             let (sets, of_picture) = (&[layout], &[of_picture]);
             for draws in [
                 Draws { sets, ..draws(shader!("world", "vs_sky"), shader!("world", "fs_sky")) },
@@ -795,18 +800,21 @@ impl World {
     }
 
     /// Whether the next frame has something in it elsewhere.
-    fn goes_on(&self) -> bool {
+    pub(super) fn goes_on(&self) -> bool {
         let comes = lock(&self.small).is_some();
         let sight = lock(&self.ground.sight);
         let pictured = lock(&self.pictures).iter().any(|on| on.picture.comes());
-        self.goes_on.load(Ordering::Relaxed) || pictured || sight.goes_on() || comes && sight.calm() < 1.0
+        let calms = comes && sight.calm() < 1.0;
+        let sways = lock(&self.ground.sway).goes_on();
+        self.goes_on.load(Ordering::Relaxed) || pictured || sight.goes_on() || calms || sways
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
     /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
-    /// shows then, if one does.
-    pub(super) fn places(&self, time: Duration, to: &mut [Place]) -> Option<Opening> {
-        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, &mut to[1..]);
+    /// shows then, if one does: about that it sways, as who looks at it `leans`, unless the shell's floor is in it,
+    /// which stays.
+    pub(super) fn places(&self, time: Duration, leans: Option<Leans>, to: &mut [Place]) -> Option<Opening> {
+        let (step, mut goes_on, mut all) = (self.step.load(Ordering::Relaxed), false, Vec::new());
         let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
@@ -818,21 +826,20 @@ impl World {
         let high = in_high(&self.weighs, &gives, step, &seen);
         let [world, sky] = [&seen[0], &Pose::IDENTITY].map(|from| (Place::new(from), from.scale[0]));
         let each = gives.gone.iter().zip(high);
-        for (nth, (stands, (&gone, high))) in lock(&self.stands).iter_mut().zip(each).enumerate() {
+        let mut each_stands = lock(&self.stands);
+        for (nth, (stands, (&gone, high))) in each_stands.iter_mut().zip(each).enumerate() {
             stands.high = high;
             let (from, scale) = if stands.in_sky { &sky } else { &world };
             let Stands { node, model, pose, plays, moves, .. } = stands;
-            let (to, rest) = left.split_at_mut(model.parts.len());
-            left = rest;
+            let mut places = Vec::new();
             if step < gone {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
-                let places = from.all(pose, &model.parts, poses);
-                to.copy_from_slice(&places);
+                places = from.all(pose, &model.parts, poses);
                 if let Some(small) = small.as_ref().filter(|small| small.node == stands.node) {
                     // One without the screen in this detail would have no ground for it.
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
-                    opening = screen.and_then(|_| small.at(&places, calm));
+                    opening = screen.and_then(|_| small.at(&places, calm)).map(|opening| (opening, stands.in_sky));
                 }
                 if let Some(Fills { screen, picture, .. }) =
                     pictures.iter().find(|on| on.node == stands.node && on.picture.is_there())
@@ -840,8 +847,33 @@ impl World {
                     filled.extend(Filled::on(nth, &stands.model, screen, picture, &places));
                 }
             }
+            all.push(places);
             stands.ball = (from.at(stands.pose.at), scale * stands.reach);
         }
+        // What is in the sky stays, and nothing sways about that.
+        let about = opening.as_ref().filter(|(_, in_sky)| !in_sky).map(|(opening, _)| opening);
+        let sways = {
+            let mut sway = lock(&self.ground.sway);
+            let on = about.map(|opening| (opening.screen(), opening.middle()));
+            sway.goes(time, leans.filter(|_| !self.floor), on, about.map_or(0.0, Opening::shows_ahead));
+            sway.takes()
+        };
+        let sways = |in_sky: bool| sways.as_ref().filter(|_| !in_sky);
+        let mut left = &mut to[1..];
+        for (stands, mut places) in each_stands.iter_mut().zip(all) {
+            if let Some(place) = sways(stands.in_sky) {
+                places.iter_mut().for_each(|part| *part = place.takes(part));
+                stands.ball.0 = place.at(stands.ball.0);
+            }
+            let (to, rest) = left.split_at_mut(stands.model.parts.len());
+            left = rest;
+            // There are none of what isn't drawn.
+            to[..places.len()].copy_from_slice(&places);
+        }
+        let opening = opening.map(|(opening, in_sky)| match sways(in_sky) {
+            Some(place) => opening.taken(place),
+            None => opening,
+        });
         self.goes_on.store(goes_on, Ordering::Relaxed);
         lock(&self.opening).clone_from(&opening);
         *lock(&self.filled) = filled;
