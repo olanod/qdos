@@ -13,7 +13,10 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::MARGIN;
-use qdos_shell::scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, reaching, sized};
+use qdos_shell::{
+    scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, reaching, sized},
+    views::OVER_EDGE,
+};
 use s4_conduit::{panel::Place, s4_protocol::Viewport};
 
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
@@ -26,9 +29,9 @@ const BELOW: Viewport = sized([600, 700]);
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
-/// What is free over a panel at the top of a high window, in its pixels: the upper half of its app's name, which is on
-/// its edge. And under it: for the marker.
-const OVER_TOP: f32 = 20.0;
+/// What is free over a panel at the top of a high window, in its pixels: a little more than its app's name takes, which
+/// is on its edge. And under it: for the marker.
+const OVER_TOP: f32 = OVER_EDGE + 3.0;
 const UNDER_TOP: f32 = AROUND[1] - MARGIN;
 /// How many times as wide as high a window gets before a panel below goes back to the side. It came
 /// down once the window was higher than wide.
@@ -150,7 +153,7 @@ impl Look {
         let (place, size) = self.place.unzip();
         let [across, down] = pixels(size.unwrap_or(VIEWPORT));
         if place != Some(Place::Side) {
-            let is_high_top = self.high && place.is_some();
+            let is_high_top = self.high && place == Some(Place::Top);
             let around = if is_high_top { OVER_TOP + UNDER_TOP } else { 2.0 * AROUND[1] };
             let scale = (width / (across + 2.0 * AROUND[0])).min(height / (down + around));
             let free = if is_high_top { OVER_TOP * scale } else { FREE_SIDE * height };
@@ -462,10 +465,10 @@ pub(crate) mod tests {
             look.stands(Some((Place::Top, look.sizes().top)), true);
             assert!(look.rests() && !look.sees(1));
             let (top, [across, down]) = (look.sizes().top, pixels(look.sizes().top));
-            let [left, above] = seen(&look, size, 0, top, [0.0, -20.0]);
+            let [left, above] = seen(&look, size, 0, top, [0.0, -OVER_TOP]);
             let [right, below] = seen(&look, size, 0, top, [across, down]);
-            let most = if look.high { 0.5 } else { 0.03 * height };
-            assert!(left > 0.0 && (-0.5..most).contains(&above), "{size:?}: {left} {above}");
+            let free = if look.high { -0.5..0.5 } else { 0.0..0.03 * height };
+            assert!(left > 0.0 && free.contains(&above), "{size:?}: {left} {above}");
             assert!((left + right - width).abs() < 0.5 && below < height, "{size:?}: {right} {below}");
             assert_eq!(look.shifts()[1], [0.0; 2]);
             let edge = [across / 2.0 + look.marker()[0], down / 2.0 - look.marker()[1] + (AROUND[1] - MARGIN) / 2.0];
