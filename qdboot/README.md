@@ -89,8 +89,9 @@ The device tree is a file of the kernel package (`dtb`), or one beside the profi
 `modules` is required with a boot section. Its order is the load order, each
 module after what it depends on. The initrd holds exactly those, unpacked, as
 `lib/modules/<name>.ko`, and `lib/modules/order` names them in load order. A module
-of `modules` built apart is packed in place of the package's, once it matches its pin
-and the package module's `vermagic`:
+of `modules` built apart is packed from its file, in place of the package's if that has
+it, once it matches its pin and the `vermagic` of the package's modules. One that the
+package hasn't is loaded after what its own `depends` names (`modinfo`):
 
 ```toml
 [module_file.foo]

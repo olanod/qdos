@@ -56,8 +56,8 @@ pub struct Board {
     /// Files the initrd carries as they are.
     #[serde(default, rename = "file")]
     pub files: Vec<File>,
-    /// Modules packed from a file instead of the kernel package's, by name: each one
-    /// of `modules`.
+    /// Modules packed from a file, in place of the kernel package's if it has them, by
+    /// name: each one of `modules`.
     #[serde(default, rename = "module_file", deserialize_with = "module_files")]
     pub module_files: BTreeMap<Module, BuiltFile>,
     /// Files packed in place of those the `libraries` have at these paths.

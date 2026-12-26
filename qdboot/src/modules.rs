@@ -1,5 +1,6 @@
 //! The kernel modules a board loads: the ones its profile lists, each after what it
-//! needs according to the package's own `modules.dep`. They are stored unpacked as
+//! needs according to the package's own `modules.dep`, or, of a module built apart that
+//! the package hasn't, according to the module itself. They are stored unpacked as
 //! `lib/modules/<name>.ko`, with `lib/modules/order` naming them in load order: the
 //! daemon loads exactly those, whatever a device plugged in asks for.
 
@@ -24,18 +25,26 @@ pub enum Pack<'a> {
     Skip,
 }
 
-/// The modules of a kernel package to pack.
+/// What each module needs, by name, and its path in the package, if that has it.
+type Deps<'a> = HashMap<String, (Option<&'a str>, Vec<String>)>;
+
+/// The modules to pack of a kernel package, and with it.
 pub struct Selection {
     /// `lib/modules/<release>`; the paths below are relative to it.
     dir: PathBuf,
-    /// Names and paths, in load order.
-    modules: Vec<(String, String)>,
+    /// Names, and paths but of those the package hasn't, in load order.
+    modules: Vec<(String, Option<String>)>,
 }
 
 impl Selection {
-    /// Selects `wanted` in `package`, or None if it has no `modules.dep`. Reads the
-    /// whole package: `modules.dep` comes after the module files it describes.
-    pub fn of(package: &Package, wanted: &[Module]) -> io::Result<Option<Selection>> {
+    /// Selects `wanted` in `package` and, where it lacks them, among `built`, names and
+    /// contents of modules built apart; or None if the package has no `modules.dep`. Reads
+    /// the whole package: `modules.dep` comes after the module files it describes.
+    pub fn of<'a>(
+        package: &Package,
+        wanted: &[Module],
+        built: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> io::Result<Option<Selection>> {
         let (mut dir, mut dep) = (None, String::new());
         package.process_entries(|path, entry| {
             if let Entry::File(mut file) = entry
@@ -47,19 +56,32 @@ impl Selection {
             }
             Ok(())
         })?;
-        dir.map(|dir| Selection::new(dir, &dep, wanted).map_err(io::Error::other))
+        dir.map(|dir| Selection::new(dir, &dep, wanted, built).map_err(io::Error::other))
             .transpose()
     }
 
-    /// `wanted` and their dependencies in load order, given the text of
-    /// `modules.dep`. Fails naming the wanted modules it does not have.
-    fn new(dir: PathBuf, dep: &str, wanted: &[Module]) -> Result<Selection, String> {
+    /// `wanted` and their dependencies in load order, given the text of `modules.dep`.
+    /// Fails naming the wanted modules that neither it nor `built` has, or what one of
+    /// `built` needs and neither has.
+    fn new<'a>(
+        dir: PathBuf,
+        dep: &str,
+        wanted: &[Module],
+        built: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<Selection, String> {
         // A module's line lists every dependency, theirs too, but not in load order.
-        let deps: HashMap<String, (&str, Vec<&str>)> = dep
+        let mut deps: Deps = dep
             .lines()
             .filter_map(|l| l.split_once(':'))
-            .map(|(m, deps)| (module_name(m), (m, deps.split_whitespace().collect())))
+            .map(|(m, deps)| (module_name(m), (Some(m), deps.split_whitespace().map(module_name).collect())))
             .collect();
+        let extra: Vec<_> = built.into_iter().filter(|(name, _)| !deps.contains_key(*name)).collect();
+        deps.extend(extra.iter().map(|(name, ko)| (name.to_string(), (None, depends(ko)))));
+        for (name, _) in &extra {
+            if let Some(need) = deps[*name].1.iter().find(|need| !deps.contains_key(*need)) {
+                return Err(format!("{name} needs {need}, which is not in the kernel's modules.dep"));
+            }
+        }
         let unknown: Vec<&str> = wanted.iter().map(|m| &**m).filter(|m| !deps.contains_key(*m)).collect();
         if !unknown.is_empty() {
             return Err(format!("not in the kernel's modules.dep: {}", unknown.join(", ")));
@@ -74,15 +96,15 @@ impl Selection {
 
     /// Adds `module` after its dependencies, unless `seen` has it: marked before
     /// they are visited, so a cycle ends.
-    fn add(&mut self, deps: &HashMap<String, (&str, Vec<&str>)>, module: &str, seen: &mut HashSet<String>) {
+    fn add(&mut self, deps: &Deps, module: &str, seen: &mut HashSet<String>) {
         let Some((path, needs)) = deps.get(module) else { return };
         if !seen.insert(module.to_string()) {
             return;
         }
         for need in needs {
-            self.add(deps, &module_name(need), seen);
+            self.add(deps, need, seen);
         }
-        self.modules.push((module.to_string(), path.to_string()));
+        self.modules.push((module.to_string(), path.map(str::to_string)));
     }
 
     /// What to pack for the package's file at `path`: below the modules directory,
@@ -91,7 +113,7 @@ impl Selection {
         let Ok(rel) = path.strip_prefix(&self.dir) else {
             return Pack::File;
         };
-        match self.modules.iter().find(|(_, p)| Path::new(p) == rel) {
+        match self.modules.iter().find(|(_, p)| p.as_ref().is_some_and(|p| Path::new(p) == rel)) {
             Some((name, _)) => Pack::Module(name),
             None => Pack::Skip,
         }
@@ -100,6 +122,11 @@ impl Selection {
     /// The names, in load order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.modules.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The names of those the package hasn't.
+    pub fn extra(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().filter(|(_, path)| path.is_none()).map(|(name, _)| name.as_str())
     }
 }
 
@@ -120,22 +147,31 @@ pub fn unpack(path: &Path, mut file: impl Read) -> io::Result<Vec<u8>> {
     Ok(ko)
 }
 
-/// Fails unless `built`, a module built apart, has the `vermagic` of `ko`, the
-/// package's module it goes in place of: the kernel release and options it is for.
+/// Fails unless `built`, a module built apart, has the `vermagic` of `ko`, a module of the
+/// package: the kernel release and options it is for.
 pub fn same_vermagic(built: &[u8], ko: &[u8]) -> Result<(), String> {
     match (vermagic(built), vermagic(ko)) {
         (Some(ours), Some(theirs)) if ours == theirs => Ok(()),
         (ours, theirs) => {
             let show = |v: Option<&[u8]>| v.map_or("none".into(), |v| format!("{:?}", String::from_utf8_lossy(v)));
-            Err(format!("its vermagic is {}, the package's module's {}", show(ours), show(theirs)))
+            Err(format!("its vermagic is {}, that of the package's modules {}", show(ours), show(theirs)))
         }
     }
 }
 
-/// The value of `vermagic=` in a module's `.modinfo`, whose entries each follow a NUL.
 fn vermagic(ko: &[u8]) -> Option<&[u8]> {
-    const KEY: &[u8] = b"\0vermagic=";
-    let at = ko.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    modinfo(ko, b"\0vermagic=")
+}
+
+/// The modules that the module `ko` needs, as modpost found by the symbols it takes.
+fn depends(ko: &[u8]) -> Vec<String> {
+    let names = modinfo(ko, b"\0depends=").unwrap_or_default().split(|&b| b == b',');
+    names.filter(|name| !name.is_empty()).map(|name| module_name(&String::from_utf8_lossy(name))).collect()
+}
+
+/// The value after `key` in a module's `.modinfo`, whose entries each follow a NUL.
+fn modinfo<'a>(ko: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let at = ko.windows(key.len()).position(|w| w == key)? + key.len();
     ko.get(at..)?.split(|&b| b == 0).next()
 }
 
@@ -166,9 +202,17 @@ kernel/a.ko.gz: kernel/b.ko.gz
 kernel/b.ko.gz: kernel/a.ko.gz
 ";
 
+    /// Built apart: a chain of two that the package hasn't, and one it has, whose own word
+    /// on what it needs does not count.
+    const BUILT: [(&str, &str); 3] = [
+        ("wlan", "\0license=GPL\0depends=wlan-fw,usbcore\0"),
+        ("wlan_fw", "\0depends=\0"),
+        ("btrfs", "\0depends=\0"),
+    ];
+
     fn select(wanted: &[&str]) -> Result<Selection, String> {
         let wanted: Vec<Module> = wanted.iter().map(|m| m.to_string().try_into().unwrap()).collect();
-        Selection::new("lib/modules/6.18".into(), DEP, &wanted)
+        Selection::new("lib/modules/6.18".into(), DEP, &wanted, BUILT.map(|(name, ko)| (name, ko.as_bytes())))
     }
 
     fn order(wanted: &[&str]) -> Vec<String> {
@@ -183,6 +227,17 @@ kernel/b.ko.gz: kernel/a.ko.gz
             ["usb_common", "usbcore", "usb_storage", "uas", "crc32c_cryptoapi", "xor", "raid6_pq", "btrfs"]
         );
         assert_eq!(order(&["a"]), ["b", "a"]);
+    }
+
+    /// A module that the package hasn't comes after what it names itself, and only it is
+    /// extra. One it needs that nobody has is an error, wanted or not.
+    #[test]
+    fn a_module_built_apart_that_the_package_lacks() {
+        let selection = select(&["wlan", "btrfs"]).unwrap();
+        assert_eq!(Vec::from_iter(selection.names()), ["wlan_fw", "usb_common", "usbcore", "wlan", "xor", "raid6_pq", "btrfs"]);
+        assert_eq!(Vec::from_iter(selection.extra()), ["wlan_fw", "wlan"]);
+        let err = Selection::new("lib/modules/6.18".into(), DEP, &[], [("wlan", &b"\0depends=cfg80211\0"[..])]).err().unwrap();
+        assert_eq!(err, "wlan needs cfg80211, which is not in the kernel's modules.dep");
     }
 
     #[test]
