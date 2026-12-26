@@ -416,7 +416,7 @@ impl Kept {
     }
 
     /// Whether the scroll `node` has more `way`.
-    pub(crate) fn more(&self, node: NodeId, way: Way) -> bool {
+    pub fn more(&self, node: NodeId, way: Way) -> bool {
         self.scrolls.get(&node).is_some_and(|scroll| scroll.goes(way))
     }
 

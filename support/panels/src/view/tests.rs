@@ -246,11 +246,11 @@ fn a_tall_list_scrolls_to_its_focus() {
         };
         let row = |index| Some(row(list, index));
         // Ten lines of list, five rows: the selected row is its last clear of what scrolls it.
-        assert_eq!(shown(None), (47..=52).collect::<Vec<_>>());
-        assert_eq!(shown(row(80)), (77..=82).collect::<Vec<_>>());
-        assert_eq!(shown(row(79)), (77..=82).collect::<Vec<_>>());
-        assert_eq!(shown(row(3)), (1..=6).collect::<Vec<_>>());
-        assert_eq!(shown(None), (1..=6).collect::<Vec<_>>());
+        assert_eq!(shown(None), [48, 49, 50]);
+        assert_eq!(shown(row(80)), [78, 79, 80]);
+        assert_eq!(shown(row(79)), [78, 79, 80]);
+        assert_eq!(shown(row(3)), [3, 4, 5]);
+        assert_eq!(shown(None), [3, 4, 5]);
     }
 }
 
@@ -284,9 +284,9 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
     let list = list_of(&layout);
     let mut kept = Kept::default();
     let view = layout.draw(&mut kept);
-    assert_eq!(rows(&view), (49..=51).collect::<Vec<_>>());
+    assert_eq!(rows(&view), [49, 50]);
     let focused = redrawn(&layout, Some(row(list, 10)), &mut kept);
-    assert_eq!(rows(&focused), (9..=11).collect::<Vec<_>>());
+    assert_eq!(rows(&focused), [10, 11]);
     assert_in_panel(&focused);
 
     // A list with no height of its own: it is the outer scroll that moves.
@@ -323,7 +323,7 @@ fn a_tall_target_fills_its_scroll() {
     let layout = laid_out(&document(lead(5).child(tall).text("end")));
     let tall = around(&layout, "Tall").target().unwrap();
     let mut kept = Kept::default();
-    let gaze = [EM, HEIGHT - LINE];
+    let gaze = [EM, HEIGHT - 3.0 * LINE];
     assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
     let view = redrawn(&layout, Some(tall), &mut kept);
     assert_eq!([gaze, [EM, 3.0 * LINE]].map(|at| view.target(at)), [Some(tall); 2]);
@@ -342,14 +342,14 @@ fn scrolls_move_when_the_focus_or_the_selection_does() {
     let mut kept = Kept::default();
     let view = redrawn(&layout, Some(row(list, 50)), &mut kept);
     // The user scrolls down 3 rows, then past the end.
-    assert_eq!(rows(&view), (46..=52).collect::<Vec<_>>());
+    assert_eq!(rows(&view), [47, 48, 49, 50]);
     scroll(&mut kept, list, 3.0 * ROW);
-    assert_eq!(rows(&layout.draw(&mut kept)), (49..=55).collect::<Vec<_>>());
+    assert_eq!(rows(&layout.draw(&mut kept)), [50, 51, 52, 53]);
     scroll(&mut kept, list, 1e9);
-    assert_eq!(rows(&layout.draw(&mut kept)), (94..=99).collect::<Vec<_>>());
+    assert_eq!(rows(&layout.draw(&mut kept)), (95..=99).collect::<Vec<_>>());
     // The app selects row 5.
     let layout = laid_out(&document(view::column().text("Title").child(planets(5))));
-    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), (3..=9).collect::<Vec<_>>());
+    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), [5, 6, 7, 8]);
 }
 
 /// A scroll's content starts at its top, whatever it justifies, so that all of

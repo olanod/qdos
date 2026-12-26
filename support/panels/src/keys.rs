@@ -450,7 +450,7 @@ impl Layout {
         let page = self.to_page(kept, node, way);
         let by = page.unwrap_or_else(|| match by {
             By::Step | By::Aside => f64::from(STEP * self.line),
-            By::Page => self.page(scroll),
+            By::Page => self.to_row(kept, scroll, way),
             By::End => f64::MAX,
         });
         kept.scroll_by(node, way, by);
