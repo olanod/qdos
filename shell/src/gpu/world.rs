@@ -343,6 +343,11 @@ impl Backdrop {
         }
     }
 
+    /// Whether it sways about something, as the last frame had it.
+    pub fn sways(&self) -> bool {
+        self.world.as_ref().is_some_and(|world| lock(&world.ground.sway).sways())
+    }
+
     /// Where who looks from a place this way, as long as 1, looks on the view on a screen in it, and how far away that
     /// is, as the last frame had it.
     pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<(Looked, f32)> {
