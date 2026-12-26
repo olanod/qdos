@@ -24,8 +24,8 @@ const DATAGRAM: usize = 64 << 10;
 const ANSWER: Duration = Duration::from_secs(10);
 
 /// Sends a request of `kind` with `flags` and `body`, on a socket of its own, and gives the
-/// bodies of the messages that answer it. After `ANSWER` it fails, and the kernel may still do
-/// what it was asked.
+/// bodies of the messages that answer it. After `ANSWER` it fails: the kernel may still do what
+/// it was asked, and a thread waits until it has, as nothing can take the request back.
 pub async fn request(protocol: Option<Protocol>, kind: u16, flags: u16, body: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
     let asked = spawn_blocking(move || {
         let kernel = SocketAddrNetlink::new(0, 0);

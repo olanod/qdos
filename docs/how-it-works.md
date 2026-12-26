@@ -51,7 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above;
+  which are `Refused` without it; `network`, described above, with which an app can also ask the
+  kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
