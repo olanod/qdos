@@ -25,7 +25,7 @@ use qdos_shell::{Result, failed};
 use rustix::{
     io::{Errno, dup2, fcntl_dupfd_cloexec, retry_on_intr},
     net::{AddressFamily, Shutdown, SocketFlags, SocketType, shutdown, socketpair},
-    process::{Pid, WaitId, WaitIdOptions, waitid},
+    process::{Pid, Signal, WaitId, WaitIdOptions, set_parent_process_death_signal, waitid},
 };
 
 use crate::requests;
@@ -99,6 +99,14 @@ impl Runs {
             },
         }
     }
+
+    /// Ends it without asking it to. A thread can't be made to end.
+    fn kill(&mut self) {
+        if let Runs::Process(process) = self {
+            // It fails only if that has ended.
+            let _ = process.kill();
+        }
+    }
 }
 
 impl Apps {
@@ -139,6 +147,12 @@ impl Apps {
     /// Whether one runs that has the `name`.
     pub fn runs(&self, name: &str) -> bool {
         self.running.iter().any(|app| app.name == name)
+    }
+
+    /// Ends the one that has the `name`, if it runs, without asking it to: it is let go of by `reap`. What it
+    /// started itself runs on, as the program does behind a script that doesn't `exec` it.
+    pub fn kill(&mut self, name: &str) {
+        self.running.iter_mut().filter(|app| app.name == name).for_each(|app| app.runs.kill());
     }
 
     /// Lets go of those that ended, noting a crash: whether the last just did.
@@ -214,23 +228,40 @@ impl Drop for Apps {
             self.running.retain_mut(|app| app.runs.ended().is_none());
         }
         for Running { runs, .. } in &mut self.running {
-            // A thread can't be made to end.
+            runs.kill();
             if let Runs::Process(process) = runs {
-                let _ = process.kill();
                 let _ = process.wait();
             }
         }
     }
 }
 
+/// Has the `program` killed as the thread that starts it ends, with the window or before: should that crash,
+/// nothing else would.
+pub fn ends_with_us(mut program: Command) -> Command {
+    // SAFETY: after `fork` it makes one system call, and allocates nothing.
+    unsafe { program.pre_exec(|| Ok(set_parent_process_death_signal(Some(Signal::KILL))?)) };
+    program
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::kill_process;
     use std::{env, path::PathBuf, sync::mpsc::channel};
 
     use qdos::System;
 
     use crate::front::tests::{SOON, app};
+
+    impl Apps {
+        /// Has the one that has the `name` hang, as a signal does.
+        pub fn stop(&self, name: &str) {
+            let app = self.running.iter().find(|app| app.name == name).unwrap();
+            let Runs::Process(process) = &app.runs else { panic!("{name} is a thread") };
+            kill_process(Pid::from_child(process), Signal::STOP).unwrap();
+        }
+    }
 
     fn processes(apps: &Apps) -> Vec<PathBuf> {
         let process = |app: &Running| match &app.runs {

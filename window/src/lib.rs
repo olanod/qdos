@@ -65,7 +65,8 @@ pub struct Settings {
     /// The name of the app that may have a world, if any.
     pub may_have_world: Option<String>,
     /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
-    /// without a microphone until they ask. Without it they only type.
+    /// without a microphone until they ask. Without it they only type. It is to be the program itself, not one
+    /// that starts it: if it hangs, only this process is ended.
     pub voice: Option<Command>,
     /// What speaks for the apps, such as `qdos-speaker <the models' folder>`, and the name of the one that
     /// may have it speak, if any.
@@ -133,7 +134,8 @@ fn show(
         held: ModifiersState::empty(),
         failed: None,
     };
-    let speech = [(VOICE, shell.settings.voice.take()), (SPEAKER, shell.settings.speaker.take())];
+    let voice = shell.settings.voice.take().map(apps::ends_with_us);
+    let speech = [(VOICE, voice), (SPEAKER, shell.settings.speaker.take())];
     for (name, program) in speech {
         let Some(program) = program else { continue };
         match shell.speech.start(name, program, wake.clone()) {
@@ -248,6 +250,7 @@ impl ApplicationHandler for Shell {
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         phone::end_if_gone(desktop);
+        self.ends_what_hears();
         self.speech.reap();
         if self.apps.reap() {
             match self.apps.went() {
@@ -281,8 +284,8 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        // The microphone is asked to close before the marker goes with the window.
-        self.front.hidden(true);
+        // The microphone closes before the marker goes with the window.
+        self.speech.kill(VOICE);
         let Some(closing) = self.open.take() else { return };
         let window = &closing.window;
         if !window.is_maximized() && window.fullscreen().is_none() {
@@ -297,6 +300,13 @@ impl Shell {
     fn looks_behind(&mut self) {
         let Some(open) = &self.open else { return };
         self.front.looks_behind(|look| open.gpu.looked_on(look));
+    }
+
+    /// Ends what hears once the shell has let go of it, as if it hangs: only so its microphone is closed for sure.
+    fn ends_what_hears(&mut self) {
+        if !self.front.can_hear() {
+            self.speech.kill(VOICE);
+        }
     }
 
     /// What the user and the desktop do that the front is told of.
@@ -391,7 +401,9 @@ fn surface(window: &Window) -> Result<impl FnOnce(&ash::Entry, &ash::Instance) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use front::tests::{SIZE, rows};
+    use front::tests::{SIZE, SOON, app, rows};
+    use rustix::net::{Shutdown, shutdown};
+    use std::{thread, time::Duration};
 
     /// The app ahead may ask the user only while the window is in front of others.
     #[test]
@@ -403,6 +415,28 @@ mod tests {
         for in_front in [true, false] {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
+        }
+    }
+
+    /// What hears is ended once the shell has let go of it, though a signal stopped it, and not before.
+    #[test]
+    fn what_hears_is_ended_as_the_shell_lets_go_of_it() {
+        let (mut front, _, apps, _) = rows(["notes"], SIZE);
+        let mut speech = Apps::default();
+        let conduit = speech.start(VOICE, apps::ends_with_us(app("stays")), || ()).unwrap();
+        front.connect(VOICE, conduit.try_clone().unwrap(), May::default());
+        let (settings, held) = (Settings::new("", ""), ModifiersState::empty());
+        let mut shell = Shell { settings, front, apps, speech, open: None, held, failed: None };
+        shell.speech.stop(VOICE);
+        shell.ends_what_hears();
+        thread::sleep(Duration::from_millis(100));
+        assert!(!shell.speech.reap() && shell.front.can_hear());
+        shutdown(&conduit, Shutdown::Both).unwrap();
+        let from = Instant::now();
+        while shell.speech.runs(VOICE) {
+            assert!(from.elapsed() < SOON);
+            shell.ends_what_hears();
+            shell.speech.reap();
         }
     }
 
