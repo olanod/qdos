@@ -45,9 +45,9 @@ const WIDE: f64 = 32.0;
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
-/// How soon after the first press the second does nothing, as it may be of the same; and how long after it, in ms,
-/// it is a first one again.
-const TWICE: Duration = Duration::from_millis(500);
+/// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
+/// first too; and how long after it, in ms, it is a first one again.
+pub(crate) const TWICE: Duration = Duration::from_millis(500);
 const FORGETS: u32 = 5000;
 
 /// What the shell and the menu's thread know of it.
@@ -81,7 +81,8 @@ impl Menu {
         let menu = Arc::new(Menu { open, closed, alone, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let wifi = Wifi::new(asks.clone());
-        let page = Page { menu: menu.clone(), said, voice, asks, open: false, wifi, power: Asks::Nothing };
+        let (menu_too, came, power) = (menu.clone(), Instant::now(), Asks::Nothing);
+        let page = Page { menu: menu_too, said, voice, asks, open: false, came, wifi, power };
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -146,8 +147,9 @@ struct Page {
     said: Receiver<Told>,
     voice: Voice,
     asks: Sender<Request>,
-    /// Whether it shows open.
+    /// Whether it shows open, and since when the page is there that shows.
     open: bool,
+    came: Instant,
     wifi: Wifi,
     power: Asks,
 }
@@ -286,10 +288,13 @@ impl App for Page {
             }
             // What came right behind the Escape that closed it.
             Message::Wifi(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => return,
+            // What was pressed twice was not chosen on the page that came by the first.
+            Message::Wifi(message) if message.is_press() && self.came.elapsed() < TWICE => return,
             Message::Wifi(message) => self.wifi.update(message),
             message => return self.does(message),
         };
         if turns {
+            self.came = Instant::now();
             // On the sign an Enter too many only closes it again, as one on what goes back only does that.
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
         }
@@ -320,7 +325,8 @@ mod tests {
         let [open, closed, alone] = [true, false, false].map(AtomicBool::new);
         let menu = Arc::new(Menu { open, closed, alone, says, wake });
         let wifi = Wifi::new(asks.clone());
-        (Page { menu, said, voice, asks, open: true, wifi, power: Asks::Nothing }, asked)
+        let came = Instant::now();
+        (Page { menu, said, voice, asks, open: true, came, wifi, power: Asks::Nothing }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {

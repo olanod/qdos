@@ -618,7 +618,7 @@ impl Views {
         if !self.voice.seen(seen) {
             return;
         }
-        for view in self.views.iter().flatten().chain(self.menu.as_ref().map(|own| &own.view)) {
+        for view in self.views.iter().flatten() {
             view.inputs.give(Input::Seen(seen));
         }
     }
@@ -1004,9 +1004,10 @@ impl Views {
         }
     }
 
-    /// The user has the `panel` before them: only its app is to speak. A pointer may be on another.
+    /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer
+    /// may be on another.
     pub fn faces(&self, panel: usize) {
-        self.voice.faces(panel, Instant::now());
+        self.voice.faces(if self.is_menu_alone() { PANELS } else { panel }, Instant::now());
     }
 
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
@@ -2180,10 +2181,10 @@ impl Viewer {
         Ok(true)
     }
 
-    /// Whether the user can speak in the field with the focus, as last drawn. While a password is typed in the shell's
-    /// own menu they can't, for it may be shown there, in what is a field like any other then.
+    /// Whether the user can speak in the field with the focus, as last drawn. In the shell's own menu they can't: a
+    /// password that shows there is in a field like any other.
     fn takes_speech(&self) -> bool {
-        !self.menu.as_ref().is_some_and(|(menu, _)| menu.is_alone())
+        self.menu.is_none()
             && self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
     }
 
@@ -2218,7 +2219,8 @@ impl Viewer {
         let line = self.typed_on();
         let language = self.speaks_in();
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
-        let typed = self.kept.before_caret(&shown.layout);
+        // The words that the keys complete are no names or passwords.
+        let typed = self.kept.before_caret(&shown.layout).filter(|_| self.menu.is_none());
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
@@ -2651,6 +2653,7 @@ pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
+    use crate::menu::TWICE;
     use glasses::Quat;
     use models::{Detail, Material};
     use panels::DIP;
@@ -5988,19 +5991,19 @@ pub(crate) mod tests {
             shows_menu(two, true);
         }
         settle(two, why);
-        for &key in keys {
-            two.keys(0, &[key]);
+        for keys in keys.chunk_by(|a, b| matches!((a, b), (Key::Char(_), Key::Char(_)))) {
+            two.keys(0, keys);
             settle(two, why);
         }
         risen(two.views.menu().unwrap())
     }
 
     /// Waits until nothing new comes of what was pressed, and of what the system replies to that, for its part
-    /// ([`replies`]). What the menu asked for.
+    /// ([`replies`]), and what is on the page then can be pressed. What the menu asked for.
     fn settle(two: &mut Two, why: wifi::Failure) -> Vec<wifi::Request> {
         let asked = [(); 2].map(|()| {
             let since = Instant::now();
-            two.until(|_, _| since.elapsed() > 2 * HELD);
+            two.until(|_, _| since.elapsed() > HELD + TWICE);
             replies(&mut two.views, why)
         });
         asked.concat()
@@ -6064,6 +6067,7 @@ pub(crate) mod tests {
         has_radio(&two.views, false);
         two.views.typed(0, Typed::Menu);
         shows_menu(&mut two, true);
+        settle(&mut two, wifi::Failure::WrongPassword);
         let mut press = |keys: &[Key]| {
             two.keys(0, keys);
             let asked = settle(&mut two, wifi::Failure::WrongPassword);
@@ -6087,21 +6091,35 @@ pub(crate) mod tests {
         }
     }
 
-    /// A password that the user has shown is not to be heard either: the microphone stays closed as they pick its field.
+    /// A password that the user has shown is not to be heard either: the microphone stays closed as they pick its
+    /// field, and as the menu closes over it, either way.
     #[test]
     fn a_password_that_shows_is_not_spoken() {
-        let (mut two, _) = with_menu();
-        let _ear = Ear::new(&two.views.voice, || ());
-        has_radio(&two.views, false);
-        two.views.typed(0, Typed::Menu);
-        shows_menu(&mut two, true);
-        for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
-            two.keys(0, keys);
+        for by_key in [true, false] {
+            let (mut two, _) = with_menu();
+            let _ear = Ear::new(&two.views.voice, || ());
+            has_radio(&two.views, false);
+            two.views.typed(0, Typed::Menu);
+            shows_menu(&mut two, true);
             settle(&mut two, wifi::Failure::NotHeard);
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
+                two.keys(0, keys);
+                settle(&mut two, wifi::Failure::NotHeard);
+            }
+            two.keys(0, &[Key::BackTab, Key::Select]);
+            settle(&mut two, wifi::Failure::NotHeard);
+            assert!(two.views.is_menu_alone() && two.views.marker(Instant::now()).is_none());
+            if by_key {
+                two.views.typed(0, Typed::Menu);
+            } else {
+                assert!(two.views.select_menu(None, None));
+            }
+            let since = Instant::now();
+            two.until(|two, _| {
+                assert!(two.views.marker(Instant::now()).is_none());
+                since.elapsed() > 2 * HELD
+            });
         }
-        two.keys(0, &[Key::BackTab, Key::Select]);
-        settle(&mut two, wifi::Failure::NotHeard);
-        assert!(two.views.is_menu_alone() && two.views.marker(Instant::now()).is_none());
     }
 
     /// Waits until the menu shows open, or closed, which is only the sign.

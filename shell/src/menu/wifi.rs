@@ -27,8 +27,6 @@ const CHANGED: &str = "changed";
 const NAME: &str = "name";
 const PASSWORD: &str = "password";
 
-const DAMAGED: &str = "The saved passwords can't be read.";
-
 pub(super) struct Wifi {
     asks: Sender<Request>,
     /// The radio, by its interface, if there is one, and whether that is connected.
@@ -41,8 +39,8 @@ pub(super) struct Wifi {
     then: Option<Asked>,
     /// What shows in place of the menu's first page.
     at: Option<Page>,
-    /// Why what was asked for last was not done.
-    failed: Option<String>,
+    /// Why what was asked for last was not done, as the system has it, and as it shows.
+    failed: Option<(Option<Failure>, String)>,
 }
 
 enum Page {
@@ -77,9 +75,11 @@ impl Form {
     /// The network and its password as typed, or what is wrong with them.
     fn typed(&self) -> Result<(Name, Password), &'static str> {
         let name = self.network.clone().map_or_else(|| Name::try_from(self.name.clone().into_bytes()), Ok);
-        let name = name.map_err(|_| "A name has 1 to 32 letters.")?;
+        // The most is in bytes, which mean nothing to the user.
+        let why = if self.name.is_empty() { "It needs its name." } else { "No network has a name as long as that." };
         let password = Password::try_from(self.password.clone());
-        Ok((name, password.map_err(|_| "A password has 8 to 63 letters, digits or signs.")?))
+        let password = password.map_err(|_| "A password has 8 to 63 letters, digits or signs, and no accents.");
+        Ok((name.map_err(|_| why)?, password?))
     }
 }
 
@@ -116,6 +116,13 @@ pub(super) enum Message {
     StartOver,
 }
 
+impl Message {
+    /// Whether it is by a press on what stands somewhere, but for what goes back, which does nothing else.
+    pub(super) fn is_press(&self) -> bool {
+        !matches!(self, Message::Back | Message::Name(_) | Message::Password(_) | Message::Hides(_))
+    }
+}
+
 fn says(message: Message) -> super::Message {
     super::Message::Wifi(message)
 }
@@ -139,14 +146,21 @@ fn titled(back: &'static str, title: impl Into<String>, page: NodeBuilder<super:
     Ok(view::card().body(view::column().gap(0.75).child(head).child(page).build().width_units(WIDE)).build())
 }
 
-/// What to show for the `name`, which can be any bytes, and which whoever is in reach chose: without what goes
-/// unseen, or turns the text around it.
+/// What to show for the `name`, which can be any bytes, and which whoever is in reach chose: with a sign in place of
+/// what goes unseen, or turns the text around it, so that it doesn't look like another name.
 fn shown(name: &Name) -> String {
-    let is_unseen = |c: char| {
-        let unseen = ['\u{200b}'..='\u{200f}', '\u{2028}'..='\u{202e}', '\u{2060}'..='\u{206f}'];
-        c.is_control() || c == '\u{feff}' || unseen.iter().any(|range| range.contains(&c))
-    };
-    String::from_utf8_lossy(name.as_ref()).replace(is_unseen, "\u{fffd}")
+    let name = String::from_utf8_lossy(name.as_ref());
+    let inner = name.trim_matches(' ');
+    let from = name.find(inner).unwrap_or_default();
+    let is_inner = |at| (from..from + inner.len()).contains(&at);
+    let is_seen = |at, c| if c == ' ' { is_inner(at) } else { !is_unseen(c) };
+    name.char_indices().map(|(at, c)| if is_seen(at, c) { c } else { '\u{fffd}' }).collect()
+}
+
+/// Whether nothing shows of it. For all else that `panels` has no glyph of it draws a box.
+fn is_unseen(c: char) -> bool {
+    let formats = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+    formats || c.is_control() || c.is_whitespace()
 }
 
 /// Why it was not done: refused, if by none of these.
@@ -160,7 +174,7 @@ fn says_why(why: Option<Failure>) -> &'static str {
         Some(Failure::NoPassword) => "It needs its password.",
         Some(Failure::WrongPassword) => "That didn't work. The password may be wrong.",
         Some(Failure::NoAnswer) => "It doesn't answer.",
-        Some(Failure::Damaged) => DAMAGED,
+        Some(Failure::Damaged) => "The saved passwords can't be read.",
         Some(Failure::Store) => "The passwords can't be read or saved.",
     }
 }
@@ -203,7 +217,20 @@ impl Wifi {
             && *radio == interface
         {
             *is_connected = connected;
+            if !connected {
+                self.is_in(None);
+            }
         }
+    }
+
+    /// The radio is in the network of this `name`, or in none.
+    fn is_in(&mut self, name: Option<&Name>) {
+        self.networks.iter_mut().for_each(|network| network.joined = Some(&network.name) == name);
+    }
+
+    /// What says that it is in one: it may still wait for an address there.
+    fn joined(&self) -> &'static str {
+        if self.is_connected() == Some(true) { "Connected" } else { "Joined, no address yet" }
     }
 
     fn asks(&self, request: Asked) {
@@ -282,7 +309,7 @@ impl Wifi {
                 let (hides, changed) = (form.hides, form.changed);
                 match form.typed() {
                     Ok((name, password)) => self.joins(name, Some(password), hides, changed),
-                    Err(why) => self.failed = Some(why.into()),
+                    Err(why) => self.failed = Some((None, why.into())),
                 }
             }
             _ => {}
@@ -291,6 +318,9 @@ impl Wifi {
 
     /// Takes the system's `reply` to what was `asked`; whether another page shows then.
     pub(super) fn told(&mut self, asked: Asked, reply: Reply) -> bool {
+        if let (Asked::Join { name, .. }, Reply::Ok) = (&asked, &reply) {
+            self.is_in(Some(name));
+        }
         let name = match asked {
             Asked::List => {
                 self.listens = false;
@@ -332,10 +362,11 @@ impl Wifi {
             _ => None,
         };
         let Some(name) = name.filter(|_| why != Some(Failure::Damaged)) else {
-            self.failed = Some(says_why(why).into());
+            self.failed = Some((why, says_why(why).into()));
             return false;
         };
-        self.failed = Some(if here { says_why(why).into() } else { format!("{}: {}", shown(&name), says_why(why)) });
+        let text = if here { says_why(why).into() } else { format!("{}: {}", shown(&name), says_why(why)) };
+        self.failed = Some((why, text));
         let hides = match &self.at {
             _ if !here => return false,
             Some(Page::Joins(form)) => Some(form.hides),
@@ -373,8 +404,8 @@ impl Wifi {
         let joined = self.networks.iter().find(|network| network.joined);
         let status = match (&self.joins, connected) {
             (Some(name), _) => format!("Joining {}", shown(name)),
-            (None, false) => "Not connected".into(),
-            (None, true) => joined.map_or("Connected".into(), |network| shown(&network.name)),
+            (None, false) => joined.map_or("Not connected", |_| self.joined()).into(),
+            (None, true) => joined.map_or(self.joined().into(), |network| shown(&network.name)),
         };
         let label = view::text("Wi-Fi").icon(if connected { Icon::Wifi } else { Icon::WifiOff }).grow(1.0);
         let forward = view::text("").icon(Icon::Forward).variant(TextVariant::Muted);
@@ -428,7 +459,7 @@ impl Wifi {
         let has_password = matches!(security, Security::Wpa2 | Security::Wpa3);
         let about = match security {
             _ if self.joins.as_ref() == Some(name) => "Joining …".into(),
-            _ if *joined => "Connected".into(),
+            _ if *joined => self.joined().into(),
             _ if *known => format!("{heard}, saved"),
             Security::Open => "Open: can't be joined yet".into(),
             Security::Other => "Can't be joined yet".into(),
@@ -447,7 +478,7 @@ impl Wifi {
     fn known(&self, name: &Name) -> Built {
         let joined = self.networks.iter().any(|network| network.name == *name && network.joined);
         let page = view::column().gap(0.75);
-        let page = self.why(if joined { page.child(muted("Connected")) } else { page });
+        let page = self.why(if joined { page.child(muted(self.joined())) } else { page });
         let row = view::row().gap(1.0);
         let join = view::button("Join", says(Message::Rejoin(name.clone()))).variant(ButtonVariant::Primary);
         // It stays while one is joined, as the focus may be on it.
@@ -487,9 +518,9 @@ impl Wifi {
             Some(name) => page.child(muted(format!("Joining {} …", shown(name)))),
             None => page,
         };
-        let Some(why) = &self.failed else { return page };
-        let page = page.child(view::alert(view::text(why)).tone(Tone::Danger));
-        if why != DAMAGED {
+        let Some((why, text)) = &self.failed else { return page };
+        let page = page.child(view::alert(view::text(text)).tone(Tone::Danger));
+        if *why != Some(Failure::Damaged) {
             return page;
         }
         page.child(view::row().button("Begin without them", says(Message::StartOver)))
@@ -505,7 +536,7 @@ mod tests {
 
     use super::{
         super::{
-            Page as Menu, Told,
+            Page as Menu, TWICE, Told,
             tests::{page as menu, shown as fits, told as says_to},
         },
         *,
@@ -520,7 +551,9 @@ mod tests {
         Network { name: named(name), security, strength: Some(3), known, joined: false }
     }
 
+    /// Has the user say it, once the page is there for long enough.
     fn told(page: &mut Menu, message: Message) {
+        page.came -= TWICE;
         says_to(page, says(message));
     }
 
@@ -653,7 +686,47 @@ mod tests {
             let failed = !matches!(reply, Reply::Ok);
             replied(&mut page, join("Upstairs", None, false), reply);
             assert!(matches!(&page.wifi.at, Some(Page::Joins(form)) if form.password == "seven"));
-            assert_eq!(page.wifi.failed.is_some_and(|why| why.starts_with("Upstairs: ")), failed);
+            assert_eq!(page.wifi.failed.is_some_and(|(_, text)| text.starts_with("Upstairs: ")), failed);
+        }
+    }
+
+    /// What brings a page is not pressed on it, too, by its second press: Forget stands where the network did. Going
+    /// back is, and what is typed counts at once.
+    #[test]
+    fn a_second_press_is_not_for_the_page_that_comes() {
+        let (mut page, asks) = listed(vec![network("Upstairs", Security::Wpa2, true)]);
+        told(&mut page, Message::Picks(named("Upstairs")));
+        for press in [Message::Forget(named("Upstairs")), Message::Rejoin(named("Upstairs"))] {
+            says_to(&mut page, says(press));
+        }
+        assert!(asked(&asks).is_empty() && matches!(page.wifi.at, Some(Page::Known(_))));
+        says_to(&mut page, says(Message::Back));
+        assert!(matches!(page.wifi.at, Some(Page::Networks)));
+        says_to(&mut page, says(Message::Another));
+        assert!(matches!(page.wifi.at, Some(Page::Networks)));
+        told(&mut page, Message::Another);
+        says_to(&mut page, says(Message::Name("Garden House".into())));
+        assert!(matches!(&page.wifi.at, Some(Page::Joins(form)) if form.name == "Garden House"));
+    }
+
+    /// The network that is joined is the one that the reply is about, before the list comes anew, and until the radio
+    /// is in none; and it is said if there is no address yet.
+    #[test]
+    fn the_network_that_is_joined_is_the_last() {
+        let mut networks = ["Upstairs", "Workshop"].map(|name| network(name, Security::Wpa2, true));
+        networks[0].joined = true;
+        let (mut page, _asks) = listed(networks.to_vec());
+        page.wifi.radio = Some(("wlan0".into(), false));
+        replied(&mut page, join("Workshop", None, false), Reply::Ok);
+        let joined = |page: &Menu| -> Vec<_> { page.wifi.networks.iter().map(|network| network.joined).collect() };
+        assert_eq!((joined(&page), page.wifi.joined()), (vec![false, true], "Joined, no address yet"));
+        for (event, is) in [
+            (Event::Connected { interface: "wlan0".into() }, true),
+            (Event::Disconnected { interface: "wlan0".into() }, false),
+        ] {
+            page.menu.says(Told::Network(event));
+            says_to(&mut page, super::super::Message::Look);
+            assert_eq!((joined(&page), page.wifi.is_connected()), (vec![false, is], Some(is)));
         }
     }
 
@@ -721,7 +794,9 @@ mod tests {
                 for at in ats {
                     page.wifi.at = Some(at);
                     page.wifi.joins = joins.then(|| named(&long));
-                    page.wifi.failed = Some(format!("{long}: {}", says_why(Some(why))));
+                    // As `told` has it: that is about no one network.
+                    let of = if why == Failure::Damaged { String::new() } else { format!("{long}: ") };
+                    page.wifi.failed = Some((Some(why), format!("{of}{}", says_why(Some(why)))));
                     fits(&page);
                 }
             }
@@ -734,7 +809,10 @@ mod tests {
         for (name, shows) in [
             (&b"Gar\xffden"[..], "Gar\u{fffd}den"),
             ("Gar\u{202e}den\n".as_bytes(), "Gar\u{fffd}den\u{fffd}"),
-            ("Jardín".as_bytes(), "Jardín"),
+            ("Jardín 2".as_bytes(), "Jardín 2"),
+            ("Gar\u{ad}den\u{a0}2".as_bytes(), "Gar\u{fffd}den\u{fffd}2"),
+            (b" Garden  2 ", "\u{fffd}Garden  2\u{fffd}"),
+            (b"  ", "\u{fffd}\u{fffd}"),
         ] {
             assert_eq!(shown(&Name::try_from(name.to_vec()).unwrap()), shows);
         }
