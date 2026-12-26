@@ -269,7 +269,13 @@ mod tests {
     #[test]
     fn what_was_in_time_is_taken_back() {
         let took = |nth: usize, step: usize, more: f32| {
-            let differs = if nth % 500 == 499 { 1.0 } else if nth % 50 == 0 { 0.25 } else { 0.0 };
+            let differs = if nth % 500 == 499 {
+                1.0
+            } else if nth.is_multiple_of(50) {
+                0.25
+            } else {
+                0.0
+            };
             Some([10.8, 8.9][step] + differs + more)
         };
         let mut row = Row::new(1);
