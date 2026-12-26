@@ -90,6 +90,7 @@ test:
         error make { msg: "qdos-system depends on S4" } \
     }
     cargo clippy -p link -- -D warnings
+    cargo clippy -p wpa2 -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
     cargo clippy -p udisks -- -D warnings
