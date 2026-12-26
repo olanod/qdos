@@ -2993,11 +2993,11 @@ pub(crate) mod tests {
         assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
     }
 
-    /// Whose world is pulled at, whom it tells how, and how long it shows: it goes elsewhere all the while, and for
-    /// part of it a card shows too, or if it `stops`, it doesn't ask to be told.
+    /// Whose world is pulled at, whom it tells how, whether it asks to be told, and how long it shows: it goes
+    /// elsewhere all the while, and for part of it a card shows too.
     struct Pulled {
         tells: mpsc::Sender<Pull>,
-        stops: bool,
+        asks: Arc<AtomicBool>,
         ticks: u16,
     }
 
@@ -3007,9 +3007,10 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
             let is_odd = (self.ticks / 8) % 2 == 1;
             let world = goes(without_floor().unwrap(), &[(right(self.ticks.into()), Duration::ZERO)]);
+            let world = if self.asks.load(Ordering::Relaxed) { pulled(world, Some).unwrap() } else { world };
             let page = view::column().text("a garden");
             let page = if is_odd { page.text("a card") } else { page };
-            s4_rui::View::new(page.child(if is_odd && self.stops { world } else { pulled(world, Some).unwrap() }))
+            s4_rui::View::new(page.child(world))
         }
 
         fn update(&mut self, pull: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
@@ -3024,14 +3025,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// It, once it shows; and what it tells.
-    fn pulled_at(stops: bool) -> (Views, Server, mpsc::Receiver<Pull>) {
+    /// It, once it shows; what it tells; and whether it is to ask for that.
+    fn pulled_at() -> (Views, Server, mpsc::Receiver<Pull>, Arc<AtomicBool>) {
         let mut views = Views::default();
         let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        let asks = Arc::new(AtomicBool::new(true));
         views.connect("demo", shell, May { have_world: true, ..May::default() });
-        let mut demo = Server::new(view, Pulled { tells, stops, ticks: 0 }).unwrap();
+        let mut demo = Server::new(view, Pulled { tells, asks: asks.clone(), ticks: 0 }).unwrap();
         until(&views, &mut [&mut demo], |_| views.is_pulled());
-        (views, demo, told)
+        (views, demo, told, asks)
     }
 
     fn pulls(right: f32) -> Pull {
@@ -3045,7 +3047,7 @@ pub(crate) mod tests {
     /// However often its view changes meanwhile, an app hears once how each pull ended, in order.
     #[test]
     fn an_app_hears_how_each_pull_ended() {
-        let (views, mut demo, told) = pulled_at(false);
+        let (views, mut demo, told, _) = pulled_at();
         let mut heard = Vec::new();
         for nth in 0..100 {
             views.begins_pull();
@@ -3082,9 +3084,11 @@ pub(crate) mod tests {
     /// One that asks anew in the midst of a pull hears of the next only.
     #[test]
     fn an_app_that_asks_anew_hears_of_the_next_pull() {
-        let (views, mut demo, told) = pulled_at(true);
+        let (views, mut demo, told, asks) = pulled_at();
         views.begins_pull();
+        asks.store(false, Ordering::Relaxed);
         until(&views, &mut [&mut demo], |_| !views.is_pulled());
+        asks.store(true, Ordering::Relaxed);
         until(&views, &mut [&mut demo], |_| views.is_pulled());
         views.pulled(ends(1.0));
         views.begins_pull();
