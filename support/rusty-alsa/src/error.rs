@@ -15,7 +15,8 @@ pub enum Error {
     /// what it takes, given the parts before it: the format, then the channels, then the
     /// rate.
     Refused { part: Part, takes: Takes },
-    /// Samples that are no whole frames, or a period or buffer the stream cannot have.
+    /// Samples that are no whole frames, a period or buffer the stream cannot have, or a value the
+    /// control cannot have.
     InvalidParam,
     /// Samples of another type than the stream's.
     WrongType,
@@ -60,7 +61,7 @@ impl fmt::Display for Error {
             Error::Refused { part, takes } => {
                 return write!(f, "the stream does not take this {part}: it takes {takes}");
             }
-            Error::InvalidParam => "samples that are no whole frames, or a period or buffer the stream cannot have",
+            Error::InvalidParam => "samples that are no whole frames, or a period, buffer or value that cannot be",
             Error::WrongType => "the samples are of another type than the stream's",
             Error::WrongWay => "the stream records, and does not play, or the other way round",
             Error::WrongState => "the recorder was not started, or a copy of the player's file drains",

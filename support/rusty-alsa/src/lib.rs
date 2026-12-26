@@ -1,5 +1,5 @@
 //! Linux's sound cards over the kernel's own interface, ALSA's ioctls, with no C library:
-//! their streams, to play and to record.
+//! their streams, to play and to record, and their volumes and switches.
 //!
 //! ```no_run
 //! use std::{fs::File, os::unix::fs::OpenOptionsExt, time::Duration};
@@ -37,9 +37,11 @@
     deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod control;
 mod error;
 mod pcm;
 mod sys;
 
+pub use control::{Control, Controls, Decibels, Kind, Volume};
 pub use error::{Error, Result};
 pub use pcm::{Config, Format, Part, Player, Recorder, Sample, Takes, takes};
