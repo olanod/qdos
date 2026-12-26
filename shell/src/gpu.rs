@@ -706,6 +706,7 @@ impl Gpu {
             if let Some((behind, alone)) = &mut target.behind {
                 // The background alone stays as it was drawn.
                 if world.is_some() || *alone != Some(scene.background) {
+                    world.into_iter().for_each(|world| world.looks(&eyes));
                     begin_behind(behind, true);
                     hand_over(behind);
                     *alone = world.is_none().then_some(scene.background);

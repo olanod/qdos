@@ -224,7 +224,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a world shows a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
+  fills nearly a third of an eye's view is as coarse as the others, but for the view on it: it would take the GPU too long.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its

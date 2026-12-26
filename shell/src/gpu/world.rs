@@ -74,6 +74,10 @@ const FADES: f32 = 0.1;
 /// How large a thing looks at the least to be drawn in high detail, its longest side to its distance: about where
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
+/// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
+/// it, and how much it may take up to become so: at 0.22 that takes the A733's GPU 1.9 ms a frame more, and
+/// longer by as much as it is larger. Between the two it stays as it is, as what moves may go to and fro.
+const FILLS: [f32; 2] = [0.32, 0.28];
 /// The most things that a world draws, and the most corners and triangles of all of them together.
 /// It is an outer limit and no promise of 60 frames a second: five agents of 48,000 triangles take the
 /// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
@@ -634,6 +638,8 @@ pub struct World {
     /// The same as the GPU's time goes to them, and the steps by which the world gives way to the panels.
     weighs: Vec<Weighs>,
     gives: Mutex<Gives>,
+    /// Whether the thing with the view fills an eye's view, so that it is as coarse as the others.
+    fills: AtomicBool,
     /// Whether a thing is on the move.
     goes_on: AtomicBool,
     /// How many of its steps it is drawn at.
@@ -671,9 +677,10 @@ impl World {
             }
         }
         let gives = Mutex::new(Gives::of(&weighs, None));
-        let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
+        let (stands, step) = (Mutex::new(stands), AtomicUsize::new(0));
+        let (fills, goes_on) = Default::default();
         let (small, opening) = (Mutex::default(), Mutex::default());
-        (World { ground, floor, stands, small, opening, weighs, gives, goes_on, step }, faults)
+        (World { ground, floor, stands, small, opening, weighs, gives, fills, goes_on, step }, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -761,6 +768,7 @@ impl World {
 
     /// Has its things go on as they moved in the `last` world, which shows no more.
     fn goes_on_from(&self, last: &World) {
+        self.fills.store(last.fills.load(Ordering::Relaxed), Ordering::Relaxed);
         let mut last = lock(&last.stands);
         for stands in &mut *lock(&self.stands) {
             if let Some(last) = last.iter_mut().find(|last| last.node == stands.node) {
@@ -815,9 +823,19 @@ impl World {
     }
 
     /// Which of its things is drawn on the panels' plane if the world has one of its own: that with the view, as long
-    /// as there is room for it.
+    /// as there is room for it, and it doesn't fill the view.
     fn sharp(&self, gives: &Gives) -> Option<usize> {
-        gives.has_view.filter(|_| self.step.load(Ordering::Relaxed) < gives.sharp && lock(&self.small).is_some())
+        let has_room = self.step.load(Ordering::Relaxed) < gives.sharp && !self.fills.load(Ordering::Relaxed);
+        gives.has_view.filter(|_| has_room && lock(&self.small).is_some())
+    }
+
+    /// Finds whether the thing with the view fills that of one of these `eyes`.
+    pub(super) fn looks(&self, eyes: &[Eye]) {
+        let (has_view, stands) = (lock(&self.gives).has_view, lock(&self.stands));
+        let Some(on) = has_view.map(|nth| &stands[nth]) else { return };
+        let covers = eyes.iter().filter_map(|eye| Covers::of(&eye.world_behind, &on.detail()?.pieces, &on.places));
+        let most = FILLS[usize::from(self.fills.load(Ordering::Relaxed))];
+        self.fills.store(covers.map(|covers| covers.share()).fold(0.0, f32::max) > most, Ordering::Relaxed);
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts
