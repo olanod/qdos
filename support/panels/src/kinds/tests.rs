@@ -209,7 +209,7 @@ fn a_text_s_lines_are_aligned() {
         let text = align.into_iter().fold(text, |text, align| text.align(align));
         let page = if row { view::row().child(text) } else { view::column().child(text) };
         let view = drawn(&laid_out(&document(page)), None);
-        let h = view.levels()[0].ink.iter().filter(|quad| near(quad.uv[1][0], h_uv()) && quad.uv != crate::ROUND);
+        let h = view.levels()[0].ink.iter().filter(|quad| (0..2).all(|i| near(quad.uv[1][i], h_uv()[i])));
         h.map(|quad| quad.rect[1][0]).collect()
     };
     let start = h_at(None, false);
@@ -275,8 +275,8 @@ fn a_word_wider_than_its_box_is_broken() {
 }
 
 /// Where the glyph of H ends in the atlas.
-fn h_uv() -> f32 {
-    crate::quads("H", 1.0, [0.0; 2], [0; 4]).next().unwrap().uv[1][0]
+fn h_uv() -> [f32; 2] {
+    crate::quads("H", 1.0, [0.0; 2], [0; 4]).next().unwrap().uv[1]
 }
 
 /// A separator is a thin line across a column, and down a row, whatever is beside it.
