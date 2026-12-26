@@ -278,8 +278,9 @@ struct Pen {
     over_ink: bool,
     /// Whether what is drawn is under what is over all else.
     dimmed: bool,
-    /// Whether it is on a plate.
+    /// Whether it is on a plate, and whether it is on no ground at all.
     plated: bool,
+    bare: bool,
     /// The line drawn that the caret is on.
     caret: Option<Rect>,
     /// What stands out of the level and is not all drawn yet, each in those before it.
@@ -471,11 +472,15 @@ impl Pen {
         }
         let border = (border, if framed { FRAME } else { BORDER });
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), border, (fill, 0.0)];
+        // With no ground, what is behind a box with no fill still shows in the ring; but not in a pill, whose round
+        // ends are filled.
+        let [[left, top], [right, bottom]] = rect;
+        let is_open = self.bare && fill.is_none() && 2.0 * radius < (right - left).min(bottom - top);
         self.goes_over(rect);
         let mut within = 0.0;
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
         while let Some((role, width)) = coats.next() {
-            let rim = coats.peek().map(|_| width);
+            let rim = (coats.peek().is_some() || is_open).then_some(width);
             self.round(inset(rect, within), radius - within, rim, role)?;
             within += width;
         }
@@ -762,6 +767,7 @@ impl Layout {
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
                 plated: false,
+                bare: false,
                 caret: None,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
@@ -961,7 +967,7 @@ impl Drawing<'_> {
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
-                (self.pen.clip, self.pen.plated) = (clip, within.plated);
+                (self.pen.clip, self.pen.plated, self.pen.bare) = (clip, within.plated, within.bare);
                 let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);
                 // One whose surface is drawn has its shade.
                 let shaded = match what {
@@ -1079,7 +1085,7 @@ impl Drawing<'_> {
         }
         self.early = Some(n);
         let before = Before::now(&self.pen, &self.view);
-        self.pen.clip = within.clip;
+        (self.pen.clip, self.pen.bare) = (within.clip, within.bare);
         let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
         let draw = || {
             let raised = raised.map(|raised| self.pen.rise(raised, Some((rect, radius))));

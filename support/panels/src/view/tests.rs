@@ -52,6 +52,30 @@ fn the_focus_is_a_ring_within_its_target() {
     assert_eq!(fills(&view), [Role::Panel, Role::Focus, Role::Panel].map(Role::color));
 }
 
+/// On a panel with no ground, what is behind something to press with no fill still shows once that has the focus: all
+/// of the ring is at its edge and in its corners. But a pill is filled, and so is what is on a ground, as it may stand
+/// out before that.
+#[test]
+fn the_ring_hides_nothing_behind_what_is_on_no_ground() {
+    let command = s4_rui::Command::new("open", "Open", ()).unwrap();
+    let area = |text| view::column().text(text).build().width_units(20.0).height_units(4.0).invoke("open").unwrap();
+    let ghost = view::button("Later", ()).variant(ButtonVariant::Ghost);
+    let page = view::column().command(command).unwrap().child(area("Open")).child(view::card().body(area("Within")));
+    let layout = laid_out(&document(page.row(|row| row.child(ghost))));
+    // Whether no more is drawn over the middle of it for its focus.
+    let is_open = |layout: &Layout, text| {
+        let on = around(layout, text);
+        let [[left, top], [right, bottom]] = on.rect;
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let over = |focus| all(&drawn(layout, focus)).iter().filter(|quad| contains(&quad.rect, middle)).count();
+        assert!(all(&drawn(layout, on.target())).iter().any(|quad| quad.color == Role::Focus.color()), "{text}");
+        over(on.target()) == over(None)
+    };
+    assert_eq!(["Open", "Within", "Later"].map(|text| is_open(&layout, text)), [false; 3]);
+    let layout = layout.clear();
+    assert_eq!(["Open", "Within", "Later"].map(|text| is_open(&layout, text)), [true, false, false]);
+}
+
 /// What is over another view has the surface and the edge of what opens over the rest, and what is
 /// on it goes by that.
 #[test]
@@ -85,6 +109,7 @@ fn a_surface_s_quads_are_its_shape() {
             over_ink: false,
             dimmed: false,
             plated: false,
+            bare: false,
             caret: None,
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
