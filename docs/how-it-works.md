@@ -779,19 +779,19 @@ An update bundle is one file, read from the start of a disk:
 ## The network
 
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
-the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
-switch needs no restart. From half the lease on it asks for the lease again. If none is
-given by its end, or its server refuses, the address goes, and with it the routes, and it
-starts over. An interface that has an address already, as in a container, is left as it is.
+the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
+half the lease on it asks for the lease again. If none is given by its end, or its server
+refuses, the address goes, and with it the routes, and it starts over. An interface that
+has an address already, as in a container, is left as it is.
 
-If the cable is pulled, the address goes at once. When one is plugged in, the system asks
-for a new lease, as it may lead to another network.
+Without a cable the system waits for one. If it is pulled, the address goes at once. When
+one is plugged in, the system asks for a new lease, as it may lead to another network.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. `LinkChanged` tells of a cable pulled or plugged in. The name
-servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
-programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
-`getent`, which no image has.
+there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
+`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
+names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
+has.
 
 ## The companion
 

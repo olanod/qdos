@@ -292,8 +292,8 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
     assert!(after >= Duration::from_secs(7), "started over {after:?} after renewing");
 }
 
-/// A machine that starts without a cable stops asking for an address, and gets one as soon as
-/// the cable is plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// A machine that starts without a cable waits for one, and gets an address as soon as it is
+/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
 /// plugged in again, all is back.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -301,7 +301,7 @@ fn a_cable_is_pulled_and_plugged_in() {
     let mut vm = boot_two_apps("a_cable_is_pulled_and_plugged_in", "", &[]);
     vm.monitor("set_link net0 off");
     let steps = [
-        "eth0 has no link: it is configured once it has one",
+        "eth0 is up, and waits for its link",
         "Configured eth0 via DHCP: 10.0.2.15/24",
         "eth0 has lost its link",
         "Configured eth0 via DHCP: 10.0.2.15/24",

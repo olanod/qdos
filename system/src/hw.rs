@@ -940,9 +940,33 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL,
-        memory_limit, storage::GPT_READ_LIMIT, trial_deadline,
+        AsyncFd, BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL,
+        link, memory_limit, recv, storage::GPT_READ_LIMIT, trial_deadline,
     };
+    use rustix::net::{SendFlags, netlink::SocketAddrNetlink, sendto, sockopt};
+
+    /// The kernel answers a request about an interface as it tells of a change: more answers than
+    /// the socket has room for are lost, which is told, and those before them are not.
+    #[tokio::test]
+    async fn an_overrun_is_told() {
+        let socket = AsyncFd::new(link::listen().unwrap()).unwrap();
+        sockopt::set_socket_recv_buffer_size(&socket, 4096).unwrap();
+        // RTM_GETLINK with NLM_F_REQUEST, of the interface 1, which is `lo`.
+        let mut request = [0; 32];
+        request[0] = 32;
+        request[4..6].copy_from_slice(&18u16.to_ne_bytes());
+        request[6..8].copy_from_slice(&1u16.to_ne_bytes());
+        request[20..24].copy_from_slice(&1u32.to_ne_bytes());
+        let mut buf = [0; 8192];
+        for (asked, overrun) in [(1, false), (20, true)] {
+            for _ in 0..asked {
+                sendto(&socket, &request, SendFlags::empty(), &SocketAddrNetlink::new(0, 0)).unwrap();
+            }
+            let (links, lost) = recv(&socket, &mut buf, link::parse).await.unwrap();
+            assert_eq!(lost, overrun);
+            assert!(links.iter().any(|&(index, _)| index == 1));
+        }
+    }
 
     #[test]
     fn only_a_consumed_trial_must_commit_in_time() {

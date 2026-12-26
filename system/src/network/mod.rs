@@ -96,14 +96,14 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 }
                 let name = info.name.clone();
                 let Some(iface) = wired.get_mut(&name) else {
-                    let step = Some(steps.spawn(step(name.clone(), first(info.clone()))));
+                    let step = Some(steps.spawn(step(name.clone(), configure(info.clone()))));
                     wired.insert(name, Wired { info, step, backoff: Backoff::default(), connected: None });
                     continue;
                 };
                 iface.info = info.clone();
                 if has_link(&info.link_state) {
-                    // Unless it is asking already, since before it had one.
-                    if iface.step.is_none() && iface.connected.is_none() {
+                    if iface.connected.is_none() {
+                        iface.stop();
                         iface.backoff = Backoff::default();
                         iface.step = Some(steps.spawn(step(name, configure(info))));
                     }
@@ -147,17 +147,13 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                         if let Some((_, Some(lease))) = &was {
                             remove_addr(&info, lease).await;
                         }
-                        if e.kind() == io::ErrorKind::TimedOut && !has_link(&info.link_state) {
-                            info!("{name} has no link: it is configured once it has one");
-                        } else {
-                            let ran = was.as_ref().map_or(Duration::ZERO, |(since, _)| since.elapsed());
-                            let wait = iface.backoff.next(ran, false);
-                            warn!("{name} is not configured: {e}; tried again in {} s", wait.as_secs());
-                            iface.step = Some(steps.spawn(step(name.clone(), async move {
-                                sleep(wait).await;
-                                configure(info).await
-                            })));
-                        }
+                        let ran = was.as_ref().map_or(Duration::ZERO, |(since, _)| since.elapsed());
+                        let wait = iface.backoff.next(ran, false);
+                        warn!("{name} is not configured: {e}; tried again in {} s", wait.as_secs());
+                        iface.step = Some(steps.spawn(step(name.clone(), async move {
+                            sleep(wait).await;
+                            configure(info).await
+                        })));
                         if was.is_some() {
                             write_name_servers(&wired, &mut name_servers).await;
                             disconnected(&bus, &name);
@@ -273,19 +269,19 @@ async fn iface_kind(sys: &Path) -> InterfaceKind {
     }
 }
 
-/// The first configuration of an interface: none, if it has an IPv4 address already, as
-/// from a container runtime.
-async fn first(info: InterfaceInfo) -> io::Result<Option<dhcp::Lease>> {
+/// Brings up an Ethernet interface and gets it a lease by DHCP: none, if it has an IPv4
+/// address already, as from a container runtime. Without a link it never ends, as the link
+/// has it started anew.
+async fn configure(info: InterfaceInfo) -> io::Result<Option<dhcp::Lease>> {
     if let Some((ip, prefix)) = link::get_addr(info.index).await? {
         info!("Interface {} already configured: {ip}/{prefix}", info.name);
         return Ok(None);
     }
-    configure(info).await
-}
-
-/// Brings up an Ethernet interface and gets it a lease by DHCP.
-async fn configure(info: InterfaceInfo) -> io::Result<Option<dhcp::Lease>> {
     link::set_link_up(info.index).await?;
+    if !has_link(&info.link_state) {
+        info!("{} is up, and waits for its link", info.name);
+        return pending().await;
+    }
     dhcp::request_lease(&info.name, &parse_mac(&info.mac)?, info.index).await.map(Some)
 }
 
