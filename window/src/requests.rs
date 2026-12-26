@@ -46,7 +46,7 @@ pub fn answer(
             }
         };
         let reply = match request {
-            Request::Power(_) => Reply::Refused,
+            Request::Power(_) | Request::Wifi(_) => Reply::Refused,
             Request::File(_) if !faced.load(Ordering::Relaxed) => Reply::File(Err(NoFile::Elsewhere)),
             Request::File(endings) => Reply::File(
                 match choose(&format!("A file for {name}"), &endings, &|| !ended(system, Timespec::default())) {

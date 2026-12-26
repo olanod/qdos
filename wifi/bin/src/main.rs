@@ -13,7 +13,7 @@ use std::{
 };
 
 use conduits::Error;
-use wifi::{JOIN, JoinerEnd, Joining, ReaderEnd, Reply, SYSTEM_FD};
+use wifi::{JOIN, Joiner, JoinerEnd, Joining, ReaderEnd, SYSTEM_FD};
 
 fn main() -> ExitCode {
     // Whichever it is, it ends with an error.
@@ -33,14 +33,13 @@ fn read(system: OwnedFd) -> Result<(), Error> {
 
 fn join(system: OwnedFd) -> Result<(), Error> {
     let system = JoinerEnd::try_from(system)?;
-    let mut handshake = None;
-    loop {
-        match (system.recv()?, &mut handshake) {
-            (Joining::Network(join), None) => handshake = join.handshake(),
-            (Joining::Frame { frame, nonce }, Some(handshake)) => system.send(&Reply(handshake.receive(&frame, nonce)))?,
-            _ => return Ok(()),
-        }
+    let Joining::Network(join) = system.recv()? else { return Ok(()) };
+    let Some((mut joiner, first)) = Joiner::new(join) else { return Ok(()) };
+    system.send(&first)?;
+    while let Some(reply) = joiner.receive(system.recv()?) {
+        system.send(&reply)?;
     }
+    Ok(())
 }
 
 #[expect(unsafe_code, reason = "the descriptor the process is started with")]

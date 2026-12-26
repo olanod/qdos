@@ -1,5 +1,5 @@
 use crate::{
-    app::Essential,
+    app::{AboutWifi, Essential},
     bus::Bus,
     network::{Iface, read_iface},
 };
@@ -32,8 +32,10 @@ pub mod companion {
 
 impl Devices {
     /// Reports the interfaces, then holds the network task's inbox open until aborted.
-    /// A container has no slot to commit, so what the essential apps tell is not read.
-    pub async fn run(self, _essential: watch::Receiver<Essential>) -> io::Result<()> {
+    /// A container has no slot to commit, so what the essential apps tell is not read. Nor has it a
+    /// radio of its own: requests about Wi-Fi are `Refused`.
+    pub async fn run(self, _essential: watch::Receiver<Essential>, about_wifi: mpsc::Receiver<AboutWifi>) -> io::Result<()> {
+        drop(about_wifi);
         let mut entries = fs::read_dir("/sys/class/net").await?;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();

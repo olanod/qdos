@@ -30,8 +30,10 @@ const RTN_UNICAST: u8 = 1;
 // Kinds of attributes
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
+const IFA_RT_PRIORITY: u16 = 9;
 const RTA_OIF: u16 = 4;
 const RTA_GATEWAY: u16 = 5;
+const RTA_PRIORITY: u16 = 6;
 
 /// Bring a network interface up by ifindex.
 pub async fn set_link_up(index: u32) -> io::Result<()> {
@@ -49,23 +51,25 @@ pub async fn set_link(index: u32, up: Option<bool>, attrs: &[u8]) -> io::Result<
     request(None, RTM_SETLINK, 0, body).await.map(drop)
 }
 
-/// Add an IPv4 address with prefix length to an interface.
-pub async fn add_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
-    change_addr(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, index, ip, prefix).await?;
+/// Add an IPv4 address with prefix length to an interface. The route to its subnet has the
+/// `priority`: the lowest goes first.
+pub async fn add_addr(index: u32, ip: Ipv4Addr, prefix: u8, priority: u32) -> io::Result<()> {
+    let priority = attr(IFA_RT_PRIORITY, &priority.to_ne_bytes());
+    change_addr(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, index, ip, prefix, &priority).await?;
     debug!("Address {ip}/{prefix} of ifindex={index} added");
     Ok(())
 }
 
 /// Remove it again. With an interface's last address go its routes.
 pub async fn remove_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
-    change_addr(RTM_DELADDR, 0, index, ip, prefix).await?;
+    change_addr(RTM_DELADDR, 0, index, ip, prefix, &[]).await?;
     debug!("Address {ip}/{prefix} of ifindex={index} removed");
     Ok(())
 }
 
-async fn change_addr(kind: u16, flags: u16, index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+async fn change_addr(kind: u16, flags: u16, index: u32, ip: Ipv4Addr, prefix: u8, attrs: &[u8]) -> io::Result<()> {
     let ip = ip.octets();
-    let body = [ifaddrmsg(prefix, index), attr(IFA_LOCAL, &ip), attr(IFA_ADDRESS, &ip)].concat();
+    let body = [&ifaddrmsg(prefix, index)[..], &attr(IFA_LOCAL, &ip), &attr(IFA_ADDRESS, &ip), attrs].concat();
     request(None, kind, flags, body).await.map(drop)
 }
 
@@ -85,12 +89,15 @@ fn ifaddrmsg(prefix: u8, index: u32) -> Vec<u8> {
     [[AF_INET, prefix, 0, 0], index.to_ne_bytes()].concat()
 }
 
-/// Add a default route via the given gateway on the given interface.
-pub async fn add_default_route(gateway: Ipv4Addr, index: u32) -> io::Result<()> {
+/// Add a default route via the given gateway on the given interface: that with the lowest `priority`
+/// is taken.
+pub async fn add_default_route(gateway: Ipv4Addr, index: u32, priority: u32) -> io::Result<()> {
     // rtmsg: family(1) + dst_len(1) + src_len(1) + tos(1) +
     //        table(1) + protocol(1) + scope(1), 0 for everywhere + type(1) + flags(4)
     let rtmsg = [AF_INET, 0, 0, 0, RT_TABLE_MAIN, RTPROT_DHCP, 0, RTN_UNICAST, 0, 0, 0, 0];
-    let body = [&rtmsg[..], &attr(RTA_GATEWAY, &gateway.octets()), &attr(RTA_OIF, &index.to_ne_bytes())].concat();
+    let (index_bytes, priority) = (index.to_ne_bytes(), priority.to_ne_bytes());
+    let route = [(RTA_GATEWAY, gateway.octets()), (RTA_OIF, index_bytes), (RTA_PRIORITY, priority)];
+    let body = [&rtmsg[..], &route.map(|(kind, value)| attr(kind, &value)).concat()].concat();
     request(None, RTM_NEWROUTE, NLM_F_CREATE, body).await?;
     debug!("Default route via {gateway} on ifindex={index}");
     Ok(())

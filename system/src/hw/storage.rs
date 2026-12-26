@@ -9,7 +9,7 @@ use std::{
 use bootstate::{Copies, Position, SeqExhausted, Slot, env};
 use qdos::storage::{MountInfo, PartInfo};
 use rustix::{
-    fs::{Mode, OFlags, StatVfsMountFlags, fchmod, fstat, mkdir, open, openat, renameat, stat, statvfs},
+    fs::{AtFlags, Mode, OFlags, StatVfsMountFlags, fchmod, fstat, mkdir, open, openat, renameat, stat, statvfs, unlinkat},
     io::Errno,
     mount::{MountFlags, UnmountFlags, mount, mount_remount, unmount},
     process::geteuid,
@@ -281,6 +281,23 @@ pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     renameat(&dir, &new, &dir, name)?;
     Ok(rustix::fs::fsync(&dir)?)
+}
+
+/// Renames the file `name` in `dir` to `<name>.damaged`, in place of an earlier one.
+pub(crate) fn put_aside(dir: &Path, name: &str) -> io::Result<()> {
+    let dir = private_dir(dir)?;
+    renameat(&dir, name, &dir, format!("{name}.damaged"))?;
+    Ok(rustix::fs::fsync(&dir)?)
+}
+
+/// Deletes what [`put_aside`] left of the file `name` in `dir`, if there is any.
+pub(crate) fn delete_aside(dir: &Path, name: &str) -> io::Result<()> {
+    let dir = private_dir(dir)?;
+    match unlinkat(&dir, format!("{name}.damaged"), AtFlags::empty()) {
+        Ok(()) => Ok(rustix::fs::fsync(&dir)?),
+        Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Whether `running` is the committed slot, as the boot state on the disk of the

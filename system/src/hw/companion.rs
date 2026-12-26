@@ -27,7 +27,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::child::{Backoff, Child, Failure};
+use crate::child::{Backoff, Child, Failure, KILLED};
 use firmware::{Carried, Firmware, OutOfTurn};
 
 const PROGRAM: &str = "/companion";
@@ -36,8 +36,8 @@ const CONFIG: &str = "/etc/qdos/companion";
 /// Its uid and gid: not root's, and below the apps', from 10000, which can then
 /// neither signal nor trace it. They own nothing on the device.
 const ID: u32 = 999;
-/// How long a stop waits for the kill to end it.
-const KILLED: Duration = Duration::from_millis(100);
+/// How long it may take to end once it has closed its socket.
+const CLOSED: Duration = Duration::from_millis(100);
 /// The daemon reads a report at most this often: what a companion sends faster
 /// waits in its socket, and the companion with it. It sends a few a second at most.
 const GAP: Duration = Duration::from_millis(100);
@@ -178,7 +178,7 @@ impl Running {
         };
         // It closes its descriptors as it ends: what ended it follows.
         if let Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed) = fault
-            && let Ok(ended) = timeout(KILLED, self.child.exited()).await
+            && let Ok(ended) = timeout(CLOSED, self.child.exited()).await
         {
             return Err(Failure::Exited(ended));
         }

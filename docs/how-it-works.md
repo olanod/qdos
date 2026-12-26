@@ -64,7 +64,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below. The events of the
+  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
+  ("Wi-Fi"). The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -786,9 +787,9 @@ An update bundle is one file, read from the start of a disk:
   the committed slot. An earlier failure powers off, so a system that cannot run does
   not loop. Before either it kills what is left, syncs and unmounts the root.
 - **The watchdog** belongs to the system process: it asks for 10 s, and only its main
-  loop feeds it, every third of that. An orderly end stops the timer with the magic
-  character. A crashed system process leaves it running, which gives the supervisor
-  one timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
+  loop feeds it, every third of that and as a stop begins. An orderly end stops the timer with
+  the magic character. A crashed system process leaves it running, which gives the supervisor one
+  timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
 - **A restart** is the kernel's emergency restart, with the watchdog armed again at
   1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
   board through the ARISC; if one hangs anyway, the timer resets it a second later.
@@ -810,6 +811,9 @@ interface that has an address already, as in a container, is left as it is.
 Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
 
+With a cable and Wi-Fi both connected, the cable goes first, for its name servers too. When it
+is pulled, Wi-Fi is there already.
+
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
 there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
 `/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
@@ -830,19 +834,34 @@ time through a restart, until an honest answer.
 ### Wi-Fi
 
 The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
-there are none, no radio listens. Then each wireless interface listens on every channel that the
-rules for the radio leave open, until a known network is heard, with a wait between two looks of
-1 s and up to 32 s. It tries the strongest three access points of each known network, and is
-configured as an Ethernet interface is once one let it in. When a connection ends, it joins the
-same access point again at once, and keeps its addresses if that takes no more than 3 s. The
-apps see the link go and come, but stay connected. As there may be another network behind the
-access point by now, a server is asked whether the lease still counts. If joining fails, the
-interface is taken down, so that no address of the network is left, and listens again. It also
-does so if the connection after such a quick return lasts less than a minute: an access point
-that keeps sending us away would keep us from the others. Only networks with a WPA2 password
-count, as nothing would prove that an open one is ours. A radio that listens sends nothing, so
-nobody learns that we are there. The log never names a network, as that would tell where the
-device is.
+there are none, no radio listens unless an app asks for a list. Then each wireless interface
+listens on every channel that the rules for the radio leave open, until a known network is
+heard, with a wait between two looks of 1 s and up to 32 s. It tries the strongest three access
+points of each known network, and is configured as an Ethernet interface is once one let it in.
+When a connection ends, it joins the same access point again at once, and keeps its addresses
+if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
+may be another network behind the access point by now, a server is asked whether the lease
+still counts. If joining fails, the interface is taken down, so that no address of the network
+is left, and listens again. It also does so if the connection after such a quick return lasts
+less than a minute: an access point that keeps sending us away would keep us from the others.
+Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
+is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
+names a network, as that would tell where the device is.
+
+**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
+it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
+what one look hears, and the known networks; only the app that asks gets it, as it tells where
+the device is. To join a network ends the connection before it. The password goes to the store
+once it has let us in: a wrong one is never kept. A request that fails says why. If the store
+is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
+(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
+
+**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3 alone; one that
+offers WPA2 too is joined with that. Whoever records a handshake of WPA2 can try passwords on it for
+as long as they like. With the exchange each try takes one with us or the access point. It makes the
+handshake's key, new each time. The access point's orders, such as to leave, are proven with a key of
+their own then. It needs a driver that leaves the exchange to us, and an access point with the newer
+way to use the password (hash to element): how long the older one takes tells of the password.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
@@ -858,9 +877,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
 - **One reads what a look heard,** the network's name and how it is secured, one access point after
   the other, and is killed then. The strength comes from the kernel. A look reads the 512
   strongest access points, each up to 8 KiB, and logs how many it left out.
-- **One does the handshake,** and stays as long as the connection, for new keys. It knows the key
-  made of the network's password, but not the password, and only of the network that is
-  joined. So it has a uid of its own.
+- **One does the exchange and the handshake,** and stays as long as the connection, for new keys. It
+  knows what is made of the network's password, but not the password, and only of the network that
+  is joined. So it has a uid of its own.
 
 ## The companion
 

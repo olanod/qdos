@@ -70,8 +70,9 @@ pub mod storage;
 pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
+pub mod wifi;
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -108,6 +109,8 @@ pub enum Request {
     /// minutes. Answered `File`. For now it is enough that the user faces the app. As that is no
     /// wish of theirs, a press or a key in it just before may come to be needed too: ask upon one.
     File(files::Endings),
+    /// About the Wi-Fi networks. Answered as each says or `Wifi`, or `Refused`.
+    Wifi(wifi::Request),
 }
 
 /// What an app granted `power` may ask for.
@@ -218,11 +221,16 @@ pub enum Update {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
     Ok,
-    /// Not taken: the app was not granted `Power`, another request is pending, or the system is
-    /// stopping.
+    /// Not taken: the app was not granted what it takes, too many requests are pending, another one
+    /// came in between, or the system is stopping.
     Refused,
     /// The file that the user chose, or why there is none.
     File(Result<files::Chosen, files::NoFile>),
+    /// The networks: the one that we are in, then those that are heard, the strongest first, then
+    /// the others that are known.
+    Networks(Vec<wifi::Network>),
+    /// Why a request about Wi-Fi was not done.
+    Wifi(wifi::Failure),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -260,7 +268,14 @@ mod tests {
         let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }, FromUser::Ready];
         for id in [0, 1, 127, 128, u32::MAX] {
             let longest = vec!["a".repeat(files::MAX_ENDING); files::MAX_ENDINGS];
+            let name = wifi::Name::try_from(vec![0xff; wifi::NAME_MAX]).unwrap();
+            let password = Some("p".repeat(63).try_into().unwrap());
             for request in [
+                Request::Wifi(wifi::Request::List),
+                Request::Wifi(wifi::Request::Join { name: name.clone(), password }),
+                Request::Wifi(wifi::Request::Join { name: name.clone(), password: None }),
+                Request::Wifi(wifi::Request::Forget(name)),
+                Request::Wifi(wifi::Request::StartOver),
                 Request::Power(Power::Shutdown),
                 Request::Power(Power::Reboot),
                 Request::File(files::Endings::default()),
