@@ -27,6 +27,7 @@ jni::bind_java_type! {
     methods {
         fn finish(),
         fn is_destroyed() -> bool,
+        fn move_task_to_back(any_activity: jboolean) -> jboolean,
     }
 }
 jni::bind_java_type! {
@@ -96,6 +97,13 @@ pub fn run(
 pub fn end_if_gone(desktop: &ActiveEventLoop) {
     if call(desktop.android_app(), |env, activity| activity.is_destroyed(env)).is_ok_and(|gone| gone) {
         end();
+    }
+}
+
+/// Leaves the app, which goes on once the user comes back.
+pub fn leave(desktop: &ActiveEventLoop) {
+    if let Err(error) = call(desktop.android_app(), |env, activity| activity.move_task_to_back(env, true)) {
+        eprintln!("the phone: {error}");
     }
 }
 
