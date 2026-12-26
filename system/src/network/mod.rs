@@ -116,13 +116,17 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 } else if had_link && !matches!(iface.connected, Some((_, None))) {
                     info!("{name} has lost its link");
                     iface.stop();
-                    if let Some((_, Some(lease))) = iface.connected.take() {
-                        remove_addr(&info, &lease).await;
+                    let lease = iface.connected.take().and_then(|(_, lease)| lease);
+                    if let Some(lease) = &lease {
+                        remove_addr(&info, lease).await;
                         write_name_servers(&configured, &mut name_servers).await;
-                        disconnected(&bus, &name);
                     }
                     if let Err(e) = forget_ipv6(&name).await {
                         warn!("{name}: resetting its IPv6 failed: {e}");
+                    }
+                    // Who is told finds nothing of the network any more.
+                    if lease.is_some() {
+                        disconnected(&bus, &name);
                     }
                 }
             }
