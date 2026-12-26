@@ -110,6 +110,9 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 } else if !matches!(iface.connected, Some((_, None))) {
                     info!("{name} has lost its link");
                     iface.stop();
+                    if let Err(e) = forget_ipv6(&name).await {
+                        warn!("{name}: its IPv6 addresses are not removed: {e}");
+                    }
                     if let Some((_, Some(lease))) = iface.connected.take() {
                         remove_addr(&info, &lease).await;
                         write_name_servers(&wired, &mut name_servers).await;
@@ -315,6 +318,14 @@ async fn remove_addr(info: &InterfaceInfo, lease: &dhcp::Lease) {
     if let Err(e) = link::remove_addr(info.index, lease.client_ip, mask_to_prefix(lease.subnet_mask)).await {
         warn!("{}: {} not removed: {e}", info.name, lease.client_ip);
     }
+}
+
+/// Removes the IPv6 addresses and routes that the kernel gave an interface, which it keeps
+/// without a link. It asks for new ones once there is a link again.
+async fn forget_ipv6(name: &str) -> io::Result<()> {
+    let disabled = format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6");
+    fs::write(&disabled, "1").await?;
+    fs::write(&disabled, "0").await
 }
 
 fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
