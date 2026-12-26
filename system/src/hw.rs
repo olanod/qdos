@@ -764,6 +764,10 @@ async fn mount_essential() -> io::Result<()> {
     if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
         warn!("Disabling sysrq failed: {e}");
     }
+    // It names access points, which tells where the device is.
+    if let Err(e) = fs::write("/proc/sys/kernel/dmesg_restrict", "1").await {
+        warn!("Keeping the kernel's log from the apps failed: {e}");
+    }
     // Nothing needs user namespaces, and in one of its own any process is root.
     if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
         warn!("Disabling user namespaces failed: {e}");
