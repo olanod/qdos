@@ -41,8 +41,9 @@ pub enum App {
     /// A program, in a process of its own.
     Program(Command),
     /// On a thread of the shell's own process, until this returns: it is given its connection to the system. Nothing
-    /// keeps it from what is the shell's, and it ends only by itself, once that is closed. Should it panic, it has
-    /// crashed as a program does; but where a panic aborts, the shell ends with it.
+    /// keeps it from what is the shell's, and the shell can't end it: it ends by itself, once that is closed, or with
+    /// the process, which a phone may end at any moment. Should it panic, it has crashed as a program does; but where
+    /// a panic aborts, the shell ends with it.
     Thread(Box<dyn FnOnce(OwnedFd) -> Result<()> + Send>),
 }
 

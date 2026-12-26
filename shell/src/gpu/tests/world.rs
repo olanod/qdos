@@ -308,7 +308,7 @@ fn a_view_goes_with_its_screen() {
     let then = next(&mut backdrop, &without, &first);
     for world in [&first, &then] {
         let steps: Vec<_> = (1..9).map_while(|step| world.gives_way(step, Duration::ZERO)).collect();
-        let [view, .., last] = &steps[..] else { panic!("{steps:?}") };
+        let [_, view, .., last] = &steps[..] else { panic!("{steps:?}") };
         assert!(view.ends_with("no thing's screen has a view") && last.contains("thing 0 is gone"), "{steps:?}");
     }
     // Near by it is drawn in high detail, and its screen is there in low only.
@@ -366,8 +366,9 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
-        // It is the first to give way to the panels, and the thing stays.
-        world.gives_way(1, Duration::ZERO);
+        // It gives way to the panels after the shade, and the thing stays.
+        let [_, view] = [1, 2].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
+        assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
         assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
     }
 }

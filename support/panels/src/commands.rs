@@ -205,6 +205,38 @@ mod tests {
         assert_eq!([0, 1, 2].map(|row| app.press(row)), ["inner", "outer", "outer"].map(Some));
     }
 
+    /// An Escape that ends or closes nothing else presses what goes back: the front one, or else the last, of those
+    /// that show and can be pressed. The layout says before whether it does anything.
+    #[test]
+    fn an_escape_goes_back() {
+        let back =
+            |to| view::button("Back", "").command(command("qdos.back", to)).unwrap().invoke("qdos.back").unwrap();
+        let tall = || (0..100).fold(view::scroll(), |scroll, _| scroll.text("Beans"));
+        let toast = || view::toast(view::text("Sown")).action(back("sown")).build();
+        let ask = || view::dialog().body(back("ask")).on_dismiss("dismiss").build();
+        type Page<'a> = &'a dyn Fn() -> Node<&'static str>;
+        let pages: [(Page, Option<&str>); 8] = [
+            (&|| view::button("Beds", "beds").into(), None),
+            (&|| back("beds").into(), Some("beds")),
+            (&|| back("beds").disabled(true).into(), None),
+            (&|| view::column().child(back("beds")).child(back("beans")).into(), Some("beans")),
+            (&|| view::column().child(back("beds")).child(back("beans").disabled(true)).into(), Some("beds")),
+            (&|| view::column().child(back("beds")).child(tall().child(back("beans"))).into(), Some("beds")),
+            (&|| view::column().child(toast()).child(back("beds")).into(), Some("sown")),
+            (&|| view::column().child(ask()).child(back("beds")).into(), Some("dismiss")),
+        ];
+        for (n, (page, to)) in pages.into_iter().enumerate() {
+            let mut app = Used::new(page);
+            let view = app.view();
+            assert_eq!(app.layout.goes_back(&view, &app.kept), to.is_some(), "{n}");
+            assert_eq!(app.key(Key::Escape), to, "{n}");
+        }
+
+        let mut app = Used::new(|| view::column().child(view::field("Beans", |_| "typed")).child(back("beds")));
+        assert_eq!([Key::Tab, Key::Char('a'), Key::Escape].map(|key| app.key(key)).last(), Some(&None));
+        assert_eq!(app.key(Key::Escape), Some("beds"));
+    }
+
     /// What is disabled, or names a command that is, is no target, and nor is what it is in
     /// where it is; a button is dimmed for either. While only its command is, a field can still be
     /// typed in, and a link followed.

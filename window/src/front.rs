@@ -22,7 +22,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::Way;
+use panels::{Key, Way};
 use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
@@ -194,8 +194,9 @@ impl Front {
         }
     }
 
-    pub fn resize(&mut self, size: [u32; 2]) {
-        self.look.resize(size);
+    /// The window is of this `size` now, with so much of it covered from its left, top, right and lower edge.
+    pub fn resize(&mut self, size: [u32; 2], edges: [f32; 4]) {
+        self.look.resize(size, edges);
         self.views.have_sizes(self.look.sizes());
     }
 
@@ -470,6 +471,15 @@ impl Front {
         self.swiped = Some(Swiped { of, went, until: now + HELD });
     }
 
+    /// Goes back in the app that is faced, as an Escape does, if it has anything to go back from: whether it had.
+    pub fn back(&mut self) -> bool {
+        let goes = self.open[self.look.panel].as_ref().is_some_and(|shown| shown.goes_back);
+        if goes {
+            self.typed(Typed::Key { key: Key::Escape, repeat: false });
+        }
+        goes
+    }
+
     /// This was `typed` on the keyboard.
     pub fn typed(&mut self, typed: Typed) {
         self.views.typed(self.look.panel, typed);
@@ -668,7 +678,6 @@ pub(crate) mod tests {
         world::{Pull, pulled, world},
     };
 
-    use panels::Key;
     use qdos_shell::{scene::pixels, voice::Why};
     use speech::{
         FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd,
@@ -1017,6 +1026,9 @@ pub(crate) mod tests {
         front.touch(0, TouchPhase::Ended, at, 1.0);
         rest(&mut front, &woken);
         assert!(ink(&front) > clicked + 4 * 26, "a key for each letter");
+        assert!(front.back(), "it ends the typing");
+        rest(&mut front, &woken);
+        assert!(ink(&front) <= clicked && !front.back());
     }
 
     /// A field alone, that tells what is in it.
@@ -1099,7 +1111,7 @@ pub(crate) mod tests {
         let (mut front, woken, _apps, [pressed, other]) = rows(["aside", "other"], SIZE);
         let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         for (size, nth) in [(SIZE, 1), (HIGH, 2), (SIZE, 4)] {
-            front.resize(size);
+            front.resize(size, [0.0; 4]);
             rest(&mut front, &woken);
             let side = front.look.sizes().side;
             assert_eq!(front.open[0].as_ref().and_then(Shown::size), Some(side));
@@ -1225,7 +1237,7 @@ pub(crate) mod tests {
         press(&mut front, Key::Down);
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
-        front.resize([800, 600]);
+        front.resize([800, 600], [0.0; 4]);
         assert_eq!(draw(&mut front), 1);
         front.frame(|_, _| Ok(false)).unwrap();
         assert_eq!(draw(&mut front), 1, "as it did not show");
