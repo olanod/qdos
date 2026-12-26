@@ -233,9 +233,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
-  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
-  user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. Where no view can be read,
+  it does so about a picture on a screen: the one in view that looks largest as the world comes to rest, and that one
+  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
+  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
+  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
