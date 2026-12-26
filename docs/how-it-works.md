@@ -446,7 +446,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
