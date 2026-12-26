@@ -223,7 +223,7 @@ stick bundle device size:
 # The file of the recipe's `$distro`: from its environment, as a path may hold any character.
 distro_file := 'if ($env.distro | str ends-with ".toml") { $env.distro } else { $"distros/($env.distro).toml" }'
 
-# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | qemu-x86-wifi | rpi-zero2w | librem5 | a7z)
 # Distros: the profiles in distros/ (dev | shell | stress | bare), or the path of one elsewhere, from the repository's root, ending in .toml
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
@@ -354,7 +354,10 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
 # Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
-smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip an_access_point_opens")
+
+# Boot an x86 VM with two simulated radios, one of them an access point.
+smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "an_access_point_opens")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
 smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")
