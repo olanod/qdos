@@ -348,8 +348,9 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// away for a moment, it is back at once with the same addresses, and stays connected; but if there
 /// is another network behind the access point by then, it takes nothing of the old one along. It
 /// doesn't listen before it knows the network, takes the cable first, and doesn't join an access
-/// point with the network's name that lacks its password, but the next one. Its log never has the
-/// password, or the key made of it.
+/// point with the network's name that lacks its password, but the next one. With WPA3 a goodbye
+/// that somebody else sends in the access point's name changes nothing, and if the access point has
+/// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -373,6 +374,10 @@ fn a_known_network_is_joined() {
         "addresses after it: .",
         "addresses back in it: 10.9.0.2 20010db8",
     ];
+    let unproven = [
+        "wlan0: a goodbye came without proof, but the access point still knows us",
+        "the access point does not know us any more",
+    ];
     let moved = ["wlan0 is not configured: DHCP NAK", "Configured wlan0 via DHCP: 10.9.1.2/24"];
     // How often it joins, is out of the network, and the app is told that it is connected, and isn't.
     let events = [joined[0], "wlan0: out of the network after ", joined[2], "granted: got: disconnected wlan0"];
@@ -389,7 +394,7 @@ fn a_known_network_is_joined() {
             [&heard[..], &refused_by_wpa3, &joined, &moved, &with_both].concat(),
             [2, 1, 2, 1],
         ),
-        ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses].concat(), [3, 2, 2, 1]),
+        ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses, &unproven].concat(), [3, 2, 2, 1]),
         ("wpa=3 password=another-one", [&heard[..], &refused_by_wpa3].concat(), [0; 4]),
     ]
     .into_iter()

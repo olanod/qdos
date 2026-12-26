@@ -2,21 +2,29 @@
 
 use std::{collections::VecDeque, io, os::fd::OwnedFd, time::Duration};
 
-use rustix::net::netlink::GENERIC;
+use rustix::net::{
+    self, SendFlags,
+    netlink::{GENERIC, SocketAddrNetlink},
+};
 use tokio::{
     io::{Interest, unix::AsyncFd},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use wifi::{Entry, Name};
 use wpa2::{Address, GroupKey, Key, Way};
 
 use crate::{
     hw::{link, recv},
-    netlink::{DUMP, attr, attrs, messages, request},
+    netlink::{self, DUMP, ERROR, REQUEST, attr, attrs, messages, request},
+    random,
 };
 
 /// How long a scan may take: with every channel of three bands, 110 ms each, about 7 s.
 const SCAN: Duration = Duration::from_secs(30);
+
+/// How often an access point is asked whether it still knows us, and how long it has for each.
+const QUERIES: usize = 5;
+const QUERY: Duration = Duration::from_millis(200);
 
 /// Generic netlink's own family, its question for another by name, and what it answers.
 const CONTROL: u16 = 16;
@@ -40,6 +48,10 @@ const ASSOCIATE: u8 = 38;
 const CONNECT: u8 = 46;
 const ROAM: u8 = 47;
 const DISCONNECT: u8 = 48;
+const REGISTER_FRAME: u8 = 58;
+const SEND_FRAME: u8 = 59;
+const UNPROT_DEAUTHENTICATE: u8 = 70;
+const UNPROT_DISASSOCIATE: u8 = 71;
 
 /// Its attributes, and those within `BSS`.
 const IFINDEX: u16 = 3;
@@ -68,6 +80,7 @@ const CIPHER_SUITES_PAIRWISE: u16 = 73;
 const CIPHER_SUITE_GROUP: u16 = 74;
 const WPA_VERSIONS: u16 = 75;
 const AKM_SUITES: u16 = 76;
+const FRAME_MATCH: u16 = 91;
 const FEATURE_FLAGS: u16 = 143;
 const AUTH_DATA: u16 = 156;
 const SPLIT_WIPHY_DUMP: u16 = 174;
@@ -94,6 +107,15 @@ const FEATURE_SAE: u32 = 1 << 5;
 /// The flag of a station whose data goes through.
 const AUTHORIZED: u32 = 1 << 1;
 
+/// How the question whether the other still knows us begins (an SA Query), and its answer. A number
+/// follows that is the same in both.
+const QUESTION: [u8; 2] = [8, 0];
+const ANSWER: [u8; 2] = [8, 1];
+/// The kind of frame that they are, first in its header: an action.
+const ACTION: [u8; 2] = [0xd0, 0];
+/// How long the header is.
+const HEADER: usize = 24;
+
 /// An access point as a scan heard it, as far as the kernel tells.
 #[derive(Clone)]
 pub struct AccessPoint {
@@ -107,6 +129,7 @@ pub struct AccessPoint {
 }
 
 /// A wireless interface.
+#[derive(Clone)]
 pub struct Nl80211 {
     index: u32,
     /// Its numbers, which the kernel gives out as it boots: its own, and those of the groups that
@@ -237,6 +260,41 @@ impl Nl80211 {
         self.ask(SET_STATION, 0, &[attr(MAC, to), attr(STA_FLAGS2, &flags)]).await.map(drop)
     }
 
+    /// Whether the access point `to` still knows us, `ours`, which it can prove. The kernel
+    /// protects the question, and drops an answer that isn't.
+    pub async fn is_known_to(&self, to: &Address, ours: &Address) -> io::Result<bool> {
+        // The answer comes to the socket that wants it, until that is closed.
+        let socket = AsyncFd::with_interest(link::listen(Some(GENERIC), self.connections)?, Interest::READABLE)?;
+        let send = |command, what| {
+            let message = message(command, &[attr(IFINDEX, &self.index.to_ne_bytes()), what].concat());
+            let message = netlink::message(self.family, REQUEST, &message);
+            net::sendto(&socket, &message, SendFlags::empty(), &SocketAddrNetlink::new(0, 0))
+        };
+        let number = random()?;
+        let answered = async {
+            let mut buf = vec![0; 16 << 10];
+            loop {
+                let (answers, _) = recv(&socket, &mut buf, |answer| knows(answer, self.index, to, number)).await?;
+                if let Some(answer) = answers.into_iter().next() {
+                    return answer.map(|()| true);
+                }
+            }
+        };
+        let asked = async {
+            send(REGISTER_FRAME, attr(FRAME_MATCH, &ANSWER))?;
+            for _ in 0..QUERIES {
+                let question = [&ACTION[..], &[0; 2], to, ours, to, &[0; 2], &QUESTION, &number].concat();
+                send(SEND_FRAME, attr(FRAME, &question))?;
+                sleep(QUERY).await;
+            }
+            Ok(false)
+        };
+        tokio::select! {
+            known = answered => known,
+            known = asked => known,
+        }
+    }
+
     /// Ends the interface's connection, or the try with WPA2. The kernel forgets its keys. What there
     /// is of WPA3's exchange before a connection stays until the interface is taken down.
     pub async fn disconnect(&self) -> io::Result<()> {
@@ -255,6 +313,9 @@ pub enum Change {
     Refused(Option<u16>),
     /// It ended, for the standard's reason of this number if the access point ended it.
     Ended(Option<u16>),
+    /// A goodbye came in the access point's name, but without proof: from anyone, or from the
+    /// access point itself, if it has forgotten us.
+    Unproven,
 }
 
 /// Tells of each change of an interface's connection, in their order.
@@ -328,8 +389,23 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
         DISCONNECT => Change::Ended(find(attrs, BY_ACCESS_POINT).and_then(|_| number(REASON_CODE))),
         // To another access point, by the driver: the keys are not that one's.
         ROAM => Change::Ended(None),
+        UNPROT_DEAUTHENTICATE | UNPROT_DISASSOCIATE => Change::Unproven,
         _ => return None,
     })
+}
+
+/// Whether the message is the answer of the access point `of` to the question with this
+/// `number`; or else why the kernel refuses to ask.
+fn knows(bytes: &[u8], index: u32, of: &Address, number: [u8; 2]) -> Option<io::Result<()>> {
+    let (kind, body) = messages(bytes).next()?;
+    if kind == ERROR {
+        let error = i32::from_ne_bytes(*body.first_chunk()?);
+        return (error != 0).then(|| Err(io::Error::from_raw_os_error(-error)));
+    }
+    let (command, attrs) = event(bytes, index)?;
+    let (header, body) = find(attrs, FRAME)?.split_at_checked(HEADER)?;
+    let answers = command == SEND_FRAME && header.get(10..16) == Some(of) && body.starts_with(&[ANSWER, number].concat());
+    answers.then_some(Ok(()))
 }
 
 /// Whether a radio, by the answers to `GET_WIPHY`, can join by WPA3 as we do. It must do the exchange,
@@ -432,6 +508,26 @@ mod tests {
         }
         // `CONNECT` tells how it went.
         assert_eq!(of_ours(ASSOCIATE, &[attr(FRAME, b"a frame")]), None);
+        assert_eq!(of_ours(UNPROT_DEAUTHENTICATE, &[attr(FRAME, b"a frame")]), Some(Change::Unproven));
         assert_eq!(of_ours(NEW_SCAN_RESULTS, &[]), None);
+    }
+
+    #[test]
+    fn only_the_access_point_s_own_answer_shows_that_it_knows_us() {
+        let theirs = [2, 0, 0, 0, 0, 2];
+        let answer = |from: Address, body: [u8; 4]| {
+            let frame = [&ACTION[..], &[0; 2], &[2, 0, 0, 0, 0, 1], &from, &from, &[0; 2], &body].concat();
+            event(SEND_FRAME, 3, &[attr(FRAME, &frame)])
+        };
+        let knows = |message: &[u8]| knows(message, 3, &theirs, [7, 9]);
+        assert!(knows(&answer(theirs, [8, 1, 7, 9])).unwrap().is_ok());
+        // Another's, that to another question, and a question.
+        assert!(knows(&answer([2, 0, 0, 0, 0, 3], [8, 1, 7, 9])).is_none());
+        assert!(knows(&answer(theirs, [8, 1, 7, 8])).is_none());
+        assert!(knows(&answer(theirs, [8, 0, 7, 9])).is_none());
+        assert!(knows(&event(SEND_FRAME, 3, &[attr(FRAME, &[0; 23])])).is_none());
+        let refusal = |error: i32| netlink::message(ERROR, 0, &error.to_ne_bytes());
+        assert!(knows(&refusal(0)).is_none());
+        assert_eq!(knows(&refusal(-107)).unwrap().unwrap_err().raw_os_error(), Some(107));
     }
 }

@@ -11,10 +11,10 @@ use tokio::{task::spawn_blocking, time::timeout};
 /// Asks for all there are, each in a message of its own.
 pub const DUMP: u16 = 0x300;
 /// Every request has these: that it is one, and is to be acknowledged.
-const REQUEST: u16 = 1 | 4;
+pub const REQUEST: u16 = 1 | 4;
 
 /// The kinds of the messages that end the answers: an error or 0, first in either.
-const ERROR: u16 = 2;
+pub const ERROR: u16 = 2;
 const DONE: u16 = 3;
 
 /// Twice what the kernel puts into one datagram of many answers.
@@ -31,10 +31,7 @@ pub async fn request(protocol: Option<Protocol>, kind: u16, flags: u16, body: Ve
         let kernel = SocketAddrNetlink::new(0, 0);
         let socket = net::socket_with(AddressFamily::NETLINK, SocketType::DGRAM, SocketFlags::CLOEXEC, protocol)?;
         net::bind(&socket, &kernel)?;
-        // len(4) + kind(2) + flags(2) + sequence(4) + sender(4), which the kernel fills in.
-        let len = 16 + body.len() as u32;
-        let header = [&len.to_ne_bytes()[..], &kind.to_ne_bytes(), &(REQUEST | flags).to_ne_bytes(), &[0; 8]];
-        net::sendto(&socket, &[&header.concat(), &body[..]].concat(), SendFlags::empty(), &kernel)?;
+        net::sendto(&socket, &message(kind, REQUEST | flags, &body), SendFlags::empty(), &kernel)?;
         let (mut datagram, mut answers) = (vec![0; DATAGRAM], vec![]);
         loop {
             let (len, _) = net::recv(&socket, &mut datagram[..], RecvFlags::empty())?;
@@ -54,6 +51,13 @@ pub async fn request(protocol: Option<Protocol>, kind: u16, flags: u16, body: Ve
         Ok(answered) => answered.map_err(io::Error::other)?,
         Err(_) => Err(io::Error::other("the kernel does not answer")),
     }
+}
+
+/// A message with its header.
+pub fn message(kind: u16, flags: u16, body: &[u8]) -> Vec<u8> {
+    // len(4) + kind(2) + flags(2) + sequence(4) + sender(4), which the kernel fills in.
+    let len = 16 + body.len() as u32;
+    [&len.to_ne_bytes()[..], &kind.to_ne_bytes(), &flags.to_ne_bytes(), &[0; 8], body].concat()
 }
 
 /// The kind of each message of a datagram, and its body.
