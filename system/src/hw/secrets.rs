@@ -48,24 +48,21 @@ impl Secrets {
         Self { dir: "/qdos/secrets".into(), owner }
     }
 
-    pub fn names(&self) -> io::Result<Vec<Vec<u8>>> {
-        Ok(self.load()?.into_keys().collect())
-    }
-
     pub fn get(&self, name: &[u8]) -> io::Result<Option<Secret>> {
-        Ok(self.load()?.remove(name))
+        Ok(self.all()?.remove(name))
     }
 
-    /// Keeps the secret, in place of one of the same name, and returns once it is on the disk.
+    /// Keeps what `secret` makes of the one of this name that is there, in place of it, and returns
+    /// once it is on the disk. If it makes none, all stays as it is.
     /// If the file is damaged this fails, and leaves it as it is, for what may still be in it.
-    pub fn set(&self, name: &[u8], secret: Secret) -> io::Result<()> {
-        self.change(|all| _ = all.insert(name.to_vec(), secret))
+    pub fn set(&self, name: &[u8], secret: impl FnOnce(Option<&Secret>) -> Option<Secret>) -> io::Result<()> {
+        self.change(|all| secret(all.get(name)).map(|secret| all.insert(name.to_vec(), secret)).is_some())
     }
 
     /// Forgets the secret, if there is one, as [`Self::set`] keeps it. A damaged file that was put
     /// aside may have it too, and is deleted.
     pub fn remove(&self, name: &[u8]) -> io::Result<()> {
-        self.change(|all| _ = all.remove(name))?;
+        self.change(|all| all.remove(name).is_some())?;
         storage::delete_aside(&self.dir, self.owner)
     }
 
@@ -73,17 +70,20 @@ impl Secrets {
     /// put aside before is deleted.
     pub fn start_over(&self) -> io::Result<()> {
         let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-        match self.load() {
+        match self.all() {
             Err(e) if e.kind() == ErrorKind::InvalidData => storage::put_aside(&self.dir, self.owner),
             Err(e) => Err(e),
             Ok(_) => storage::delete_aside(&self.dir, self.owner),
         }
     }
 
-    fn change(&self, change: impl FnOnce(&mut BTreeMap<Vec<u8>, Secret>)) -> io::Result<()> {
+    /// `change` says whether it changed any.
+    fn change(&self, change: impl FnOnce(&mut BTreeMap<Vec<u8>, Secret>) -> bool) -> io::Result<()> {
         let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all = self.load()?;
-        change(&mut all);
+        let mut all = self.all()?;
+        if !change(&mut all) {
+            return Ok(());
+        }
         let bytes = Zeroizing::new(storage::encode(&all));
         if bytes.len() > storage::RECORD_MAX {
             return Err(io::Error::other(format!("{} has too many secrets", self.owner)));
@@ -91,7 +91,8 @@ impl Secrets {
         storage::replace(&self.dir, self.owner, &bytes)
     }
 
-    fn load(&self) -> io::Result<BTreeMap<Vec<u8>, Secret>> {
+    /// Each secret by its name.
+    pub fn all(&self) -> io::Result<BTreeMap<Vec<u8>, Secret>> {
         let Some(bytes) = storage::read_private(&self.dir, self.owner, storage::RECORD_MAX)?.map(Zeroizing::new) else {
             return Ok(BTreeMap::new());
         };
@@ -120,17 +121,21 @@ mod tests {
     }
 
     fn set(store: &Secrets, name: &[u8], value: &str) {
-        store.set(name, Secret::new(value.into())).unwrap();
+        store.set(name, |_| Some(Secret::new(value.into()))).unwrap();
     }
 
     fn get(store: &Secrets, name: &[u8]) -> Option<String> {
         store.get(name).unwrap().map(|secret| String::from_utf8(secret.expose().to_vec()).unwrap())
     }
 
+    fn names(store: &Secrets) -> Vec<Vec<u8>> {
+        store.all().unwrap().into_keys().collect()
+    }
+
     #[test]
     fn a_secret_is_kept_by_its_name() {
         let store = empty("kept");
-        assert!(store.names().unwrap().is_empty());
+        assert!(names(&store).is_empty());
         assert_eq!(get(&store, b"home"), None);
         // A network's name can be any bytes.
         let named = [(&b"home"[..], "first"), (b"../\0\xff", "other"), (b"home.new", "third"), (b"home", "second")];
@@ -139,10 +144,22 @@ mod tests {
         }
         assert_eq!(get(&store, b"home").as_deref(), Some("second"));
         assert_eq!(get(&store, b"../\0\xff").as_deref(), Some("other"));
-        assert_eq!(store.names().unwrap(), [&b"../\0\xff"[..], b"home", b"home.new"]);
+        assert_eq!(names(&store), [&b"../\0\xff"[..], b"home", b"home.new"]);
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&store.dir), mode(&store.dir.join("wifi"))), (0o700, 0o600));
         assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
+    }
+
+    /// So a forgotten one doesn't come back.
+    #[test]
+    fn a_secret_is_made_of_the_one_before() {
+        let store = empty("made");
+        let longer = |name| store.set(name, |kept| Some(Secret::new([kept?.expose(), b" and more"].concat()))).unwrap();
+        longer(b"home");
+        assert!(names(&store).is_empty());
+        set(&store, b"home", "first");
+        longer(b"home");
+        assert_eq!(get(&store, b"home").as_deref(), Some("first and more"));
     }
 
     #[test]
@@ -152,7 +169,7 @@ mod tests {
         set(&store, b"home", "first");
         set(&store, b"work", "other");
         store.remove(b"home").unwrap();
-        assert_eq!(store.names().unwrap(), [b"work"]);
+        assert_eq!(names(&store), [b"work"]);
         assert_eq!(get(&store, b"work").as_deref(), Some("other"));
     }
 
@@ -166,7 +183,7 @@ mod tests {
         assert_eq!(get(&store, b"home").as_deref(), Some("password"));
         fs::write(store.dir.join("wifi"), b"damaged").unwrap();
         store.start_over().unwrap();
-        assert!(store.names().unwrap().is_empty());
+        assert!(names(&store).is_empty());
         let aside = store.dir.join("wifi.damaged");
         assert_eq!(fs::read(&aside).unwrap(), b"damaged");
         set(&store, b"home", "new");
@@ -188,7 +205,7 @@ mod tests {
                 scope.spawn(move || set(store, &[name], "password"));
             }
         });
-        assert_eq!(store.names().unwrap().len(), 8);
+        assert_eq!(names(&store).len(), 8);
     }
 
     #[test]
@@ -196,7 +213,7 @@ mod tests {
         let (wifi, other) = (empty("owners"), store("owners", "other"));
         set(&wifi, b"home", "of wifi");
         assert_eq!(get(&other, b"home"), None);
-        assert!(other.names().unwrap().is_empty());
+        assert!(names(&other).is_empty());
         set(&other, b"home", "of the other");
         assert_eq!(get(&wifi, b"home").as_deref(), Some("of wifi"));
     }
@@ -233,8 +250,8 @@ mod tests {
             fs::write(&file, damaged).unwrap();
             for error in [
                 store.get(b"home").err().unwrap(),
-                store.names().unwrap_err(),
-                store.set(b"work", Secret::new(b"new".into())).unwrap_err(),
+                store.all().err().unwrap(),
+                store.set(b"work", |_| Some(Secret::new(b"new".into()))).unwrap_err(),
                 store.remove(b"home").unwrap_err(),
             ] {
                 assert_eq!(error.to_string(), "the secrets of wifi are damaged");
@@ -247,7 +264,7 @@ mod tests {
     fn more_than_can_be_read_again_is_not_kept() {
         let store = empty("many");
         set(&store, b"home", "password");
-        assert!(store.set(b"big", Secret::new(vec![0; storage::RECORD_MAX])).is_err());
+        assert!(store.set(b"big", |_| Some(Secret::new(vec![0; storage::RECORD_MAX]))).is_err());
         assert_eq!(get(&store, b"home").as_deref(), Some("password"));
     }
 }

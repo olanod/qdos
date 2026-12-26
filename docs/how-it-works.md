@@ -229,7 +229,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a world shows such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
+  fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
+  GPU too long. Where none is sharp for its view, those with pictures are: first those that are so already, then from
+  the largest on, as long as they take up no more than a third of it together.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
@@ -255,7 +258,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: that the thing with the view is as sharp as the panels, high detail but for the nearest thing,
+  seen least: that what shows a view or a picture is as sharp as the panels, high detail but for the nearest thing,
   the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
   and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
   elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing
@@ -658,10 +661,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
+(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
+chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
+without a source. That is to be settled before an image goes public (#236). A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
-it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
+Wi-Fi driver opens its own there. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
 shell"). A profile can replace a file of these libraries as it does a module: the
@@ -851,11 +857,29 @@ When a connection ends, it joins the same access point again at once, and keeps 
 if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
 may be another network behind the access point by now, a server is asked whether the lease
 still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and listens again. It also does so if the connection after such a quick return lasts
-less than a minute: an access point that keeps sending us away would keep us from the others.
+is left, and the next access point is tried; after the last one it listens again. A connection after
+such a quick return that lasts less than a minute is given up in the same way, as an access point may
+keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
+start over.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
-names a network, as that would tell where the device is.
+is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
+A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
+network, as that would tell where the device is.
+
+**A hidden network** leaves its name out of what it sends, or sends zeros, so listening doesn't
+find it. The user has to type its name, and say that it is hidden, which is kept with the password.
+If a look hears an access point that hides its name and has a password, the radio asks for the network
+by its name on that channel, if the rules let it send there; and again after each look, unless that
+access point has told its name. Where no access point hides its name nothing is asked, nor while we
+are in a network, nor for a list.
+
+This gives away more than an open name does. Whoever puts up an access point without a name, or is near
+one, reads the names of all the hidden networks that we know, after each look: about every half minute
+once the waits have grown. The radio's address in it is always the same, so the device can be followed.
+And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
+something to test passwords on, for as long as they like, unless we joined the real network by WPA3
+before. So a hidden network needs a long password. Hiding protects nothing: whoever joins a network
+sends its name for all to read.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -873,6 +897,14 @@ the handshake's key, new each time. The access point's orders, such as to leave,
 of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
 access point with the newer way to use the password (hash to element): how long the older one takes
 tells of the password.
+
+**Once joined by WPA3, a network isn't joined by WPA2 any more,** as anyone could pretend to be it with
+only WPA2. That is kept with its password, and holds for every access point of that name and every radio
+of ours, also one that can't do WPA3. If the network is heard with only WPA2, its access point may have
+been changed, so an app that asks to join it is told, also one that gives the password anew: somebody
+who pretends to be the network can have the user asked for it. Only to forget the network lifts this. If
+that WPA3 let us in can't be written down, the network is not protected until it does so again. Of a
+name that is heard with both, access points with WPA3 are tried first.
 
 An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
 and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
@@ -942,6 +974,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
+  It reads what every access point near it sends, and binds to any USB device that has its
+  ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
 - **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
   owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
   process can read them, and it shows none in its log. They are not encrypted yet, so

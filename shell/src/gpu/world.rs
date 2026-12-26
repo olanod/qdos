@@ -75,6 +75,16 @@ const FADES: f32 = 0.1;
 /// How large a thing looks at the least to be drawn in high detail, its longest side to its distance: about where
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
+/// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
+/// it, and how much it may take up to become so: at 0.23 that takes the A733's GPU 1.5 to 2.3 ms a frame more, of the
+/// 2 to 3 that a world leaves it, and longer the larger it is. Between the two it stays as it is, as what moves may go to
+/// and fro.
+const FILLS: [f32; 2] = [0.28, 0.25];
+/// The same of the things with pictures, all of them together. Three before the viewer took that GPU 1.5 ms more, of the 3
+/// that their world left it. How much of the view it can take is not tried yet.
+const PICTURES_FILL: [f32; 2] = [0.35, 0.3];
+/// How much of it any of them takes up at the least, and to become so: what is smaller is not what one looks at.
+const LOOKS: [f32; 2] = [0.01, 0.015];
 /// The most things that a world draws, and the most corners and triangles of all of them together.
 /// It is an outer limit and no promise of 60 frames a second: five agents of 48,000 triangles take the
 /// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
@@ -405,8 +415,8 @@ impl Backdrop {
                 // The next is told as it comes: those that show may still have other clips, and be elsewhere.
                 if self.made.is_none() {
                     lock(&world.ground.sight).becomes(self.things.seen.as_ref());
-                    world.fills(self.things.pictures.clone());
-                    if world.shows(self.things.small.clone()) {
+                    let fills = world.fills(self.things.pictures.clone());
+                    if world.shows(self.things.small.clone()) || fills {
                         self.watch.changed(world.steps());
                     }
                     if plays {
@@ -680,6 +690,8 @@ pub struct World {
     /// The same as the GPU's time goes to them, and the steps by which the world gives way to the panels.
     weighs: Vec<Weighs>,
     gives: Mutex<Gives>,
+    /// Which of its things are to be as sharp as the panels, by their nodes, as the eyes saw them last.
+    sharp: Mutex<Vec<NodeId>>,
     /// Whether a thing is on the move.
     goes_on: AtomicBool,
     /// How many of its steps it is drawn at.
@@ -716,10 +728,12 @@ impl World {
                 Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
         }
-        let gives = Mutex::new(Gives::of(&weighs, None));
+        let gives = Mutex::new(Gives::of(&weighs, None, false));
         let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
-        let (small, opening, pictures, filled) = Default::default();
-        (World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, goes_on, step }, faults)
+        let (small, opening, pictures, filled, sharp) = Default::default();
+        let world =
+            World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, sharp, goes_on, step };
+        (world, faults)
     }
 
     /// Whether all of it is copied: it can be drawn.
@@ -752,9 +766,11 @@ impl World {
         self.goes_last(node)
     }
 
-    /// Has these pictures fill its things' screens from the next frame on.
-    pub(super) fn fills(&self, pictures: Arc<[Fills]>) {
+    /// Has these pictures fill its things' screens from the next frame on. Whether it gives way by other steps then.
+    pub(super) fn fills(&self, pictures: Arc<[Fills]>) -> bool {
+        let any = !pictures.is_empty();
         *lock(&self.pictures) = pictures;
+        lock(&self.gives).shows(&self.weighs, None, any)
     }
 
     pub(super) fn pictures(&self) -> Arc<[Fills]> {
@@ -764,7 +780,7 @@ impl World {
     /// Has the thing of this node be the last to go, as the one with a view on its screen: whether it wasn't.
     fn goes_last(&self, node: Option<NodeId>) -> bool {
         let on = lock(&self.stands).iter().position(|stands| Some(stands.node) == node);
-        lock(&self.gives).shows(&self.weighs, on)
+        lock(&self.gives).shows(&self.weighs, on, false)
     }
 
     /// The node of that thing, if one has a view or had the last.
@@ -779,18 +795,19 @@ impl World {
     }
 
     /// Gives way to the panels by so many of its steps from the next frame on: what the log is to say of
-    /// it, as the last frames `took` the GPU so long. None if nothing can be left out of it.
+    /// it, as frames `took` the GPU so long, by the watch's count. None if nothing can be left out of it.
     pub(super) fn gives_way(&self, step: usize, took: Duration) -> Option<String> {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
         let says = &lock(&self.gives).says;
         let what = says.get(step.min(before))?;
         let (bound, steps) = (watch::BOUND.as_millis(), says.len());
-        let frames = format!("frames take the GPU {took:.1} ms of {bound}");
         Some(if step > before {
             // Under the bound it is these.
             let late = if took > bound as f32 { "" } else { ", and some came late" };
-            format!("The world gives way by {step} of {steps} steps, as {frames}{late}. The last: {what}")
+            let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
+            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
         } else {
+            let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
             format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
         })
     }
@@ -816,6 +833,7 @@ impl World {
 
     /// Has its things go on as they moved in the `last` world, which shows no more.
     fn goes_on_from(&self, last: &World) {
+        lock(&self.sharp).clone_from(&lock(&last.sharp));
         let mut last = lock(&last.stands);
         for stands in &mut *lock(&self.stands) {
             if let Some(last) = last.iter_mut().find(|last| last.node == stands.node) {
@@ -914,15 +932,50 @@ impl World {
         opening
     }
 
-    /// Which of its things is drawn on the panels' plane if the world has one of its own: that with the view, as long
-    /// as there is room for it.
-    fn sharp(&self, gives: &Gives) -> Option<usize> {
-        gives.has_view.filter(|_| self.step.load(Ordering::Relaxed) < gives.sharp && lock(&self.small).is_some())
+    /// Which of its things are drawn on the panels' plane if the world has one of its own, as long as there is room for
+    /// that.
+    fn sharp(&self, gives: &Gives) -> Vec<NodeId> {
+        if self.step.load(Ordering::Relaxed) < gives.sharp { lock(&self.sharp).clone() } else { Vec::new() }
+    }
+
+    /// Finds which of its things are to be sharp to these `eyes`: that with the view, unless it looks small or
+    /// fills theirs; else others with pictures, first those that are so already and then from the largest on, each that
+    /// doesn't fill it with those before.
+    pub(super) fn looks(&self, eyes: &[Eye]) {
+        let (has_view, stands) = (lock(&self.small).as_ref().map(|small| small.node), lock(&self.stands));
+        let mut sharp = lock(&self.sharp);
+        // Of the `limits` the first is for what is so already, so that what moves doesn't go to and fro.
+        let limit = |limits: [f32; 2], on: &Stands| limits[usize::from(!sharp.contains(&on.node))];
+        let share = |on: &Stands| {
+            let covers = eyes.iter().filter_map(|eye| Covers::of(&eye.world_behind, &on.detail()?.pieces, &on.places));
+            covers.map(|covers| covers.share()).fold(0.0, f32::max)
+        };
+        let view = stands.iter().find(|on| Some(on.node) == has_view).filter(|on| {
+            let share = share(on);
+            share >= limit(LOOKS, on) && share <= limit(FILLS, on)
+        });
+        let next = view.map(|on| vec![on.node]).unwrap_or_else(|| {
+            let filled = lock(&self.filled);
+            let others = filled.iter().map(|on| &stands[on.thing]).filter(|on| Some(on.node) != has_view);
+            let mut pictured: Vec<_> = others.map(|on| (share(on), on)).collect();
+            pictured.retain(|(share, on)| *share >= limit(LOOKS, on));
+            // Those that are so already first: of two alike, the largest may be another in each frame.
+            let was = |on: &Stands| sharp.contains(&on.node);
+            pictured.sort_by(|(a, one), (b, other)| was(other).cmp(&was(one)).then(b.total_cmp(a)));
+            let mut all = 0.0;
+            pictured.retain(|(share, on)| {
+                let fits = all + share <= limit(PICTURES_FILL, on);
+                all += if fits { *share } else { 0.0 };
+                fits
+            });
+            pictured.into_iter().map(|(_, on)| on.node).collect()
+        });
+        *sharp = next;
     }
 
     /// Records it at `time` for `eye`, whose part of the screen is set, with the `places` of its parts
-    /// in this buffer from there on: without the things that are wholly out of its view, and without the sharp one if
-    /// it is `apart` from the panels, as that comes on their plane then.
+    /// in this buffer from there on: without the things that are wholly out of its view, and without the sharp ones if
+    /// it is `apart` from the panels, as those come on their plane then.
     ///
     /// # Safety
     /// It is there, and `commands` are of its device, being recorded in its render pass; the buffer is one of
@@ -939,8 +992,8 @@ impl World {
         let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
         let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
         let shown = || stands.iter().zip(&gives.gone).filter(|&(_, &gone)| step < gone).map(|(stands, _)| stands);
-        let sharp = self.sharp(&gives).filter(|_| apart).map(|nth| stands[nth].node);
-        let here = shown().filter(|stands| Some(stands.node) != sharp);
+        let sharp = if apart { self.sharp(&gives) } else { Vec::new() };
+        let here = shown().filter(|stands| !sharp.contains(&stands.node));
         let in_view = here.filter(|&&Stands { ball: (middle, radius), .. }| shows(&told.clip, middle, radius));
         let layers = [
             vec![sky],
@@ -955,18 +1008,15 @@ impl World {
                 all.into_iter().for_each(|drawn| self.draws(commands, drawn, drawn.parts.iter().cloned()));
             }
         }
-        let on_it = |on: &Filled| Some(stands[on.thing].node) == sharp;
         // SAFETY: as above.
         unsafe {
-            self.hangs(commands, &told, places, &stands, |on| !on_it(on));
-            if sharp.is_none() {
-                self.ground_of_view(commands, eye, places, &stands);
-            }
+            self.hangs(commands, &told, places, &stands, |on| !sharp.contains(&stands[on.thing].node));
+            self.ground_of_view(commands, eye, places, &stands, |on| !sharp.contains(&on));
         }
     }
 
-    /// Records the sharp thing in the same way, on the panels' plane, whose part for `eye` has this `height`, and what
-    /// others hide of it cut out: where it did, if it is in view, so that no panel is behind it.
+    /// Records the sharp things in the same way, on the panels' plane, whose part for `eye` has this `height`, and what
+    /// others hide of them cut out: where it did, if one is in view, so that no panel is behind them.
     ///
     /// # Safety
     /// As that of [`World::record`].
@@ -980,31 +1030,38 @@ impl World {
     ) -> Option<vk::Rect2D> {
         let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
         let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
-        let sharp = &stands[self.sharp(&gives)?];
-        let drawn = sharp.detail()?;
-        let covers = Covers::of(&told.clip, &drawn.pieces, &sharp.places)?;
-        let on = covers.on([eye.x, eye.width, height]);
+        let nodes = self.sharp(&gives);
+        let is_sharp = |on: &Stands| nodes.contains(&on.node);
+        let sharp = stands.iter().filter(|on| is_sharp(on)).filter_map(|on| {
+            let drawn = on.detail()?;
+            Some((drawn, Covers::of(&told.clip, &drawn.pieces, &on.places)?))
+        });
+        // Each on its own, as what is before one may be behind another.
+        let (sharp, covers): (Vec<_>, Vec<_>) = sharp.unzip();
+        let on = Covers::on(&covers, [eye.x, eye.width, height])?;
         let set = self.ground.pictures.set;
         // SAFETY: as the caller ensures; what it is told is floats only.
         unsafe {
             self.ground.device.cmd_set_scissor(commands, 0, &[on]);
             self.binds(commands, THINGS, &told, set, places);
-            self.draws(commands, drawn, drawn.parts.iter().cloned());
-            self.hangs(commands, &told, places, &stands, |on| stands[on.thing].node == sharp.node);
+            sharp.into_iter().for_each(|drawn| self.draws(commands, drawn, drawn.parts.iter().cloned()));
+            self.hangs(commands, &told, places, &stands, |on| is_sharp(&stands[on.thing]));
             self.binds(commands, HOLES, &told, set, places);
             for (other, &gone) in stands.iter().zip(&gives.gone) {
-                if other.node != sharp.node
+                if !is_sharp(other)
                     && step < gone
                     && let Some(drawn) = other.detail()
                 {
-                    let before = drawn.pieces.iter().flat_map(|piece| {
-                        let all = piece.before(&covers, &other.places[piece.part]);
-                        all.into_iter().map(|indices| (other.first + piece.part as u32, indices))
+                    let before = covers.iter().flat_map(|covers| {
+                        drawn.pieces.iter().flat_map(|piece| {
+                            let all = piece.before(covers, &other.places[piece.part]);
+                            all.into_iter().map(|indices| (other.first + piece.part as u32, indices))
+                        })
                     });
                     self.draws(commands, drawn, before);
                 }
             }
-            self.ground_of_view(commands, eye, places, &stands);
+            self.ground_of_view(commands, eye, places, &stands, |on| nodes.contains(&on));
         }
         Some(on)
     }
@@ -1074,7 +1131,7 @@ impl World {
         }
     }
 
-    /// Records the ground of the view, over the screen that has one.
+    /// Records the ground of the view, over the screen that has one, if its thing is one of `these`.
     ///
     /// # Safety
     /// As that of [`World::record`].
@@ -1084,13 +1141,15 @@ impl World {
         eye: &Eye,
         places: (vk::Buffer, u64),
         stands: &[Stands],
+        these: impl Fn(NodeId) -> bool,
     ) {
         let opening = lock(&self.opening);
         let Some((opening, pane)) = opening.as_ref().and_then(|opening| Some((opening, opening.pane(eye)?))) else {
             return;
         };
         let (node, screen) = opening.screen();
-        let Some(drawn) = stands.iter().find(|stands| stands.node == node).and_then(Stands::detail) else { return };
+        let on = stands.iter().find(|stands| stands.node == node).filter(|_| these(node));
+        let Some(drawn) = on.and_then(Stands::detail) else { return };
         // SAFETY: as the caller ensures.
         unsafe {
             self.binds(commands, VIEWS, &pane, self.ground.pictures.set, places);
@@ -1233,12 +1292,13 @@ impl Weighs {
 }
 
 /// The steps by which a world gives way to the panels: what the log says that each leaves out more than the last, and
-/// from which on it leaves out what: that the thing with the view is as sharp as the panels; high detail, but for that
-/// of the nearest thing which has both; all shades; the view on a thing's screen; the last high detail too; and each
-/// thing.
+/// from which on it leaves out what: that what shows a view or a picture is as sharp as the panels; high detail, but
+/// for that of the nearest thing which has both; all shades; the view on a thing's screen; the last high detail too;
+/// and each thing.
 struct Gives {
-    /// The thing that has a view, or had the last.
+    /// The thing that has a view, or had the last; and whether others have pictures, or had some.
     has_view: Option<usize>,
+    pictured: bool,
     says: Vec<String>,
     sharp: usize,
     others: usize,
@@ -1249,22 +1309,24 @@ struct Gives {
 }
 
 impl Gives {
-    /// Has the steps be those with a view on the screen of the thing that is `on`: whether they are others now. As a
-    /// view ends, they stay: else its thing might go with it, and come back with the next.
-    fn shows(&mut self, things: &[Weighs], on: Option<usize>) -> bool {
-        let others = on.is_some() && on != self.has_view;
+    /// Has the steps be those with a view on the screen of the thing that is `on`, or with pictures on some: whether they
+    /// are others now. As a view or the pictures end, they stay: else its thing might go with it, and come back with the
+    /// next.
+    fn shows(&mut self, things: &[Weighs], on: Option<usize>, pictured: bool) -> bool {
+        let (has_view, pictured) = (on.or(self.has_view), pictured || self.pictured);
+        let others = (has_view, pictured) != (self.has_view, self.pictured);
         if others {
-            *self = Gives::of(things, on);
+            *self = Gives::of(things, has_view, pictured);
         }
         others
     }
 
-    /// The steps for a world of these things, of which this one `has_view` on its screen, if one has. It goes by what
-    /// is seen least: that this thing is as sharp as the panels; high detail, but for that of the nearest thing which
-    /// has both and isn't about the viewer; the shades; the view, without which the GPU has little less to do; the
-    /// nearest's high detail; and then thing by thing, the one of the most triangles first, but what is about the
-    /// viewer after the others, and the thing that has the view last.
-    fn of(things: &[Weighs], has_view: Option<usize>) -> Gives {
+    /// The steps for a world of these things, of which this one `has_view` on its screen, if one has, and some have
+    /// pictures if it is `pictured`. It goes by what is seen least: that what shows these is as sharp as the panels; high
+    /// detail, but for that of the nearest thing which has both and isn't about the viewer; the shades; the view, without
+    /// which the GPU has little less to do; the nearest's high detail; and then thing by thing, the one of the most
+    /// triangles first, but what is about the viewer after the others, and the thing that has the view last.
+    fn of(things: &[Weighs], has_view: Option<usize>, pictured: bool) -> Gives {
         let both = || things.iter().filter(|thing| thing.more().is_some());
         // A ground of both is not what one looks at, near as it is.
         let nearest = both().any(|thing| !thing.about);
@@ -1274,7 +1336,8 @@ impl Gives {
             says.extend(any.then_some(what));
             if any { says.len() } else { usize::MAX }
         };
-        let sharp = step(has_view.is_some(), "the thing whose screen has a view is no sharper than the others".into());
+        let is_sharp = has_view.is_some() || pictured;
+        let sharp = step(is_sharp, "what shows a view or a picture is no sharper than the others".into());
         let others = step(both().count() > usize::from(nearest), "only the nearest thing is in high detail".into());
         let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
         let view = step(has_view.is_some(), "no thing's screen has a view".into());
@@ -1285,7 +1348,7 @@ impl Gives {
         for n in by_weight {
             gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, things[n].least()[1]));
         }
-        Gives { has_view, says, sharp, others, shades, view, nearest, gone }
+        Gives { has_view, pictured, says, sharp, others, shades, view, nearest, gone }
     }
 }
 
@@ -1638,7 +1701,7 @@ pub(crate) mod tests {
         };
         let high = |high: usize, step: usize, seen: Pose| {
             let things = [0, 1, 2, 3].map(|nth| weighs(nth, high));
-            let gives = Gives::of(&things, None);
+            let gives = Gives::of(&things, None, false);
             assert_eq!((gives.others, gives.nearest), (1, 2));
             in_high(&things, &gives, step, &[seen; 2])
         };
@@ -1656,18 +1719,18 @@ pub(crate) mod tests {
         }
         // What is nearer still but looks small doesn't count as the nearest.
         let things = [Weighs { size: 0.1, ..weighs(0, 1000) }, weighs(2, 1000), weighs(3, 1000)];
-        let step = |step| in_high(&things, &Gives::of(&things, None), step, &[from(0.0, 2.0, 1.0); 2]);
+        let step = |step| in_high(&things, &Gives::of(&things, None, false), step, &[from(0.0, 2.0, 1.0); 2]);
         assert_eq!([0, 1, 2].map(step), [[false, true, false], [false, true, false], [false; 3]]);
         // On the way to another it has its detail from twice as far, and the first none any more.
         let things = [0, 3].map(|nth| weighs(nth, 1000));
         let on_the_way =
-            |back| in_high(&things, &Gives::of(&things, None), 0, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
+            |back| in_high(&things, &Gives::of(&things, None, false), 0, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
         assert_eq!([25.0, 19.0, 11.0].map(on_the_way), [[false; 2], [false, true], [false, true]]);
         // One in the sky is as near as it is from the eye, wherever its world is.
         let near_or_far = |back: f32, ahead: f32| {
             let in_sky = Weighs { middle: [0.0, 0.0, -ahead], in_sky: true, ..weighs(2, 1000) };
             let things = [weighs(0, 1000), in_sky];
-            in_high(&things, &Gives::of(&things, None), 0, &[from(0.0, back, 1.0); 2])
+            in_high(&things, &Gives::of(&things, None, false), 0, &[from(0.0, back, 1.0); 2])
         };
         assert_eq!([near_or_far(20.0, 2.0), near_or_far(2.0, 20.0)], [[false, true], [true, false]]);
         // What has no other is in high always, and what has only low never.
@@ -1675,7 +1738,7 @@ pub(crate) mod tests {
             Weighs { takes: [Some([9; 2]), None], ..weighs(0, 9) },
             Weighs { takes: [None, Some([9; 2])], ..weighs(2, 9) },
         ];
-        assert_eq!(in_high(&single, &Gives::of(&single, None), 0, &[from(0.0, 90.0, 1.0); 2]), [true, false]);
+        assert_eq!(in_high(&single, &Gives::of(&single, None, false), 0, &[from(0.0, 90.0, 1.0); 2]), [true, false]);
     }
 
     /// However many faults a world has, the log's line is short.
@@ -1776,7 +1839,7 @@ pub(crate) mod tests {
             (5, [Some(8000), None]),
         ];
         let things = all.map(weighs);
-        let gives = Gives::of(&things, None);
+        let gives = Gives::of(&things, None, false);
         let begins =
             ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4", "thing 5"];
         let says = &gives.says;
@@ -1785,19 +1848,24 @@ pub(crate) mod tests {
         assert_eq!(gives.gone, [6, 5, 4, 7, 8]);
         // The thing with the view is no sharper first, the view goes before the nearest's detail, and that thing after
         // all else.
-        let mut gives = Gives::of(&things, None);
-        assert!(gives.shows(&things, Some(2)));
+        let mut gives = Gives::of(&things, None, false);
+        assert!(gives.shows(&things, Some(2), false));
         assert!(gives.says.len() == 10 && gives.says[3].ends_with("has a view"), "{:?}", gives.says);
         assert_eq!((gives.sharp, gives.others, gives.shades, gives.view, gives.nearest), (1, 2, 3, 4, 5));
         assert_eq!(gives.gone, [7, 6, 10, 8, 9]);
         // It stays so with another view there, with none, and as one comes back, until another thing has one.
-        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on)) && gives.gone[2] == 10);
-        assert!(gives.shows(&things, Some(0)) && gives.gone == [10, 7, 6, 8, 9]);
+        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on, false)) && gives.gone[2] == 10);
+        assert!(gives.shows(&things, Some(0), false) && gives.gone == [10, 7, 6, 8, 9]);
+        // With pictures alone they are no sharper first, and all else is as without; a view then adds its own step.
+        let mut gives = Gives::of(&things, None, false);
+        assert!(gives.shows(&things, None, true) && !gives.shows(&things, None, false));
+        assert_eq!((gives.sharp, gives.others, gives.view, &gives.gone[..]), (1, 2, usize::MAX, &[7, 6, 5, 8, 9][..]));
+        assert!(gives.shows(&things, Some(2), false) && gives.says.len() == 10);
         // A ground of both details is thinned with the others, not in place of what is on it.
-        let gives = Gives::of(&[(5, [Some(900), Some(90)]), (0, [Some(800), Some(80)])].map(weighs), None);
+        let gives = Gives::of(&[(5, [Some(900), Some(90)]), (0, [Some(800), Some(80)])].map(weighs), None, false);
         assert_eq!((gives.others, gives.nearest), (1, 3));
-        assert!(Gives::of(&[], None).says.is_empty());
-        let gives = Gives::of(&[weighs((4, [Some(9), None]))], None);
+        assert!(Gives::of(&[], None, false).says.is_empty());
+        let gives = Gives::of(&[weighs((4, [Some(9), None]))], None, false);
         assert_eq!((gives.says.len(), gives.gone), (1, vec![1]));
     }
 
