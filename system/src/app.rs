@@ -43,7 +43,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     bus::Bus,
-    child::{Backoff, Child, Exit, Failure},
+    child::{Backoff, Child, Exit, Failure, KILLED},
 };
 use connection::{Connection, Device, Fault};
 use mailboxes::Mailboxes;
@@ -59,18 +59,13 @@ const MAX_LINE: usize = 4096;
 /// second, each an equal share. Their log is the serial console, which is slow and
 /// written as each line comes, and the ring kept for a failure. The burst is what a
 /// stop can have ahead of its own lines on a console of 115200 baud and still end in
-/// time: it took 0.9 s of its 2 s at most, in a VM whose console was read at that
-/// speed.
+/// time: it took 0.9 s at most, in a VM whose console was read at that speed.
 const LOG_BURST: u32 = 8 << 10;
 const LOG_RATE: u32 = 2 << 10;
 /// What the logger puts before a line: its time, level and target.
 const LOG_PREFIX: u32 = 32;
 /// How long it has to end once told the system is stopping, and then after SIGTERM.
 const GRACE: Duration = Duration::from_millis(200);
-/// How long a stop waits for the kill to end it. Its end closes what it holds,
-/// and the kernel takes milliseconds over each input device: past this it is the
-/// supervisor that reaps it.
-const KILLED: Duration = Duration::from_millis(100);
 
 /// The apps' tasks, stopped when this is stopped or dropped.
 #[derive(Default)]
