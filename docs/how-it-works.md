@@ -457,10 +457,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **Menu:** the shell has a menu of its own for what is the system's ([menu.rs](../shell/src/menu.rs)), whatever app
   is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
   opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
-  key and select is for the menu. There the user joins a Wi-Fi network, mutes the microphone, and restarts the device
-  or switches it off, which take a second press. An app can draw a page that looks the same. So while a password is
-  typed in the menu nothing else shows, and Meta+S tells: it closes the real one, and opens it over a false one. A
-  window has no such menu, as its desktop has all that.
+  key and select is for the menu. There the user joins a Wi-Fi network, sets how loud each sound card is or mutes
+  them all, mutes the microphone, and restarts the device or switches it off, which take a second press. A keyboard's
+  or a headset's keys for the sound set the glasses' card, or else the first, also while the menu is closed. An app
+  can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
+  it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
@@ -542,7 +543,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   shell logs how far it faced from it, the yaw drifted), and its down selects,
   pressing what the gaze is on, or else what is focused, while a picture shows. The
   glasses report no release, so a press comes up by itself, and leaving volume mode by that
-  long press may select once first.
+  long press may select once first. In that mode they also send a volume key with each press, as an
+  input device of their own: the system says which devices are the glasses', and the shell takes no keys
+  of those, so the rocker sets no loudness.
 - **The mode kept:** the glasses' display is kept in their model's stereo mode, if
   it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
   side by side at 3840x1080. Any other mode, the one they start in or one they

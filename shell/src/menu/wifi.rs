@@ -14,7 +14,7 @@ use s4_conduit::{
     s4_rui::{ButtonVariant, Command, Id, Node, NodeBuilder, TextVariant, Tone, view},
 };
 
-use super::{Built, REFUSED, WIDE};
+use super::{Built, REFUSED, WIDE, muted, visible};
 
 /// How high the list of networks is, in lines: about five of them.
 const LIST: f64 = 14.0;
@@ -127,10 +127,6 @@ fn says(message: Message) -> super::Message {
     super::Message::Wifi(message)
 }
 
-fn muted(text: impl Into<String>) -> Node<super::Message> {
-    view::text(text).variant(TextVariant::Muted)
-}
-
 /// `row`, to press for this.
 fn pressed(row: Node<super::Message>, message: Message) -> Built {
     row.command(Command::new("pick", "Pick", says(message))?)?.invoke("pick")
@@ -146,22 +142,9 @@ fn titled(back: &'static str, title: impl Into<String>, page: NodeBuilder<super:
     Ok(view::card().body(view::column().gap(0.75).child(head).child(page).build().width_units(WIDE)).build())
 }
 
-/// What to show for the `name`, which can be any bytes, and which whoever is in reach chose: with a sign in place of
-/// what goes unseen, turns the text around it or looks just like another, so that it doesn't look like another name.
+/// What to show for the `name`, which can be any bytes.
 fn shown(name: &Name) -> String {
-    let name = String::from_utf8_lossy(name.as_ref());
-    let inner = name.trim_matches(' ');
-    let from = name.find(inner).unwrap_or_default();
-    let is_inner = |at| (from..from + inner.len()).contains(&at);
-    let is_seen = |at, c| if c == ' ' { is_inner(at) } else { !is_false(c) };
-    name.char_indices().map(|(at, c)| if is_seen(at, c) { c } else { '\u{fffd}' }).collect()
-}
-
-/// Whether nothing shows of it, or `panels` draws another just like it. What it has no glyph of is a box there.
-fn is_false(c: char) -> bool {
-    let formats = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
-    let alike = matches!(c, '\u{2010}'..='\u{2012}' | '\u{2015}' | '\u{2024}' | '\u{2027}');
-    formats || alike || c.is_control() || c.is_whitespace()
+    visible(&String::from_utf8_lossy(name.as_ref()))
 }
 
 /// Why it was not done: refused, if by none of these.
@@ -530,7 +513,7 @@ impl Wifi {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, slice, sync::mpsc::Receiver};
+    use std::{slice, sync::mpsc::Receiver};
 
     use panels::{Part, Target};
     use qdos::network::{InterfaceInfo, LinkState};
@@ -733,7 +716,7 @@ mod tests {
             (Event::Connected { interface: "wlan0".into() }, true),
             (Event::Disconnected { interface: "wlan0".into() }, false),
         ] {
-            page.menu.says(Told::Network(event));
+            page.menu.says(Told::Event(qdos::Event::Network(event)));
             says_to(&mut page, super::super::Message::Look);
             assert_eq!((joined(&page), page.wifi.is_connected()), (vec![false, is], Some(is)));
         }
@@ -767,12 +750,13 @@ mod tests {
             assert_eq!(page.wifi.is_connected(), connected);
         };
         let [wlan0, eth0] = ["wlan0", "eth0"].map(|name| move || name.to_string());
-        is(Told::Network(up("eth0", InterfaceKind::Ethernet)), None);
-        is(Told::Network(up("wlan0", InterfaceKind::Wifi)), Some(false));
-        is(Told::Network(Event::Connected { interface: eth0() }), Some(false));
-        is(Told::Network(Event::Connected { interface: wlan0() }), Some(true));
-        is(Told::Network(Event::InterfaceDown(eth0())), Some(true));
-        is(Told::Network(Event::Disconnected { interface: wlan0() }), Some(false));
+        let of = |event| Told::Event(qdos::Event::Network(event));
+        is(of(up("eth0", InterfaceKind::Ethernet)), None);
+        is(of(up("wlan0", InterfaceKind::Wifi)), Some(false));
+        is(of(Event::Connected { interface: eth0() }), Some(false));
+        is(of(Event::Connected { interface: wlan0() }), Some(true));
+        is(of(Event::InterfaceDown(eth0())), Some(true));
+        is(of(Event::Disconnected { interface: wlan0() }), Some(false));
         is(Told::Lagged, None);
     }
 
@@ -808,25 +792,6 @@ mod tests {
                     page.wifi.failed = Some((Some(why), format!("{of}{}", says_why(Some(why)))));
                     fits(&page);
                 }
-            }
-        }
-    }
-
-    /// Of all characters, each that shows as itself has a glyph of its own, but for those that are boxes.
-    #[test]
-    fn no_character_shows_as_another() {
-        let glyph = |c: char| {
-            let quad = panels::quads(c.encode_utf8(&mut [0; 4]), 1.0, [0.0; 2], [0; 4]).next()?;
-            Some(quad.uv.as_flattened().iter().map(|at| at.to_bits()).collect::<Vec<_>>())
-        };
-        let of_box = glyph('\u{fffd}');
-        let mut glyphs = HashMap::from([(None, ' ')]);
-        for c in ('!'..=char::MAX).filter(|&c| !is_false(c)) {
-            let of = glyph(c);
-            if of != of_box
-                && let Some(other) = glyphs.insert(of, c)
-            {
-                panic!("{c:?} looks like {other:?}");
             }
         }
     }

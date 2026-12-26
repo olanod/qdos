@@ -20,6 +20,9 @@ pub struct DeviceInfo {
     pub id: DeviceId,
     pub name: String,
     pub kind: DeviceKind,
+    /// The glasses it is part of, by their [`GlassesInfo::name`](crate::glasses::GlassesInfo). What is
+    /// pressed there their own messages can tell too.
+    pub glasses: Option<String>,
 }
 
 /// The devices themselves, and so their keys, reach an app only as

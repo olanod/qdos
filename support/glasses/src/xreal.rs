@@ -34,8 +34,9 @@
 //!   the rocker's up and down), what the press did at 4, and the value it set at
 //!   8. The glasses act on each press themselves, and send no release: a message
 //!   is a press. Of what a press does, a board run found the rocker's in volume
-//!   mode (`VOLUME_UP` and `VOLUME_DOWN`) does nothing but beep, and outside it
-//!   steps the brightness (`07` for its down). The top button's short press cycles
+//!   mode (`VOLUME_UP` and `VOLUME_DOWN`) does nothing but beep and send a volume
+//!   key, by an input device of the glasses' own; outside it the rocker steps the
+//!   brightness (`07` for its down). The top button's short press cycles
 //!   the lenses' dimming (`0C`), and a slightly longer one turns the screen off or
 //!   on, as message `6C04` alone. A long press of the rocker's down toggles volume
 //!   mode (`0F`); no command is known to set it.

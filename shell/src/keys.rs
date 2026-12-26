@@ -6,13 +6,17 @@
 //! too, and not a shortcut whose Ctrl or Meta was let go first. The characters are those of a layout, US or
 //! Colemak-DH, which Meta+Space switches for all keyboards at once. With Ctrl, Alt or Meta down, no other key is
 //! one of these, so Alt+Tab is not Tab; but Ctrl+Z takes back what the user said last, Ctrl+Space has them speak,
-//! with Shift in the other language, and Meta+S opens the shell's own menu, or closes it.
+//! with Shift in the other language, and Meta+S opens the shell's own menu, or closes it. The keys for the sound
+//! are for that whatever else is held.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
-use qdos_shell::{keymap::Keymap, views::Typed};
+use qdos_shell::{
+    keymap::Keymap,
+    views::{Turn, Typed},
+};
 use rusty_input::{InputEvent, KeyState, codes};
 
 /// The keyboards given, and what their keys type.
@@ -26,6 +30,8 @@ pub struct Keyboards {
 struct Keyboard {
     id: DeviceId,
     file: OwnedFd,
+    /// Whether it has letters.
+    types: bool,
     /// The `MODIFIERS` down.
     held: u8,
     /// The key pressed last, if that press was a shortcut.
@@ -33,13 +39,16 @@ struct Keyboard {
 }
 
 impl Keyboards {
-    /// Takes `file`, the device `info`'s, if it is a keyboard: in place of the
-    /// one of its id, which was taken back.
+    /// Takes `file`, the device `info`'s, if it is a keyboard, or some buttons, for those for the sound alone, which
+    /// many a keyboard has as a device of their own: in place of the one of its id, which was taken back. None of the
+    /// glasses' is taken: they send a volume key too with each press that is their select or recenter.
     pub fn add(&mut self, info: &DeviceInfo, file: OwnedFd) {
-        if info.kind == DeviceKind::Keyboard {
+        let types = info.kind == DeviceKind::Keyboard;
+        if info.glasses.is_none() && (types || info.kind == DeviceKind::Buttons) {
             self.remove(info.id);
-            eprintln!("Keyboard {:?}: its keys go to the panel ahead", info.name);
-            self.keyboards.push(Keyboard { id: info.id, file, held: 0, shortcut: None });
+            let which = if types { "its keys go to the panel ahead" } else { "only its keys for the sound count" };
+            eprintln!("Keyboard {:?}: {which}", info.name);
+            self.keyboards.push(Keyboard { id: info.id, file, types, held: 0, shortcut: None });
         }
     }
 
@@ -49,7 +58,7 @@ impl Keyboards {
 
     /// The layout of the keys to show on the screen: none if there is a keyboard to type with.
     pub fn on_screen(&self) -> Option<Keymap> {
-        self.keyboards.is_empty().then_some(self.keymap)
+        (!self.keyboards.iter().any(|keyboard| keyboard.types)).then_some(self.keymap)
     }
 
     /// Each keyboard's file, to poll.
@@ -116,6 +125,15 @@ impl Keyboard {
         let (shift, repeat) = (self.held & SHIFT != 0, state == KeyState::Repeat);
         let only = |modifier: u8| self.held & modifier != 0 && self.held & !modifier == 0;
         let pressed = state == KeyState::Pressed;
+        let turn = match event.code {
+            codes::KEY_MUTE if pressed => Some(Turn::Mutes),
+            codes::KEY_VOLUMEDOWN if pressed || repeat => Some(Turn::Quieter { repeat }),
+            codes::KEY_VOLUMEUP if pressed || repeat => Some(Turn::Louder { repeat }),
+            _ => None,
+        };
+        if turn.is_some() || !self.types {
+            return turn.map(Typed::Sound);
+        }
         if pressed {
             self.shortcut = (self.held & !SHIFT != 0).then_some(event.code);
         } else if repeat && self.shortcut == Some(event.code) {
@@ -170,7 +188,7 @@ mod tests {
     }
 
     fn keyboard() -> Keyboard {
-        Keyboard { id: DeviceId(1), file: pipe().0, held: 0, shortcut: None }
+        Keyboard { id: DeviceId(1), file: pipe().0, types: true, held: 0, shortcut: None }
     }
 
     /// What a keyboard makes of key `events`, presses (1), repeats (2) and releases (0),
@@ -277,6 +295,46 @@ mod tests {
         }
     }
 
+    /// The keys for the sound are for that whatever is held, and but for the mute, for as long as they are.
+    #[test]
+    fn the_sound_has_keys_of_its_own() {
+        use Turn::{Louder, Mutes, Quieter};
+        for held in [codes::KEY_LEFTSHIFT, codes::KEY_LEFTMETA] {
+            for (code, typed) in [
+                (codes::KEY_MUTE, &[Mutes][..]),
+                (codes::KEY_VOLUMEDOWN, &[false, true].map(|repeat| Quieter { repeat })),
+                (codes::KEY_VOLUMEUP, &[false, true].map(|repeat| Louder { repeat })),
+            ] {
+                let (mut keyboard, mut keymap) = (keyboard(), Keymap::default());
+                let events = [(held, 1), (code, 1), (code, 2), (code, 0)];
+                let key = |(code, value)| keyboard.key(event(codes::EV_KEY, code, value), &mut keymap);
+                let turns: Vec<_> = typed.iter().map(|&turn| Typed::Sound(turn)).collect();
+                assert_eq!(events.into_iter().filter_map(key).collect::<Vec<_>>(), turns);
+            }
+        }
+    }
+
+    /// Of a device that has only buttons no other key is for anything.
+    #[test]
+    fn buttons_are_for_the_sound_alone() {
+        let mut keyboards = Keyboards::default();
+        let (file, writer) = pipe();
+        keyboards.add(&info(DeviceKind::Buttons), file);
+        let pressed = [codes::KEY_ENTER, codes::KEY_LEFTMETA, codes::KEY_S, codes::KEY_MUTE].map(|code| (code, 1));
+        rustix::io::write(&writer, &records(&pressed)).unwrap();
+        assert_eq!(keyboards.read([true]), [Typed::Sound(Turn::Mutes)]);
+    }
+
+    /// The glasses' presses come as what they are for, and their keys are for nothing more.
+    #[test]
+    fn the_glasses_have_no_keys() {
+        let mut keyboards = Keyboards::default();
+        for kind in [DeviceKind::Buttons, DeviceKind::Keyboard] {
+            keyboards.add(&DeviceInfo { glasses: Some("1-1".into()), ..info(kind) }, pipe().0);
+        }
+        assert_eq!(keyboards.files().count(), 0);
+    }
+
     /// Meta+S is for the menu, wherever the layout has the s, once a press, and with nothing else held.
     #[test]
     fn meta_s_is_for_the_menu() {
@@ -344,7 +402,7 @@ mod tests {
     }
 
     fn info(kind: DeviceKind) -> DeviceInfo {
-        DeviceInfo { id: DeviceId(7), name: "keys".into(), kind }
+        DeviceInfo { id: DeviceId(7), name: "keys".into(), kind, glasses: None }
     }
 
     /// Records of key events, as a keyboard's file gives them.
@@ -387,6 +445,9 @@ mod tests {
             keyboards.add(&info(DeviceKind::Keyboard), pipe().0);
         }
         assert_eq!((keyboards.files().count(), keyboards.on_screen()), (1, None));
+        // With only some buttons there is none to type with.
+        keyboards.add(&info(DeviceKind::Buttons), pipe().0);
+        assert_eq!((keyboards.files().count(), keyboards.on_screen()), (1, Some(Keymap::default())));
         keyboards.remove(DeviceId(7));
         assert_eq!((keyboards.files().count(), keyboards.on_screen()), (0, Some(Keymap::default())));
     }

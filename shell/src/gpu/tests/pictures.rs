@@ -23,7 +23,8 @@ use crate::{
     views::{
         Views,
         tests::{
-            asks, at_rest, bar, benches, drawn_as, heard, keys_lost, menu, stopped, tapped, typed, typing, wifi_menu,
+            asks, at_rest, bar, benches, drawn_as, heard, keys_lost, menu, sound_menu, stopped, tapped, typed, typing,
+            wifi_menu,
         },
     },
 };
@@ -304,6 +305,9 @@ fn the_menu_is_drawn_as_pictures() {
     ] {
         menus.push((name, wifi_menu(open, connected, &keys, why)));
     }
+    menus.push(("sound", (sound_menu(true, false, &[Key::Tab, Key::Tab, Key::Tab]), false)));
+    menus.push(("sound-muted", (sound_menu(true, true, &[]), false)));
+    menus.push(("closed-sound-muted", (sound_menu(false, true, &[]), false)));
     for (name, (menu, alone)) in menus {
         let mut scene = Scene { menu: &menu.levels, ..scene(Quat::IDENTITY, None, &panels, &[]) };
         if alone {
