@@ -223,10 +223,12 @@ fn follow(wake: &Wake) {
     if queue.is_null() {
         return;
     }
+    let mut tilt = Tilt::default();
     loop {
         // SAFETY: the queue and the sensor are as above.
         unsafe { ASensorEventQueue_registerSensor(queue, sensor, EVERY, 0) };
-        let (mut tilt, mut last) = (Tilt::default(), None);
+        tilt.begins();
+        let mut last = None;
         while FOLLOWS.load(Ordering::Relaxed) {
             // It wakes as the sensor tells something, or a while later, to look whether that is still wanted.
             // SAFETY: the looper is this thread's; what it could tell of why it woke isn't asked for.

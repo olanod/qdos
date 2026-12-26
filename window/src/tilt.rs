@@ -46,6 +46,11 @@ impl Tilt {
         }
     }
 
+    /// As it is held now is the middle: what is known of the sensor stays.
+    pub fn begins(&mut self) {
+        self.at = [0.0; 2];
+    }
+
     /// How far the user leans to the right, and up, of 1.
     pub fn leans(&self) -> [f32; 2] {
         self.at.map(|at| (at / MOST * STEPS).round() / STEPS)
@@ -92,6 +97,10 @@ mod tests {
             }
             assert_eq!(tilt.leans(), [0.0; 2]);
             (0..3000).for_each(|_| tilt.turns([drift, -drift], EVENT, 0));
+            assert_eq!(tilt.leans(), [0.0; 2], "{drift}");
+            // It needn't learn that again.
+            tilt.begins();
+            (0..500).for_each(|_| tilt.turns([drift, -drift], EVENT, 0));
             assert_eq!(tilt.leans(), [0.0; 2], "{drift}");
             // And it is still followed.
             (0..25).for_each(|_| tilt.turns([0.7, 0.0], EVENT, 0));

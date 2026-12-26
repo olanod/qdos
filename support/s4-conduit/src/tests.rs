@@ -308,7 +308,7 @@ impl App for Garden {
         let [tree, nowhere] = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
         // No clip has a name as long as the second, which comes cut.
         let sign = view::text("the oak");
-        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7).screen("sign", sign), nowhere];
+        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7).screen("sign", sign).in_sky(), nowhere];
         View::new(if self.0 {
             // Longer than it may take.
             let world = fades(without_floor().unwrap(), Garden::SEEN, Duration::from_secs(9));
@@ -659,6 +659,7 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
                 assert_eq!((&tree.files, bodies), (&names(&files), vec![names(&later)]));
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
+                assert!(tree.in_sky && !nowhere.in_sky);
                 let [clip, then] = ["bow", &("sway".repeat(8) + "s")].map(|name| Some(name.to_owned()));
                 assert_eq!([&tree.plays, &nowhere.plays], [&Plays { clip, then, again: 7 }, &Plays::default()]);
                 let (name, sign) = tree.screen.as_ref().unwrap();
