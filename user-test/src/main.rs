@@ -579,6 +579,10 @@ fn line(update: &Update) -> String {
         }
         Event::Sound(sound::Event::OutputGone(card)) => format!("output {card} gone"),
         Event::Sound(sound::Event::Muted(muted)) => format!("muted {muted}"),
+        Event::Wifi(wifi::Event::Joined { interface, name }) => {
+            format!("in {:?} on {interface}", String::from_utf8_lossy(name.as_ref()))
+        }
+        Event::Wifi(wifi::Event::Left { interface }) => format!("in no network on {interface}"),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }

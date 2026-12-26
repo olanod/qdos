@@ -131,6 +131,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         mcu,
         displays: display::Displays::new(bus.clone(), "/sys/class/drm", display::modesets),
         sound: sound::Sound::new(bus.clone()),
+        wifi: wifi::Wifi::new(bus.clone()),
         bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
@@ -144,7 +145,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         commit_by: trial_deadline(&args, slot, Instant::now()),
         ifaces: HashMap::new(),
         net,
-        wifi: wifi::Wifi::new(),
+
         uevents,
         links,
     };

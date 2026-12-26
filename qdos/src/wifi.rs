@@ -31,6 +31,17 @@ pub enum Request {
     StartOver,
 }
 
+/// Told to the app granted [`wifi`](crate::apps::Grant::Wifi) alone, as the name tells where the device is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// This interface is in the network of this `name`: that has let us in, so the password was right. An
+    /// address may take a moment more: [`Connected`](crate::network::Event::Connected) tells.
+    Joined { interface: String, name: Name },
+    /// It is not in it any more. If it joins the same one again at once it may stay
+    /// [`Connected`](crate::network::Event::Connected) all the while.
+    Left { interface: String },
+}
+
 /// Why it was not done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
