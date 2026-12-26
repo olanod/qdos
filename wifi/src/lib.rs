@@ -1,7 +1,12 @@
-//! What access points say of themselves, and the process that reads it. Anyone in reach
-//! can send such bytes, so the system process doesn't look at them: it hands each [`Entry`]
-//! of a scan to a process without rights ([`SYSTEM_FD`]), which answers with the network's
-//! name and how it is secured ([`Answer`]).
+//! What access points send, and the process that reads it. Anyone in reach can send such
+//! bytes, so the system process doesn't look at them: it hands them to a process without
+//! rights ([`SYSTEM_FD`]). There are two, of one program:
+//!
+//! - One reads a scan. It gets each [`Entry`], and answers with the network's name and how it is
+//!   secured ([`Answer`]).
+//! - One joins a network, and stays while the connection does. It is started with [`JOIN`],
+//!   and gets the network's key and the access point's frames ([`Joining`]). It answers each
+//!   with what to do about it ([`Reply`]).
 //!
 //! An entry's elements are those of IEEE 802.11: a kind and a length, a byte each, and as
 //! many bytes.
@@ -13,6 +18,7 @@ use std::{iter, os::fd::RawFd};
 
 use conduits::{Conduit, Message};
 use serde::{Deserialize, Serialize};
+use wpa2::{Address, GroupKey, Handshake, Key, NetworkKey, Nonce, Refused, Step};
 
 /// The reader's socket to the system process, which is all that it has.
 pub const SYSTEM_FD: RawFd = 3;
@@ -20,6 +26,11 @@ pub const SYSTEM_FD: RawFd = 3;
 pub type SystemEnd = Conduit<Entry, Answer>;
 /// The reader's end of it.
 pub type ReaderEnd = Conduit<Answer, Entry>;
+
+/// The argument of the process that joins a network, and the ends of its socket.
+pub const JOIN: &str = "join";
+pub type SystemJoinEnd = Conduit<Joining, Reply>;
+pub type JoinerEnd = Conduit<Reply, Joining>;
 
 /// The most bytes of elements that an entry may have: over three times what a beacon holds.
 pub const ELEMENTS_MAX: usize = 8 << 10;
@@ -73,6 +84,12 @@ impl TryFrom<Vec<u8>> for Name {
     }
 }
 
+impl AsRef<[u8]> for Name {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// How a network is secured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Security {
@@ -83,6 +100,52 @@ pub enum Security {
     /// In a way that we don't know: by WPA3 alone, by accounts, or by the broken WEP and
     /// TKIP.
     Other,
+}
+
+/// What the process that joins is told: the network, then the frames.
+#[derive(Serialize, Deserialize)]
+pub enum Joining {
+    Network(Join),
+    /// From its EAPOL header on. The nonce is random, a new one for each.
+    Frame { frame: Vec<u8>, nonce: Nonce },
+}
+
+/// The network that is joined, at one of its access points.
+#[derive(Serialize, Deserialize)]
+pub struct Join {
+    pub key: NetworkKey,
+    pub ours: Address,
+    pub theirs: Address,
+    /// The access point's elements, as a scan heard them.
+    pub elements: Vec<u8>,
+    /// Random.
+    pub nonce: Nonce,
+}
+
+impl Join {
+    /// None if the elements don't say how the network is secured.
+    pub fn handshake(self) -> Option<Handshake> {
+        let mut rsn = elements(&self.elements).filter(|(kind, _)| *kind == RSN);
+        let announced = rsn.next().map(|(kind, body)| [&[kind, body.len() as u8], body].concat())?;
+        Some(Handshake::new(self.key, self.ours, self.theirs, announced, self.nonce))
+    }
+}
+
+/// The longest frame of the handshake that is read: more than an access point has to say.
+pub const FRAME_MAX: usize = 2 << 10;
+
+impl Message for Joining {
+    /// The kind, and the longer one: the key, two addresses, the elements and a nonce.
+    const MAX_LEN: usize = 1 + 32 + 2 * size_of::<Address>() + 2 + ELEMENTS_MAX + size_of::<Nonce>();
+}
+
+/// What to do about a frame, or why it isn't taken.
+#[derive(Serialize, Deserialize)]
+pub struct Reply(pub Result<Step, Refused>);
+
+impl Message for Reply {
+    /// Which it is, the answer, whose length takes a byte, and both keys, if there are any.
+    const MAX_LEN: usize = 1 + 1 + wpa2::ANSWER_MAX + 1 + size_of::<Key>() + 1 + size_of::<GroupKey>();
 }
 
 /// The kinds of the elements that are read.

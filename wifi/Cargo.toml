@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 conduits = { path = "../support/conduits" }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+wpa2 = { path = "../support/wpa2" }

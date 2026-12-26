@@ -10,8 +10,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   **system process**: devices, the root, network, updates and the processes below.
 - **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
-- **The Wi-Fi process** (`/wifi`, uid 997) reads what access points send. It is there only
-  while there is something to read ("The network").
+- **The Wi-Fi process** (`/wifi`, uid 997, or 996 for the handshake) reads what access
+  points send. It is there only while there is something to read ("The network").
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
   distro declares. Each gets one end of a conduit to the system process (`conduits`):
   a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
@@ -816,21 +816,32 @@ time through a restart, until an honest answer.
 
 ### Wi-Fi
 
-The system hears networks, and joins none yet. The names of those that we know are in
-`/qdos/wifi/known`; while there are none, no radio listens. Then each wireless interface
-listens on every channel that the rules for the radio leave open, until a known network is
-heard, with a wait between two looks of 1 s and up to 32 s. Only one with a WPA2 password
-counts, as nothing would prove that an open one is ours. A radio that listens sends nothing,
-so nobody learns that we are there. The log counts the networks and never names one, as that
-would tell where the device is.
+The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
+there are none, no radio listens. Then each wireless interface listens on every channel that the
+rules for the radio leave open, until a known network is heard, with a wait between two looks of
+1 s and up to 32 s. It joins the strongest access point that lets it, and looks again once that
+connection ends. Then it is configured as an Ethernet interface is. Only networks with a WPA2
+password count, as nothing would prove that an open one is ours. A radio that listens sends
+nothing, so nobody learns that we are there. The log never names a network, as that would tell
+where the device is.
+
+**The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
+makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
+dormant. A key is installed once: an access point that repeats a frame is answered, but the
+key that came with it isn't installed again, which would have the radio repeat itself (the
+KRACK attack). If a request to install one gets no answer, the connection ends.
 
 Anyone in reach can make up what an access point sends. So the system process doesn't look at
-it. It takes the strength from the kernel's message and hands the rest, one access point after
-the other, to a process that reads the name and how the network is secured (`wifi/`). That one
-is started for each look and killed after it. It has one socket to the system process, no
+it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no
 capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
-or takes over 5 s for all, the look has failed, and the next one starts another. A look reads
-the 512 strongest access points, each up to 8 KiB, and logs how many it left out.
+or takes over 5 s, the look or the connection has failed. There are two:
+
+- **One reads what a look heard,** the network's name and how it is secured, one access point after
+  the other, and is killed then. The strength comes from the kernel. A look reads the 512
+  strongest access points, each up to 8 KiB, and logs how many it left out.
+- **One does the handshake,** and stays as long as the connection, for new keys. It knows the key
+  made of the network's password, but not the password, and only of the network that is
+  joined. So it has a uid of its own.
 
 ## The companion
 
@@ -890,7 +901,7 @@ the 512 strongest access points, each up to 8 KiB, and logs how many it left out
   dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app, the companion and the Wi-Fi process has its own uid, no
+- **Privileges:** each app, the companion and each Wi-Fi process has its own uid, no
   capabilities, no network but by the grant `network`, and its own cgroup with its own
   limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
   SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

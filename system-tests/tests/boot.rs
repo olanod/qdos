@@ -338,31 +338,66 @@ fn a_cable_is_pulled_and_plugged_in() {
     vm.check(&[], &told);
 }
 
-/// Of two simulated radios one is an access point, out of the system's sight. The system hears
-/// it with the other once it knows its network, and doesn't listen before.
+/// Of two simulated radios one is an access point, out of the system's sight. Once the system
+/// knows its network it joins that with the other, gets an address, and stays in it as the access
+/// point changes the key of its frames to all. It doesn't listen before, and doesn't join
+/// an access point with the network's name that lacks its password. Its log never has the
+/// password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_known_network_is_heard() {
-    let test = "a_known_network_is_heard";
+fn a_known_network_is_joined() {
+    let test = "a_known_network_is_joined";
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
     let both = ["wlan1: AP-ENABLED", "granted: got: interface wlan0"];
-    let listens = "wlan0: listens for 1 known network(s)";
-    let known = "wlan0: 1 network(s) heard, a known one among them, at -";
-    // A look takes 4 s, and two are needed if the first begins before the access point opens.
-    let timeout = Duration::from_secs(20);
-    // In the first boot the system gets to know the network, for the next.
-    for (boot, heard) in [(0, vec![]), (1, vec![listens, known])] {
-        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), "rdinit=/apps/granted", &[], disk.clone(), false);
-        let wanted = [&both, &heard[..]].concat();
+    let heard = ["wlan0: listens for 1 known network(s)", "wlan0: 1 network(s) heard, a known one among them, at -"];
+    let joined = [
+        "wlan0: joined a known network",
+        "Configured wlan0 via DHCP: 10.9.0.2/24",
+        "granted: got: connected wlan0",
+    ];
+    let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
+    // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all don't
+    // come through.
+    let (new_key, lease) = ("WPA: group key handshake completed", "udhcpd: sending ACK to 10.9.0.2");
+    // In the first boot the system gets to know the network, for the next ones.
+    for (boot, password, wanted) in [
+        (0, "", vec![]),
+        (1, "", [&heard[..], &joined].concat()),
+        (2, "password=another-one", [&heard[..], &refused].concat()),
+    ] {
+        let words = format!("rdinit=/apps/granted {password}");
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
+        let wanted = [&both, &wanted[..]].concat();
         if vm.booted() {
-            vm.wait_until(timeout, |log| wanted.iter().all(|line| log.contains(line)));
+            // A look takes 4 s, and two are needed if the first begins before the access point opens.
+            vm.wait_until(Duration::from_secs(30), |log| wanted.iter().all(|line| log.contains(line)));
+            if boot == 1 {
+                let more = |log: &str| log.matches(new_key).count() >= 5 && log.matches(lease).count() >= 4;
+                vm.wait_until(Duration::from_secs(40), more);
+                assert!(more(&vm.log()), "no new keys, or no new leases");
+            }
             vm.end("ctrl-alt-delete");
         }
         vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
         vm.check(&wanted, &[]);
-        assert_eq!(vm.log().contains("listens for"), boot == 1);
+        let log = vm.log();
+        assert_eq!(log.contains("listens for"), boot > 0);
+        assert_eq!(log.matches(joined[0]).count(), usize::from(boot == 1));
+        assert!(!log.contains("wlan0: out of the network") && !log.contains("disconnected wlan0"));
+        // The first bytes of the network's key.
+        for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
+            let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
+            let shown = [
+                String::from_utf8_lossy(secret).into_owned(),
+                secret.iter().map(hex).collect(),
+                secret.iter().map(hex).collect::<Vec<_>>().join(" "),
+                secret.iter().map(hex).collect::<Vec<_>>().join(", "),
+                secret.iter().map(list).collect::<Vec<_>>().join(", "),
+            ];
+            assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+        }
     }
 }
 

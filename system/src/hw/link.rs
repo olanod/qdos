@@ -6,10 +6,18 @@ use rustix::net::{
 };
 use std::{io, os::fd::OwnedFd};
 
+use crate::{netlink::attr, network::link::set_link};
+
 const RTM_NEWLINK: u16 = 16;
 
 /// The interface is up and has a link, as far as its driver can tell.
 const IFF_RUNNING: u32 = 0x40;
+
+/// Attributes of an interface, and what they can be.
+const IFLA_OPERSTATE: u16 = 16;
+const IF_OPER_UP: u8 = 6;
+const IFLA_LINKMODE: u16 = 17;
+const IF_LINK_MODE_DORMANT: u8 = 1;
 
 /// The group that is told of every change of an interface, `RTNLGRP_LINK`.
 pub const GROUP: u32 = 1;
@@ -33,6 +41,18 @@ pub fn parse(message: &[u8]) -> Option<(u32, bool)> {
     let word = |at: usize| Some(u32::from_ne_bytes(*message.get(at..)?.first_chunk()?));
     let kind = u16::from_ne_bytes(*message.get(4..)?.first_chunk()?);
     (kind == RTM_NEWLINK).then_some((word(20)?, word(24)? & IFF_RUNNING != 0))
+}
+
+/// From now on a link of the interface, once it has one, counts as dormant until
+/// [`set_operational`]: as while who is there hasn't been proven.
+pub async fn set_dormant(index: u32) -> io::Result<()> {
+    set_link(index, 0, &attr(IFLA_LINKMODE, &[IF_LINK_MODE_DORMANT])).await
+}
+
+/// Ends that for the link that the interface has. No failure if it has none, or none that the
+/// kernel has marked as dormant yet: nothing changes then.
+pub async fn set_operational(index: u32) -> io::Result<()> {
+    set_link(index, 0, &attr(IFLA_OPERSTATE, &[IF_OPER_UP])).await
 }
 
 #[cfg(test)]

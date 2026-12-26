@@ -35,11 +35,17 @@ const RTA_GATEWAY: u16 = 5;
 
 /// Bring a network interface up by ifindex.
 pub async fn set_link_up(index: u32) -> io::Result<()> {
-    // ifinfomsg: family(1) + pad(1) + type(2) + index(4) + flags(4) + change(4)
-    let up = IFF_UP.to_ne_bytes();
-    request(None, RTM_SETLINK, 0, [[0; 4], index.to_ne_bytes(), up, up].concat()).await?;
+    set_link(index, IFF_UP, &[]).await?;
     debug!("Link ifindex={index} set UP");
     Ok(())
+}
+
+/// Sets `flags` and `attrs` of the interface.
+pub async fn set_link(index: u32, flags: u32, attrs: &[u8]) -> io::Result<()> {
+    // ifinfomsg: family(1) + pad(1) + type(2) + index(4) + flags(4) + change(4)
+    let flags = flags.to_ne_bytes();
+    let body = [&[0; 4][..], &index.to_ne_bytes(), &flags, &flags, attrs].concat();
+    request(None, RTM_SETLINK, 0, body).await.map(drop)
 }
 
 /// Add an IPv4 address with prefix length to an interface.

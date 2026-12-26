@@ -729,23 +729,42 @@ enum AtReady {
     Hang,
 }
 
-/// Has `hostapd` open an access point on `wlan1` once that is there, out of the system's
+/// Opens an access point on `wlan1` once that is there, out of the system's
 /// sight, then becomes the system: only what starts before that has the rights for it.
-/// Returns why it failed.
+/// The access point has the password `password` on the kernel command line, or that of the
+/// system. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
-    if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
+    let mut access_point = include_str!("access-point.conf").to_owned();
+    if let Ok(password) = std::env::var("password") {
+        access_point = access_point.replace(PASSWORD, &password);
+    }
+    let written = fs::write("/access-point.conf", access_point)
+        .and_then(|()| fs::write("/dhcp-server.conf", include_str!("dhcp-server.conf")));
+    if let Err(e) = written {
         return e;
     }
     // SAFETY: the process has one thread.
     match unsafe { fork() } {
-        0 => match move_radio().and_then(|()| know_network()) {
+        0 => match move_radio().and_then(|()| serve_addresses()).and_then(|()| know_network()) {
             Ok(()) => Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec(),
             Err(e) => e,
         },
         -1 => std::io::Error::last_os_error(),
         _ => Command::new("/init").args(std::env::args_os().skip(1)).exec(),
     }
+}
+
+/// The password of the access point.
+const PASSWORD: &str = "only for tests";
+
+/// Gives `wlan1` an address, and has a DHCP server give one to who joins.
+fn serve_addresses() -> std::io::Result<()> {
+    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan1"]).status()?;
+    if !set.success() {
+        return Err(std::io::Error::other(format!("ip: {set}")));
+    }
+    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).spawn().map(drop)
 }
 
 /// Gets a network namespace of its own, and moves the radio of `wlan1` there.
@@ -768,21 +787,23 @@ fn move_radio() -> std::io::Result<()> {
     if moved.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {moved}"))) }
 }
 
-/// Has the system know the network from its next boot on: writes its record of them, with
-/// this one name, if it has none.
+/// Has the system know the network from its next boot on: writes its file of the passwords, with
+/// this one, if it has none.
 fn know_network() -> std::io::Result<()> {
     let dev = |path| fs::metadata(path).map(|m| m.dev()).ok();
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/wifi")? {
+    if fs::exists("/qdos/secrets")? {
         return Ok(());
     }
-    // The system looks for the record as it mounts `/qdos`, and is to find none in this boot.
+    // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.
     thread::sleep(Duration::from_secs(1));
-    fs::create_dir("/qdos/wifi")?;
-    // The record's format, how many names there are, and the length of each before it.
-    fs::write("/qdos/wifi/known", b"\x01\x01\x09qdos-test")
+    fs::create_dir("/qdos/secrets")?;
+    // The format, how many passwords there are, then the network's name and its password, each
+    // after its length.
+    let length = [PASSWORD.len() as u8];
+    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09qdos-test", &length[..], PASSWORD.as_bytes()].concat())
 }
 
 unsafe extern "C" {

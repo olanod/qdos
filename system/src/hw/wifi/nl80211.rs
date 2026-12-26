@@ -1,13 +1,14 @@
 //! The kernel's interface to Wi-Fi, nl80211: as Wi-Fi uses it.
 
-use std::{io, time::Duration};
+use std::{collections::VecDeque, io, os::fd::OwnedFd, time::Duration};
 
 use rustix::net::netlink::GENERIC;
 use tokio::{
     io::{Interest, unix::AsyncFd},
     time::timeout,
 };
-use wifi::Entry;
+use wifi::{Entry, Name};
+use wpa2::{Address, GroupKey, Key, RSN};
 
 use crate::{
     hw::{link, recv},
@@ -31,10 +32,35 @@ const GET_SCAN: u8 = 32;
 const TRIGGER_SCAN: u8 = 33;
 const NEW_SCAN_RESULTS: u8 = 34;
 const SCAN_ABORTED: u8 = 35;
+const NEW_KEY: u8 = 11;
+const SET_STATION: u8 = 18;
+const CONNECT: u8 = 46;
+const ROAM: u8 = 47;
+const DISCONNECT: u8 = 48;
 
 /// Its attributes, and those within `BSS`.
 const IFINDEX: u16 = 3;
+const MAC: u16 = 6;
+const KEY_DATA: u16 = 7;
+const KEY_IDX: u16 = 8;
+const KEY_CIPHER: u16 = 9;
+const KEY_SEQ: u16 = 10;
+const WIPHY_FREQ: u16 = 38;
+const IE: u16 = 42;
 const BSS: u16 = 47;
+const SSID: u16 = 52;
+const REASON_CODE: u16 = 54;
+const TIMED_OUT: u16 = 65;
+const STA_FLAGS2: u16 = 67;
+const CONTROL_PORT: u16 = 68;
+const PRIVATE: u16 = 70;
+const STATUS_CODE: u16 = 72;
+const CIPHER_SUITES_PAIRWISE: u16 = 73;
+const CIPHER_SUITE_GROUP: u16 = 74;
+const WPA_VERSIONS: u16 = 75;
+const AKM_SUITES: u16 = 76;
+const BSS_BSSID: u16 = 1;
+const BSS_FREQUENCY: u16 = 2;
 const BSS_CAPABILITY: u16 = 5;
 const BSS_ELEMENTS: u16 = 6;
 const BSS_SIGNAL: u16 = 7;
@@ -42,36 +68,67 @@ const BSS_SIGNAL: u16 = 7;
 /// The bit of the capabilities that says that no frame goes in the clear.
 const PRIVACY: u16 = 1 << 4;
 
-/// Its numbers, which the kernel gives out as it boots.
+/// What we join with: WPA2, AES-CCMP and a password, as `wpa2::RSN` tells the access point.
+const WPA2: u32 = 2;
+const CCMP: u32 = 0x000f_ac04;
+const PSK: u32 = 0x000f_ac02;
+/// The flag of a station whose data goes through.
+const AUTHORIZED: u32 = 1 << 1;
+
+/// An access point as a scan heard it, as far as the kernel tells.
+pub struct AccessPoint {
+    pub address: Address,
+    /// In MHz.
+    pub frequency: u32,
+    /// In hundredths of a dBm.
+    pub signal: i32,
+    /// What it says of itself, not looked at.
+    pub entry: Entry,
+}
+
+/// A wireless interface.
 pub struct Nl80211 {
+    index: u32,
+    /// Its numbers, which the kernel gives out as it boots: its own, and those of the groups that
+    /// are told of scans and of connections.
     family: u16,
-    /// The group that is told of scans.
     scans: u32,
+    connections: u32,
 }
 
 impl Nl80211 {
-    pub async fn find() -> io::Result<Self> {
+    /// The interface `index`.
+    pub async fn of(index: u32) -> io::Result<Self> {
         let answers = request(Some(GENERIC), CONTROL, 0, message(GET_FAMILY, &attr(FAMILY_NAME, b"nl80211\0"))).await?;
         let numbers = answers.first().and_then(|answer| {
-            let find = |bytes, kind| attrs(bytes).find_map(move |(k, body)| (k == kind).then_some(body));
             let answer = answer.get(4..)?;
             let family = u16::from_ne_bytes(*find(answer, FAMILY_ID)?.first_chunk()?);
-            let group = attrs(find(answer, FAMILY_GROUPS)?).find(|(_, group)| find(group, GROUP_NAME) == Some(b"scan\0"))?.1;
-            Some(Self { family, scans: u32::from_ne_bytes(*find(group, GROUP_ID)?.first_chunk()?) })
+            let groups = find(answer, FAMILY_GROUPS)?;
+            let group = |name: &[u8]| {
+                let (_, group) = attrs(groups).find(|(_, group)| find(group, GROUP_NAME) == Some(name))?;
+                Some(u32::from_ne_bytes(*find(group, GROUP_ID)?.first_chunk()?))
+            };
+            Some(Self { index, family, scans: group(b"scan\0")?, connections: group(b"mlme\0")? })
         });
-        numbers.ok_or_else(|| io::Error::other("the kernel's nl80211 has no group for scans"))
+        numbers.ok_or_else(|| io::Error::other("the kernel's nl80211 lacks its groups"))
+    }
+
+    /// Sends a command about the interface.
+    async fn ask(&self, command: u8, flags: u16, attrs: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
+        let body = [attr(IFINDEX, &self.index.to_ne_bytes()), attrs.concat()].concat();
+        request(Some(GENERIC), self.family, flags, message(command, &body)).await
     }
 
     /// Has the interface listen on every channel that the rules leave open, and waits until
     /// it has. Without a network's name in the request, it sends nothing.
-    pub async fn scan(&self, index: u32) -> io::Result<()> {
+    pub async fn scan(&self) -> io::Result<()> {
         // Before the scan begins, so that its end is not missed.
         let events = AsyncFd::with_interest(link::listen(Some(GENERIC), self.scans)?, Interest::READABLE)?;
-        request(Some(GENERIC), self.family, 0, message(TRIGGER_SCAN, &attr(IFINDEX, &index.to_ne_bytes()))).await?;
+        self.ask(TRIGGER_SCAN, 0, &[]).await?;
         let ended = async {
             let mut buf = vec![0; 64 << 10];
             loop {
-                let (ends, lost) = recv(&events, &mut buf, |event| scan_end(event, index)).await?;
+                let (ends, lost) = recv(&events, &mut buf, |event| scan_end(event, self.index)).await?;
                 match ends.first() {
                     Some(true) => return Ok(()),
                     Some(false) => return Err(io::Error::other("the scan was cut short")),
@@ -83,11 +140,98 @@ impl Nl80211 {
         timeout(SCAN, ended).await.unwrap_or_else(|_| Err(io::Error::other(format!("the scan took over {} s", SCAN.as_secs()))))
     }
 
-    /// The access points that the kernel knows of, each with its signal.
-    pub async fn entries(&self, index: u32) -> io::Result<Vec<(Entry, i32)>> {
-        let wanted = message(GET_SCAN, &attr(IFINDEX, &index.to_ne_bytes()));
-        let answers = request(Some(GENERIC), self.family, DUMP, wanted).await?;
-        Ok(answers.iter().filter_map(|answer| entry(answer)).collect())
+    /// The access points that the kernel knows of.
+    pub async fn access_points(&self) -> io::Result<Vec<AccessPoint>> {
+        Ok(self.ask(GET_SCAN, DUMP, &[]).await?.iter().filter_map(|answer| access_point(answer)).collect())
+    }
+
+    /// What happens to the interface's connection from now on.
+    pub fn changes(&self) -> io::Result<Changes> {
+        let socket = AsyncFd::with_interest(link::listen(Some(GENERIC), self.connections)?, Interest::READABLE)?;
+        Ok(Changes { socket, index: self.index, heard: VecDeque::new() })
+    }
+
+    /// Starts to connect to an access point of the network `name`. How that went is one of the
+    /// [`Changes`]. Then only the frames of the handshake go through, until [`Self::open`].
+    pub async fn connect(&self, name: &Name, to: &AccessPoint) -> io::Result<()> {
+        let attrs = [
+            attr(SSID, name.as_ref()),
+            attr(MAC, &to.address),
+            attr(WIPHY_FREQ, &to.frequency.to_ne_bytes()),
+            attr(IE, &RSN),
+            attr(PRIVATE, &[]),
+            attr(CONTROL_PORT, &[]),
+            attr(WPA_VERSIONS, &WPA2.to_ne_bytes()),
+            attr(CIPHER_SUITES_PAIRWISE, &CCMP.to_ne_bytes()),
+            attr(CIPHER_SUITE_GROUP, &CCMP.to_ne_bytes()),
+            attr(AKM_SUITES, &PSK.to_ne_bytes()),
+        ];
+        self.ask(CONNECT, 0, &attrs).await.map(drop)
+    }
+
+    /// Installs the key of what goes between us and the access point `to`. Its frames are counted
+    /// from 0 then, so it must never be the key that is there already.
+    pub async fn set_key(&self, to: &Address, key: &Key) -> io::Result<()> {
+        self.new_key(key, &[attr(KEY_IDX, &[0]), attr(MAC, to)]).await
+    }
+
+    /// Installs the key of what the access point sends to all.
+    pub async fn set_group_key(&self, group: &GroupKey) -> io::Result<()> {
+        self.new_key(&group.key, &[attr(KEY_IDX, &[group.index]), attr(KEY_SEQ, &group.count)]).await
+    }
+
+    async fn new_key(&self, key: &Key, attrs: &[Vec<u8>]) -> io::Result<()> {
+        let key = [attr(KEY_DATA, key), attr(KEY_CIPHER, &CCMP.to_ne_bytes())];
+        self.ask(NEW_KEY, 0, &[&key, attrs].concat()).await.map(drop)
+    }
+
+    /// Lets all frames through between us and the access point `to`.
+    pub async fn open(&self, to: &Address) -> io::Result<()> {
+        // Which flags are meant, and those of them that are set.
+        let flags = [AUTHORIZED.to_ne_bytes(); 2].concat();
+        self.ask(SET_STATION, 0, &[attr(MAC, to), attr(STA_FLAGS2, &flags)]).await.map(drop)
+    }
+
+    /// Ends the interface's connection, or what is left of it. The kernel forgets its keys.
+    pub async fn disconnect(&self) -> io::Result<()> {
+        self.ask(DISCONNECT, 0, &[]).await.map(drop)
+    }
+}
+
+/// What happens to a connection.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    /// It is there, with this access point.
+    Connected(Address),
+    /// The access point refused it, for the standard's reason of this number, or did not answer.
+    Refused(Option<u16>),
+    /// It ended, for the standard's reason of this number if the access point ended it.
+    Ended(Option<u16>),
+}
+
+/// Tells of each change of an interface's connection, in their order.
+pub struct Changes {
+    socket: AsyncFd<OwnedFd>,
+    index: u32,
+    /// Those not told yet.
+    heard: VecDeque<Change>,
+}
+
+impl Changes {
+    /// The next one. Fails if one was missed. Cancel safe.
+    pub async fn next(&mut self) -> io::Result<Change> {
+        loop {
+            if let Some(change) = self.heard.pop_front() {
+                return Ok(change);
+            }
+            // The longest has the elements that both sides sent.
+            let mut buf = vec![0; 16 << 10];
+            let (heard, lost) = recv(&self.socket, &mut buf, |event| change(event, self.index)).await?;
+            if lost {
+                return Err(io::Error::other("what happened to the connection was missed"));
+            }
+            self.heard.extend(heard);
+        }
     }
 }
 
@@ -96,33 +240,57 @@ fn message(command: u8, attrs: &[u8]) -> Vec<u8> {
     [&[command, 1, 0, 0], attrs].concat()
 }
 
-/// Whether `event` tells of the end of a scan on the interface `index`, and if so whether it
-/// was whole.
-fn scan_end(event: &[u8], index: u32) -> Option<bool> {
+/// The command of an event about the interface `index`, and its attributes.
+fn event(event: &[u8], index: u32) -> Option<(u8, &[u8])> {
     let (_, message) = messages(event).next()?;
     let (&[command, ..], rest) = message.split_first_chunk::<4>()?;
-    attrs(rest).any(|attr| attr == (IFINDEX, &index.to_ne_bytes())).then_some(())?;
-    match command {
+    find(rest, IFINDEX).is_some_and(|of| of == index.to_ne_bytes()).then_some((command, rest))
+}
+
+/// What the first attribute of `kind` holds.
+fn find(bytes: &[u8], kind: u16) -> Option<&[u8]> {
+    attrs(bytes).find_map(|(k, body)| (k == kind).then_some(body))
+}
+
+/// Whether the event tells of the end of a scan, and if so whether it was whole.
+fn scan_end(bytes: &[u8], index: u32) -> Option<bool> {
+    match event(bytes, index)?.0 {
         NEW_SCAN_RESULTS => Some(true),
         SCAN_ABORTED => Some(false),
         _ => None,
     }
 }
 
-/// The access point that a message of the answer to `GET_SCAN` tells of, and its signal in
-/// hundredths of a dBm. Its elements are not looked at.
-fn entry(message: &[u8]) -> Option<(Entry, i32)> {
-    let bss = attrs(message.get(4..)?).find_map(|(kind, bss)| (kind == BSS).then_some(bss))?;
-    let (mut entry, mut signal) = (Entry { private: false, elements: vec![] }, i32::MIN);
-    for (kind, body) in attrs(bss) {
-        match kind {
-            BSS_CAPABILITY => entry.private = u16::from_ne_bytes(*body.first_chunk()?) & PRIVACY != 0,
-            BSS_ELEMENTS => entry.elements = body.to_vec(),
-            BSS_SIGNAL => signal = i32::from_ne_bytes(*body.first_chunk()?),
-            _ => {}
-        }
-    }
-    Some((entry, signal))
+/// What the event says of the connection.
+fn change(bytes: &[u8], index: u32) -> Option<Change> {
+    let (command, attrs) = event(bytes, index)?;
+    let number = |kind| Some(u16::from_ne_bytes(*find(attrs, kind)?.first_chunk()?));
+    Some(match command {
+        CONNECT if find(attrs, TIMED_OUT).is_some() => Change::Refused(None),
+        CONNECT => match number(STATUS_CODE)? {
+            0 => Change::Connected(*find(attrs, MAC)?.first_chunk()?),
+            status => Change::Refused(Some(status)),
+        },
+        DISCONNECT => Change::Ended(number(REASON_CODE)),
+        // To another access point, by the driver: the keys are not that one's.
+        ROAM => Change::Ended(None),
+        _ => return None,
+    })
+}
+
+/// The access point that a message of the answer to `GET_SCAN` tells of. Its elements are not
+/// looked at.
+fn access_point(message: &[u8]) -> Option<AccessPoint> {
+    let bss = find(message.get(4..)?, BSS)?;
+    Some(AccessPoint {
+        address: *find(bss, BSS_BSSID)?.first_chunk()?,
+        frequency: u32::from_ne_bytes(*find(bss, BSS_FREQUENCY)?.first_chunk()?),
+        signal: find(bss, BSS_SIGNAL).and_then(|signal| signal.first_chunk()).map_or(i32::MIN, |s| i32::from_ne_bytes(*s)),
+        entry: Entry {
+            private: u16::from_ne_bytes(*find(bss, BSS_CAPABILITY)?.first_chunk()?) & PRIVACY != 0,
+            elements: find(bss, BSS_ELEMENTS)?.to_vec(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -130,27 +298,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_entry_is_taken_from_the_kernels_message() {
+    fn an_access_point_is_taken_from_the_kernels_message() {
         let bss = [
+            attr(BSS_BSSID, &[2, 0, 0, 0, 0, 2]),
+            attr(BSS_FREQUENCY, &2437u32.to_ne_bytes()),
             attr(BSS_CAPABILITY, &0x0411u16.to_ne_bytes()),
             attr(BSS_ELEMENTS, b"\0\x03one"),
             attr(BSS_SIGNAL, &(-4200i32).to_ne_bytes()),
         ];
-        let (heard, signal) = entry(&message(NEW_SCAN_RESULTS, &attr(BSS, &bss.concat()))).unwrap();
-        assert_eq!((heard.private, &heard.elements[..], signal), (true, &b"\0\x03one"[..], -4200));
-        assert!(entry(&message(NEW_SCAN_RESULTS, &[])).is_none());
+        let heard = access_point(&message(NEW_SCAN_RESULTS, &attr(BSS, &bss.concat()))).unwrap();
+        assert_eq!((heard.address, heard.frequency, heard.signal), ([2, 0, 0, 0, 0, 2], 2437, -4200));
+        assert_eq!((heard.entry.private, &heard.entry.elements[..]), (true, &b"\0\x03one"[..]));
+        assert!(access_point(&message(NEW_SCAN_RESULTS, &[])).is_none());
+    }
+
+    /// An event of the kernel about the interface `index`.
+    fn event(command: u8, index: u32, attrs: &[Vec<u8>]) -> Vec<u8> {
+        let body = message(command, &[attr(IFINDEX, &index.to_ne_bytes()), attrs.concat()].concat());
+        [&(16 + body.len() as u32).to_ne_bytes()[..], &[0; 12], &body].concat()
     }
 
     #[test]
     fn only_the_end_of_our_own_scan_counts() {
-        let event = |command, index: u32| {
-            let body = message(command, &attr(IFINDEX, &index.to_ne_bytes()));
-            [&(16 + body.len() as u32).to_ne_bytes()[..], &[0; 12], &body].concat()
-        };
-        assert_eq!(scan_end(&event(NEW_SCAN_RESULTS, 3), 3), Some(true));
-        assert_eq!(scan_end(&event(SCAN_ABORTED, 3), 3), Some(false));
-        assert_eq!(scan_end(&event(NEW_SCAN_RESULTS, 4), 3), None);
-        assert_eq!(scan_end(&event(TRIGGER_SCAN, 3), 3), None);
-        assert_eq!(scan_end(&event(TRIGGER_SCAN, 3)[..18], 3), None);
+        assert_eq!(scan_end(&event(NEW_SCAN_RESULTS, 3, &[]), 3), Some(true));
+        assert_eq!(scan_end(&event(SCAN_ABORTED, 3, &[]), 3), Some(false));
+        assert_eq!(scan_end(&event(NEW_SCAN_RESULTS, 4, &[]), 3), None);
+        assert_eq!(scan_end(&event(TRIGGER_SCAN, 3, &[]), 3), None);
+        assert_eq!(scan_end(&event(TRIGGER_SCAN, 3, &[])[..18], 3), None);
+    }
+
+    #[test]
+    fn a_change_of_our_own_connection_is_read() {
+        let (address, number) = (attr(MAC, &[2, 0, 0, 0, 0, 2]), |kind, n: u16| attr(kind, &n.to_ne_bytes()));
+        let of_ours = |command, attrs: &[Vec<u8>]| change(&event(command, 3, attrs), 3);
+        let connected = [address.clone(), number(STATUS_CODE, 0)];
+        assert_eq!(of_ours(CONNECT, &connected), Some(Change::Connected([2, 0, 0, 0, 0, 2])));
+        assert_eq!(change(&event(CONNECT, 4, &connected), 3), None);
+        assert_eq!(of_ours(CONNECT, &[number(STATUS_CODE, 17)]), Some(Change::Refused(Some(17))));
+        assert_eq!(of_ours(CONNECT, &[number(STATUS_CODE, 1), attr(TIMED_OUT, &[])]), Some(Change::Refused(None)));
+        assert_eq!(of_ours(DISCONNECT, &[number(REASON_CODE, 15)]), Some(Change::Ended(Some(15))));
+        assert_eq!(of_ours(DISCONNECT, &[]), Some(Change::Ended(None)));
+        assert_eq!(of_ours(ROAM, &[address]), Some(Change::Ended(None)));
+        assert_eq!(of_ours(NEW_SCAN_RESULTS, &[]), None);
     }
 }

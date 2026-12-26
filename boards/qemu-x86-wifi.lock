@@ -25,6 +25,20 @@ size = 102979
 sha256 = "fa011d7ca3e49b6262a4fda3790cb5fa0c9ff6e3078e7c592798fb049f2c8769"
 
 [[package]]
+name = "busybox"
+version = "1.37.0-r35"
+repo = "main"
+size = 505165
+sha256 = "a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2"
+
+[[package]]
+name = "busybox-extras"
+version = "1.37.0-r35"
+repo = "main"
+size = 63095
+sha256 = "3f2c6ed379e58ea4399b8de0551bc316eb0f29c89b3c6012d65b30e2cbd81638"
+
+[[package]]
 name = "libnl3"
 version = "3.11.0-r0"
 repo = "main"

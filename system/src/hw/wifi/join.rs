@@ -1,0 +1,254 @@
+//! Joining a network, and staying in it: the handshake, and new keys whenever the access point
+//! wants them. A process without rights reads the access point's frames (`wifi/`) and knows the
+//! network's key, which it needs for that, but never the password. This side passes the
+//! frames between the two, and installs the keys.
+//!
+//! The kernel lets nothing but the handshake through before that is done, and the link counts as
+//! dormant until then, so that nobody asks for an address too early.
+
+use std::{convert::Infallible, io, os::fd::OwnedFd, time::Duration};
+
+use conduits::tokio::{recv, send};
+use qdos::network::InterfaceInfo;
+use rustix::net::{self, RecvFlags, SendFlags, SocketType};
+use tokio::{
+    io::unix::AsyncFd,
+    task::spawn_blocking,
+    time::{Instant, sleep, sleep_until, timeout},
+};
+use tracing::{debug, info};
+use wifi::{FRAME_MAX, JOIN, Join, Joining, Name, Reply, SystemJoinEnd};
+use wpa2::{Address, Keys, NetworkKey, Refused, Step};
+
+use super::{
+    Confined, SECRETS,
+    nl80211::{AccessPoint, Change, Changes, Nl80211},
+    within,
+};
+use crate::{
+    hw::{link, secrets::Secrets},
+    network::{packet, parse_mac},
+    random, read_sysfs,
+};
+
+/// The uid and gid of the process: no other process's, as it knows the network's key.
+const ID: u32 = 996;
+
+/// How long the access point may take to let us connect, and then for the handshake. It asks
+/// again after 1 s if it gets no answer, and gives up after a few times.
+const CONNECT: Duration = Duration::from_secs(10);
+const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the process may take for a frame.
+const REPLY: Duration = Duration::from_secs(5);
+/// How long the kernel may take to notice that the link is there.
+const LINK: Duration = Duration::from_secs(5);
+
+/// The kind of the handshake's packets (ethertype), and their Ethernet header.
+const EAPOL: u16 = 0x888e;
+const HEADER: usize = 14;
+
+/// A connection that ended, or never was.
+pub struct Ended {
+    /// How long we were in the network: not at all if we didn't get in.
+    pub after: Duration,
+    pub why: io::Error,
+}
+
+/// Joins the network `name` at the access point `to`, and returns once we are out of it.
+pub async fn join(info: InterfaceInfo, name: Name, to: AccessPoint) -> Ended {
+    let mut since = None;
+    let Err(why) = stay(&info, name, to, &mut since).await;
+    Ended { after: since.map_or(Duration::ZERO, |since: Instant| since.elapsed()), why }
+}
+
+/// `since` is when we got in.
+async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Option<Instant>) -> io::Result<Infallible> {
+    let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
+    let nl80211 = Nl80211::of(info.index).await?;
+    // Both before we connect, so that nothing is missed.
+    let changes = nl80211.changes()?;
+    let frames = AsyncFd::new(packet::bind(SocketType::RAW, EAPOL, info.index)?)?;
+    link::set_dormant(info.index).await?;
+    let key = network_key(name.clone()).await?;
+    let process = Confined::start(&format!("wifi-join-{}", info.name), ID, &[JOIN])?;
+    let mut connection = Connection { info, ours, theirs, nl80211, changes, frames, process, since };
+    let ended = connection.run(&name, to, key).await;
+    // It may not be there any more, or never have been.
+    _ = connection.nl80211.disconnect().await;
+    connection.process.end().await;
+    ended
+}
+
+/// The key that the password of the network `name` makes. The password goes no further.
+async fn network_key(name: Name) -> io::Result<NetworkKey> {
+    let made = spawn_blocking(move || {
+        let password = Secrets::of(SECRETS).get(name.as_ref())?;
+        let password = password.ok_or_else(|| io::Error::other("its password is not known any more"))?;
+        NetworkKey::new(password.expose(), name.as_ref())
+            .ok_or_else(|| io::Error::other("what is kept as its password can be none"))
+    });
+    made.await.map_err(io::Error::other)?
+}
+
+struct Connection<'a> {
+    info: &'a InterfaceInfo,
+    ours: Address,
+    theirs: Address,
+    nl80211: Nl80211,
+    changes: Changes,
+    frames: AsyncFd<OwnedFd>,
+    process: Confined<SystemJoinEnd>,
+    since: &'a mut Option<Instant>,
+}
+
+impl Connection<'_> {
+    async fn run(&mut self, name: &Name, to: AccessPoint, key: NetworkKey) -> io::Result<Infallible> {
+        self.nl80211.connect(name, &to).await?;
+        timeout(CONNECT, self.connected()).await.map_err(|_| io::Error::other("the access point does not answer"))??;
+        let join = Join { key, ours: self.ours, theirs: self.theirs, elements: to.entry.elements, nonce: random()? };
+        if let Err(what) = within(REPLY, send(&self.process.socket, &Joining::Network(join))).await {
+            return Err(self.process.fault(&what).await);
+        }
+        let deadline = Instant::now() + HANDSHAKE;
+        loop {
+            tokio::select! {
+                change = self.changes.next() => return Err(self.ended(change?)),
+                frame = receive(&self.frames, &self.ours, &self.theirs) => self.answer(frame?).await?,
+                () = sleep_until(deadline), if self.since.is_none() => {
+                    return Err(io::Error::other("the handshake took too long, as with a wrong password"));
+                }
+            }
+        }
+    }
+
+    /// Waits until the access point has let us connect.
+    async fn connected(&mut self) -> io::Result<()> {
+        loop {
+            return Err(io::Error::other(match self.changes.next().await? {
+                Change::Connected(to) if to == self.theirs => return Ok(()),
+                Change::Connected(_) => "it was connected to another access point".into(),
+                Change::Refused(Some(status)) => format!("the access point refused it (status {status})"),
+                Change::Refused(None) => "the access point does not answer".into(),
+                // One before this one.
+                Change::Ended(_) => continue,
+            }));
+        }
+    }
+
+    /// Why it is over, now that `change` came.
+    fn ended(&self, change: Change) -> io::Error {
+        let why = match change {
+            Change::Ended(Some(reason)) => format!("the access point ended it (reason {reason})"),
+            _ => "the connection is gone".into(),
+        };
+        io::Error::other(if self.since.is_some() { why } else { format!("{why}, as with a wrong password") })
+    }
+
+    /// Does what the process says about a frame of the access point.
+    async fn answer(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        let frame = Joining::Frame { frame, nonce: random()? };
+        let read = async {
+            send(&self.process.socket, &frame).await?;
+            recv(&self.process.socket).await
+        };
+        let Step { answer, keys } = match within(REPLY, read).await {
+            Ok(Reply(Ok(step))) => step,
+            Ok(Reply(Err(refused @ Refused::Downgraded))) => {
+                return Err(io::Error::other(format!("the access point {refused}")));
+            }
+            // Anyone can send one.
+            Ok(Reply(Err(refused))) => {
+                debug!("{}: a frame of the handshake {refused}", self.info.name);
+                return Ok(());
+            }
+            Err(what) => return Err(self.process.fault(&what).await),
+        };
+        let packet = [&self.theirs[..], &self.ours, &EAPOL.to_be_bytes(), &answer].concat();
+        net::send(&self.frames, &packet, SendFlags::empty())?;
+        // Any failure from here on ends the connection, and with it the keys: one that may be
+        // there is never installed again.
+        self.install(keys).await
+    }
+
+    async fn install(&mut self, keys: Keys) -> io::Result<()> {
+        if let Some(key) = &keys.pair {
+            self.nl80211.set_key(&self.theirs, key).await?;
+        }
+        if let Some(group) = &keys.group {
+            if !(1..=3).contains(&group.index) {
+                return Err(self.process.fault("gave a key a number that there isn't").await);
+            }
+            self.nl80211.set_group_key(group).await?;
+        }
+        if keys.pair.is_some() && self.since.is_none() {
+            self.nl80211.open(&self.theirs).await?;
+            self.use_link().await?;
+            *self.since = Some(Instant::now());
+            info!("{}: joined a known network", self.info.name);
+        }
+        Ok(())
+    }
+
+    /// Has the link count as one, which has the interface configured.
+    async fn use_link(&self) -> io::Result<()> {
+        let state = format!("/sys/class/net/{}/operstate", self.info.name);
+        let used = async {
+            loop {
+                link::set_operational(self.info.index).await?;
+                if read_sysfs(&state).await == "up" {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(LINK, used).await.unwrap_or_else(|_| Err(io::Error::other("the kernel sees no link")))
+    }
+}
+
+/// The next frame of the handshake that `theirs` sent to `ours`, without its Ethernet header.
+/// Cancel safe.
+async fn receive(socket: &AsyncFd<OwnedFd>, ours: &Address, theirs: &Address) -> io::Result<Vec<u8>> {
+    let mut packet = vec![0; HEADER + FRAME_MAX];
+    loop {
+        let mut ready = socket.readable().await?;
+        let received = ready.try_io(|socket| Ok(net::recv(socket, &mut packet[..], RecvFlags::empty())?));
+        let Ok(received) = received else { continue };
+        let (len, _) = received?;
+        if let Some(frame) = payload(&packet[..len], ours, theirs) {
+            return Ok(frame.to_vec());
+        }
+    }
+}
+
+/// What is in a packet of the handshake, if `theirs` sent it to `ours`.
+fn payload<'a>(packet: &'a [u8], ours: &Address, theirs: &Address) -> Option<&'a [u8]> {
+    packet.strip_prefix(&ours[..])?.strip_prefix(&theirs[..])?.strip_prefix(&EAPOL.to_be_bytes()[..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::net::{AddressFamily, SocketFlags, socketpair};
+
+    const OURS: Address = [2, 0, 0, 0, 0, 1];
+    const THEIRS: Address = [2, 0, 0, 0, 0, 2];
+
+    /// Only what the access point sends to us is read. What it sends to all, another's, and what
+    /// is too short are left out.
+    #[tokio::test]
+    async fn only_the_access_points_frames_are_received() {
+        let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+        let (socket, sender) = socketpair(AddressFamily::UNIX, SocketType::DGRAM, flags, None).unwrap();
+        let packet = |to: Address, from: Address, frame: &[u8]| [&to[..], &from, &[0x88, 0x8e], frame].concat();
+        for packet in [
+            packet([0xff; 6], THEIRS, b"to all"),
+            packet(OURS, [2, 0, 0, 0, 0, 3], b"another's"),
+            packet(OURS, THEIRS, b"")[..13].to_vec(),
+            packet(OURS, THEIRS, b"frame"),
+        ] {
+            net::send(&sender, &packet, SendFlags::empty()).unwrap();
+        }
+        let socket = AsyncFd::new(socket).unwrap();
+        assert_eq!(receive(&socket, &OURS, &THEIRS).await.unwrap(), b"frame");
+    }
+}
