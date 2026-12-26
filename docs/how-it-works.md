@@ -783,9 +783,9 @@ An update bundle is one file, read from the start of a disk:
   the committed slot. An earlier failure powers off, so a system that cannot run does
   not loop. Before either it kills what is left, syncs and unmounts the root.
 - **The watchdog** belongs to the system process: it asks for 10 s, and only its main
-  loop feeds it, every third of that. An orderly end stops the timer with the magic
-  character. A crashed system process leaves it running, which gives the supervisor
-  one timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
+  loop feeds it, every third of that and as a stop begins. An orderly end stops the timer with
+  the magic character. A crashed system process leaves it running, which gives the supervisor one
+  timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
 - **A restart** is the kernel's emergency restart, with the watchdog armed again at
   1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
   board through the ARISC; if one hangs anyway, the timer resets it a second later.

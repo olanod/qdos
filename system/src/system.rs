@@ -105,8 +105,8 @@ fn ready(bus: &Bus) {
     }
 }
 
-/// Feeds the `watchdog` every third of its timeout until the system is to stop,
-/// then stops the services and, last, the watchdog.
+/// Feeds the `watchdog` every third of its timeout until the system is to stop, and once more
+/// then. Stops the services and, last, the watchdog.
 async fn wait_and_stop(
     mut services: Services,
     watchdog: Option<impl Watchdog>,
@@ -140,13 +140,17 @@ async fn wait_and_stop(
         }
     };
 
+    // The last time: what is left, down to the supervisor's sync, takes some 6 s at most.
+    if let Some(watchdog) = &watchdog {
+        watchdog.feed();
+    }
     info!("System shutting down");
     stopping(bus);
     // Every wait is bounded, and together they end before the supervisor kills
-    // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The apps,
-    // all at once, get GRACE twice and KILLED (200 + 200 + 100 ms), and the companion
-    // its KILLED (100 ms) meanwhile, the device task 300 ms and the network task
-    // 100 ms: 900 ms at most.
+    // this process: 4 s after ctrl-alt-del, 2 s after a SIGTERM to PID 1. The apps,
+    // all at once, get GRACE twice and KILLED (200 + 200 + 1000 ms), and the companion
+    // KILLED meanwhile, the device task 300 ms and the network task
+    // 100 ms: 1.8 s at most.
     let apps = services.apps.stop();
     let companion = async {
         if let Some(companion) = services.companion {
@@ -254,7 +258,8 @@ mod tests {
         }
     }
 
-    /// Fed every third of the timeout while it waits, and stopped once the services have.
+    /// Fed every third of the timeout while it waits and as the stop begins, and stopped once the
+    /// services have.
     #[tokio::test(start_paused = true)]
     async fn the_loop_feeds_until_the_stop_begins() {
         let watchdog = Fake::default();
@@ -267,8 +272,8 @@ mod tests {
 
         assert_eq!(outcome, Outcome::Stop);
         let record = watchdog.0.lock().unwrap();
-        let every_period: Vec<_> = (1..=30).map(|n| started + period * n).collect();
-        assert_eq!(record.fed, every_period);
+        let fed: Vec<_> = (1..=30).map(|n| started + period * n).chain([signal_at]).collect();
+        assert_eq!(record.fed, fed);
         assert_eq!(record.stopped, [signal_at]);
     }
 

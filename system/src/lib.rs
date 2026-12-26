@@ -143,7 +143,7 @@ fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals, lines: Option
                     }
                     shutdown_started = true;
                     thread::spawn(move || {
-                        const GRACE: Duration = Duration::from_secs(1);
+                        const GRACE: Duration = Duration::from_secs(2);
                         if sig == Signal::INT {
                             let _ = kill_process(sys_pid, Signal::INT);
                             thread::sleep(GRACE);
