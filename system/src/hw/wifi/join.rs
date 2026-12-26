@@ -8,19 +8,23 @@
 
 use std::{
     convert::Infallible,
+    ffi::c_int,
     io::{self, ErrorKind},
     ops::RangeInclusive,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, OwnedFd},
     time::Duration,
 };
 
 use conduits::tokio::{recv, send};
 use qdos::{network::InterfaceInfo, wifi::Password};
-use rustix::net::{self, RecvFlags, SendFlags, SocketType};
+use rustix::{
+    ioctl::{Getter, Opcode, ioctl},
+    net::{self, RecvFlags, SendFlags, SocketType},
+};
 use tokio::{
     io::unix::AsyncFd,
     sync::{OwnedMutexGuard, mpsc, oneshot},
-    task::spawn_blocking,
+    task::{JoinSet, spawn_blocking},
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
@@ -46,8 +50,13 @@ const ID: u32 = 996;
 const EXCHANGE: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the radio may take to send an answer, before the key that came with it is installed.
+const SENT: Duration = Duration::from_millis(200);
 /// How long the kernel may take to end a connection.
 const DISCONNECT: Duration = Duration::from_secs(2);
+/// How long goodbyes without proof change nothing, once the access point has shown that it still
+/// knows us: anyone can send them, as often as they like.
+const KNOWN: Duration = Duration::from_secs(10);
 /// How long the process may take for a frame.
 const REPLY: Duration = Duration::from_secs(5);
 /// What it did if it answers something else.
@@ -58,6 +67,9 @@ const LINK: Duration = Duration::from_secs(5);
 /// The kind of the handshake's packets (ethertype), and their Ethernet header.
 const EAPOL: u16 = 0x888e;
 const HEADER: usize = 14;
+
+/// `SIOCOUTQ`: how much of what went into a socket isn't sent yet.
+const UNSENT: Opcode = 0x5411;
 
 /// A connection that ended, or never was.
 pub struct Ended {
@@ -105,6 +117,9 @@ async fn stay(
 ) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
+    if way(&network) == Way::Wpa3 && !nl80211.has_wpa3().await? {
+        return Err(io::Error::new(ErrorKind::Unsupported, "its radio can't do WPA3, or not as we do"));
+    }
     // It was taken down after another network, and a socket of an interface that is down fails.
     set_link_up(info.index).await?;
     // Both before we connect, so that nothing is missed.
@@ -189,14 +204,47 @@ impl Connection<'_> {
         self.nl80211.connect(&self.network.name, &to, way(&self.network)).await?;
         timeout(CONNECT, self.connected()).await.map_err(|_| silent())??;
         let deadline = Instant::now() + HANDSHAKE;
+        // Asks the access point whether it still knows us, one at a time.
+        let (mut asks, mut asked) = (JoinSet::new(), false);
         loop {
             tokio::select! {
-                change = self.changes.next() => return Err(self.ended(change?)),
+                change = self.changes.next() => match change? {
+                    Change::Unproven if asks.is_empty() => {
+                        asks.spawn(self.ask_whether_known(asked));
+                        asked = true;
+                    }
+                    Change::Unproven => {}
+                    change => return Err(self.ended(change)),
+                },
+                Some(known) = asks.join_next() => {
+                    if !known.map_err(io::Error::other)? {
+                        return Err(io::Error::other("the access point does not know us any more"));
+                    }
+                }
                 frame = receive(&self.frames, &self.ours, &self.theirs) => self.answer(frame?).await?,
                 () = sleep_until(deadline), if self.since.is_none() => {
                     return Err(unfinished(way(&self.network), "the handshake took too long"));
                 }
             }
+        }
+    }
+
+    /// Whether the access point still knows us, after a goodbye without proof. If it does, that is
+    /// told after `KNOWN`. The log says it once, not when it was `asked` before.
+    fn ask_whether_known(&self, asked: bool) -> impl Future<Output = bool> + use<> {
+        let (nl80211, interface, ours, theirs) = (self.nl80211.clone(), self.info.name.clone(), self.ours, self.theirs);
+        async move {
+            let what = match nl80211.is_known_to(&theirs, &ours).await {
+                Ok(false) => return false,
+                Ok(true) => "but the access point still knows us".to_owned(),
+                Err(e) => format!("and the access point can't be asked: {e}"),
+            };
+            match asked {
+                false => info!("{interface}: a goodbye came without proof, {what}"),
+                true => debug!("{interface}: a goodbye came without proof again, {what}"),
+            }
+            sleep(KNOWN).await;
+            true
         }
     }
 
@@ -235,7 +283,7 @@ impl Connection<'_> {
                 match self.changes.next().await? {
                     Change::Exchanged(frame) => break Joining::Exchange(frame),
                     // One before this one.
-                    Change::Ended(_) => {}
+                    Change::Ended(_) | Change::Unproven => {}
                     Change::Refused(None) if message.starts_with(&CONFIRM.to_le_bytes()) => {
                         let why = "the access point does not answer the last message of WPA3's exchange";
                         return Err(io::Error::other(format!("{why}: the password may be wrong")));
@@ -269,7 +317,7 @@ impl Connection<'_> {
                 Change::Refused(Some(status)) => io::Error::other(format!("the access point refused it (status {status})")),
                 Change::Refused(None) => silent(),
                 // One before this one.
-                Change::Ended(_) | Change::Exchanged(_) => continue,
+                Change::Ended(_) | Change::Exchanged(_) | Change::Unproven => continue,
             });
         }
     }
@@ -310,6 +358,16 @@ impl Connection<'_> {
 
     async fn install(&mut self, keys: Keys) -> io::Result<()> {
         if let Some(key) = &keys.pair {
+            // A driver may take the answer and the key by different ways. With the key there first the
+            // answer would go out encrypted, which the access point can't read yet.
+            let begun = Instant::now();
+            match timeout(SENT, sent(&self.frames)).await {
+                Ok(sent) => {
+                    sent?;
+                    debug!("{}: the handshake's last answer was sent after {} µs", self.info.name, begun.elapsed().as_micros());
+                }
+                Err(_) => warn!("{}: the radio doesn't say that it has sent the handshake's last answer", self.info.name),
+            }
             self.nl80211.set_key(&self.theirs, key).await?;
         }
         let fits = |key: &Option<GroupKey>, numbers| key.iter().all(|key| RangeInclusive::contains(&numbers, &key.index));
@@ -382,6 +440,15 @@ async fn receive(socket: &AsyncFd<OwnedFd>, ours: &Address, theirs: &Address) ->
     }
 }
 
+/// Waits until all that went into the socket is sent, as far as the driver tells.
+async fn sent(socket: &impl AsFd) -> io::Result<()> {
+    // SAFETY: SIOCOUTQ writes an int.
+    while unsafe { ioctl(socket, Getter::<UNSENT, c_int>::new()) }? > 0 {
+        sleep(Duration::from_millis(1)).await;
+    }
+    Ok(())
+}
+
 /// What is in a packet of the handshake, if `theirs` sent it to `ours`.
 fn payload<'a>(packet: &'a [u8], ours: &Address, theirs: &Address) -> Option<&'a [u8]> {
     packet.strip_prefix(&ours[..])?.strip_prefix(&theirs[..])?.strip_prefix(&EAPOL.to_be_bytes()[..])
@@ -422,5 +489,17 @@ mod tests {
         }
         let socket = AsyncFd::new(socket).unwrap();
         assert_eq!(receive(&socket, &OURS, &THEIRS).await.unwrap(), b"frame");
+    }
+
+    /// A socket pair holds what was sent until it is received, as a driver does until the radio has
+    /// sent it.
+    #[tokio::test]
+    async fn an_answer_counts_as_sent_once_nothing_holds_it() {
+        let (socket, radio) = socketpair(AddressFamily::UNIX, SocketType::DGRAM, SocketFlags::CLOEXEC, None).unwrap();
+        sent(&socket).await.unwrap();
+        net::send(&socket, b"answer", SendFlags::empty()).unwrap();
+        timeout(Duration::from_millis(20), sent(&socket)).await.unwrap_err();
+        net::recv(&radio, &mut [0; 6][..], RecvFlags::empty()).unwrap();
+        sent(&socket).await.unwrap();
     }
 }
