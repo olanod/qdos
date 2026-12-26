@@ -25,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 use super::*;
 use crate::{
     panel::{Place, stands},
-    world::{Body, Plays, Pull, Seen, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
+    world::{Body, Move, Plays, Pull, Seen, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
 };
 
 mod blobs;
@@ -775,46 +775,87 @@ fn an_app_hears_that_its_world_is_there() {
     }
 }
 
-/// Whose world is pulled at: whom it tells how, and whether it asks.
-struct Pulled(Sender<Pull>, bool);
+/// Whose world is pulled at. It tells how, if it `asks`; and with each pull and each press of its button the world goes
+/// elsewhere, or if it has `cards`, one more of those shows.
+struct Pulled {
+    tells: Sender<Pull>,
+    asks: bool,
+    cards: bool,
+    changed: u16,
+}
 
 impl App for Pulled {
-    type Message = Pull;
+    type Message = Option<Pull>;
 
-    fn view(&self, _context: &ViewContext) -> View<Pull> {
+    fn view(&self, _context: &ViewContext) -> View<Option<Pull>> {
         let world = without_floor().unwrap();
-        let world = if self.1 { pulled(world, |pull| pull).unwrap() } else { world };
-        View::new(view::column().child(world))
+        let world = if self.asks { pulled(world, Some).unwrap() } else { world };
+        let page = view::column().child(view::button("go", None));
+        if self.cards {
+            return View::new((0..self.changed).fold(page.child(world), |page, _| page.text("a card")));
+        }
+        let to = Pose { at: [self.changed.into(), 0.0, 0.0], ..Garden::POSE };
+        View::new(page.child(goes(world, &[(to, Duration::ZERO)])))
     }
 
-    fn update(&mut self, pull: Pull, _cx: &mut Cx<Pull>) {
-        self.0.send(pull).unwrap();
+    fn update(&mut self, pull: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
+        self.changed += 1;
+        pull.into_iter().for_each(|pull| self.tells.send(pull).unwrap());
     }
 }
+
+const PULLS: Pull = Pull { by: Move { right: 0.5, up: -0.25, nearer: 1.0 }, speed: None };
+const LETS_GO: Pull = Pull { speed: Some(Move { right: 0.0, up: 2.0, nearer: -3.5 }), ..PULLS };
 
 /// An app hears how its world is pulled at, only if it asks for that, and the next only once it took the last.
 #[test]
 fn an_app_hears_that_its_world_is_pulled() {
-    let goes_on = Pull { by: [0.5, -0.25, 1.0], speed: None };
-    let ends = Pull { speed: Some([0.0, 2.0, -3.5]), ..goes_on };
     for asks in [true, false] {
-        let ((shell, view), (tell, told)) = (pair(), channel());
+        let ((shell, view), (tells, told)) = (pair(), channel());
         let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
-        assert!(client.pulled(goes_on).unwrap(), "it has no world yet");
-        let mut server = Server::new(view, Pulled(tell, asks)).unwrap();
+        assert!(client.pulled(PULLS).unwrap(), "it has no world yet");
+        let mut server = Server::new(view, Pulled { tells, asks, cards: false, changed: 0 }).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.world().is_some_and(|world| world.pulled == asks));
-        assert_eq!([goes_on, ends].map(|pull| client.pulled(pull).unwrap()), [true, !asks]);
+        assert_eq!([PULLS, LETS_GO].map(|pull| client.pulled(pull).unwrap()), [!asks; 2]);
+        assert_eq!(client.is_pull_open(), asks);
         if asks {
             turn(&mut server);
-            until(&mut client, |client| client.acknowledged() == 1);
-            assert!(client.pulled(ends).unwrap());
+            until(&mut client, |client| !client.is_pull_open());
+            assert!(!client.pulled(LETS_GO).unwrap() && client.is_pull_open(), "it took the last, but not this one");
             turn(&mut server);
+            until(&mut client, |client| !client.is_pull_open());
+            assert!(client.pulled(LETS_GO).unwrap() && !client.is_pull_open());
+            // One like it is another.
+            assert!(!client.pulled(LETS_GO).unwrap() && client.is_pull_open());
         }
-        assert_eq!(told.try_iter().collect::<Vec<_>>(), if asks { vec![goes_on, ends] } else { vec![] });
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), if asks { vec![PULLS, LETS_GO] } else { vec![] });
     }
 }
 
+/// A pull is told again if the view changed as it came, by which S4 drops it, and only then.
+#[test]
+fn a_pull_that_is_dropped_is_told_again() {
+    for cards in [false, true] {
+        let ((shell, view), (tells, told)) = (pair(), channel());
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+        let mut server = Server::new(view, Pulled { tells, asks: true, cards, changed: 0 }).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.world().is_some());
+        press(&mut client, "go");
+        for is_dropped in [true, false] {
+            assert!(!client.pulled(LETS_GO).unwrap());
+            while client.is_pull_open() {
+                turn(&mut server);
+                client.try_recv().unwrap();
+            }
+            assert_eq!(told.try_iter().count(), usize::from(!is_dropped), "{cards}");
+        }
+        assert!(client.pulled(LETS_GO).unwrap(), "though the view changed with that");
+    }
+}
+
+/// Deeper in the view it says nothing.
 #[test]
 fn a_world_is_only_in_the_root() {
     let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };

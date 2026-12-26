@@ -47,7 +47,7 @@ impl Pulling {
 
     /// What there is to tell of it, if it went on since.
     pub fn news(&mut self) -> Option<Pull> {
-        mem::take(&mut self.is_news).then(|| Pull { by: self.by(), speed: None })
+        mem::take(&mut self.is_news).then(|| Pull { by: self.by().into(), speed: None })
     }
 
     /// All of it, which ends as fast as it was, or else at rest.
@@ -58,12 +58,14 @@ impl Pulling {
             let seconds = (now - at).clamp(LEAST, LAST).as_secs_f32();
             array::from_fn(|n| (by[n] - was[n]) / seconds)
         });
-        Pull { by, speed: Some(lately.unwrap_or_default()) }
+        Pull { by: by.into(), speed: Some(lately.unwrap_or([0.0; 3]).into()) }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use s4_conduit::world::Move;
+
     use super::*;
 
     /// It ends as fast as it went at last, however much of it is told at once, and at rest if it was held there.
@@ -86,11 +88,12 @@ mod tests {
             }
             let Pull { by, speed } = pull.ends(true, now + Duration::from_millis(held));
             for (is, of) in [(by, all), (speed.unwrap(), fast)] {
-                assert!(is.iter().zip([of, 0.0, -of]).all(|(is, of)| (is - of).abs() < 1e-3), "{is:?} {of}");
+                let off = [is.right - of, is.up, is.nearer + of];
+                assert!(off.iter().all(|off| off.abs() < 1e-3), "{is:?} {of}");
             }
         }
         let mut pull = Pulling::new(Instant::now());
         pull.goes([1.0; 3], Instant::now());
-        assert_eq!(pull.ends(false, Instant::now()), Pull { by: [1.0; 3], speed: Some([0.0; 3]) });
+        assert_eq!(pull.ends(false, Instant::now()), Pull { by: [1.0; 3].into(), speed: Some(Move::default()) });
     }
 }
