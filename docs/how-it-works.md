@@ -529,9 +529,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. Two fingers, or the
-  wheel beside the panels, pull the world nearer or farther off, if its app asks to be told of that
-  (`world::pulled`): then the app says where the world goes, and that follows. Where the
+  what is under it goes along; and a field that it presses has keys on the screen. If its
+  app asks to be told of that (`world::pulled`), a drag beside the panels pulls the world instead of
+  turning them, and two fingers, or the wheel there, pull it nearer or farther off: then the app says
+  where the world goes, and that follows. Where the
   pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that

@@ -190,8 +190,8 @@ pub struct Pull {
 }
 
 /// The same `world`, but its app is told as the user pulls at it where no panel is, by the message that `map` makes of
-/// each [`Pull`]: with two fingers, or a wheel. What the world does then is the app's to say, as by a way without any
-/// time ([`goes`]).
+/// each [`Pull`]: with a finger or a mouse's button, two fingers, or a wheel. What the world does then is the app's to
+/// say, as by a way without any time ([`goes`]).
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
 /// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew.

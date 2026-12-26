@@ -165,7 +165,12 @@ impl Look {
 
     /// How high the upper half of the window is at a distance of 1.
     fn half_height(&self) -> f32 {
-        self.size[1] / 2.0 * self.grain() * pixel()
+        self.size[1] / 2.0 * self.angle()
+    }
+
+    /// How many radians one of the window's pixels is, in the middle of what the eye sees.
+    pub fn angle(&self) -> f32 {
+        self.grain() * pixel()
     }
 
     /// How many of a panel's pixels one of the window's is, on the panel faced.
@@ -176,15 +181,15 @@ impl Look {
     /// Where on `panel`, of this `size`, the point `at` of the window is, from its top left, if it
     /// is on it.
     pub fn gaze(&self, [x, y]: [f32; 2], panel: usize, size: Viewport) -> Option<[f32; 2]> {
-        let ([middle_x, middle_y], grain) = (self.fit.middle, self.grain() * pixel());
-        let look = [(x - middle_x) * grain, (middle_y - y) * grain, -1.0];
+        let ([middle_x, middle_y], angle) = (self.fit.middle, self.angle());
+        let look = [(x - middle_x) * angle, (middle_y - y) * angle, -1.0];
         scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
     }
 
     /// From where in the world the eye looks, and which way, through the point `at` of the window.
     pub fn past(&self, [x, y]: [f32; 2]) -> [[f32; 3]; 2] {
-        let ([middle_x, middle_y], grain) = (self.fit.world, self.grain() * pixel());
-        scene::looks(self.orientation(), [(x - middle_x) * grain, (middle_y - y) * grain, -1.0])
+        let ([middle_x, middle_y], angle) = (self.fit.world, self.angle());
+        scene::looks(self.orientation(), [(x - middle_x) * angle, (middle_y - y) * angle, -1.0])
     }
 
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
