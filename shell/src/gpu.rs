@@ -31,19 +31,22 @@ use spatial::Matrix;
 
 use crate::{
     Result, clock, failed,
-    scene::{self, CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
+    scene::{self, CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, PANELS, Point, Run, Scene, Vertex},
 };
 
 mod moves;
 mod picture;
 mod screen;
+mod sharp;
 mod sight;
+mod sway;
 pub mod window;
 mod world;
 
 pub use picture::Picture;
 pub use screen::Looked;
-pub(crate) use screen::{Glass, MOST, Small};
+pub(crate) use screen::{Fills, Glass, MOST, Small};
+pub use sharp::in_order;
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
 pub use world::{Backdrop, Thing, Things, World};
@@ -132,6 +135,8 @@ pub struct Gpu {
     pictured: Pipeline,
     on_screen: Pipeline,
     atlas: ManuallyDrop<Images>,
+    /// Of the set of the atlas, and of that of each picture.
+    texture_layout: vk::DescriptorSetLayout,
     reader: Reader,
     commands: vk::CommandPool,
     /// As the driver names it.
@@ -388,6 +393,7 @@ impl Gpu {
                 pictured,
                 on_screen,
                 atlas,
+                texture_layout,
                 reader,
                 commands,
                 name,
@@ -581,8 +587,8 @@ impl Gpu {
         Ok(())
     }
 
-    /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what is
-    /// not copied yet is: of the `world`, then of what was read, first of what was read first. The frame
+    /// Has the pictures of `scene` and of the `world` read that are not, and records in `commands` that a part of what
+    /// is not copied yet is: of the `world`, then of what was read, first of what was read first. The frame
     /// uses them from now on.
     ///
     /// # Safety
@@ -596,9 +602,12 @@ impl Gpu {
             unsafe { world.copy(commands, &mut most) };
             used.world = Some(world.clone());
         }
+        // Those on things have their turn as one more panel's.
+        let on_things = world.map(|world| world.pictures()).unwrap_or_default();
+        let all = scene.pictures().chain(on_things.iter().filter_map(|on| Some((PANELS, on.picture.as_ref()?))));
         // Once each, in however many places.
         let mut seen = HashSet::new();
-        let mut pictures: Vec<_> = scene.pictures().filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
+        let mut pictures: Vec<_> = all.filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
         pictures.sort_by_cached_key(|(_, picture)| picture.since());
         for (panel, picture) in pictures {
             self.reader.read(panel, picture);
@@ -639,7 +648,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
-            let screen = world.and_then(|world| world.places(scene.time, target.places));
+            let screen = world.and_then(|world| world.places(scene.time, scene.leans, &eyes, target.places));
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
@@ -683,32 +692,43 @@ impl Gpu {
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
+            let places = (target.buffer, PLACES_AT as u64);
+            // However near a thing of the world is, it is behind the panels.
+            let clear_depth = |of: vk::Rect2D| {
+                let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
+                let of = vk::ClearRect { rect: of, base_array_layer: 0, layer_count: 1 };
+                device.cmd_clear_attachments(commands, &[depth], &[of]);
+            };
             // The background, or the world: where that has nothing, below the sky, is haze.
-            let begin_behind = |on: &Canvas| {
+            let begin_behind = |on: &Canvas, apart: bool| {
                 let [r, g, b] = HORIZON;
                 begin(on, if world.is_some() { [r, g, b, 1.0] } else { scene.background });
                 if let Some(world) = world {
                     for eye in &eyes {
                         view(eye, on);
-                        world.record(commands, eye, scene.time, (target.buffer, PLACES_AT as u64));
+                        world.record(commands, eye, scene.time, places, apart);
                     }
                 }
             };
             if let Some((behind, alone)) = &mut target.behind {
                 // The background alone stays as it was drawn.
                 if world.is_some() || *alone != Some(scene.background) {
-                    begin_behind(behind);
+                    begin_behind(behind, true);
                     hand_over(behind);
                     *alone = world.is_none().then_some(scene.background);
                 }
                 begin(&target.canvas, [0.0; 4]);
+                if let Some(world) = world {
+                    for eye in &eyes {
+                        view(eye, &target.canvas);
+                        let on = world.record_sharp(commands, eye, scene.time, places, extent.height);
+                        on.into_iter().for_each(clear_depth);
+                    }
+                }
             } else {
-                begin_behind(&target.canvas);
+                begin_behind(&target.canvas, false);
                 if world.is_some() {
-                    // However near a thing of the world is, it is behind the panels.
-                    let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
-                    let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
-                    device.cmd_clear_attachments(commands, &[depth], &[whole]);
+                    clear_depth(extent.into());
                 }
             }
             let graphics = vk::PipelineBindPoint::GRAPHICS;

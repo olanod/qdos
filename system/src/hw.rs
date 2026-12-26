@@ -1,7 +1,11 @@
-use qdos::network::{InterfaceInfo, LinkState};
+use qdos::{
+    Reply,
+    network::{InterfaceInfo, InterfaceKind, LinkState},
+    wifi::Failure,
+};
 
 use crate::{
-    app::{Essential, Readiness},
+    app::{AboutWifi, Essential, Readiness},
     bus::Bus,
     network::{Iface, RESOLV_CONF, has_link, read_iface},
 };
@@ -40,10 +44,12 @@ pub(crate) mod display;
 pub(crate) mod glasses;
 pub mod input;
 mod link;
+pub mod secrets;
 pub(crate) mod sound;
 pub(crate) mod storage;
 mod update;
 pub(crate) mod watchdog;
+mod wifi;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
 
@@ -103,7 +109,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     )?;
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
-    let links = AsyncFd::with_interest(link::listen()?, Interest::READABLE)?;
+    let links = AsyncFd::with_interest(link::listen(None, link::GROUP)?, Interest::READABLE)?;
     load_modules().await;
     // After the drivers: the kernel sets the clock from the board's own as that appears.
     clock::start();
@@ -118,7 +124,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         .map(|device| {
             let (tty, present) = watch::channel(None);
             let (committed, committed_rx) = watch::channel(false);
-            (Mcu { device, tty, committed }, companion::Companion::start(present, committed_rx, companion_cgroup()))
+            (Mcu { device, tty, committed }, companion::Companion::start(present, committed_rx, confined_cgroup("companion")))
         })
         .unzip();
     let devices = Devices {
@@ -137,6 +143,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         commit_by: trial_deadline(&args, slot, Instant::now()),
         ifaces: HashMap::new(),
         net,
+        wifi: wifi::Wifi::new(),
         uevents,
         links,
     };
@@ -231,19 +238,19 @@ fn apps_cgroup() -> Option<(OwnedFd, Option<u64>)> {
     Some((apps, limit))
 }
 
-/// The companion's cgroup: one process, which can start no other, and at most
-/// `COMPANION_MEMORY`, which the reserve holds; an OOM kill takes it. Without a
-/// cgroup it runs all the same, and only it is killed.
-fn companion_cgroup() -> Option<OwnedFd> {
-    let (companion, root) = cgroup("companion").inspect_err(|e| warn!("No cgroup for the companion: {e}")).ok()?;
+/// The cgroup `name` for the companion, or for a process that reads what access points send:
+/// one process, which can start no other, and at most `CONFINED_MEMORY`, which the reserve
+/// holds; an OOM kill takes it. Without a cgroup it runs all the same, and only it is killed.
+fn confined_cgroup(name: &str) -> Option<OwnedFd> {
+    let (dir, root) = cgroup(name).inspect_err(|e| warn!("No cgroup {name}: {e}")).ok()?;
     let limited = write_at(root, "cgroup.subtree_control", "+pids +memory")
-        .and_then(|()| write_at(&companion, "pids.max", "1"))
-        .and_then(|()| write_at(&companion, "memory.max", &COMPANION_MEMORY.to_string()))
-        .and_then(|()| write_at(&companion, "memory.oom.group", "1"));
+        .and_then(|()| write_at(&dir, "pids.max", "1"))
+        .and_then(|()| write_at(&dir, "memory.max", &CONFINED_MEMORY.to_string()))
+        .and_then(|()| write_at(&dir, "memory.oom.group", "1"));
     if let Err(e) = limited {
-        warn!("No limits on the companion: {e}");
+        warn!("No limits on the cgroup {name}: {e}");
     }
-    Some(companion)
+    Some(dir)
 }
 
 /// cgroup v2, mounted at `/sys/fs/cgroup` by the first call.
@@ -271,9 +278,9 @@ fn make_cgroup(parent: &OwnedFd, name: &str) -> rustix::io::Result<OwnedFd> {
 
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 
-/// The most memory the companion may use: a guess, far above the few buffers of
-/// kilobytes it holds.
-const COMPANION_MEMORY: u64 = 16 << 20;
+/// The most memory such a process may use: a guess, far above the few buffers of
+/// kilobytes that each holds.
+const CONFINED_MEMORY: u64 = 16 << 20;
 
 /// The most processes an app may run, its threads included: a choice until a
 /// distro sizes it, as it is to size each app's memory.
@@ -395,6 +402,8 @@ pub struct Devices {
     /// Network interfaces by name, with their last link state.
     ifaces: HashMap<String, InterfaceInfo>,
     net: mpsc::Sender<Iface>,
+    /// If the image can read what access points send.
+    wifi: Option<wifi::Wifi>,
     uevents: AsyncFd<OwnedFd>,
     /// The kernel's messages on interfaces: a link that comes or goes gives no uevent.
     links: AsyncFd<OwnedFd>,
@@ -404,7 +413,7 @@ impl Devices {
     /// Looks at what exists, then handles uevents and changes of links. A trial commits
     /// once healthy and once `essential` has every essential app ready. Returns only if
     /// receiving fails, or a trial did not commit in time, or an essential app failed in it.
-    pub async fn run(mut self, mut essential: watch::Receiver<Essential>) -> io::Result<()> {
+    pub async fn run(mut self, mut essential: watch::Receiver<Essential>, mut about_wifi: mpsc::Receiver<AboutWifi>) -> io::Result<()> {
         self.scan().await;
         // Each future of the loop has one of its own.
         let (mut buf, mut link_buf) = (vec![0u8; 8192], vec![0u8; 8192]);
@@ -436,11 +445,11 @@ impl Devices {
                         changes.clear();
                         for name in self.ifaces.keys() {
                             let info = read_iface(name).await;
-                            changes.push((info.index, has_link(&info.link_state)));
+                            changes.push((info.index, info.link_state, true));
                         }
                     }
-                    for (index, linked) in changes {
-                        self.link_changed(index, linked).await;
+                    for (index, state, up) in changes {
+                        self.link_changed(index, state, up).await;
                     }
                 },
                 received = recv(&self.uevents, &mut buf, parse_uevent) => {
@@ -464,6 +473,10 @@ impl Devices {
                         }
                         self.scan().await;
                     }
+                },
+                Some(asked) = about_wifi.recv() => match &self.wifi {
+                    Some(wifi) => wifi.ask(asked),
+                    None => _ = asked.answer.send(Reply::Wifi(Failure::NoRadio)),
                 },
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
                 () = sleep_until(self.retries.next()) => {
@@ -759,6 +772,10 @@ async fn mount_essential() -> io::Result<()> {
     if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
         warn!("Disabling sysrq failed: {e}");
     }
+    // It names access points, which tells where the device is.
+    if let Err(e) = fs::write("/proc/sys/kernel/dmesg_restrict", "1").await {
+        warn!("Keeping the kernel's log from the apps failed: {e}");
+    }
     // Nothing needs user namespaces, and in one of its own any process is root.
     if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
         warn!("Disabling user namespaces failed: {e}");
@@ -831,6 +848,9 @@ impl Devices {
             Action::Remove => {
                 if self.ifaces.remove(iface_name).is_some() {
                     debug!("Network interface removed: {iface_name}");
+                    if let Some(wifi) = &mut self.wifi {
+                        wifi.removed(iface_name);
+                    }
                     let _ = self.net.send(Iface::Removed(iface_name.into())).await;
                 }
             }
@@ -838,12 +858,17 @@ impl Devices {
         }
     }
 
-    /// The interface `index`, if it is known, is `linked` now or not.
-    async fn link_changed(&mut self, index: u32, linked: bool) {
+    /// The interface `index`, if it is known, is in `state` now, and `up` or not. Told if it got its
+    /// link or lost it, and if it is down.
+    async fn link_changed(&mut self, index: u32, state: LinkState, up: bool) {
         let Some(info) = self.ifaces.values_mut().find(|info| info.index == index) else { return };
-        if has_link(&info.link_state) != linked {
-            info.link_state = if linked { LinkState::Up } else { LinkState::Down };
+        let had_link = has_link(info);
+        info.link_state = state;
+        if has_link(info) != had_link {
             let _ = self.net.send(Iface::Changed(info.clone())).await;
+        }
+        if !up {
+            let _ = self.net.send(Iface::TakenDown(info.name.clone())).await;
         }
     }
 
@@ -877,6 +902,9 @@ impl Devices {
                     && self.committed(name).await
                 {
                     mcu.committed.send_replace(true);
+                }
+                if let Some(wifi) = &self.wifi {
+                    wifi.root_mounted();
                 }
                 if let Some(slot) = self.slot {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
@@ -916,6 +944,11 @@ impl Devices {
         debug!("Network interface added: {name}");
         let info = read_iface(name).await;
         self.ifaces.insert(name.to_owned(), info.clone());
+        if let Some(wifi) = &mut self.wifi
+            && info.kind == InterfaceKind::Wifi
+        {
+            wifi.added(&info);
+        }
         let _ = self.net.send(Iface::Added(info)).await;
     }
 }
@@ -953,7 +986,7 @@ mod tests {
     /// the socket has room for are lost, which is told, and those before them are not.
     #[tokio::test]
     async fn an_overrun_is_told() {
-        let socket = AsyncFd::new(link::listen().unwrap()).unwrap();
+        let socket = AsyncFd::new(link::listen(None, link::GROUP).unwrap()).unwrap();
         sockopt::set_socket_recv_buffer_size(&socket, 4096).unwrap();
         // RTM_GETLINK with NLM_F_REQUEST, of the interface 1, which is `lo`.
         let mut request = [0; 32];
@@ -968,7 +1001,7 @@ mod tests {
             }
             let (links, lost) = recv(&socket, &mut buf, link::parse).await.unwrap();
             assert_eq!(lost, overrun);
-            assert!(links.iter().any(|&(index, _)| index == 1));
+            assert!(links.iter().any(|&(index, ..)| index == 1));
         }
     }
 

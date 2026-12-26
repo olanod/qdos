@@ -844,6 +844,8 @@ pub struct Scene<'a> {
     /// straight ahead shows, as a lens shifts it: of the panels, and of the world behind them.
     pub shift: [f32; 2],
     pub shift_behind: [f32; 2],
+    /// How who looks at it leans, for the world to sway, if it is to: not in glasses, where the eyes see how deep it is.
+    pub leans: Option<Leans>,
     /// What each panel that shows anything shows.
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's, once its panel is where it stands.
@@ -854,6 +856,15 @@ pub struct Scene<'a> {
     /// What says that the microphone is open, if anything is to; and how far its middle is right of
     /// where the head faces, and above it, in the pixels of the panel faced.
     pub marker: Option<(Marker, [f32; 2])>,
+}
+
+/// How who looks into a window leans.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leans {
+    /// So far right, and up, each 1 at the most, or as far the other way.
+    To([f32; 2]),
+    /// As they do: what is under a finger stays there.
+    Holds,
 }
 
 /// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
@@ -935,6 +946,7 @@ impl<'a> Scene<'a> {
             stereo,
             shift: [0.0; 2],
             shift_behind: [0.0; 2],
+            leans: None,
             world,
             boxes,
             background: DARK,

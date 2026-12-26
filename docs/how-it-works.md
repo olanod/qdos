@@ -10,6 +10,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   **system process**: devices, the root, network, updates and the processes below.
 - **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
+- **The Wi-Fi process** (`/wifi`, uid 997, or 996 for the handshake) reads what access
+  points send. It is there only while there is something to read ("The network").
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
   distro declares. Each gets one end of a conduit to the system process (`conduits`):
   a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
@@ -49,7 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above;
+  which are `Refused` without it; `network`, described above, with which an app can also ask the
+  kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
@@ -61,7 +64,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below. The events of the
+  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
+  ("Wi-Fi"). The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -222,7 +226,21 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows a view.
+  a world shows such a view.
+  Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
+  the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+- **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
+  the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
+  It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
+  smaller levels keep thin lines calm, also as they are seen aslant.
+- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
+  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. Where no view can be read,
+  it does so about a picture on a screen: the one in view that looks largest as the world comes to rest, and that one
+  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
+  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
+  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -231,15 +249,16 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
-  An app that asks for it is told once the world is there.
+  An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
+  the world: its place and its size are from the eye.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
-  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
-  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
-  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
-  all. Floor and sky stay.
+  seen least: that the thing with the view is as sharp as the panels, high detail but for the nearest thing,
+  the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
+  and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
+  elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing
+  that has the view goes last of all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -373,8 +392,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the focus or presses what it is on. The key model, simpler than that of S4's own
   client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
-  ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
-  turning a switch, shows at once, until the app answers with its own, and so does
+  ([press.rs](../support/panels/src/press.rs)). When the app switches off or takes away what has
+  the focus, nothing has it, and Tab and the arrows go on from that place. A dialog that
+  closes gives the focus back, but not if what is under it says anything else by then. A value the user
+  gives, as by turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. The line of a splitter has a grip: a
   press there takes the line, which alone goes with the look, by twentieths of the room,
   over a page that stays as it is, and the next press sets it, wherever it is. Then the app
@@ -401,16 +422,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
+  which takes the press, and what is in the scroll fades out before that. A scroll across
+  has them at its sides, ← and → go along it, and it glides. Cards
   side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
   dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
-  after the user last looked at its scroll or near it, unless they go by the keys there, and
-  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
-  from elsewhere. The select at one that is not there yet presses nothing
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
+  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
+  near it, unless they go by the keys there, and starts to come back as soon as they look
+  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
+  that is not there yet presses nothing, nor does one more at the place of a pill that
+  brought its scroll to the end, unless the user looked elsewhere on that panel since
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
@@ -547,9 +572,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   may press too, as two thumbs type. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. An app whose view says so
-  (`panel::stands`) has its panel at the side: at the right of the window, or below once that
+  follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
+  pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
+  whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
   top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
@@ -770,9 +795,9 @@ An update bundle is one file, read from the start of a disk:
   the committed slot. An earlier failure powers off, so a system that cannot run does
   not loop. Before either it kills what is left, syncs and unmounts the root.
 - **The watchdog** belongs to the system process: it asks for 10 s, and only its main
-  loop feeds it, every third of that. An orderly end stops the timer with the magic
-  character. A crashed system process leaves it running, which gives the supervisor
-  one timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
+  loop feeds it, every third of that and as a stop begins. An orderly end stops the timer with
+  the magic character. A crashed system process leaves it running, which gives the supervisor one
+  timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
 - **A restart** is the kernel's emergency restart, with the watchdog armed again at
   1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
   board through the ARISC; if one hangs anyway, the timer resets it a second later.
@@ -788,11 +813,14 @@ An update bundle is one file, read from the start of a disk:
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
 the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
 half the lease on it asks for the lease again. If none is given by its end, or its server
-refuses, the address goes, and with it the routes, and it starts over. An interface that
-has an address already, as in a container, is left as it is.
+refuses, the addresses go, IPv6's too, and with them the routes, and it starts over. An
+interface that has an address already, as in a container, is left as it is.
 
-Without a cable the system waits for one. If it is pulled, the address goes at once. When
+Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
+
+With a cable and Wi-Fi both connected, the cable goes first, for its name servers too. When it
+is pulled, Wi-Fi is there already.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
 there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
@@ -810,6 +838,65 @@ without a network, even if the clock is right, so no app should wait for it for 
 An answer from before the image's date is refused. Any later one is believed, so who
 controls the network can still set the clock ahead. The board's own clock then keeps that
 time through a restart, until an honest answer.
+
+### Wi-Fi
+
+The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
+there are none, no radio listens unless an app asks for a list. Then each wireless interface
+listens on every channel that the rules for the radio leave open, until a known network is
+heard, with a wait between two looks of 1 s and up to 32 s. It tries the strongest three access
+points of each known network, and is configured as an Ethernet interface is once one let it in.
+When a connection ends, it joins the same access point again at once, and keeps its addresses
+if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
+may be another network behind the access point by now, a server is asked whether the lease
+still counts. If joining fails, the interface is taken down, so that no address of the network
+is left, and listens again. It also does so if the connection after such a quick return lasts
+less than a minute: an access point that keeps sending us away would keep us from the others.
+Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
+is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
+names a network, as that would tell where the device is.
+
+**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
+it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
+what one look hears, and the known networks; only the app that asks gets it, as it tells where
+the device is. To join a network ends the connection before it. The password goes to the store
+once it has let us in: a wrong one is never kept. A request that fails says why. If the store
+is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
+(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
+
+**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has
+WPA2 too and the radio can't do WPA3, it is joined with that. If the exchange fails, WPA2 isn't tried
+at that access point, and the log says so: whoever records a handshake of WPA2 can try passwords on it
+for as long as they like. With the exchange each try takes one with us or the access point. It makes
+the handshake's key, new each time. The access point's orders, such as to leave, are proven with a key
+of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
+access point with the newer way to use the password (hash to element): how long the older one takes
+tells of the password.
+
+An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
+and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
+Query). If five questions in a second get no answer, the connection has ended. If it does know us, such
+goodbyes change nothing for 10 s.
+
+**The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
+makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
+dormant. A key is installed once: an access point that repeats a frame is answered, but the
+key that came with it isn't installed again, which would have the radio repeat itself (the
+KRACK attack). If a request to install one gets no answer, the connection ends. The handshake's last
+answer has to go out before its key is there, as the access point can't read it otherwise. So we wait
+until the driver has sent it, or for 200 ms.
+
+Anyone in reach can make up what an access point sends. So the system process doesn't look at
+it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no
+capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
+or takes over 5 s, the look or the connection has failed. There are two:
+
+- **One reads what a look heard,** the network's name and how it is secured, one access point after
+  the other, and is killed then. The strength comes from the kernel. A look reads the 512
+  strongest access points, each up to 8 KiB, and logs how many it left out.
+- **One does the exchange and the handshake,** and stays as long as the connection, for new keys. It
+  knows what is made of the network's password, but not the password, and only of the network that
+  is joined. So it has a uid of its own.
 
 ## The companion
 
@@ -854,9 +941,13 @@ time through a restart, until an honest answer.
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
+  owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
+  process can read them, and it shows none in its log. They are not encrypted yet, so
+  whoever holds the card can read them.
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
-- **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
+- **Untrusted input** (the MCU's link and ROM, what access points send, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
   shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
   and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
@@ -865,7 +956,7 @@ time through a restart, until an honest answer.
   dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities, no
-  network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+- **Privileges:** each app, the companion and each Wi-Fi process has its own uid, no
+  capabilities, no network but by the grant `network`, and its own cgroup with its own
+  limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
   SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

@@ -302,7 +302,7 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
 }
 
 /// A machine that starts without a cable waits for one, and gets an address as soon as it is
-/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// plugged in. If it is pulled, the addresses and the routes go, and the apps are told;
 /// plugged in again, all is back.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -315,13 +315,16 @@ fn a_cable_is_pulled_and_plugged_in() {
         "eth0 has lost its link",
         "Configured eth0 via DHCP: 10.0.2.15/24",
     ];
+    // An app that starts after the first plugging in isn't told of it.
     let told = [
-        "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
         "granted: got: interface eth0 link Down",
+        "granted: read: network: IPv6 addresses: []",
         "granted: read: network: host: Network unreachable (os error 101)",
         "granted: got: disconnected eth0",
         "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
     ];
     vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
@@ -329,27 +332,158 @@ fn a_cable_is_pulled_and_plugged_in() {
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(told[1]));
         vm.monitor("set_link net0 off");
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[4]));
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[5]));
         vm.monitor("set_link net0 on");
-        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[6]).count() == 2);
+        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[1]).count() == 2);
         vm.end("ctrl-alt-delete");
     }
     vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
     vm.check(&[], &told);
 }
 
-/// Of two simulated radios one is an access point, which the later tests of Wi-Fi join.
+/// Of two simulated radios one is an access point, out of the system's sight, with WPA2, WPA3 or
+/// both. Once the system knows its network it joins that with the other, gets an address, and stays
+/// in it as the access point changes the key of its frames to all. Once the access point is stopped
+/// it is out of the network, has no address of it any more, and joins it again as that is back. Sent
+/// away for a moment, it is back at once with the same addresses, and stays connected; but if there
+/// is another network behind the access point by then, it takes nothing of the old one along. It
+/// doesn't listen before it knows the network, takes the cable first, and doesn't join an access
+/// point with the network's name that lacks its password, but the next one. With WPA3 a goodbye
+/// that somebody else sends in the access point's name changes nothing, and if the access point has
+/// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn an_access_point_opens() {
-    let mut vm = boot_two_apps("an_access_point_opens", "rdinit=/apps/granted", &[]);
-    let (opens, told) = ("wlan1: AP-ENABLED", "granted: got: interface wlan0");
+fn a_known_network_is_joined() {
+    let test = "a_known_network_is_joined";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let both = ["wlan2: AP-ENABLED", "granted: got: interface wlan0"];
+    let heard = ["wlan0: listens for 1 known network(s)", "wlan0: 1 network(s) heard, a known one among them, at -"];
+    let joined = [
+        "wlan0: joined a known network",
+        "Configured wlan0 via DHCP: 10.9.0.2/24",
+        "granted: got: connected wlan0",
+    ];
+    let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
+    let refused_by_wpa3 = ["the access point refused WPA3's exchange (status 15), as with a wrong password"];
+    let with_both = ["wpa_key_mgmt=WPA-PSK SAE", "; it has WPA2 too, which isn't tried"];
+    let addresses = [
+        "addresses in the network: 10.9.0.2 20010db8",
+        "routes: eth0 100, wlan0 600, wlan0 600; ways out by IPv6: eth0 1024, wlan0 2048",
+        "addresses after it: .",
+        "addresses back in it: 10.9.0.2 20010db8",
+    ];
+    let unproven = [
+        "wlan0: a goodbye came without proof, but the access point still knows us",
+        "the access point does not know us any more",
+    ];
+    let moved = ["wlan0 is not configured: DHCP NAK", "Configured wlan0 via DHCP: 10.9.1.2/24"];
+    // How often it joins, is out of the network, and the app is told that it is connected, and isn't.
+    let events = [joined[0], "wlan0: out of the network after ", joined[2], "granted: got: disconnected wlan0"];
+    let counts = |log: &str| events.map(|line| log.matches(line).count());
+    // In the first boot the system gets to know the network, for the next ones.
+    for (boot, (word, wanted, times)) in [
+        ("", vec![], [0; 4]),
+        ("", [&heard[..], &refused, &joined, &addresses].concat(), [3, 2, 2, 1]),
+        // Not the impostor alone is tried.
+        ("password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat(), [0; 4]),
+        // With both it takes WPA3.
+        (
+            "moves=1 wpa=both",
+            [&heard[..], &refused_by_wpa3, &joined, &moved, &with_both].concat(),
+            [2, 1, 2, 1],
+        ),
+        ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses, &unproven].concat(), [3, 2, 2, 1]),
+        ("wpa=3 password=another-one", [&heard[..], &refused_by_wpa3].concat(), [0; 4]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let words = format!("rdinit=/apps/granted {word}");
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
+        let wanted = [&both, &wanted[..]].concat();
+        // With another password it is refused by both.
+        let tried = |log: &str| boot != 5 || log.matches(refused_by_wpa3[0]).count() > 1;
+        if vm.booted() {
+            // A look takes 4 s, one that lacks the password 5 s, and a lease is given every 6 s.
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && counts(log) == times && tried(log);
+            vm.wait_until(Duration::from_secs(120), done);
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&wanted, &[]);
+        let log = vm.log();
+        assert!(counts(&log) == times && tried(&log), "in boot {boot}: {:?}", counts(&log));
+        assert_eq!(log.contains("listens for"), boot > 0);
+        // What an access point says of a failed handshake of WPA2.
+        assert!(boot < 3 || !log.contains("POSSIBLE-PSK-MISMATCH"), "WPA2 was tried in boot {boot}");
+        if [1, 4].contains(&boot) {
+            // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all
+            // don't come through.
+            let keys = log.matches("WPA: group key handshake completed").count();
+            assert!(keys >= 5, "no new keys");
+        }
+        if let Some((_, after)) = log.split_once(moved[0]) {
+            assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
+        }
+        assert!(!log.contains("the radio doesn't say"), "the handshake's last answer counts as not sent");
+        assert_no_password(&log);
+    }
+}
+
+/// The log has neither the network's password nor the first bytes of the key made of it.
+fn assert_no_password(log: &str) {
+    for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
+        let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
+        let shown = [
+            String::from_utf8_lossy(secret).into_owned(),
+            secret.iter().map(hex).collect(),
+            secret.iter().map(hex).collect::<Vec<_>>().join(" "),
+            secret.iter().map(hex).collect::<Vec<_>>().join(", "),
+            secret.iter().map(list).collect::<Vec<_>>().join(", "),
+        ];
+        assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+    }
+}
+
+/// An app with the grant `wifi` lists the networks, joins one and forgets it, at the same access
+/// points. Why it isn't joined is told, and a wrong password is not kept. A list that is asked for
+/// just before is made all the same, and so is what is asked for just after.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn a_network_is_chosen_and_forgotten() {
+    let words = "rdinit=/apps/granted qd.user-test=granted:wifi";
+    let mut vm = boot_two_apps("a_network_is_chosen_and_forgotten", words, &[]);
+    let listed = |known| format!("networks: \"qdos-test\" Wpa2, strength Some(4), known {known}, joined {known}");
+    let answers = [
+        "Wifi(NoPassword)",
+        "Wifi(NotHeard)",
+        "Wifi(WrongPassword)",
+        &listed(false),
+        "Ok",
+        &listed(true),
+        // Asked for at once: a list, to forget it, and to join one that isn't there.
+        &listed(false),
+        "Ok",
+        "Wifi(NotHeard)",
+        &listed(false),
+    ];
+    // The first ones are lists, until the network is heard.
+    let told = |log: &str| {
+        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
+        replies.skip_while(|reply| !reply.starts_with("Wifi")).map(String::from).collect::<Vec<_>>()
+    };
+    let gone = "granted: got: disconnected wlan0";
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens) && log.contains(told));
+        vm.wait_until(Duration::from_secs(90), |log| told(log).len() == answers.len() && log.contains(gone));
         vm.end("ctrl-alt-delete");
     }
     vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-    vm.check(&[opens], &[told]);
+    vm.check(&["granted: got: connected wlan0", gone], &[]);
+    let log = vm.log();
+    assert_eq!(told(&log), answers);
+    assert_no_password(&log);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];

@@ -46,14 +46,15 @@ const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
 
 /// The programs an image carries and where each is, from the repository's root: the
 /// daemon at `/init`, then each app the distro names at `/apps/<name>`, and the
-/// companion process at `/companion` and the merged image of the MCU's firmware if the
-/// board does. `just binaries` builds them there, but a program built elsewhere is
-/// where its distro says.
+/// companion process at `/companion`, the Wi-Fi process at `/wifi` and the merged image
+/// of the MCU's firmware if the board does. `just binaries` builds them there, but a
+/// program built elsewhere is where its distro says.
 pub struct Programs {
     pub init: PathBuf,
     /// Each with its path in the image.
     pub apps: Vec<(String, PathBuf)>,
     pub companion: Option<PathBuf>,
+    pub wifi: Option<PathBuf>,
     pub firmware: Option<PathBuf>,
 }
 
@@ -81,6 +82,7 @@ impl Programs {
             init: built("qdos-system"),
             apps: distro.app.iter().map(app).collect::<Result<_>>()?,
             companion: board.companion.as_ref().map(|_| built("qdos-companion")),
+            wifi: board.wifi.then(|| built("qdos-wifi")),
             firmware: board.companion_firmware.as_ref().map(|f| Path::new(FIRMWARE_DIR).join(format!("{}.merged.bin", f.bin))),
         })
     }
@@ -89,7 +91,8 @@ impl Programs {
     pub fn programs(&self) -> impl Iterator<Item = (&str, &Path)> {
         let apps = self.apps.iter().map(|(at, path)| (at.as_str(), path.as_path()));
         let companion = self.companion.as_deref().map(|path| ("companion", path));
-        once(("init", self.init.as_path())).chain(apps).chain(companion)
+        let wifi = self.wifi.as_deref().map(|path| ("wifi", path));
+        once(("init", self.init.as_path())).chain(apps).chain(companion).chain(wifi)
     }
 
     /// All of them, each with what it is.
@@ -780,7 +783,7 @@ mod tests {
     #[test]
     fn programs_are_where_just_builds_them() {
         let profile = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\n\
-                       companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
+                       companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\nwifi = true\n";
         let board: Board = toml::from_str(profile).unwrap();
         let apps =
             "[app.ui]\npackage = \"qdos-ui\"\ngrants = []\n[app.test]\npackage = \"qdos-user-test\"\ngrants = []\n";
@@ -792,6 +795,7 @@ mod tests {
             ("apps/test", "target/aarch64-unknown-linux-gnu/quick/qdos-user-test"),
             ("apps/ui", "target/aarch64-unknown-linux-gnu/quick/qdos-ui"),
             ("companion", "target/aarch64-unknown-linux-gnu/quick/qdos-companion"),
+            ("wifi", "target/aarch64-unknown-linux-gnu/quick/qdos-wifi"),
             ("MCU firmware", "firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin"),
         ]);
         let err = programs.check("a7z", "quick", "dev").unwrap_err().to_string();

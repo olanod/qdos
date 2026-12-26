@@ -198,6 +198,11 @@ impl Place {
         places
     }
 
+    /// What has this place here.
+    pub fn takes(&self, place: &Place) -> Place {
+        Place { origin: self.at(place.origin), axes: place.axes.map(|axis| self.along(axis)) }
+    }
+
     /// The place of what has this pose here.
     pub fn of(&self, pose: &Pose) -> Place {
         let ([x, y, z, w], mut axes) = (pose.turn, [[0.0; 3]; 3]);
@@ -210,6 +215,13 @@ impl Place {
     pub fn at(&self, at: [f32; 3]) -> [f32; 3] {
         let from = self.along(at);
         [0, 1, 2].map(|n| self.origin[n] + from[n])
+    }
+
+    /// A plane of the frame that this is in, by what each axis and the origin have of it, as what is in this has it.
+    pub fn plane(&self, [a, b, c, d]: [f32; 4]) -> [f32; 4] {
+        let of = |[x, y, z]: [f32; 3]| a * x + b * y + c * z;
+        let [x, y, z] = self.axes.map(of);
+        [x, y, z, of(self.origin) + d]
     }
 
     pub fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {

@@ -97,6 +97,11 @@ impl Stand {
     pub(crate) fn answers(&self) -> bool {
         !self.under && self.over != Some(Over::Beside(While::Focused))
     }
+
+    /// Whether the item `at` its index is on it, or on what is over it.
+    pub(crate) fn holds(&self, at: usize) -> bool {
+        (self.root.unwrap_or_default()..self.end).contains(&at)
+    }
 }
 
 impl Layout {
@@ -172,11 +177,11 @@ impl Layout {
     }
 
     /// The items the user can get at, in the order of the tree: those on the levels `stands`
-    /// that answer.
-    pub(crate) fn live(&self, stands: &[Stand]) -> Vec<&Item> {
+    /// that answer; each with its index.
+    pub(crate) fn live(&self, stands: &[Stand]) -> Vec<(usize, &Item)> {
         let mut live: Vec<_> = stands.iter().filter(|on| on.answers()).flat_map(|&on| self.on(on)).collect();
         live.sort_unstable_by_key(|&(at, _)| at);
-        live.into_iter().map(|(_, item)| item).collect()
+        live
     }
 
     /// The node that is over all else, if one of the levels `stands` is, and its items, by

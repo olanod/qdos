@@ -122,7 +122,7 @@ pub struct Level {
     /// Where in its ink something goes over a picture before it, or may: from one of these indexes
     /// to the next, all other ink may be drawn before all pictures, whatever their order.
     pub rounds: Vec<usize>,
-    /// The pills of its scrolls, in the order they are in.
+    /// The pills of its scrolls across, in the order they are in.
     pub pills: Vec<Pill>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
@@ -158,7 +158,7 @@ pub struct Moving {
     pub right: f32,
 }
 
-/// A pill of the scroll of this node, all of it ink: for who draws the view to fade it while the user
+/// A pill of the scroll across of this node, all of it ink: for who draws the view to fade it while the user
 /// is elsewhere ([`Layout::attended`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pill {
@@ -655,19 +655,21 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
     (right - left) * (bottom - top)
 }
 
-/// How the items in an item are drawn: how far to the left and up they are moved, their clip, the
-/// room they have, past which nothing brings what is there, what the pills of those around leave free,
-/// how much of its scroll a pill in there takes at most, what is behind them, the value they go
-/// by, if any, what one presses there, if anything, the target that the page is which they are in, if that
-/// peeks ([`scroll`]), and whether they are on a plate.
+/// How the items in an item are drawn: how far to the left and up they are moved, their clip, and what of
+/// it no pill up or down is over, the room they have, past which nothing brings what is there, what the pills
+/// of those around leave free, how much of its scroll a pill in there takes at most, what is behind them, and
+/// whether that is bare of any ground, the value they go by, if any, what one presses there, if anything, the
+/// target that the page is which they are in, if that peeks ([`scroll`]), and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
     gone: [f32; 2],
     clip: Rect,
+    seen: Rect,
     room: Rect,
     free: Rect,
     pill: f32,
     ground: Role,
+    bare: bool,
     value: Option<f64>,
     target: Option<Target>,
     peeks: Option<Target>,
@@ -684,7 +686,8 @@ struct Marks {
 impl Inside {
     /// The same within `rect`, which cuts what is in it.
     fn cut_to(self, rect: Rect) -> Inside {
-        Inside { clip: intersect(self.clip, rect), room: intersect(self.room, rect), ..self }
+        let [clip, seen, room] = [self.clip, self.seen, self.room].map(|all| intersect(all, rect));
+        Inside { clip, seen, room, ..self }
     }
 }
 
@@ -857,8 +860,8 @@ impl Drawing<'_> {
     /// How `item`, which is over the rest, is drawn: beside what it is in, where that
     /// shows, if it does, under it if there is room, or else above it, or else where there is.
     fn place(&self, item: &Item) -> Option<Inside> {
-        let Inside { clip, room, free, pill, target, peeks, .. } = self.on_panel();
-        let on_panel = Inside { clip, room, free, pill, target, peeks, ..self.around(item) };
+        let Inside { clip, seen, room, free, pill, target, peeks, .. } = self.on_panel();
+        let on_panel = Inside { clip, seen, room, free, pill, target, peeks, ..self.around(item) };
         let Some(Over::Beside(_)) = item.over else { return Some(Inside { gone: [0.0; 2], ..on_panel }) };
         let Inside { gone, clip, .. } = (*self.inside.get(item.parent?)?)?;
         let beside = shifted(self.layout.items.get(item.parent?)?.rect, gone);
@@ -885,9 +888,24 @@ impl Drawing<'_> {
     fn on_panel(&self) -> Inside {
         let clip = self.layout.panel;
         let pill = f32::INFINITY;
-        let (_, ground) = self.layout.ground();
+        let (surface, ground) = self.layout.ground();
         let (gone, room, free) = ([0.0; 2], clip, clip);
-        Inside { gone, clip, room, free, pill, ground, value: None, target: None, peeks: None, plated: false }
+        let bare = surface == &Surface::NONE;
+        let seen = clip;
+        Inside {
+            gone,
+            clip,
+            seen,
+            room,
+            free,
+            pill,
+            ground,
+            bare,
+            value: None,
+            target: None,
+            peeks: None,
+            plated: false,
+        }
     }
 
     /// Draws the `part` of the items that is on `stand`, the root of either, if it has one, as `placed` says.
@@ -963,7 +981,7 @@ impl Drawing<'_> {
                 if self.full {
                     self.view.cut = true;
                 } else if draw().is_some() {
-                    shown = visible(intersect(rect, clip));
+                    shown = visible(intersect(rect, within.seen));
                 } else {
                     (self.full, self.view.cut) = (true, true);
                     if i < pressed_end {
@@ -999,7 +1017,7 @@ impl Drawing<'_> {
                     open.push(i);
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
                     let inside = self.layout.within(item, offset, within, self.kept);
-                    let shows = visible(inside.clip).zip(item.node).filter(|_| peeks.is_none());
+                    let shows = visible(intersect(rect, within.seen)).zip(item.node).filter(|_| peeks.is_none());
                     let more = |node| item.across.then(|| [Way::Up, Way::Down].map(|way| self.kept.more(node, way)));
                     self.pen.level.scrolls.extend(shows.map(|(rect, node)| (rect, node, more(node))));
                     inside
@@ -1009,6 +1027,7 @@ impl Drawing<'_> {
                 (What::Box(surface), _) => Inside {
                     plated: within.plated || surface.stands == Stands::Plate,
                     ground: surface.fill.unwrap_or(ground),
+                    bare: within.bare && !covers,
                     ..if holds { within.cut_to(rect) } else { within }
                 },
                 _ => within,

@@ -133,9 +133,11 @@ mod tests {
     /// the × dismiss; once it is gone, the focus is back where it was.
     #[test]
     fn the_focus_stays_in_a_dialog() {
+        let page = laid_out(&document(view::column().button("Under", ()).text("After")));
         let mut app = Used::new(|| over(dialog()));
-        let under = whole(around(&app.layout, "Under").node.unwrap());
-        app.kept.focus_on(Some(under));
+        typed(&page, &mut app.kept, &[Key::Tab]);
+        page.draw(&mut app.kept);
+        let under = app.kept.focus();
         let close = app.view().targets()[1].0;
         assert_eq!(app.kept.focus(), Some(close));
         assert_eq!([Key::Enter, Key::Escape].map(|key| app.key(key)), [Some(Did::Close), Some(Did::Close)]);
@@ -145,9 +147,8 @@ mod tests {
             assert_eq!((app.key(key), app.kept.focus()), (None, Some(focus)), "{key:?}");
         }
         assert_eq!(app.key(Key::Enter), Some(Did::Keep));
-        let gone = laid_out(&document(view::column().button("Under", ()).text("After")));
-        gone.draw(&mut app.kept);
-        assert_eq!(app.kept.focus(), Some(under));
+        page.draw(&mut app.kept);
+        assert_eq!(app.kept.focus(), under);
     }
 
     /// A dialog that comes as the user types gets none of it: the letters go on in their field,

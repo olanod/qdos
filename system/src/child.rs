@@ -39,7 +39,7 @@ use tracing::warn;
 const ABOVE: RawFd = 10;
 
 /// The group of a process that stays in our network namespace, for what of the network
-/// lies in files. No process's own id: those are from 999.
+/// lies in files. No process's own id: those are 996, 997, 999 and from 10000.
 pub const NETWORK_GROUP: u32 = 998;
 
 /// The wait before a process that ended is started again: from `WAIT`, doubled
@@ -50,7 +50,12 @@ pub const NETWORK_GROUP: u32 = 998;
 /// microphone that is killed as a conduit of its own ended.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
-const STABLE: Duration = Duration::from_secs(60);
+pub const STABLE: Duration = Duration::from_secs(60);
+
+/// How long a stop waits for the kill to end a process. Its end closes what it holds,
+/// and the kernel takes milliseconds over each input device, or longer on a busy
+/// machine: past this it is the supervisor that reaps it.
+pub const KILLED: Duration = Duration::from_secs(1);
 
 /// The wait before each start again, `WAIT` at first.
 pub struct Backoff(Duration);

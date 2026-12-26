@@ -1,23 +1,28 @@
 //! The world as a window shows it, behind the panels.
 
 use std::{
+    array,
     f32::consts::{FRAC_PI_2, PI},
-    thread,
+    iter, thread,
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
 use s4_conduit::{
+    Bytes,
     s4_protocol::MainAlign,
-    s4_rui::{TextVariant, View, view},
+    s4_rui::{self, TextVariant, View, view},
     world::{FLOOR, Plays},
 };
 use scenery::Textures;
 use speech::Language;
 
-use super::{pictures::write, *};
+use super::{
+    pictures::{painted, write},
+    *,
+};
 use crate::{
     gpu::{
-        Glass, Small, board,
+        Fills, Glass, Small, board,
         moves::tests::clip,
         sight::Seen,
         world::{
@@ -25,7 +30,7 @@ use crate::{
             tests::{RED, cube, instances},
         },
     },
-    scene::MARKER_UP,
+    scene::{Leans, MARKER_UP},
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -64,7 +69,7 @@ fn begun(card: &OwnedFd, gpu: &Gpu, things: &Things) -> Arc<World> {
 fn a_cube() -> Thing {
     let (model, group) = cube(Material::Glows, Detail::High);
     let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
-    Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
 }
 
 /// The first world that `backdrop` makes, for `things`.
@@ -299,7 +304,7 @@ fn a_view_goes_with_its_screen() {
     let groups = groups.map(Arc::new);
     let small = a_view(&model, &groups);
     let pose = Pose { at: [0.0, -1.0, -2.3], ..Pose::IDENTITY };
-    let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose };
+    let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose, in_sky: false };
     let all = || [on(board().0), Thing { node: 1, nth: 1, ..a_cube() }];
     let (mut with, without) = (Things::new(true, all()), Things::new(true, all()));
     with.small = Some(small.clone());
@@ -308,7 +313,7 @@ fn a_view_goes_with_its_screen() {
     let then = next(&mut backdrop, &without, &first);
     for world in [&first, &then] {
         let steps: Vec<_> = (1..9).map_while(|step| world.gives_way(step, Duration::ZERO)).collect();
-        let [_, view, .., last] = &steps[..] else { panic!("{steps:?}") };
+        let [_, _, view, .., last] = &steps[..] else { panic!("{steps:?}") };
         assert!(view.ends_with("no thing's screen has a view") && last.contains("thing 0 is gone"), "{steps:?}");
     }
     // Near by it is drawn in high detail, and its screen is there in low only.
@@ -338,7 +343,7 @@ fn a_view_shows_on_a_things_screen() {
     for (name, turn) in [("on-screen", 0.0_f32), ("on-screen-aside", 0.5)] {
         let (sin, cos) = (turn / 2.0).sin_cos();
         let pose = Pose { at: [0.0, -1.0, -2.3], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
-        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose, in_sky: false };
         let mut things = Things::new(true, [thing]);
         let bare = begun(&card, &gpu, &things);
         things.small = Some(small.clone());
@@ -366,10 +371,309 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
-        // It gives way to the panels after the shade, and the thing stays.
-        let [_, view] = [1, 2].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
+        // It gives way to the panels after the thing's sharpness and the shade, and the thing stays.
+        let [.., view] = [1, 2, 3].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
         assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
         assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
+    }
+}
+
+/// In a window a world sways about the screen that shows a view or a picture, once as that comes, and as the user
+/// leans: thing and view are as if they stood turned about the middle of that. In glasses, and with the shell's floor,
+/// they stay; and what is in the sky always does, also with one on it.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_sways_about_a_view_or_a_picture() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
+    let small = a_view(&model, &groups);
+    let pink = painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]);
+    let nothing = Panels::default();
+    let millis = Duration::from_millis;
+    let scene = |time, leans| Scene { reticle: None, leans, ..Scene::new(time, turned(0.0), FOV, None, &nothing) };
+    let made = |floor, in_sky, is_view: bool, turn: f32| {
+        // The middle of the screen is so far before that of the thing, and all is turned about that.
+        let (out, (sin, cos)) = (0.51, turn.sin_cos());
+        let to = |x: f32, z: f32| [x * cos + z * sin, z * cos - x * sin - 2.3 + out];
+        let ([x, z], [aside, behind]) = (to(0.0, -out), to(-1.3, -2.2));
+        let hangs = Thing { in_sky, ..frame(2, [aside, 0.0, behind], turn) };
+        let (sin, cos) = (turn / 2.0).sin_cos();
+        let pose = Pose { at: [x, -1.0, z], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose, in_sky };
+        // Where anything of the world would sway too.
+        let pose = Pose { at: [6.5, 1.0, -20.0], scale: [2.0; 3], ..Pose::IDENTITY };
+        let far = Thing { node: 1, nth: 1, pose, in_sky: true, ..a_cube() };
+        let mut things = Things::new(floor, [thing, far, hangs]);
+        // The picture beside looks smaller.
+        things.small = is_view.then(|| small.clone());
+        things.pictures = (!is_view).then(|| fills(0, &pink)).into_iter().chain([fills(2, &pink)]).collect();
+        let world = begun(&card, &gpu, &things);
+        hung(&card, &gpu, &scene(Duration::ZERO, None), &world);
+        world
+    };
+    let right = Some(Leans::To([1.0, 0.0]));
+    let far = -2.7_f32.to_radians();
+    for (floor, in_sky, is_view, leans, turn) in [
+        (false, false, true, None, 0.0),
+        (true, false, true, right, 0.0),
+        (false, true, true, right, 0.0),
+        (false, false, true, right, far),
+        (true, false, false, right, 0.0),
+        (false, false, false, right, far),
+    ] {
+        let world = made(floor, in_sky, is_view, 0.0);
+        let (eyes, mut places) = (scene(Duration::ZERO, None).eyes(SIZE), vec![Place::new(&Pose::IDENTITY); PLACES]);
+        let swings = (0..500).filter(|n| {
+            world.places(millis(10 * n), leans, &eyes, &mut places);
+            world.goes_on()
+        });
+        assert_eq!(swings.count() > 0, turn != 0.0);
+        let is = seen(&card, &gpu, &scene(millis(5000), leans), &world);
+        let of = seen(&card, &gpu, &scene(millis(5000), None), &made(floor, in_sky, is_view, turn));
+        assert!(is.iter().filter(|[r, g, b]| r.min(b) > &230 && g < &25).count() > 500);
+        assert!(near_all(&is, &of) && !world.goes_on(), "{floor} {in_sky} {is_view} {leans:?}");
+        if !is_view && !floor {
+            // It stays there as that picture is to be another, which is still to come: the other one is there by now.
+            let next = Fills { picture: None, ..fills(0, &pink) };
+            world.fills([next, fills(2, &pink)].into());
+            hung(&card, &gpu, &scene(millis(5010), leans), &world);
+            world.places(millis(5010), leans, &eyes, &mut places);
+            assert!(!world.goes_on());
+        }
+    }
+}
+
+/// This picture, on the screen of a `board` of this node.
+fn fills(node: u64, png: &s4_rui::Picture) -> Fills {
+    let picture = Some(Arc::new(Picture::new(png.reference(), Bytes(png.bytes().to_vec())).unwrap()));
+    Fills { node, screen: "front".into(), picture }
+}
+
+/// A `board` of this node, as thin as a frame, its middle there, and turned so far.
+fn frame(node: u64, [x, y, z]: [f32; 3], turn: f32) -> Thing {
+    let ((model, groups), (sin, cos)) = (board(), (turn / 2.0).sin_cos());
+    let pose = Pose { at: [x, y - 1.0, z], turn: [0.0, sin, 0.0, cos], scale: [1.0, 1.0, 0.05] };
+    let groups = groups.map(Arc::new).to_vec();
+    Thing { node, nth: node as usize, model: Arc::new(model), groups, pose, in_sky: false }
+}
+
+/// Draws the world until its pictures are there, and says how many frames that took.
+fn hung(card: &OwnedFd, gpu: &Gpu, scene: &Scene, world: &Arc<World>) -> usize {
+    let (mut target, _) = buffer(card, gpu, 64, 64);
+    let comes = || world.pictures().iter().any(|on| on.picture.as_ref().is_some_and(|picture| picture.comes()));
+    iter::from_fn(|| comes().then(|| drawn(gpu.draw(&mut target, scene, Some(world)).unwrap()))).count()
+}
+
+/// Each of eight things has a picture on its screen, at its own place: what is before it hides it, the screen's edge
+/// cuts it, and it fills that from the middle. Until it is there, and if it can't be read, the model's own screen
+/// shows. Another takes its place in the same world.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn pictures_fill_things_screens() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    // From near to far, each beside the last.
+    let places: [_; 8] =
+        array::from_fn(|n| [-1.7 + (n % 4) as f32 * 1.12, 0.6 - 1.2 * (n / 4) as f32, -8.0 - 0.1 * n as f32]);
+    let frames = || (0..).zip(places).map(|(n, at)| frame(n, at, 0.0));
+    let cube = Thing {
+        node: 9,
+        nth: 9,
+        pose: Pose { at: [-1.59, 0.46, -7.5], scale: [0.1; 3], ..Pose::IDENTITY },
+        ..a_cube()
+    };
+    // Twice as wide as high: of its outer eighths nothing shows. And one of them is higher than wide.
+    let colour = |n: usize| [0.1 * n as f32, 0.9 - 0.1 * n as f32, 0.5];
+    let png = |n: usize| {
+        let ([r, g, b], size) = (colour(n), if n == 5 { [100, 400] } else { [400, 200] });
+        painted(size, move |[x, y]| match n {
+            5 if (y - 0.5).abs() > 0.09 => [1.0, 1.0, 0.0, 1.0],
+            n if n != 5 && (x - 0.5).abs() > 0.38 => [1.0, 1.0, 0.0, 1.0],
+            _ => [r, g, b, 1.0],
+        })
+    };
+    let mut things = Things::new(true, frames().chain([cube]));
+    things.pictures = (0..8).map(|n| fills(n as u64, &png(n))).collect();
+    let mut backdrop = Backdrop::begin(&gpu, &things);
+    let world = there(&card, &gpu, made(&mut backdrop, &things));
+    let eye = &scene.eyes(SIZE)[0];
+    // What shows so far right of the middle of one's screen, and above it.
+    let at = |pixel: &dyn Fn(u32, u32) -> [u8; 3], n: usize, [right, up]: [f32; 2]| {
+        let [x, y, z] = places[n];
+        let [x, y] = screen(eye, SIZE[1], [x + right, y + up, z + 0.0255]);
+        pixel(x as u32, y as u32)
+    };
+    // But for the haze before it.
+    let is = |pixel: [u8; 3], n| pixel.iter().zip(colour(n)).all(|(&is, of)| (f32::from(is) - 255.0 * of).abs() < 9.0);
+    let without = begun(&card, &gpu, &Things::new(true, frames()));
+    let bare = shown(&card, &gpu, &scene, Some(&without));
+    let dark = at(&bare, 1, [0.0; 2]);
+    hung(&card, &gpu, &scene, &world);
+    let pixel = shown(&card, &gpu, &scene, Some(&world));
+    write("on-things", SIZE, &pixel);
+    for n in 0..8 {
+        // Of the first the cube hides the middle.
+        for on in [[-0.3, -0.2], [0.3, 0.2], [-0.4, 0.0], [0.4, 0.0]] {
+            assert!(is(at(&pixel, n, on), n), "{n} at {on:?}: {:?}", at(&pixel, n, on));
+        }
+        // Past its round corner it is the board's.
+        let corner = [0.43, 0.28];
+        assert_eq!(at(&pixel, n, corner), at(&bare, n, corner), "{n}");
+    }
+    assert!(!is(at(&pixel, 0, [0.05, 0.0]), 0), "the cube is before it");
+    // Now others, of which one can't be read.
+    let mut next = png(2).bytes().to_vec();
+    next.truncate(60);
+    let broken =
+        Fills { picture: Some(Arc::new(Picture::new(png(2).reference(), Bytes(next)).unwrap())), ..fills(2, &png(2)) };
+    let large = painted([2000, 1000], |_| [0.0, 0.0, 1.0, 1.0]);
+    things.pictures = [fills(1, &large), broken].into();
+    assert!(Arc::ptr_eq(backdrop.world(Some(&things)).unwrap(), &world));
+    let pixel = shown(&card, &gpu, &scene, Some(&world));
+    assert!([0, 1, 2].iter().all(|&n| near(at(&pixel, n, [0.3, 0.2]), dark)));
+    assert_eq!(backdrop.again(), Some(Duration::ZERO));
+    let frames = hung(&card, &gpu, &scene, &world);
+    assert!(frames > 10, "{frames} frames for 10 MiB");
+    let pixel = shown(&card, &gpu, &scene, Some(&world));
+    let [r, g, b] = at(&pixel, 1, [0.0; 2]);
+    assert!(r < 10 && g < 10 && b > 245 && near(at(&pixel, 2, [0.0; 2]), dark));
+}
+
+/// From near to far a picture is over its whole screen, and a plate whose front is 2 cm before that is over the picture.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_plate_close_before_a_picture_hides_it() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let blue = painted([90, 60], |_| [0.0, 0.0, 1.0, 1.0]);
+    for away in [2.0, 5.0, 15.0, 22.0, 30.0, 45.0, 60.0] {
+        // As thin as a thing may be: its front is 2 cm before the screen.
+        let pose = Pose { at: [0.0, -0.2, 0.0255 + 0.015 - away], scale: [0.2, 0.2, 0.01], ..Pose::IDENTITY };
+        let plate = Thing { node: 1, nth: 1, pose, ..a_cube() };
+        let mut things = Things::new(true, [frame(0, [0.0, 0.0, -away], 0.0), plate]);
+        things.pictures = [fills(0, &blue)].into();
+        let world = begun(&card, &gpu, &things);
+        hung(&card, &gpu, &scene, &world);
+        let pixel = shown(&card, &gpu, &scene, Some(&world));
+        let is_blue = |right: f32, up: f32| {
+            let [x, y] = screen(&scene.eyes(SIZE)[0], SIZE[1], [right, up, 0.0255 - away]);
+            let [r, _, b] = pixel(x as u32, y as u32);
+            assert!(r.abs_diff(b) > 20, "{away} m away, at {right} {up}: {r} {b}");
+            b > r
+        };
+        let across = |up: f32| (-20..=20).map(move |n| (0.02 * n as f32, up));
+        for (right, up) in [-0.2, 0.0, 0.2].into_iter().flat_map(across) {
+            let (right_of, over) = ((right.abs() - 0.1) * 1510.0 / away, (up.abs() - 0.1) * 1510.0 / away);
+            // But for the pixels at the plate's edge.
+            if right_of.max(over).abs() > 2.0 {
+                assert_eq!(is_blue(right, up), right_of.max(over) > 0.0, "{away} m away, at {right} {up}");
+            }
+        }
+    }
+}
+
+/// Each eye of the glasses sees a picture where its screen is, and in its own proportions, however unevenly the thing
+/// is scaled. One of a thing that is gone is nowhere.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn each_eye_sees_a_picture_as_it_is() {
+    const EYES: [u32; 2] = [2560, 720];
+    let (card, gpu) = open();
+    let (nothing, fov) = (Panels::default(), glasses::MODELS[0].fov);
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), fov, Some(EYES), &nothing) };
+    // A square of a quarter of its width.
+    let square = painted([400, 200], |[x, y]| {
+        if (x - 0.5).abs() < 0.125 && (y - 0.5).abs() < 0.25 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }
+    });
+    let mut wide = frame(0, [0.0, 0.0, -3.0], 0.0);
+    // Its screen is 1.44 m by 0.48 m: the picture is as wide, and its upper and lower sixths are cut off.
+    wide.pose = Pose { at: [0.0, -0.8, -3.0], scale: [1.6, 0.8, 0.05], ..wide.pose };
+    let mut things = Things::new(true, [wide]);
+    things.pictures = [fills(0, &square), fills(7, &square)].into();
+    let world = begun(&card, &gpu, &things);
+    hung(&card, &gpu, &scene, &world);
+    let (mut target, pixel) = buffer(&card, &gpu, EYES[0], EYES[1]);
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let eyes = scene.eyes(EYES);
+    assert_eq!(eyes.len(), 2);
+    for eye in &eyes {
+        let at = |right: f32, up: f32| {
+            let [x, y] = screen(eye, EYES[1], [right, up, 0.0255 - 3.0]);
+            pixel(x as u32, y as u32)
+        };
+        let half = 1.44 / 8.0;
+        for (right, up) in [(0.0, 0.0), (0.93, 0.0), (-0.93, 0.0), (0.0, 0.93), (0.0, -0.93)] {
+            let [r, _, b] = at(half * right, half * up);
+            assert!(r > 230 && b < 20, "{right} {up}: {r} {b}");
+            if (right, up) != (0.0, 0.0) {
+                let [r, _, b] = at(1.15 * half * right, 1.15 * half * up);
+                assert!(r < 20 && b > 230, "{right} {up}: {r} {b}");
+            }
+        }
+    }
+}
+
+/// Pictures at different depths, for someone to look at: from ahead and from aside.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn pictures_on_things_are_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    // Hills under a sky with a sun, each with another light.
+    let hills = |[r, g, b]: [f32; 3], sun: [f32; 2]| {
+        painted([900, 600], move |[x, y]| {
+            let ridge = 0.62 + 0.09 * (7.0 * x + 9.0 * r).sin() + 0.03 * (17.0 * x).sin();
+            let near = 0.8 + 0.06 * (5.0 * x + 20.0 * g).cos();
+            let is_sun = (1.5 * (x - sun[0])).hypot(y - sun[1]) < 0.08;
+            let [r, g, b] = match y {
+                y if y > near => [0.3 * r, 0.35 * g, 0.3 * b],
+                y if y > ridge => [0.6 * r, 0.65 * g, 0.6 * b],
+                _ if is_sun => [1.0, 0.96, 0.8],
+                y => [r, g, b].map(|c| c + (1.0 - c) * 0.6 * y),
+            };
+            [r, g, b, 1.0]
+        })
+    };
+    let lights = [([0.45, 0.7, 0.9], [0.3, 0.25]), ([0.95, 0.6, 0.45], [0.7, 0.3]), ([0.5, 0.45, 0.8], [0.5, 0.2])];
+    let places = [[-0.55, 0.3, -4.2], [0.45, 0.05, -3.4], [-0.3, -0.35, -2.8]];
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    for (name, turn) in [("things-ahead", 0.1), ("things-aside", 0.9)] {
+        let mut things = Things::new(true, (0..).zip(places).map(|(n, at)| frame(n, at, turn)));
+        things.pictures = (0..).zip(lights).map(|(n, (light, sun))| fills(n, &hills(light, sun))).collect();
+        let world = begun(&card, &gpu, &things);
+        hung(&card, &gpu, &scene, &world);
+        write(name, SIZE, shown(&card, &gpu, &scene, Some(&world)));
+    }
+}
+
+/// Lines finer than the pixels are an even grey on a thing's screen, from ahead and from far aside, and stay so as the
+/// head moves by parts of a pixel: they don't flicker.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn thin_lines_on_a_things_screen_are_calm() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let lines = painted([1500, 1000], |[x, y]| {
+        if ((1500.0 * x) as u32 + (1000.0 * y) as u32 / 2).is_multiple_of(2) { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }
+    });
+    for turn in [0.0, 0.9, 1.3] {
+        let mut things = Things::new(true, [frame(0, [0.0, 0.0, -3.0], turn)]);
+        things.pictures = [fills(0, &lines)].into();
+        let world = begun(&card, &gpu, &things);
+        for n in 0..4 {
+            let head = Quat::from_rotation_vector([0.0, n as f32 / 4.0 * FOV / 1510.0, 0.0]);
+            let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, head, FOV, None, &nothing) };
+            hung(&card, &gpu, &scene, &world);
+            let pixel = shown(&card, &gpu, &scene, Some(&world));
+            let far = (0.3 * turn.cos() * 380.0) as u32;
+            let levels =
+                (320..480).flat_map(|y| (640 - far..640 + far).map(move |x| (x, y))).map(|(x, y)| pixel(x, y)[1]);
+            let [least, most] = levels.fold([255, 0], |[least, most], level| [level.min(least), level.max(most)]);
+            assert!(most - least < 12, "turned {turn}: from {least} to {most}");
+        }
     }
 }
 
@@ -540,7 +844,7 @@ fn a_world_has_a_ground_of_its_own() {
     let (card, gpu) = open();
     let thing = |(model, group): (Model, Group), at, size| {
         let pose = Pose { at, scale: [size; 3], ..Pose::IDENTITY };
-        Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+        Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
     };
     let glows = || cube(Material::Glows, Detail::High);
     let things = Things::new(
@@ -601,7 +905,14 @@ fn a_part_is_lit_as_it_faces() {
     let nothing = Panels::default();
     let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
     let shows = |model: &Model, group: Group| {
-        let thing = Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups: vec![Arc::new(group)], pose };
+        let thing = Thing {
+            node: 0,
+            nth: 0,
+            model: Arc::new(model.clone()),
+            groups: vec![Arc::new(group)],
+            pose,
+            in_sky: false,
+        };
         seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(true, [thing])))
     };
     let by_itself = shows(&model, placed);
@@ -635,7 +946,8 @@ fn each_material_is_lit_from_its_own_ball() {
     for (ball, material) in materials.into_iter().enumerate() {
         let (model, group) = cube(material, Detail::High);
         let pose = Pose { at: [0.0, -1.0, -2.0], ..Pose::IDENTITY };
-        let thing = Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose };
+        let thing =
+            Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false };
         let world = begun(&card, &gpu, &Things::new(true, [thing]));
         // The middle is where four of the picture's pixels meet.
         let texel = |[x, y]: [usize; 2]| light.levels[0][y * light.size[0] as usize + 128 * ball + x].map(f32::from);
@@ -729,7 +1041,7 @@ fn a_world_has_so_many_parts() {
         let (mut model, group) = cube(Material::Glows, Detail::High);
         model.parts.resize(parts, model.parts[0]);
         let pose = Pose { at: [0.15 * nth as f32 - 0.7, -0.1, -4.0], scale: [0.1; 3], ..Pose::IDENTITY };
-        Thing { node: nth as u64, nth, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+        Thing { node: nth as u64, nth, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
     };
     let shows = |things: Vec<Thing>| seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(false, things)));
     let eight = || (0..8).map(|nth| stands(nth, 31));
@@ -754,6 +1066,36 @@ fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
     a.iter().zip(b).filter(|(a, b)| !near(**a, **b)).count() < 20
 }
 
+/// A thing in the sky is where it is, and as large, wherever its world is seen from, also if only its edge is in view.
+/// And one of the world that begins to stand there doesn't jump, with the pose at which it was seen.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_thing_in_the_sky_stays_as_its_world_goes() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let shows = |pose, in_sky, from: Option<Pose>| {
+        let mut things = Things::new(false, [Thing { pose, in_sky, ..a_cube() }]);
+        things.seen = from.map(|from| Seen { way: [(from, Duration::ZERO)].into(), fades: false });
+        seen(&card, &gpu, &scene, &begun(&card, &gpu, &things))
+    };
+    let quarter = [0.0, 0.5f32.sqrt(), 0.0, 0.5f32.sqrt()];
+    let from = Pose { at: [3.0, 1.0, -20.0], turn: quarter, scale: [0.1; 3] };
+    let high = Pose { at: [20.0, 15.0, -150.0], scale: [20.0; 3], ..Pose::IDENTITY };
+    // A cube is one of its sizes over its origin.
+    let at_the_edge = Pose { at: [4.0, -6.0, -6.0], scale: [6.0; 3], ..Pose::IDENTITY };
+    let empty = shows(Pose { at: [0.0, 0.0, 9.0], ..Pose::IDENTITY }, false, None);
+    for pose in [high, at_the_edge] {
+        let still = shows(pose, false, None);
+        assert!(!near_all(&still, &empty) && near_all(&still, &shows(pose, true, Some(from))));
+        assert!(!near_all(&still, &shows(pose, false, Some(from))));
+    }
+    // What is ahead of the world's origin is at the left of it from there.
+    let in_world = Pose { at: [0.0, 10.0, -20.0], scale: [30.0; 3], ..Pose::IDENTITY };
+    let seen_at = Pose { at: [1.0, 2.0, -20.0], turn: quarter, scale: [3.0; 3] };
+    assert!(near_all(&shows(in_world, false, Some(from)), &shows(seen_at, true, Some(from))));
+}
+
 /// A world seen from elsewhere is as one whose things stand elsewhere: near, far, small and turned. It
 /// comes there with no other world made and nothing copied, at the display's own pace, and then the window has its
 /// time again; and what is named on the way, with other things, stands where it belongs.
@@ -764,7 +1106,7 @@ fn a_world_is_seen_from_elsewhere() {
     let (ground, on_it) = (ball(10.0, PI), cube(Material::Glows, Detail::High));
     let thing = |nth: usize, (model, group): &(Model, Group), pose| {
         let (model, groups) = (Arc::new(model.clone()), vec![Arc::new(group.clone())]);
-        Thing { node: nth as u64, nth, model, groups, pose }
+        Thing { node: nth as u64, nth, model, groups, pose, in_sky: false }
     };
     // The ball's origin is its top: of a ground of 25 m round the world's origin, with a cube on it 3 m ahead, and a
     // second on its other side.
@@ -853,4 +1195,88 @@ fn a_world_is_seen_from_elsewhere() {
     let last = backdrop.world(Some(&goes(&two, &[globe], false))).unwrap().clone();
     let world = next(&mut backdrop, &goes(&two, &[globe], false), &last);
     assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
+}
+
+/// The thing whose screen shows a view is as sharp as the panels, on their plane, before and behind others as in one
+/// frame, but for a pixel or two where these end. As the world gives way it is behind them with the others.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_sharp_one_shows_as_in_one_frame() {
+    let (card, gpu) = open();
+    let (mut model, groups) = board();
+    let mut groups = groups.map(Arc::new).to_vec();
+    let small = a_view(&model, &groups);
+    // A picture under the view, on a small screen of its own.
+    let of = model.groups[1];
+    let under = Pose { at: [0.0, -0.4, 0.01], scale: [0.9, 0.2, 1.0], ..Pose::IDENTITY };
+    model.groups.push(Placed { part: model.parts.len() as u8, material: Material::Screen(1), ..of });
+    model.parts.push(Part { parent: Some(of.part), rest: under, ..model.parts[usize::from(of.part)] });
+    model.screens.push(models::Screen { name: "under".into(), ..model.screens[0].clone() });
+    groups.push(groups[1].clone());
+    let thing = |node, at, material| {
+        let (model, group) = cube(material, Detail::High);
+        let turn = Quat::from_rotation_vector([0.4, 0.6, 0.0]);
+        let pose = Pose { at, turn: [turn.x, turn.y, turn.z, turn.w], scale: [0.5; 3] };
+        Thing { node, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
+    };
+    // Two parts of many triangles, a small ball on a large one, that are before it here and there only.
+    let (mut balls, group) = ball(0.3, PI);
+    let on_it = Pose { at: [0.1, 0.1, 0.1], scale: [0.4; 3], ..Pose::IDENTITY };
+    balls.parts.push(Part { parent: Some(0), rest: on_it, ..balls.parts[0] });
+    balls.groups.push(Placed { part: 1, ..balls.groups[0] });
+    let group = Arc::new(group);
+    let pose = Pose { at: [-0.05, 0.15, -1.5], scale: [0.5; 3], ..Pose::IDENTITY };
+    let balls =
+        Thing { node: 6, nth: 6, model: Arc::new(balls), groups: vec![group.clone(), group], pose, in_sky: false };
+    // Before the sharp one, through it, behind it, and where it is not.
+    let all = [
+        balls,
+        Thing { model: Arc::new(model), groups, ..thing(0, [0.0, -0.4, -2.6], Material::Metal) },
+        thing(2, [0.35, -0.5, -2.0], Material::Glows),
+        thing(3, [-0.3, -0.35, -2.7], Material::Satin),
+        thing(4, [0.1, 0.0, -3.6], Material::Glows),
+        thing(5, [1.6, -0.4, -2.6], Material::Satin),
+    ];
+    let mut things = Things::new(true, all);
+    things.small = Some(small);
+    let pink = painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]);
+    things.pictures = [Fills { screen: "under".into(), ..fills(0, &pink) }].into();
+    let world = begun(&card, &gpu, &things);
+    let [width, height] = [2560, 720];
+    let nothing = Panels::default();
+    let scene =
+        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, Some([width, height]), &nothing) };
+    hung(&card, &gpu, &scene, &world);
+    let (dmabuf, frame, shows) = dumb(&card, width, height);
+    let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let all = || (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+    let whole: Vec<_> = all().map(|(x, y)| rgb(shows(x, y))).collect();
+    let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
+    gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let is_sharp = |x, y| shows(x, y)[3] == 255;
+    let is = |x, y| rgb(if is_sharp(x, y) { shows(x, y) } else { behind(x / 2, y / 2) });
+    write("sharp", [width, height], is);
+    let one = |x: u32, y: u32| whole[(y * width + x) as usize];
+    let sharp: Vec<_> = all().filter(|&(x, y)| is_sharp(x, y)).collect();
+    let wrong = sharp.iter().filter(|&&(x, y)| !near(is(x, y), one(x, y))).count();
+    assert!(sharp.len() > 20_000 && wrong == 0, "{wrong} of {}", sharp.len());
+    let is_pink = |&&(x, y): &&(u32, u32)| near(is(x, y), [255, 0, 255]);
+    assert!(sharp.iter().filter(is_pink).count() > 500, "the picture is as sharp");
+    // What else differs is at an edge, but for a pixel here and there.
+    let far = |a: [u8; 3], b: [u8; 3]| (0..3).any(|n| a[n].abs_diff(b[n]) > 40);
+    let is_edge = |x: u32, y: u32| {
+        let about = |at: u32, end: u32| at.saturating_sub(2)..(at + 3).min(end);
+        about(y, height).any(|v| about(x, width).any(|u| far(one(u, v), one(x, y)) || is_sharp(u, v)))
+    };
+    let odd: Vec<_> = all().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
+    assert!(odd.len() < 10, "{odd:?}");
+    // Behind the panels it is missing, until the world gives way.
+    let before = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    world.gives_way(1, Duration::ZERO);
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let after = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    assert!(after + 20_000 < before, "{after}, {before}");
 }
