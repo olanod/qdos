@@ -150,7 +150,7 @@ impl Page {
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
         match self.open {
-            true => goes_back(sign, Message::Opens(false)),
+            true => goes_back(view::identified(closes(), sign), Message::Opens(false)),
             false => sign.command(Command::new("open", "Open", Message::Opens(true))?)?.invoke("open"),
         }
     }
@@ -159,7 +159,7 @@ impl Page {
     fn parts(&self) -> Node<Message> {
         let mut parts = view::column().gap(0.75);
         if let Some(listens) = self.listens() {
-            let switch = view::identified(first(), view::switch("", listens, Message::Listens));
+            let switch = view::switch("", listens, Message::Listens);
             let microphone = view::text("Microphone").icon(Icon::Microphone).grow(1.0);
             parts =
                 parts.row(|row| row.align(CrossAlign::Center).child(microphone).child(switch)).child(view::separator());
@@ -174,7 +174,6 @@ impl Page {
             view::button(says, Message::Press(power)).icon(icon).variant(variant).build().width_units(15.5)
         };
         let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Restarting"]);
-        let restart = if self.listens().is_none() { view::identified(first(), restart) } else { restart };
         let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Switching off"]);
         let parts = parts.row(|row| row.gap(1.0).child(restart).child(off));
         let parts = if matches!(self.power, Asks::Refused) { parts.text("The system refused that.") } else { parts };
@@ -187,9 +186,9 @@ impl Page {
     }
 }
 
-/// Where the focus is as it opens.
-fn first() -> Id {
-    Id::root("first")
+/// The sign while it is open, on which the focus is first: an Enter too many only closes it again.
+fn closes() -> Id {
+    Id::root("closes")
 }
 
 impl App for Page {
@@ -206,7 +205,7 @@ impl App for Page {
                 if self.open != open {
                     (self.open, self.power) = (open, Asks::Nothing);
                     if open {
-                        cx.focus(first());
+                        cx.focus(closes());
                     }
                 }
                 if self.menu.refused.swap(false, Ordering::Relaxed) {
@@ -214,6 +213,8 @@ impl App for Page {
                 }
             }
             Message::Opens(open) => self.menu.opens(open),
+            // What came right behind the Escape that closed it.
+            Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => {}
             Message::Listens(listens) => self.voice.mute(!listens),
             Message::Press(power) => match self.power {
                 Asks::Once(pressed, at) if pressed == power => {
@@ -258,7 +259,8 @@ mod tests {
     }
 
     /// Restart and switch off each take a second press of the same, not at once, and once: the first alone is
-    /// forgotten after a while, or as the menu closes. One that the system refused can be asked for again.
+    /// forgotten after a while, or as the menu closes, for what comes right behind that too. One that the system
+    /// refused can be asked for again.
     #[test]
     fn power_takes_a_second_press() {
         let (mut page, asked) = page(Voice::default());
@@ -272,6 +274,10 @@ mod tests {
                 once(&mut page, power, if between.is_none() { Duration::ZERO } else { TWICE });
                 if let Some(message) = between {
                     told(&mut page, message);
+                    if !page.menu.is_open() {
+                        told(&mut page, Message::Press(power));
+                        assert!(asked.try_recv().is_err());
+                    }
                     told(&mut page, Message::Look);
                     page.menu.opens(true);
                     told(&mut page, Message::Look);

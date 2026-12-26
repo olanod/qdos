@@ -292,10 +292,11 @@ fn run(connection: OwnedFd) -> Result<End> {
             views.put_back();
         }
         for _ in 0..if shows { told.selects } else { 0 } {
-            match gaze {
-                _ if views.select_menu(on_menu, keyboards.on_screen()) => {}
-                Some(gaze) => views.select(ahead, gaze, keyboards.on_screen()),
-                None => views.press_behind(),
+            if !views.select_menu(on_menu, keyboards.on_screen()) {
+                match gaze {
+                    Some(gaze) => views.select(ahead, gaze, keyboards.on_screen()),
+                    None => views.press_behind(),
+                }
             }
         }
         for typed in keyboards.read(typed) {

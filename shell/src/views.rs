@@ -416,8 +416,9 @@ struct AppView {
     left: bool,
     /// Whether it is the one ahead, or was and its thread is still to be told that it isn't.
     ahead: bool,
-    /// Whether its thread was told last to say that the keys are for no view.
+    /// Whether its thread was told last to say that the keys are for no view, and that they are for the menu.
     says_lost: bool,
+    hides_focus: bool,
     /// How often its app was asked to close since the user last did anything in a view, if it was
     /// asked at all; and as its thread was told last, or its panel says if that ended.
     asked: Option<usize>,
@@ -460,6 +461,8 @@ enum Input {
     StopTyping,
     /// Whether the view is to say that the keys are for none.
     SayLost(bool),
+    /// Whether the keys are for the shell's own menu, for the focus not to show here too.
+    HideFocus(bool),
     /// How often the app was asked to close, for the view to say: once more, unless it is none.
     Asked(usize),
     /// The panels that stand elsewhere have these sizes now, and whether the app is named there.
@@ -716,7 +719,9 @@ impl Views {
     /// do: whether so. One beside it, while it is open, only closes it. It cuts nothing that is said.
     pub fn select_menu(&mut self, aim: Option<Aim>, keymap: Option<Keymap>) -> bool {
         match (self.open_menu(), aim) {
-            (Some(own), Some(aim)) => _ = own.view.give(Input::Select { aim, keymap, at: Instant::now() }),
+            (Some(own), Some(aim)) => {
+                self.lost = !own.view.give(Input::Select { aim, keymap, at: Instant::now() });
+            }
             (Some(own), None) => own.menu.opens(false),
             // It is only its sign.
             (None, Some(_)) => self.opens_menu(),
@@ -841,7 +846,14 @@ impl Views {
 
     /// Has the user heard from now on where a key would go, in this `language`; or if they are already,
     /// mutes it, for all fields.
+    /// While the menu is open it works the switch there.
     fn speak(&mut self, ahead: usize, language: Language) {
+        if self.open_menu().is_some() {
+            if self.voice.can_hear() {
+                self.voice.mute(!self.voice.is_muted());
+            }
+            return;
+        }
         self.press(ahead, false, false, |faced| Input::Speak { language, faced });
     }
 
@@ -982,11 +994,12 @@ impl Views {
     /// each what sizes the panels that stand elsewhere have, and whether its app is named there, as it is
     /// unless no other has a view. A view whose thread has many inputs waiting is told later, as it is that
     /// the user left, or closes the window: at the next call, which is due if this is false. While the menu is
-    /// open the look is on none.
+    /// open the look is on none, and no focus shows but the menu's.
     pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
         let menu = self.open_menu().map(|own| own.view.shared.clone());
         let aim = aim.filter(|_| menu.is_none());
+        let on_menu = menu.is_some();
         let is_lost = |shared: &Arc<Shared>| shared.lost.load(Ordering::Relaxed);
         let lost = self.lost || menu.or(self.last.clone()).as_ref().is_some_and(is_lost);
         let named = self.views.iter().flatten().count() > 1;
@@ -1000,12 +1013,15 @@ impl Views {
             if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
                 view.says_lost = lost;
             }
+            if view.hides_focus != on_menu && view.inputs.give(Input::HideFocus(on_menu)) {
+                view.hides_focus = on_menu;
+            }
             if view.told_sizes != sizes && view.inputs.give(Input::Sizes(self.sizes, named)) {
                 view.told_sizes = sizes;
             }
             let asked = view.tell_asked();
             told &= !view.left && looks && view.says_lost == lost && asked;
-            told &= view.told_sizes == sizes && view.ahead == (panel == ahead);
+            told &= view.hides_focus == on_menu && view.told_sizes == sizes && view.ahead == (panel == ahead);
         }
         told
     }
@@ -1230,6 +1246,7 @@ impl Viewer {
             left: false,
             ahead: false,
             says_lost: false,
+            hides_focus: false,
             asked: None,
             told_asked: 0,
             warned: false,
@@ -1776,6 +1793,7 @@ impl Viewer {
                 // Until it shows, a notice is all there is.
                 drawn |= self.shown.is_some();
             }
+            Input::HideFocus(hides) => self.kept.hide_focus(hides),
             Input::Asked(times) => {
                 self.asked = times;
                 // Only of what it was told all of: one with no room for that is asked again at
@@ -2323,10 +2341,6 @@ impl Viewer {
     /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
-        // The menu's sign has no focus while the user is elsewhere.
-        if self.menu.as_ref().is_some_and(|(menu, _)| !menu.is_open()) && self.aim.is_none() {
-            self.kept.focus_on(None);
-        }
         loop {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
@@ -2611,7 +2625,7 @@ pub(crate) mod tests {
 
     use glasses::Quat;
     use models::{Detail, Material};
-    use panels::DIP;
+    use panels::{DIP, Raised};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -4745,6 +4759,7 @@ pub(crate) mod tests {
             left: false,
             ahead: false,
             says_lost: false,
+            hides_focus: false,
             asked: None,
             told_asked: 0,
             warned: false,
@@ -5952,20 +5967,29 @@ pub(crate) mod tests {
     }
 
     /// While the menu is open the keys are for it alone. Meta+S and Escape close it, and then they are for the panel
-    /// ahead, whichever the user typed in before, and go on in its field. It opens each time with the focus in it.
+    /// ahead, whichever the user typed in before, and go on in its field. It opens each time with the focus on its sign,
+    /// and that is the only one that shows.
     #[test]
     fn the_keys_are_for_the_menu_while_it_is_open() {
         let (mut two, _) = with_menu();
         two.keys(0, &[Key::Char('a')]);
         two.gets(0, "a", 0);
-        let focus = |two: &Two| two.views.menu().unwrap().levels[0].rising.len();
-        for close in [Typed::Menu, Typed::Key { key: Key::Escape, repeat: false }] {
+        let focuses = |two: &Two| {
+            let has_focus = |(raised, _): &(Raised, Went)| raised.most > raised.rest;
+            [two.views.menu(), two.views.shown()[0].clone()]
+                .map(|shown| shown.unwrap().levels[0].rising.iter().any(has_focus))
+        };
+        let keys = [Key::Escape, Key::Enter].map(|key| Typed::Key { key, repeat: false });
+        for close in keys.into_iter().chain([Typed::Menu]) {
             two.views.typed(0, Typed::Menu);
             shows_menu(&mut two, true);
-            two.until(|two, _| focus(two) > 0);
-            two.keys(0, &[Key::Char('b'), Key::Tab]);
+            assert!(two.views.gaze(0, None));
+            two.until(|two, _| focuses(two) == [true, false]);
+            two.keys(0, &[Key::Char('b')]);
             two.views.typed(0, close);
             shows_menu(&mut two, false);
+            assert!(two.views.gaze(0, None));
+            two.until(|two, _| focuses(two) == [false, true]);
         }
         two.keys(1, &[Key::Char('c')]);
         two.gets(1, "c", 0);
@@ -6003,8 +6027,8 @@ pub(crate) mod tests {
         shows_menu(&mut two, true);
     }
 
-    /// The menu has no part for a microphone that isn't there; and its sign says that it is muted, which Ctrl+Space
-    /// does too.
+    /// The menu has no part for a microphone that isn't there; and its sign says that it is muted. While it is open
+    /// Ctrl+Space mutes it, and no more.
     #[test]
     fn the_menu_says_that_the_microphone_is_muted() {
         let (mut two, _) = with_menu();
@@ -6015,6 +6039,11 @@ pub(crate) mod tests {
             two.views.voice.mute(muted);
             two.views.gaze_menu(0, None);
             two.until(|two, _| (signs(two) > one) == more);
+        }
+        two.views.typed(0, Typed::Menu);
+        for muted in [true, false] {
+            two.views.typed(0, Typed::speak(false));
+            assert_eq!(two.views.voice.is_muted(), muted);
         }
     }
 

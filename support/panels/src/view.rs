@@ -757,8 +757,8 @@ impl Layout {
         let (stands, more) = self.stands(kept);
         let mut drawing = Drawing {
             layout: self,
+            focused: focused.filter(|_| !kept.hides_focus),
             kept,
-            focused,
             offsets,
             pen: Pen {
                 level: Level::default(),
