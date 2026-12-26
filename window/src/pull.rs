@@ -27,7 +27,7 @@ impl Pulling {
         Pulling { went: vec![(now, [0.0; 3])], is_news: false, until: None }
     }
 
-    fn by(&self) -> [f32; 3] {
+    pub fn by(&self) -> [f32; 3] {
         self.went.last().map_or([0.0; 3], |&(_, by)| by)
     }
 

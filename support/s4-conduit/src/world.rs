@@ -185,7 +185,7 @@ pub fn arrives<M>(
 /// How the user pulls at a world, by whatever they do it with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pull {
-    /// How far they did since they began.
+    /// How far they did since they began: not at all as they take hold of it, or if they only press.
     pub by: Move,
     /// How fast as they let go, in a second; none until then.
     pub speed: Option<Move>,
@@ -216,6 +216,10 @@ impl From<Move> for [f32; 3] {
 /// The same `world`, but its app is told as the user pulls at it where no panel is, by the message that `map` makes of
 /// each [`Pull`]: with a finger or a mouse's button, two fingers, or a wheel. What the world does then is the app's to
 /// say, as by a way without any time ([`goes`]).
+///
+/// The first is as a finger or the button is put down there, with no way yet. Whatever the world does by itself should
+/// stop then until the end, as nothing is to move under a finger. So the app hears of each press beside the panels too,
+/// also of one on a [`screen`](Thing::screen), which is pressed all the same: an end with no way and no speed.
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
 /// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
