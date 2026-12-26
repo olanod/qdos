@@ -462,6 +462,8 @@ pub struct Thing {
     pub groups: Vec<Arc<Group>>,
     /// Where it stands in its world, with y up and what is ahead towards -z.
     pub pose: Pose,
+    /// Whether that is from the eye wherever its world is seen from.
+    pub in_sky: bool,
 }
 
 /// What of a world stays as its things change: its sky and its floor, what draws these, shades and
@@ -558,15 +560,22 @@ impl Ground {
         let ends = shapes.iter().flatten().next().ok_or("nothing of it is to be seen")?.ends;
         let (under, about) = (Shade::under(ends), is_about(ends, things.seen.is_some()));
         let mut shade = None;
-        if things.floor && !about && under[0].dark > 0.0 {
+        if things.floor && !about && !thing.in_sky && under[0].dark > 0.0 {
             shade = Shade::fitted(under, &mut room.shaded);
             if shade.is_none() {
                 faults.push(format!("thing {} of the world has no shade: there is too much of it already", thing.nth));
             }
         }
         let takes = shapes.each_ref().map(|shape| Some(shape.as_ref()?.takes()));
-        let weighs =
-            Weighs { nth: thing.nth, takes, shaded: shade.is_some(), middle: middle(ends), size: size(ends), about };
+        let weighs = Weighs {
+            nth: thing.nth,
+            takes,
+            shaded: shade.is_some(),
+            middle: middle(ends),
+            in_sky: thing.in_sky,
+            size: size(ends),
+            about,
+        };
         let (device, memory) = (&self.device, &self.memory);
         // SAFETY: its device, which is valid; no padding in a `Shade` or a `Corner`: they are of floats, and
         // of four bytes.
@@ -776,10 +785,11 @@ impl World {
         let gives = lock(&self.gives);
         let (small, mut opening) = (lock(&self.small).clone().filter(|_| step < gives.view), None);
         let high = in_high(&self.weighs, &gives, step, &seen);
-        let ([seen, _], from) = (seen, Place::new(&seen[0]));
+        let [world, sky] = [&seen[0], &Pose::IDENTITY].map(|from| (Place::new(from), from.scale[0]));
         let each = gives.gone.iter().zip(high);
         for (stands, (&gone, high)) in lock(&self.stands).iter_mut().zip(each) {
             stands.high = high;
+            let (from, scale) = if stands.in_sky { &sky } else { &world };
             let Stands { node, model, pose, plays, moves, .. } = stands;
             let (to, rest) = left.split_at_mut(model.parts.len());
             left = rest;
@@ -794,7 +804,7 @@ impl World {
                     opening = screen.and_then(|_| small.at(&places, calm));
                 }
             }
-            stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
+            stands.ball = (from.at(stands.pose.at), scale * stands.reach);
         }
         self.goes_on.store(goes_on, Ordering::Relaxed);
         lock(&self.opening).clone_from(&opening);
@@ -918,6 +928,7 @@ struct Stands {
     nth: usize,
     model: Arc<Model>,
     pose: Pose,
+    in_sky: bool,
     plays: Plays,
     moves: Moves,
     meshes: Meshes,
@@ -931,9 +942,9 @@ struct Stands {
 impl Stands {
     /// At rest, until it is told what it plays.
     fn new(thing: &Thing, meshes: Meshes) -> Stands {
-        let &Thing { node, nth, ref model, pose, .. } = thing;
+        let &Thing { node, nth, ref model, pose, in_sky, .. } = thing;
         let (model, plays, moves, reach) = (model.clone(), Plays::default(), Moves::default(), thing.reach());
-        Stands { node, nth, model, pose, plays, moves, meshes, reach, ball: ([0.0; 3], 0.0), high: false }
+        Stands { node, nth, model, pose, in_sky, plays, moves, meshes, reach, ball: ([0.0; 3], 0.0), high: false }
     }
 
     fn detail(&self) -> Option<&Drawn> {
@@ -965,8 +976,9 @@ struct Weighs {
     /// How many corners and triangles it has in high detail and in low, as far as it has them.
     takes: [Option<[usize; 2]>; 2],
     shaded: bool,
-    /// Where its middle is in the world, and how long its longest side.
+    /// Where its middle is in the world, or from the eye if it is in the sky, and how long its longest side.
     middle: [f32; 3],
+    in_sky: bool,
     size: f32,
     /// Whether the viewer is on, in or under it.
     about: bool,
@@ -1046,7 +1058,10 @@ fn in_high(things: &[Weighs], gives: &Gives, step: usize, seen: &[Pose; 2]) -> V
     let [away, then] = seen.each_ref().map(|seen| {
         let from = Place::new(seen);
         // In the metres of who sees it, to the size of the world.
-        things.iter().map(|thing| away(from.at(thing.middle)) / seen.scale[0]).collect::<Vec<_>>()
+        let far = |thing: &Weighs| {
+            if thing.in_sky { away(thing.middle) } else { away(from.at(thing.middle)) / seen.scale[0] }
+        };
+        things.iter().map(far).collect::<Vec<_>>()
     });
     let mut left = things
         .iter()
@@ -1075,7 +1090,7 @@ impl Thing {
     /// Whether it is this one, of the same files and in the same place, whatever it plays.
     pub fn is(&self, other: &Thing) -> bool {
         let same = |(one, other): (&Arc<Group>, &Arc<Group>)| Arc::ptr_eq(one, other);
-        (self.node, self.nth, self.pose) == (other.node, other.nth, other.pose)
+        (self.node, self.nth, self.pose, self.in_sky) == (other.node, other.nth, other.pose, other.in_sky)
             && Arc::ptr_eq(&self.model, &other.model)
             && self.groups.len() == other.groups.len()
             && self.groups.iter().zip(&other.groups).all(same)
@@ -1324,7 +1339,7 @@ pub(crate) mod tests {
 
     fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
         let groups = groups.iter().map(|&group| Arc::new(group.clone())).collect();
-        Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups, pose }
+        Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups, pose, in_sky: false }
     }
 
     /// A thing that has both details is kept in both if it looks large, by its size as by its distance, or may be
@@ -1363,6 +1378,7 @@ pub(crate) mod tests {
             takes: [Some([high, high]), Some([100, 100])],
             shaded: false,
             middle: [4.0 * nth as f32, 0.0, 0.0],
+            in_sky: false,
             size: 1.8,
             about: nth == 1,
         };
@@ -1491,6 +1507,7 @@ pub(crate) mod tests {
             takes: triangles.map(|triangles| triangles.map(|n| [n; 2])),
             shaded: nth < 4,
             middle: [0.0; 3],
+            in_sky: false,
             size: 1.0,
             about: nth == 5,
         };

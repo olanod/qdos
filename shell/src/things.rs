@@ -119,7 +119,7 @@ impl Stands {
                     waits = true;
                     let last = self.shows.iter().find(|(shown, _)| shown.node == named.node);
                     let there = |((shown, last), pose): (&(Named, Thing), _)| {
-                        (shown.clone(), Thing { nth, pose, ..last.clone() })
+                        (shown.clone(), Thing { nth, pose, in_sky: named.in_sky, ..last.clone() })
                     };
                     shows.extend(last.zip(named.pose).map(there));
                 }
@@ -172,7 +172,7 @@ impl Stands {
     }
 
     /// The `nth` thing, if all its files are there, or why it will never be drawn.
-    fn whole(&self, nth: usize, &Named { node, ref files, pose, .. }: &Named) -> Option<Result<Thing, &str>> {
+    fn whole(&self, nth: usize, &Named { node, ref files, pose, in_sky, .. }: &Named) -> Option<Result<Thing, &str>> {
         let (Some((model, names)), Some(pose)) = (files.split_first(), pose) else {
             return Some(Err("the document has no files for it, or no pose"));
         };
@@ -190,7 +190,7 @@ impl Stands {
             File::Refused(why) => Some(Err(why.as_str())),
         };
         let groups = names.iter().map(group).collect::<Option<Result<_, _>>>()?;
-        Some(groups.map(|groups| Thing { node, nth, model, groups, pose }))
+        Some(groups.map(|groups| Thing { node, nth, model, groups, pose, in_sky }))
     }
 }
 
@@ -219,6 +219,7 @@ mod tests {
             node,
             files: files.iter().map(|file| name(file)).collect(),
             pose,
+            in_sky: false,
             plays: Plays::default(),
             screen: None,
         }
@@ -264,6 +265,19 @@ mod tests {
         // One that was on its way as the world went.
         assert!(stands.came(name(&metal[1]), &Bytes(metal[1].clone())).is_none());
         assert!(shows(stands.named(world(vec![thing(7, &metal, 2.0)]))).is_empty(), "nothing is kept of a world gone");
+    }
+
+    /// It stands in the sky from when its app says so, also while it still shows as before, and no longer.
+    #[test]
+    fn a_thing_goes_to_the_sky_and_back() {
+        let [satin, metal] = [Material::Satin, Material::Metal].map(files);
+        let mut stands = Stands::default();
+        stands.named(world(vec![thing(7, &satin, 1.0)]));
+        satin.iter().for_each(|file| _ = came(&mut stands, file));
+        for (files, in_sky) in [(&satin, true), (&metal, true), (&satin, false)] {
+            let things = stands.named(world(vec![Named { in_sky, ..thing(7, files, 1.0) }])).unwrap();
+            assert_eq!(things.iter().map(|thing| thing.in_sky).collect::<Vec<_>>(), [in_sky]);
+        }
     }
 
     /// One that is nowhere for a while keeps its files, which no app sends again, and comes back as it is
