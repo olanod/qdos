@@ -26,7 +26,7 @@ use crate::{
     hand::Held,
     kinds::RATIO,
     layout::{Item, Layout, Version, What, first},
-    over::Over,
+    over::{Over, Stand},
     press::Does,
     typing::{TYPED, Typing},
 };
@@ -42,6 +42,8 @@ pub struct Kept {
     /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
     beside: Option<NodeId>,
+    /// Where the focus was as last drawn, for the keys to go on from once its target is gone or switched off.
+    pub(crate) place: Option<Place>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,
     /// The node beside which the user has something open, as a menu, for the focus to be in.
@@ -88,6 +90,28 @@ pub struct Kept {
     /// closed, or the user began to type or stopped, since the view was last drawn;
     /// or something was pressed, or let go.
     pub(crate) redraw: bool,
+}
+
+/// The place of a target, with its group ([`Press::group`]), in the layout `drawn_in`: between the targets just
+/// before and after it. It is lost once both of these go or change, as on another page.
+pub(crate) struct Place {
+    target: Target,
+    pub group: NodeId,
+    before: Option<Target>,
+    after: Option<Target>,
+    drawn_in: Version,
+}
+
+impl Place {
+    /// Where it is in `layout`, by index, if one beside it is there: at what has the id of the target, on or off, or
+    /// else by that one. What Tab goes to is from there on.
+    pub fn at(&self, layout: &Layout) -> Option<usize> {
+        let after = || layout.place(self.before?).map(|at| at + 1);
+        let beside = after().or_else(|| layout.place(self.after?));
+        let is_it = |item: &Item| item.is(self.target) || item.disabled && item.node == Some(self.target.node);
+        let here = layout.items.iter().position(is_it);
+        here.filter(|_| beside.is_some()).or(beside)
+    }
 }
 
 /// What the user gave a node, a value or a text, which shows until the app answers.
@@ -236,7 +260,7 @@ impl Kept {
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
             self.put_back();
-            (self.focus, self.moved) = (to, true);
+            (self.focus, self.moved, self.place) = (to, true, None);
             self.typing = Typing { on: self.typing.on, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
                 self.shut();
@@ -443,6 +467,12 @@ impl Kept {
         for scroll in self.scrolls.values_mut() {
             scroll.told.take_if(|(seen, by)| lost(by, seen.node));
         }
+        if let Some(Place { target, before, after, drawn_in, .. }) = &mut self.place {
+            // On another page, another may have the id of one that was beside it.
+            let other = |by: &mut Target| by.node != target.node && !drawn_in.means_the_same(by.node, documents);
+            before.take_if(other);
+            after.take_if(other);
+        }
     }
 
     /// Goes on with `layout`, a newer one of the view. A value given in another that still waits
@@ -450,11 +480,12 @@ impl Kept {
     /// on its target while the user can get at it there; and then with the collection it was in
     /// ([`Kept::pill_around`]), or on what opened what it was in. Once something is over all
     /// else, what was open closes, and the focus goes in that, to its close, or else its first
-    /// target; and once nothing is, back to where it was. The app is not told of what it asked
-    /// for, but of what came of it otherwise. While the user is typing no app moves the focus, by
-    /// asking, by another document, by what goes or by what comes over the rest: what they type
-    /// there shows and goes nowhere else. Where it is once they are done, under what came over,
-    /// is in [`keys`](crate::keys).
+    /// target; and once nothing is, back to where it was. Else nothing has it, so that no key
+    /// presses what the user did not go to: Tab and the arrows go on from its [`Place`]. The app is
+    /// not told of what it asked for, but of what came of it otherwise. While the user is typing no
+    /// app moves the focus, by asking, by another document, by what goes or by what comes over the
+    /// rest: what they type there shows and goes nowhere else. Where it is once they are done, under
+    /// what came over, is in [`keys`](crate::keys).
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         // And one given since `received`, in the layout before this one.
         self.values.retain(|_, given| !given.is_due() || given.given_in == layout.version);
@@ -479,6 +510,7 @@ impl Kept {
         if other || self.held.is_some_and(|held| layout.steps(held.node).is_none()) {
             self.put_back();
         }
+        self.place.take_if(|place| asks || other || place.at(layout).is_none());
         let still = self.focus.filter(|&target| layout.place(target).is_some());
         if self.typing.on {
             self.before = match over_all {
@@ -486,14 +518,14 @@ impl Kept {
                 // Only if their field went with it does the focus go back, once they are done.
                 None => self.before.filter(|_| still.is_none()),
             };
-            return self.focus_on(still.filter(|_| !other));
+            return self.stays_on(still.filter(|_| !other));
         }
         let to = match layout.asked {
             Some(node) if asks => layout.entry(node, self),
-            _ => still.or_else(|| self.pill_around(layout)).or_else(|| self.opener(layout)),
+            _ => still.or_else(|| self.pill_around(layout)).or_else(|| self.opener(layout, &stands)),
         };
         let live = layout.live(&stands);
-        let here = |target: &Target| live.iter().any(|item| item.is(*target));
+        let here = |target: &Target| live.iter().any(|(_, item)| item.is(*target));
         let mut to = to.filter(here);
         match over_all {
             Some(node) if changes => {
@@ -508,7 +540,14 @@ impl Kept {
             Some(_) => {}
             None => to = to.or(self.before.take().filter(here)),
         }
+        self.stays_on(to);
+    }
+
+    /// Moves the focus `to` a target, or to none, and keeps its place then.
+    fn stays_on(&mut self, to: Option<Target>) {
+        let place = self.place.take();
         self.focus_on(to);
+        self.place = place;
     }
 
     /// The pill of the scroll the focus was in, if it has any and `layout` still has the
@@ -522,21 +561,34 @@ impl Kept {
     }
 
     /// What opened what the focus was in, if the focus was in what is beside something and
-    /// `layout` still has that.
-    fn opener(&self, layout: &Layout) -> Option<Target> {
+    /// `layout` still has that; but if the app has the other there still, on one of `stands`, none.
+    fn opener(&self, layout: &Layout, stands: &[Stand]) -> Option<Target> {
         let node = self.beside.filter(|_| self.focus.is_some())?;
         let at = layout.items.iter().position(|item| item.node == Some(node))?;
+        let mut roots = stands.iter().filter_map(|stand| layout.items.get(stand.root?));
+        if !self.any_opened() && roots.any(|root| root.parent == Some(at)) {
+            return None;
+        }
         Some(layout.presses_in(at..layout.items.get(at)?.end).next()?.target)
     }
 
     /// Takes it that the focus is in the scroll that `layout` has around it, if any, and in
-    /// what is beside something.
+    /// what is beside something, and at its place among what can be pressed.
     pub(crate) fn drawn(&mut self, layout: &Layout) {
         let around = || self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
         let scroll = around().find(|item| item.what == What::Scroll).and_then(|item| item.node);
         let over = around().find(|item| item.over.is_some());
         let beside = over.filter(|over| matches!(over.over, Some(Over::Beside(_)))).and_then(|over| over.parent);
         (self.around, self.beside) = (scroll, beside.and_then(|at| layout.items.get(at)?.node));
+        if let Some(target) = self.focus {
+            let presses = layout.presses(self);
+            let at = presses.iter().position(|press| press.target == target);
+            self.place = at.and_then(|at| {
+                let by = |at: usize| presses.get(at).map(|press| press.target);
+                let (before, after) = (at.checked_sub(1).and_then(by), by(at + 1));
+                Some(Place { target, group: presses.get(at)?.group, before, after, drawn_in: layout.version })
+            });
+        }
         (self.moved, self.redraw) = (false, false);
     }
 
@@ -791,5 +843,175 @@ mod tests {
         assert_eq!(told(Some(bar), false), (node("b"), Some(UiEvent::Focus { node: node("b") })));
         assert_eq!(told(node("c"), false), (node("c"), None));
         assert_eq!(told(node("c"), true), (None, Some(UiEvent::Focus { node: None })));
+    }
+
+    /// The label of what has the focus in `layout`, as `kept` has it once that is drawn.
+    fn on(layout: &Layout, kept: &mut Kept) -> Option<String> {
+        layout.draw(kept);
+        let at = layout.place(kept.focus()?)?;
+        let mut inside = layout.items[at..layout.items[at].end].iter();
+        inside.find_map(|item| item.what.text().map(|text| text.text.to_string()))
+    }
+
+    /// `kept` of someone who went by keys to `label` in `document`.
+    fn gone_to(document: &Document, label: &str) -> Kept {
+        let (layout, mut kept) = (laid_out(document), Kept::default());
+        typed(&layout, &mut kept, &[Key::Tab]);
+        kept.focus_on(around(&layout, label).target());
+        layout.draw(&mut kept);
+        kept
+    }
+
+    /// `next` as it comes after `document`, in the order the shell goes by, drawn.
+    fn comes(document: &Document, next: &Document, kept: &mut Kept) -> Layout {
+        let mut documents = stored(document, 1, 0);
+        documents.adopt(Document { revision: 2, ..next.clone() }).unwrap();
+        kept.received(&documents);
+        kept.settle(&documents);
+        let layout = laid_out(&Document { revision: 2, ..next.clone() });
+        layout.draw(kept);
+        layout
+    }
+
+    /// A page with these buttons, each with whether it is switched off, two of them in a bar.
+    fn page(composite: bool, [top, less, more, end]: [(&'static str, bool); 4]) -> Document {
+        let button = |(label, off): (&str, bool)| view::button(label.to_string(), ()).disabled(off);
+        let bar = view::row().child(button(less)).child(button(more));
+        let bar = if composite { bar.navigation_composite("bar").unwrap() } else { bar };
+        document(view::column().child(button(top)).child(bar).child(button(end)))
+    }
+
+    /// Once a button is switched off nothing has the focus, so Enter presses nothing, and Tab, Shift+Tab and the
+    /// arrows go on from its place: to the one beside it, though that comes on only then.
+    #[test]
+    fn the_keys_go_on_from_a_button_that_is_switched_off() {
+        for composite in [false, true] {
+            let before = page(composite, [("top", false), ("less", false), ("more", true), ("end", false)]);
+            let after = page(composite, [("top", false), ("less", true), ("more", false), ("end", false)]);
+            for (keys, to) in [
+                (&[Key::Tab][..], "more"),
+                (&[Key::Enter, Key::Space, Key::Enter, Key::Tab], "more"),
+                (&[Key::PageDown, Key::Tab, Key::Tab], "end"),
+                (&[Key::Right], "more"),
+                (&[Key::BackTab], "top"),
+                (&[Key::Left], "top"),
+            ] {
+                let mut kept = gone_to(&before, "less");
+                let after = comes(&before, &after, &mut kept);
+                assert_eq!(kept.focus(), None);
+                typed(&after, &mut kept, keys);
+                assert_eq!(on(&after, &mut kept).as_deref(), Some(to), "{composite} {keys:?}");
+            }
+        }
+        let all = page(false, ["top", "less", "more", "end"].map(|label| (label, false)));
+        let off = page(false, ["top", "less", "more", "end"].map(|label| (label, label == "end")));
+        let mut kept = gone_to(&all, "end");
+        let off = comes(&all, &off, &mut kept);
+        typed(&off, &mut kept, &[Key::Tab]);
+        assert_eq!(on(&off, &mut kept).as_deref(), Some("top"), "round to the first");
+    }
+
+    /// Nothing has the focus once anything is there again, be it the same or another, so Enter presses nothing: one
+    /// Tab goes to it.
+    #[test]
+    fn the_focus_does_not_come_back_by_itself() {
+        let bar = |label, off| page(false, [("top", false), (label, off), ("cancel", false), ("end", false)]);
+        let alone =
+            |label: &str, off| document(view::column().child(view::button(label.to_string(), ()).disabled(off)));
+        let rows = |labels: &[&'static str]| {
+            let rows = labels.iter().copied().map(ListItem::new).collect();
+            document(view::column().child(view::list(rows, |_| ()).build()).button("end", ()))
+        };
+        for ([first, then, last], from, to) in [
+            ([bar("join", false), bar("joining", true), bar("join", false)], "join", "join"),
+            ([bar("join", false), bar("joining", true), bar("forget", false)], "join", "forget"),
+            ([alone("join", false), alone("joining", true), alone("join", false)], "join", "join"),
+            ([rows(&["a", "b"]), rows(&["a"]), rows(&["a", "c"])], "b", "c"),
+        ] {
+            let mut kept = gone_to(&first, from);
+            comes(&first, &then, &mut kept);
+            let last = comes(&then, &last, &mut kept);
+            typed(&last, &mut kept, &[Key::Enter, Key::Space]);
+            assert_eq!(kept.focus(), None, "{from} {to}");
+            typed(&last, &mut kept, &[Key::Tab]);
+            assert_eq!(on(&last, &mut kept).as_deref(), Some(to));
+        }
+    }
+
+    /// From a row that went, the keys go on to those left, or to what comes after the list; and from a field, typed
+    /// in or not, to what is beside it, where nothing that was typed goes.
+    #[test]
+    fn the_keys_go_on_from_what_went() {
+        let rows = |count: usize| {
+            let rows = ["a", "b", "c"][..count].iter().copied().map(ListItem::new).collect();
+            document(view::column().child(view::list(rows, |_| ()).build()).button("end", ()))
+        };
+        for (left, key, to) in [(2, Key::Up, "b"), (2, Key::Tab, "end"), (0, Key::Tab, "end")] {
+            let mut kept = gone_to(&rows(3), "c");
+            let layout = comes(&rows(3), &rows(left), &mut kept);
+            assert_eq!(kept.focus(), None);
+            typed(&layout, &mut kept, &[key]);
+            assert_eq!(on(&layout, &mut kept).as_deref(), Some(to), "{left} {key:?}");
+        }
+
+        let with = document(view::column().button("a", ()).child(view::field("", |_| ())).button("b", ()));
+        let without = document(view::column().button("a", ()).button("b", ()));
+        for typed_in in [&[Key::Tab, Key::Tab][..], &[Key::Tab, Key::Tab, Key::Space]] {
+            let (layout, mut kept) = (laid_out(&with), Kept::default());
+            typed(&layout, &mut kept, typed_in);
+            let layout = comes(&with, &without, &mut kept);
+            assert_eq!(kept.focus(), None);
+            typed(&layout, &mut kept, &[Key::Tab]);
+            assert_eq!(on(&layout, &mut kept).as_deref(), Some("b"), "{typed_in:?}");
+            assert!(!kept.typing());
+        }
+    }
+
+    /// On another page the keys start anew, though it has the ids of the one before; and so they do in another
+    /// document, or once the app puts the focus elsewhere.
+    #[test]
+    fn the_keys_start_anew_on_another_page() {
+        let garden = document(view::column().button("beds", ()).button("sow", ()).child(view::field("", |_| ())));
+        let tools = document(view::column().button("rake", ()).button("hoe", ()).child(view::row().button("mow", ())));
+        let (layout, mut kept) = (laid_out(&garden), Kept::default());
+        typed(&layout, &mut kept, &[Key::Tab, Key::BackTab]);
+        let tools = comes(&garden, &tools, &mut kept);
+        typed(&tools, &mut kept, &[Key::Tab]);
+        assert_eq!(on(&tools, &mut kept).as_deref(), Some("rake"));
+        // One switched off that has the id of the target is not its place either.
+        let page_of = |labels: [&'static str; 4], off| page(false, labels.map(|label| (label, label == off)));
+        let garden = page_of(["beds", "sow", "dig", "end"], "");
+        let mut kept = gone_to(&garden, "sow");
+        let tools = comes(&garden, &page_of(["rake", "hoe", "mow", "last"], "hoe"), &mut kept);
+        typed(&tools, &mut kept, &[Key::Tab]);
+        assert_eq!(on(&tools, &mut kept).as_deref(), Some("rake"));
+        let [all, off] =
+            [false, true].map(|off| page(false, [("top", false), ("less", false), ("more", off), ("end", false)]));
+        let mut kept = gone_to(&all, "more");
+        let off = laid_out(&Document { document: 2, ..off });
+        assert_eq!(on(&off, &mut kept), None);
+        typed(&off, &mut kept, &[Key::Tab]);
+        assert_eq!(on(&off, &mut kept).as_deref(), Some("top"));
+    }
+
+    /// In a dialog, or a popover that stays, nothing has the focus either, and the keys go on in it.
+    #[test]
+    fn the_keys_go_on_in_what_is_over_the_rest() {
+        let content = |off| view::column().child(view::button("join", ()).disabled(off)).button("cancel", ());
+        let dialog = |off| view::dialog().body(content(off)).build();
+        let popover = |off| view::popover(view::button("open", ())).content(content(off)).build();
+        let page = |over: Node<()>| document(view::column().button("under", ()).child(over));
+        for [all, off] in [[dialog(false), dialog(true)], [popover(false), popover(true)]] {
+            let [all, off] = [all, off].map(page);
+            let mut kept = Kept::default();
+            laid_out(&all).draw(&mut kept);
+            typed(&laid_out(&all), &mut kept, &[Key::Tab]);
+            kept.focus_on(around(&laid_out(&all), "join").target());
+            laid_out(&all).draw(&mut kept);
+            let off = comes(&all, &off, &mut kept);
+            assert_eq!(kept.focus(), None);
+            typed(&off, &mut kept, &[Key::Tab]);
+            assert_eq!(on(&off, &mut kept).as_deref(), Some("cancel"));
+        }
     }
 }
