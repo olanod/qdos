@@ -2756,8 +2756,9 @@ pub(crate) mod tests {
 
     /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
     /// "Back", which goes with the second press of the other, and one that is called something else after its third.
+    /// And how often it hears of a pull: its world goes on by as much.
     #[derive(Default)]
-    struct Sign([usize; 2]);
+    struct Sign([usize; 3]);
 
     impl App for Sign {
         type Message = usize;
@@ -2765,7 +2766,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
             let (model, groups) = board();
             let body = Body::new(&model, &groups.each_ref()).unwrap();
-            let [back, next] = self.0;
+            let [back, next, pulls] = self.0;
             // As wide.
             let row = view::row().button(if next < 3 { "Spot" } else { "Stop" }, 1);
             let sign = view::column()
@@ -2774,7 +2775,9 @@ pub(crate) mod tests {
                 .text(format!("{} of 5, {back} back", next % 3))
                 .child(if next < 2 { row.button("Back", 0) } else { row });
             let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
-            s4_rui::View::new(view::column().button("Next", 0).child(world().unwrap().child(thing)))
+            let world = goes(without_floor().unwrap(), &[(right(pulls as f32), Duration::ZERO)]);
+            let world = pulled(world, |_| 2).unwrap().child(thing);
+            s4_rui::View::new(view::column().button("Next", 0).child(world))
         }
 
         fn update(&mut self, pressed: usize, _cx: &mut Cx<usize>) {
@@ -2846,6 +2849,30 @@ pub(crate) mod tests {
         assert_eq!(press(&mut steps, Some((beside, new))), (true, 3));
         assert!(small(&steps).nth != new, "the button says something else");
         assert!(world(&steps).are(&first));
+    }
+
+    /// A press on a screen in the world counts though the app is told first that the user has hold of that, and says
+    /// anew where it is.
+    #[test]
+    fn a_screen_is_pressed_in_a_world_that_is_held() {
+        let mut steps = Steps::connecting(0, Sign::default());
+        steps.settle();
+        steps.lay_out();
+        steps.settle();
+        let (now, nth) = (Instant::now(), steps.viewer.on_screen.as_ref().unwrap().small.nth);
+        let [.., next, _] = steps.viewer.on_screen.as_ref().unwrap().targets()[..] else { panic!() };
+        *steps.viewer.shared.pulls() = Some(Pulls { goes_on: true, ..Pulls::default() });
+        steps.viewer.shared.pulls().as_mut().unwrap().goes(pulls(0.0));
+        steps.viewer.report(&mut steps.client).unwrap();
+        // The app has said so before the press comes, and the view not taken that in.
+        (0..4).for_each(|_| assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(())));
+        let looks = Input::Behind(Some(Looked { at: next, nth }));
+        steps.viewer.input(&mut steps.client, [looks, Input::PressBehind], now).unwrap();
+        steps.viewer.shared.pulls().as_mut().unwrap().goes(ends(0.0));
+        steps.viewer.report(&mut steps.client).unwrap();
+        steps.settle();
+        let root = format!("{:?}", steps.client.documents().document().unwrap().root);
+        assert!(root.contains("1 of 5, 0 back"), "{root}");
     }
 
     /// The look and a press on a screen in the world are for the app whose world shows.
