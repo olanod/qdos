@@ -25,6 +25,7 @@ use tracing::{debug, info, warn};
 
 mod dhcp;
 pub mod link;
+pub mod packet;
 
 /// What the device side reports about a network interface.
 pub enum Iface {
