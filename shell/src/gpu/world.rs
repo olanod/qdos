@@ -5,7 +5,6 @@
 use std::{
     cmp::Reverse,
     f32::consts::{FRAC_PI_2, TAU},
-    ffi::CStr,
     mem,
     ops::{Deref, Range},
     sync::{
@@ -27,12 +26,12 @@ use scenery::{HIGHEST, HILLS, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
 use super::{
-    Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Staging, bytes, images, linear, mesh,
+    Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Shader, Staging, bytes, images, linear, mesh,
     moves::{Moves, Place},
     picture::{PART, lock},
     pipeline,
     screen::{Looked, Opening, Pane, Small},
-    set_layout,
+    set_layout, shader,
     sight::{Seen, Sight, shows},
     staged,
 };
@@ -42,8 +41,6 @@ use crate::{
     scene::Eye,
     watch::{self, Watch},
 };
-
-const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
 
 /// How far away the floor ends, all but in haze there, and the sky is, in metres. What is further is over the
 /// sky all the same, as that is drawn first and has no depth.
@@ -523,15 +520,23 @@ impl Ground {
             let mut ground = Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight };
             let sets = &[layout];
             for draws in [
-                draws(c"vs_sky", c"fs_sky"),
-                draws(c"vs_floor", c"fs_floor"),
-                Draws { bindings: &[Shade::BINDING], blended: true, ..draws(c"vs_shade", c"fs_shade") },
-                Draws { bindings: &[Corner::BINDING, Place::BINDING], closed: true, ..draws(c"vs_thing", c"fs_thing") },
+                draws(shader!("world", "vs_sky"), shader!("world", "fs_sky")),
+                draws(shader!("world", "vs_floor"), shader!("world", "fs_floor")),
+                Draws {
+                    bindings: &[Shade::BINDING],
+                    blended: true,
+                    ..draws(shader!("world", "vs_shade"), shader!("world", "fs_shade"))
+                },
+                Draws {
+                    bindings: &[Corner::BINDING, Place::BINDING],
+                    closed: true,
+                    ..draws(shader!("world", "vs_thing"), shader!("world", "fs_thing"))
+                },
                 Draws {
                     bindings: &[Corner::BINDING, Place::BINDING],
                     constants: size_of::<Pane>(),
                     blended: true,
-                    ..draws(c"vs_pane", c"fs_pane")
+                    ..draws(shader!("world", "vs_pane"), shader!("world", "fs_pane"))
                 },
             ] {
                 ground.pipelines.push(pipeline(&ground.device, render_pass, &Draws { sets, ..draws })?);
@@ -868,10 +873,10 @@ impl Drop for Ground {
 }
 
 /// How a layer of the world is drawn by these shaders: over what is, not blended, and without depth.
-const fn draws(vertex: &'static CStr, fragment: &'static CStr) -> Draws<'static> {
+const fn draws(vertex: Shader, fragment: Shader) -> Draws<'static> {
     let constants = size_of::<Told>();
     let bindings = &[Vertex::BINDING];
-    Draws { shaders: SHADERS, vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
+    Draws { vertex, fragment, constants, sets: &[], bindings, closed: false, blended: false }
 }
 
 /// The first of the `faults` in a line, and how many there are more.

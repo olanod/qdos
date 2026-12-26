@@ -81,9 +81,23 @@ const _: () =
 const STAGES: vk::ShaderStageFlags =
     vk::ShaderStageFlags::from_raw(vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw());
 
-/// The shaders, `quads.wgsl` and `boxes.wgsl` compiled by the build script.
-const QUAD_SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quads.spv"));
-const BOX_SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boxes.spv"));
+/// A shader: what it is called, for the log, and its SPIR-V, whose only entry point is `main`.
+#[derive(Clone, Copy)]
+struct Shader {
+    name: &'static str,
+    code: &'static [u8],
+}
+
+/// The [`Shader`] that is this function of `boxes.wgsl` and so on, as the build script compiled it.
+macro_rules! shader {
+    ($file:literal, $function:literal) => {
+        Shader {
+            name: concat!($file, ".", $function),
+            code: include_bytes!(concat!(env!("OUT_DIR"), "/shaders/", $file, ".", $function, ".spv")),
+        }
+    };
+}
+use shader;
 
 /// What it draws with: the display's buffers as dma-bufs, in their linear layout,
 /// handed back to the display, which waits for a sync file of the frame.
@@ -104,7 +118,8 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
-    /// The depth buffers' format.
+    /// The format of what it draws into, and that of the depth buffers.
+    format: vk::Format,
     depth_format: vk::Format,
     render_pass: vk::RenderPass,
     /// What draws the boxes, and the unit cube.
@@ -259,12 +274,12 @@ impl Gpu {
                 .iter()
                 .position(|family| family.queue_flags.contains(vk::QueueFlags::GRAPHICS))
                 .ok_or("the GPU lacks a graphics queue")? as u32;
-            Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)
+            Gpu::new(&instance, physical, family, &EXTENSIONS, FORMAT, atlas)
         }
     }
 
     /// `physical`, a GPU of `instance`, with its `extensions`, ready to draw on a queue of
-    /// `family`, `atlas` and the unit cube uploaded.
+    /// `family` into images of `format`, `atlas` and the unit cube uploaded.
     ///
     /// # Safety
     /// They are valid, and the family's queues draw.
@@ -273,6 +288,7 @@ impl Gpu {
         physical: vk::PhysicalDevice,
         family: u32,
         extensions: &[&CStr],
+        format: vk::Format,
         atlas: &Atlas,
     ) -> Result<Gpu> {
         // SAFETY: as in `open`.
@@ -298,15 +314,15 @@ impl Gpu {
             let (texture_layout, _) = set_layout(&device, 1, &sampler)?;
             let atlas = ManuallyDrop::new(images(&device, texture_layout, vec![texture])?);
             let depth_format = depth_format(instance, physical);
-            let render_pass = render_pass(&device, depth_format)?;
+            let render_pass = render_pass(&device, format, depth_format)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
             // A box's model is read by its columns. Its 7 attributes, from 2 bindings,
             // are within what every Vulkan GPU takes: 16 attributes, 16 bindings.
             let column = size_of::<[f32; 4]>();
             let boxes = Draws {
-                shaders: BOX_SHADERS,
-                vertex: c"vs_main",
+                vertex: shader!("boxes", "vs_main"),
+                fragment: shader!("boxes", "fs_main"),
                 constants: size_of::<Matrix>(),
                 sets: &[],
                 bindings: &[
@@ -328,12 +344,11 @@ impl Gpu {
                     },
                 ],
                 closed: true,
-                fragment: c"fs_main",
                 blended: false,
             };
             let quads = Draws {
-                shaders: QUAD_SHADERS,
-                vertex: c"vs_main",
+                vertex: shader!("quads", "vs_main"),
+                fragment: shader!("quads", "fs_main"),
                 constants: size_of::<Told>(),
                 sets: &[texture_layout],
                 bindings: &[Binding {
@@ -346,14 +361,14 @@ impl Gpu {
                     ],
                 }],
                 closed: false,
-                fragment: c"fs_main",
                 blended: true,
             };
-            let opaque = Draws { fragment: c"fs_opaque", blended: false, ..quads };
-            let pictured = Draws { fragment: c"fs_picture", ..quads };
+            let opaque = Draws { fragment: shader!("quads", "fs_opaque"), blended: false, ..quads };
+            let pictured = Draws { fragment: shader!("quads", "fs_picture"), ..quads };
             let made = |draws| pipeline(&device, render_pass, draws);
             let (boxes, opaque, blended, pictured) = (made(&boxes)?, made(&opaque)?, made(&quads)?, made(&pictured)?);
-            let on_screen = made(&Draws { vertex: c"vs_screen", fragment: c"fs_screen", ..quads })?;
+            let (vertex, fragment) = (shader!("quads", "vs_screen"), shader!("quads", "fs_screen"));
+            let on_screen = made(&Draws { vertex, fragment, ..quads })?;
             let reader = Reader::new(device.clone(), memory, texture_layout)?;
             let cube = ManuallyDrop::new(mesh(&device, &memory, &CUBE.0, &CUBE.1)?);
             Ok(Gpu {
@@ -363,6 +378,7 @@ impl Gpu {
                 memory,
                 memory_fd,
                 semaphore_fd,
+                format,
                 depth_format,
                 render_pass,
                 boxes,
@@ -459,7 +475,7 @@ impl Gpu {
         }
     }
 
-    /// `image`, of `extent` and `FORMAT`, to draw into, with a new depth buffer.
+    /// `image`, of `extent` and the `format`, to draw into, with a new depth buffer.
     ///
     /// # Safety
     /// `image` is of `device`, and bound to memory.
@@ -473,7 +489,7 @@ impl Gpu {
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
             let depth = local(device, &self.memory, self.depth_format, extent.into(), 1, usage)
                 .map_err(failed("a depth buffer"))?;
-            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, self.depth_format, DEPTH)?];
+            let views = [view(device, image, self.format, COLOR)?, view(device, depth.0, self.depth_format, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
@@ -1322,14 +1338,14 @@ unsafe fn depth_format(instance: &ash::Instance, physical: vk::PhysicalDevice) -
 ///
 /// # Safety
 /// `device` is valid.
-unsafe fn render_pass(device: &ash::Device, depth_format: vk::Format) -> Result<vk::RenderPass> {
+unsafe fn render_pass(device: &ash::Device, format: vk::Format, depth_format: vk::Format) -> Result<vk::RenderPass> {
     use vk::{
         AccessFlags as Access, AttachmentLoadOp as Load, AttachmentStoreOp as Store, PipelineStageFlags as Stage,
     };
     let depth_layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     let attachments = [
         vk::AttachmentDescription::default()
-            .format(FORMAT)
+            .format(format)
             .samples(vk::SampleCountFlags::TYPE_1)
             .load_op(Load::CLEAR)
             .store_op(Store::STORE)
@@ -1373,11 +1389,9 @@ unsafe fn render_pass(device: &ash::Device, depth_format: vk::Format) -> Result<
 
 /// What a pipeline draws, and how.
 struct Draws<'a> {
-    /// Its shaders, as the build script compiled them, which of them are its vertex and its
-    /// fragment shader, and how many bytes of push constants they have.
-    shaders: &'a [u8],
-    vertex: &'a CStr,
-    fragment: &'a CStr,
+    /// Its shaders, and how many bytes of push constants they have.
+    vertex: Shader,
+    fragment: Shader,
     constants: usize,
     /// The layouts of its descriptor sets.
     sets: &'a [vk::DescriptorSetLayout],
@@ -1399,14 +1413,43 @@ struct Binding<'a> {
     attributes: &'a [(vk::Format, usize)],
 }
 
+/// A shader the driver has loaded, until this is dropped.
+struct Loaded<'a> {
+    device: &'a ash::Device,
+    module: vk::ShaderModule,
+}
+
+impl<'a> Loaded<'a> {
+    /// # Safety
+    /// `device` is valid.
+    unsafe fn new(device: &'a ash::Device, shader: Shader) -> Result<Loaded<'a>> {
+        let code = ash::util::read_spv(&mut Cursor::new(shader.code)).map_err(failed("reading a shader"))?;
+        let info = vk::ShaderModuleCreateInfo::default().code(&code);
+        // SAFETY: as the caller ensures; the module is the build script's SPIR-V.
+        let module = unsafe { device.create_shader_module(&info, None) }.map_err(failed("loading a shader"))?;
+        Ok(Loaded { device, module })
+    }
+
+    /// It as a stage of a pipeline.
+    fn stage(&self, stage: vk::ShaderStageFlags) -> vk::PipelineShaderStageCreateInfo<'_> {
+        vk::PipelineShaderStageCreateInfo::default().stage(stage).module(self.module).name(c"main")
+    }
+}
+
+impl Drop for Loaded<'_> {
+    fn drop(&mut self) {
+        // SAFETY: its device is valid, and a pipeline is made of it by now.
+        unsafe { self.device.destroy_shader_module(self.module, None) };
+    }
+}
+
 /// The pipeline that draws as `draws` says, and its layout, in triangles, nearer
 /// over farther as the depth is greater, with the viewport set at each frame.
 ///
 /// # Safety
 /// `device` is valid, and `render_pass` and the layouts of `draws` its.
 unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Draws) -> Result<Pipeline> {
-    let &Draws { shaders, vertex, fragment, constants, sets, bindings: of, closed, blended } = draws;
-    let code = ash::util::read_spv(&mut Cursor::new(shaders)).map_err(failed("reading the shaders"))?;
+    let &Draws { vertex, fragment, constants, sets, bindings: of, closed, blended } = draws;
     let constants = [vk::PushConstantRange::default().stage_flags(STAGES).size(constants as u32)];
     let layout = vk::PipelineLayoutCreateInfo::default().set_layouts(sets).push_constant_ranges(&constants);
     let (mut bindings, mut attributes) = (Vec::new(), Vec::new());
@@ -1417,24 +1460,11 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             attributes.push(vk::VertexInputAttributeDescription { location, binding, format, offset: offset as u32 });
         }
     }
-    // SAFETY: as the caller ensures; the module is the build script's SPIR-V.
+    // SAFETY: as the caller ensures.
     unsafe {
-        let module = device
-            .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)
-            .map_err(failed("loading the shaders"))?;
-        let layout = device.create_pipeline_layout(&layout, None);
-        let layout = layout.inspect_err(|_| device.destroy_shader_module(module, None));
-        let layout = layout.map_err(failed("creating the pipeline layout"))?;
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .module(module)
-                .name(vertex),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(module)
-                .name(fragment),
-        ];
+        let loaded = [Loaded::new(device, vertex)?, Loaded::new(device, fragment)?];
+        let stages = [loaded[0].stage(vk::ShaderStageFlags::VERTEX), loaded[1].stage(vk::ShaderStageFlags::FRAGMENT)];
+        let layout = device.create_pipeline_layout(&layout, None).map_err(failed("creating the pipeline layout"))?;
         let vertices = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&bindings)
             .vertex_attribute_descriptions(&attributes);
@@ -1477,9 +1507,9 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             .layout(layout)
             .render_pass(render_pass);
         let made = device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
-        device.destroy_shader_module(module, None);
         let made = made.inspect_err(|_| device.destroy_pipeline_layout(layout, None));
-        let pipelines = made.map_err(|(_, result)| failed("creating the pipeline")(result))?;
+        let of = [vertex.name, fragment.name].join(" and ");
+        let pipelines = made.map_err(|(_, result)| format!("creating the pipeline of {of}: {result}"))?;
         Ok(Pipeline { layout, handle: pipelines[0] })
     }
 }
