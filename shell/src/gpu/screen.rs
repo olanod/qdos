@@ -14,7 +14,8 @@ use spatial::Matrix;
 use super::{Picture, Told, moves::Place, sway::About, world};
 use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Went, multiply};
 
-/// How many `ch` of body text go across a view on a screen, and how many lines down at the most.
+/// How many `ch` of body text go across a view on a screen, and how many lines down at the most. With `MARGIN`, apps
+/// go by them too: [`models::screen_around`].
 const COLUMNS: u32 = 18;
 const ROWS: u32 = 24;
 /// The size of the largest, in text.
@@ -389,7 +390,7 @@ pub(crate) mod tests {
     };
 
     use glasses::Quat;
-    use models::{Corner, Detail, Placed, Pose, Screen, name};
+    use models::{Corner, Detail, Placed, Pose, Screen, name, screen_around};
     use panels::{Kept, Layout};
     use s4_conduit::{
         s4_protocol::{Document, Route},
@@ -509,6 +510,18 @@ pub(crate) mod tests {
         // One with no room for a line.
         model.screens[0].down = [0.0, -0.05, 0.0];
         assert_eq!(Glass::of(&model, &groups, "front"), None);
+    }
+
+    /// A view has the size that an app made the screen around, to about a pixel, up to its most height.
+    #[test]
+    fn a_view_is_as_large_as_its_screen_was_made_for() {
+        for (view, round) in [([0.4, 0.3], 0.0), ([0.4, 0.3], 0.1), ([1.05, 0.7], 0.06), ([0.2, 0.52], 0.02)] {
+            let glass = Glass { size: screen_around(view, round), radius: round, ..glass() };
+            let (room, pixel) = (glass.room(), glass.pixel());
+            let is = [room.pixel_width, room.pixel_height].map(|side| side as f32 * pixel);
+            assert!((0..2).all(|n| (is[n] - view[n]).abs() < 1.1 * pixel), "{is:?} {view:?}");
+            assert!((IN * pixel * 17.0 / view[0] - 1.0).abs() < 0.05);
+        }
     }
 
     /// The look is on the pixel that shows where it goes, and as far as that is; on none past the round edge.
