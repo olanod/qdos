@@ -949,7 +949,7 @@ mod tests {
 
         let build = || mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-image"), DEBIAN));
         let package = build().unwrap();
-        let selection = Selection::of(&package, &["btrfs".to_owned().try_into().unwrap()]).unwrap().expect("a modules.dep");
+        let selection = Selection::of(&package, &["btrfs".to_owned().try_into().unwrap()], &Default::default()).unwrap().expect("a modules.dep");
         assert_eq!(selection.names().collect::<Vec<_>>(), ["btrfs"]);
         let (mut paths, mut unpacked) = (Vec::new(), Vec::new());
         package

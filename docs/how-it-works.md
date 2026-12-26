@@ -38,12 +38,13 @@ ends ("Health and the watchdog").
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
 - **In a network namespace of its own,** unless it has the grant `network`, which leaves it
-  in the system's. Nothing is in its own but a loopback interface that is down, so it
-  has no address, and reaches neither another's abstract sockets nor, by netlink, the
-  system's network. `/sys/class/net` still shows it the names, MAC addresses and traffic
-  counters of the system's interfaces. Without `CONFIG_NET_NS`, or in a container without
-  `CAP_SYS_ADMIN`, such an app does not start. A socket belongs to the network it was made
-  in: conduits cross, and an app that has the network and hands on a socket of it shares it.
+  in the system's, and in group 998, which may read the name servers. Nothing is in its
+  own but a loopback interface that is down, so it has no address, and reaches neither
+  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
+  still shows it the names, MAC addresses and traffic counters of the system's
+  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
+  app does not start. A socket belongs to the network it was made in: conduits cross, and
+  an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
@@ -230,12 +231,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
   An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
-  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
-  leaves out a step more of the world: first the view on a thing's screen, whose thing goes last of
-  all, then by what is seen least: high detail but for the nearest thing, the shades, that detail too,
-  then thing by thing, the heaviest first, and what is under the viewer's feet, such as an app's own
-  ground, after the others; in a world seen from elsewhere that is only what has the world's origin in it,
-  not a piece of ground that lies on this. Floor and sky stay.
+  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
+  second came late for which it took over 10, the next leaves out a step more of the world, by what is
+  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
+  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
+  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
+  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
+  all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -449,7 +451,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
@@ -524,14 +527,22 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
 - **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
+  Android phone, where an app starts no programs, the library shows views from threads instead
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
+  There the panels keep clear of the phone's own bars, and Back leaves
+  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
+  (`panel::goes_back`), and an Escape presses that too. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
+  what is under it goes along; and a field that it presses has keys on the screen. Where the
+  pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
+  top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
@@ -763,6 +774,21 @@ An update bundle is one file, read from the start of a disk:
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
 
+## The network
+
+Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
+the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
+switch needs no restart. From half the lease on it asks for the lease again. If none is
+given by its end, or its server refuses, the address goes, and with it the routes, and it
+starts over. An interface that has an address already, as in a container, is left as it is.
+
+The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
+there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
+the link state given is that of before the system brought the interface up. The name
+servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
+programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
+`getent`, which no image has.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -818,6 +844,5 @@ An update bundle is one file, read from the start of a disk:
   S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities, no
   network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading, SysRq and
-  user namespaces are off;
-  the A7Z's development profile turns SysRq back on for the bench.
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

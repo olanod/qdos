@@ -3,16 +3,18 @@
 use std::{
     ffi::OsString,
     io::{ErrorKind, Read, Write},
-    os::{
-        linux::net::SocketAddrExt,
-        unix::{
-            ffi::OsStringExt,
-            net::{SocketAddr, UnixStream},
-        },
+    os::unix::{
+        ffi::OsStringExt,
+        net::{SocketAddr, UnixStream},
     },
     path::Path,
     time::Duration,
 };
+
+#[cfg(target_os = "android")]
+use std::os::android::net::SocketAddrExt;
+#[cfg(target_os = "linux")]
+use std::os::linux::net::SocketAddrExt;
 
 use percent_encoding::percent_decode_str;
 
