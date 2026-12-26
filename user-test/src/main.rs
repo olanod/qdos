@@ -29,7 +29,7 @@ use std::{
     },
     process::Command,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use qdos::{
@@ -392,9 +392,8 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
                     given.devices.clear();
                     given.leases.clear();
                 }
-                Update::Event(Event::Network(network::Event::Connected { .. } | network::Event::Disconnected { .. })) => {
-                    read_network()
-                }
+                Update::Event(Event::Network(network::Event::Connected { .. })) => read_network(true),
+                Update::Event(Event::Network(network::Event::Disconnected { .. })) => read_network(false),
                 _ => {}
             }
             eprintln!("got: {got}");
@@ -665,21 +664,37 @@ fn abstract_address(app: &str) -> rustix::io::Result<SocketAddrUnix> {
 }
 
 /// Prints, as `read: network: …`, the lines of `/etc/resolv.conf`, how many interfaces
-/// netlink lists, and what comes of a connection to QEMU's host, at a port where nothing
+/// netlink lists, the IPv6 addresses that others can reach, which may come or go a moment after
+/// it is `connected` or not, and what comes of a connection to QEMU's host, at a port where nothing
 /// listens: refused, the network was reached.
-fn read_network() {
+fn read_network(connected: bool) {
     match fs::read_to_string("/etc/resolv.conf") {
         Ok(text) => eprintln!("read: network: resolv.conf: {:?}", text.lines().collect::<Vec<_>>()),
         Err(e) => eprintln!("read: network: resolv.conf: {e}"),
     }
-    match interfaces() {
+    let count = interfaces();
+    match count {
         Ok(count) => eprintln!("read: network: netlink lists {count} interface(s)"),
         Err(e) => eprintln!("read: network: netlink: {}", std::io::Error::from(e)),
+    }
+    if count.is_ok_and(|count| count > 1) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while ipv6_addresses().is_empty() == connected && Instant::now() < end {
+            thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!("read: network: IPv6 addresses: {:?}", ipv6_addresses());
     }
     match TcpStream::connect_timeout(&([10, 0, 2, 2], 1).into(), Duration::from_secs(1)) {
         Ok(_) => eprintln!("read: network: host: connected"),
         Err(e) => eprintln!("read: network: host: {e}"),
     }
+}
+
+/// Those that aren't of a link alone, nor the loopback's.
+fn ipv6_addresses() -> Vec<String> {
+    let all = fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+    let address = |line: &str| line.split_whitespace().next().map(String::from);
+    all.lines().filter(|line| !line.starts_with("fe80") && !line.ends_with(" lo")).filter_map(address).collect()
 }
 
 /// How many network interfaces a dump over netlink (`RTM_GETLINK`) lists.
