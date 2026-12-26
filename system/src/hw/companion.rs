@@ -18,6 +18,7 @@ use std::{
 
 use companion::{Device, Report, SYSTEM_FD, SystemEnd, TTY_FD};
 use conduits::{Error, TrySend, tokio::recv};
+use rustix::thread::UnshareFlags;
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{oneshot, watch},
@@ -32,7 +33,7 @@ use firmware::{Carried, Firmware, OutOfTurn};
 const PROGRAM: &str = "/companion";
 /// The board's MCU device, which the image names if it has a companion.
 const CONFIG: &str = "/etc/qdos/companion";
-/// Its uid and gid: not root's, and below the apps', from 1000, which can then
+/// Its uid and gid: not root's, and below the apps', from 10000, which can then
 /// neither signal nor trace it. They own nothing on the device.
 const ID: u32 = 999;
 /// How long a stop waits for the kill to end it.
@@ -141,7 +142,7 @@ fn spawn(name: &str, cgroup: Option<&OwnedFd>) -> io::Result<Running> {
     let mut command = std::process::Command::new(PROGRAM);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let fds = [(tty.as_fd(), TTY_FD), (theirs.as_fd(), SYSTEM_FD)];
-    let child = Child::spawn(&mut command, ID, cgroup, &fds)?;
+    let child = Child::spawn(&mut command, ID, cgroup, UnshareFlags::NEWNET, &fds)?;
     info!("Started the companion on {name} (pid {}, {})", child.pid, credentials(child.pid));
     Ok(Running { child, socket })
 }

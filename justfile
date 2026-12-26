@@ -10,9 +10,10 @@ x86 := "x86_64-unknown-linux-gnu"
 
 # ── Build ────────────────────────────────────────────────────────
 
+# The daemon's clock is never earlier than the commit's date.
 # Build the system daemon, or `package` (eyra, static-linked). `profile`: release | quick.
 build target=x86 features="distro-linux" profile="release" package="qdos-system":
-    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p {{ package }} \
+    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; $env.QDOS_DATE = (git log -1 --format=%ct); cargo build -p {{ package }} \
         --features "{{ features }}" \
         --profile {{ profile }} --target {{ target }}
 
@@ -102,16 +103,19 @@ test:
     cargo clippy -p portal -- -D warnings
     cargo clippy -p pinned -- -D warnings
     cargo clippy -p pulse -- -D warnings
+    cargo clippy -p sntp -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p models -- -D warnings
     cargo clippy -p speaker -- -D warnings
     cargo clippy -p speech -- -D warnings
+    cargo clippy -p cores -- -D warnings
     cargo clippy -p voice -- -D warnings
     cargo clippy -p qdos-voice -- -D warnings
     cargo clippy -p qdos-speaker -- -D warnings
     cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
+    cargo check -p qdos-window --lib --target aarch64-linux-android
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
@@ -221,7 +225,7 @@ stick bundle device size:
 # The file of the recipe's `$distro`: from its environment, as a path may hold any character.
 distro_file := 'if ($env.distro | str ends-with ".toml") { $env.distro } else { $"distros/($env.distro).toml" }'
 
-# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | qemu-x86-wifi | rpi-zero2w | librem5 | a7z)
 # Distros: the profiles in distros/ (dev | shell | stress | bare), or the path of one elsewhere, from the repository's root, ending in .toml
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
@@ -234,7 +238,7 @@ binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
     let apps = ((open ({{ distro_file }})).app? | default {} | values); \
     let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
-    for built in ([$cfg.module_file? $library_files] | compact | each { values } | flatten) { \
+    for built in ([$cfg.module_file? $cfg.extra_module? $library_files] | compact | each { values } | flatten) { \
         if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
     }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
@@ -352,7 +356,10 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
 # Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
-smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip an_access_point_opens")
+
+# Boot an x86 VM with two simulated radios, one of them an access point.
+smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "an_access_point_opens")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
 smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")

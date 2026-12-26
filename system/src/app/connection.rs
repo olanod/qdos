@@ -10,16 +10,21 @@
 //! `glasses` as an `Update::Glasses`, with a file of their device, and each sound
 //! stream's to one granted `microphone` or `speaker`, by its way, as an
 //! `Update::Sound`, with the stream's file. The connection
-//! holds an open file of each to take it back.
+//! holds an open file of each to take it back. The root's `Root` goes to one granted
+//! `keep` as an `Update::Folder`, with its folder on it.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
 //! the rules in `qdos::apps` ("Conduits"). No other app hears of them,
-//! and the connection holds an end only until it is out.
+//! and the connection holds an end only until it is out; but for an app granted `microphone`,
+//! whose ends it keeps copies of, for the app to be ended as soon as one of its conduits is.
 
 use std::{
     collections::{HashMap, VecDeque},
-    fmt, io,
+    fmt,
+    future::poll_fn,
+    io,
     os::fd::OwnedFd,
+    task::Poll,
 };
 
 use conduits::{
@@ -31,11 +36,11 @@ use qdos::{
     apps::{App, Grant, Name},
     display,
     files::NoFile,
-    glasses, input, sound, system,
+    glasses, input, sound, storage, system,
 };
 use rustix::fs::fstat;
 use tokio::{
-    io::unix::AsyncFd,
+    io::{Interest, unix::AsyncFd},
     sync::{
         broadcast::{
             Receiver,
@@ -52,7 +57,7 @@ use super::{
 };
 use crate::bus::{Bus, Sent};
 
-/// A device an app can be given.
+/// A device an app can be given, or the app's own folder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
     Input(input::DeviceId),
@@ -60,6 +65,8 @@ pub enum Device {
     /// Glasses, by their device's name.
     Glasses(String),
     Sound(sound::StreamId),
+    /// This app's folder.
+    Folder(Name),
 }
 
 impl fmt::Display for Device {
@@ -69,6 +76,7 @@ impl fmt::Display for Device {
             Device::Card(card) => write!(f, "display {card}"),
             Device::Glasses(name) => write!(f, "glasses {name}"),
             Device::Sound(id) => write!(f, "sound {id}"),
+            Device::Folder(app) => write!(f, "folder {app}"),
         }
     }
 }
@@ -100,6 +108,8 @@ pub type Open = Box<dyn FnMut(&Device) -> io::Result<(OwnedFd, OwnedFd)> + Send>
 ///   the app to be sent a copy of it again. Dropped, at the end of the app's run, it
 ///   leaves the app's own copy to the kill that follows; one passed on to another app
 ///   keeps the stream busy.
+/// - The app's folder's is its mount, and the descriptor is not taken back: it is good for
+///   as long as the app has it.
 struct Held {
     app: Name,
     device: Device,
@@ -123,7 +133,7 @@ impl Drop for Held {
                 Ok(()) | Err(rusty_input::Error::Disconnected) => Ok(()),
                 Err(e) => Err(e.to_string()),
             },
-            Device::Card(_) | Device::Sound(_) => Ok(()),
+            Device::Card(_) | Device::Sound(_) | Device::Folder(_) => Ok(()),
             Device::Glasses(_) => super::glasses::revoke(&self.file).map_err(|e| e.to_string()),
         };
         if let Err(e) = revoked {
@@ -142,6 +152,8 @@ pub enum Fault {
     NoHello,
     Version(u32),
     SecondHello,
+    /// A conduit of its own ended, and it has the microphone.
+    LeftListening,
 }
 
 impl Fault {
@@ -161,6 +173,7 @@ impl fmt::Display for Fault {
             Fault::NoHello => write!(f, "sent a message before its Hello"),
             Fault::Version(version) => write!(f, "speaks version {version}, not {VERSION}"),
             Fault::SecondHello => write!(f, "sent a second Hello"),
+            Fault::LeftListening => write!(f, "lost a conduit, and may still have the microphone open"),
         }
     }
 }
@@ -193,6 +206,11 @@ pub struct Connection {
     mailboxes: Mailboxes,
     /// The app's mailbox among `mailboxes`, from its Hello.
     mailbox: Option<Mailbox>,
+    /// Copies of its ends of its conduits, if it is granted `microphone`. The kernel takes no
+    /// sound stream back, so only the app's end closes the microphone for sure. Whoever is at the
+    /// other end shows the user that it is open: once that has gone, or let go of the app as it
+    /// hangs, nobody does, and the app is ended.
+    listening: Vec<AsyncFd<OwnedFd>>,
 }
 
 impl Drop for Connection {
@@ -223,6 +241,7 @@ impl Connection {
             essential,
             mailboxes,
             mailbox: None,
+            listening: Vec::new(),
         })
     }
 
@@ -279,6 +298,8 @@ impl Connection {
                     Err(RecvError::Closed) => return Ok(()),
                 },
                 () = mailbox.changed(), if idle => self.queue_opened(bus),
+                // Whatever waits to go out: an app that hangs takes nothing.
+                () = one_ended(&self.listening) => return Err(Fault::LeftListening),
             }
         }
     }
@@ -354,7 +375,21 @@ impl Connection {
             }
             self.mailbox.as_ref().expect("connected at the Hello").take()
         };
-        opened.for_each(|update| self.queue(update));
+        for update in opened {
+            if let Update::Conduit { app, socket, .. } = &update
+                && self.app.grants.contains(&Grant::Microphone)
+            {
+                // Of urgent data there is none here: it is ready once the conduit ends, and no message wakes it.
+                match socket.try_clone().and_then(|end| AsyncFd::with_interest(end, Interest::PRIORITY)) {
+                    Ok(end) => self.listening.push(end),
+                    Err(e) => {
+                        error!("App {} is given no conduit to {app}, whose end would go unseen: {e}", self.app.name);
+                        continue;
+                    }
+                }
+            }
+            self.queue(update);
+        }
     }
 
     /// `msg` as one datagram, or none, logged, if it is over the limit: the app
@@ -370,7 +405,8 @@ impl Connection {
     ///
     /// - an event of a kind the app was not granted;
     /// - a message over the limit, which the app would refuse and is never cut;
-    /// - a device that cannot be opened, which is not announced;
+    /// - a device that cannot be opened, which is not announced (without the folder, the
+    ///   root still is);
     /// - a device the app was not given, which is not taken back.
     ///
     /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
@@ -407,6 +443,12 @@ impl Connection {
             Update::Event(Event::Sound(sound::Event::Added(info))) => {
                 let (held, fd) = self.give(Device::Sound(info.id))?;
                 (Update::Sound { info, fd }, held)
+            }
+            Update::Event(Event::Storage(storage::Event::Root(root))) if self.app.grants.contains(&Grant::Keep) => {
+                match self.give(Device::Folder(self.app.name.clone())) {
+                    Some((held, folder)) => (Update::Folder { root, folder }, held),
+                    None => (Update::Event(storage::Event::Root(root).into()), None),
+                }
             }
             update => (update, None),
         };
@@ -466,6 +508,15 @@ fn stops(update: &Update) -> bool {
     matches!(update, Update::Event(Event::System(system::Event::Stopping)))
 }
 
+/// Waits until one of these `ends` of conduits sees the other close.
+async fn one_ended(ends: &[AsyncFd<OwnedFd>]) {
+    poll_fn(|cx| match ends.iter().any(|end| end.poll_read_ready(cx).is_ready()) {
+        true => Poll::Ready(()),
+        false => Poll::Pending,
+    })
+    .await
+}
+
 /// Waits until the socket takes `datagram`; never, if there is none.
 async fn send_when_writable(conduit: &AsyncFd<SystemEnd>, datagram: Option<&Datagram<ToUser>>) -> Result<(), Error> {
     let Some(datagram) = datagram else { return std::future::pending().await };
@@ -502,16 +553,18 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 9] = [
+    const ALL: [Grant; 11] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
+        Grant::Network,
         Grant::Gpu,
         Grant::Glasses,
         Grant::Microphone,
         Grant::Speaker,
         Grant::Say,
         Grant::World,
+        Grant::Keep,
     ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
@@ -716,7 +769,8 @@ mod tests {
                 | Update::Display { lease: fd, .. }
                 | Update::Glasses { fd, .. }
                 | Update::Sound { fd, .. }
-                | Update::Conduit { socket: fd, .. },
+                | Update::Conduit { socket: fd, .. }
+                | Update::Folder { folder: fd, .. },
             ) = msg
             else {
                 return Some(short);
@@ -751,6 +805,8 @@ mod tests {
             Update::Glasses { info, .. } => format!("glasses {}", info.name),
             Update::Sound { info, .. } => format!("sound {}", info.id),
             Update::Conduit { app, .. } => format!("opened {app}"),
+            Update::Folder { root, .. } => format!("folder on {}", root.part.name),
+            Update::Event(Event::Storage(storage::Event::Root(root))) => format!("root {}", root.part.name),
             Update::Event(Event::Glasses(glasses::Event::Removed { name })) => format!("unplugged {name}"),
             Update::Event(Event::Sound(sound::Event::Removed(id))) => format!("silent {id}"),
             Update::Event(Event::System(event)) => format!("{event:?}"),
@@ -811,6 +867,12 @@ mod tests {
 
     fn system_ready(bus: &Bus) {
         bus.lock().retain("system/ready", system::Event::Ready);
+    }
+
+    fn mounted(bus: &Bus) {
+        let part = storage::PartInfo { name: "vda6".into(), dev_path: "/dev/vda6".into(), size_bytes: 0 };
+        let (label, fs_uuid, mount_point) = ("data".into(), String::new(), "/qdos".into());
+        bus.lock().retain("storage/root", storage::Event::Root(storage::MountInfo { part, label, fs_uuid, mount_point }));
     }
 
     fn running(bus: &Bus, app: &str) {
@@ -1280,6 +1342,30 @@ mod tests {
         t.served.abort();
     }
 
+    /// The root comes to an app granted `keep` with its folder, in the state too, and anew
+    /// after `Lagged`; to one without the grant, or whose folder cannot be opened, alone.
+    #[tokio::test]
+    async fn the_root_comes_with_the_apps_folder() {
+        let folder = Device::Folder(name("test"));
+        let cases: [(&[Grant], &[Device], &str, usize); 3] = [
+            (&[Grant::Keep], &[], "folder on vda6 +fd", 3),
+            (&[Grant::Power], &[], "root vda6", 0),
+            (&[Grant::Keep], &[folder], "root vda6", 0),
+        ];
+        for (granted, broken, root, opened) in cases {
+            let t = self::granted(granted, broken);
+            mounted(&t.bus);
+            t.peer.hello();
+            assert_eq!(t.peer.all().await, ["hello", root]);
+            mounted(&t.bus);
+            assert_eq!(t.peer.all().await, [root]);
+            changed(&t.bus, 20);
+            assert_eq!(t.peer.all().await, ["lagged", root]);
+            assert_eq!(t.opened.lock().unwrap().len(), opened);
+            t.served.abort();
+        }
+    }
+
     /// A card whose `Ready` is over the limit is opened, and not held, as it is
     /// not announced.
     #[tokio::test]
@@ -1388,9 +1474,57 @@ mod tests {
         assert!(c.peer.fds.borrow().is_empty());
     }
 
+    /// An app with the microphone that hangs, and so reads nothing, is ended as soon as the other end of its
+    /// conduit goes or lets go of it, whatever still waits to go out. Neither a message on it nor `Lagged` does that,
+    /// nor does any other app end so, or one with the microphone and no conduit.
+    #[tokio::test]
+    async fn an_app_with_the_microphone_ends_with_its_conduit() {
+        for (goes, floods) in [(true, false), (false, false), (false, true)] {
+            let a = App { grants: vec![Grant::Microphone], ..app("a", &["b"]) };
+            let alone = granted(&[Grant::Microphone], &[]);
+            alone.peer.hello();
+            let mailboxes = Mailboxes::new(&[a.clone(), app("b", &[])]);
+            let (mut a, b) = (up(a, &mailboxes), up(app("b", &[]), &mailboxes));
+            let (_a_end, b_end) = opened(&a, &b).await;
+            b_end.send(&FromUser::Ready).unwrap();
+            changed(&a.bus, 20);
+            assert_eq!(a.peer.all().await, ["lagged", "Ready"]);
+            if floods {
+                flood(&a.bus).await;
+            }
+            assert!(timeout(Duration::from_millis(300), &mut a.served).await.is_err());
+            if goes {
+                drop(b_end);
+            } else {
+                shutdown(&b_end, Shutdown::Both).unwrap();
+            }
+            let ended = timeout(Duration::from_secs(1), a.served).await.expect("it goes on");
+            assert!(matches!(ended.unwrap(), Err(Fault::LeftListening)));
+            assert!(!b.served.is_finished() && !alone.served.is_finished());
+        }
+    }
+
+    /// Whichever of the two ends, the other sees it, though the system has a copy of one end; and both get a new
+    /// conduit as that one runs again, which ends neither.
+    #[tokio::test]
+    async fn an_app_with_the_microphone_gets_a_new_conduit() {
+        let hears = App { grants: vec![Grant::Microphone], ..app("a", &["b"]) };
+        let mailboxes = Mailboxes::new(&[hears.clone(), app("b", &[])]);
+        let (a, b) = (up(hears.clone(), &mailboxes), up(app("b", &[]), &mailboxes));
+        let (a_end, b_end) = opened(&a, &b).await;
+        drop((a_end, a.peer));
+        assert!(matches!(a.served.await.unwrap(), Err(Fault::Received(Error::Closed))));
+        assert!(closed(&b_end));
+        let a = up(hears, &mailboxes);
+        a.peer.hello();
+        assert_eq!(a.peer.all().await, ["hello", "opened b +fd", "Ready"]);
+        assert_eq!(b.peer.all().await, ["opened a +fd"]);
+        assert!(joined(&end(&a), &end(&b)) && !a.served.is_finished() && !b.served.is_finished());
+    }
+
     /// When `b`'s run ends, `a` is sent nothing: its end reads the close, as the
-    /// connections keep no copy of `b`'s. A new run of `b` gets a new conduit, and so
-    /// does `a`.
+    /// connections keep no copy of `b`'s, which has no microphone. A new run of `b` gets
+    /// a new conduit, and so does `a`.
     #[tokio::test]
     async fn an_app_that_runs_again_gets_a_new_conduit() {
         let (mailboxes, [a, b, _]) = paired();

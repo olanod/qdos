@@ -23,4 +23,6 @@ link = { path = "../support/link" }
 # An initrd that carries an MCU firmware: an archive appended to the packed one.
 companion = { path = "../companion" }
 cpio = "0.4.1"
+# The frames of a DHCP server.
+etherparse = "0.19"
 sha2 = { version = "0.11", default-features = false }

@@ -60,6 +60,10 @@ pub struct Board {
     /// of `modules`.
     #[serde(default, rename = "module_file", deserialize_with = "module_files")]
     pub module_files: BTreeMap<Module, BuiltFile>,
+    /// Modules packed from a file that the kernel's package hasn't, by name: each one of
+    /// `modules`.
+    #[serde(default, rename = "extra_module", deserialize_with = "module_files")]
+    pub extra_modules: BTreeMap<Module, BuiltFile>,
     /// Files packed in place of those the `libraries` have at these paths.
     #[serde(default, rename = "library_file")]
     pub library_files: BTreeMap<RelativePath, BuiltFile>,
@@ -89,8 +93,8 @@ impl BuiltFile {
     }
 }
 
-/// The `module_file` table, whose names are module names: two that the kernel reads as
-/// one are an error.
+/// The `module_file` or the `extra_module` table, whose names are module names: two that
+/// the kernel reads as one are an error.
 fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Module, BuiltFile>, D::Error> {
     let mut files = BTreeMap::new();
     for (name, file) in BTreeMap::<String, BuiltFile>::deserialize(deserializer)? {
@@ -450,7 +454,8 @@ impl Board {
         for dtb in board.boot.iter_mut().flat_map(|b| &mut b.dtb_file) {
             *dtb = dir.join(&*dtb);
         }
-        for built in board.module_files.values_mut().chain(board.library_files.values_mut()) {
+        let modules = board.module_files.values_mut().chain(board.extra_modules.values_mut());
+        for built in modules.chain(board.library_files.values_mut()) {
             built.file = normal(&dir.join(&built.file));
         }
         if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
@@ -484,9 +489,16 @@ impl Board {
             )));
         }
         let loads = |name: &Module| board.modules.iter().flatten().any(|m| m == name);
-        if let Some(name) = board.module_files.keys().find(|name| !loads(name)) {
+        if let Some(name) = board.module_files.keys().chain(board.extra_modules.keys()).find(|name| !loads(name)) {
             return Err(io::Error::other(format!(
                 "{}: a module file for {}, which `modules` does not list",
+                profile.display(),
+                &**name
+            )));
+        }
+        if let Some(name) = board.module_files.keys().find(|name| board.extra_modules.contains_key(name)) {
+            return Err(io::Error::other(format!(
+                "{}: {} is both a `module_file` and an `extra_module`",
                 profile.display(),
                 &**name
             )));
@@ -636,6 +648,10 @@ mod tests {
             (format!("{X86}companion_firmware = {{ bin = \"t4-s3\" }}\n"), "missing field `flash_mib`"),
             (format!("{BOOT}{}", module_file("btrfs", "b.ko")), "a module file for btrfs, which `modules` does not list"),
             (format!("{LOADS}{}{}", module_file("usb-storage", "a.ko"), module_file("usb_storage", "b.ko")), "two module files for usb_storage"),
+            (
+                format!("{LOADS}{0}{1}", module_file("usb-storage", "a.ko"), module_file("usb_storage", "a.ko").replace("module_file", "extra_module")),
+                "usb_storage is both a `module_file` and an `extra_module`",
+            ),
             (format!("{LOADS}{}", module_file("usb/storage", "a.ko")), "\"usb/storage\" is not a module name"),
         ] {
             let err = load("refused", &text).err().unwrap().to_string();

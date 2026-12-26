@@ -6,23 +6,28 @@
 //! on the kernel command line it forks a child that only waits, then breaks the
 //! protocol, exits once it has the state, the same asking to be started afresh
 //! (`qdos::RESTART`), or fills memory until it is killed; each run that
-//! the daemon starts again does the same. With `=ignore-term` it ignores
-//! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
-//! writes to its stderr without pause; with `=companion` it tries to kill the
-//! companion process; with `=unready` it never says it is ready.
+//! the daemon starts again does the same. With `=hang` it stops itself, by a
+//! signal, once it has the state. With `=ignore-term` it ignores SIGTERM, which leaves the
+//! stop its kill; with `=flood` it does so too, and writes to its stderr without pause;
+//! with `=companion` it tries to kill the companion process; with `=unready` it never says it is ready.
 //! `qd.user-test=<app>:<word>` is for the app `<app>` alone. On each conduit it is
 //! given it sends its app's name, and prints each name the app at the other end
-//! sends.
+//! sends. Once an interface is connected, or is not any more, it prints what it reaches of
+//! the network. Given a folder, it tries to get out of it, and counts its runs there.
+//!
+//! As the kernel's first program, with `rdinit=/apps/<app>`, it is no app: see [`first`].
 
 use std::{
     collections::BTreeMap,
     fmt::Display,
     fs, iter,
+    net::TcpStream,
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
+    process::Command,
     thread,
     time::Duration,
 };
@@ -34,8 +39,10 @@ use qdos::{
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::OFlags,
-    net::SendFlags,
+    fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
+    net::{
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, listen, recv, send, socket,
+    },
 };
 use rusty_drm::{Format, ModeInfo};
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, KeyState, codes};
@@ -54,6 +61,10 @@ impl Message for Greeting {
 type Greetings = Conduit<Greeting, Greeting>;
 
 fn main() {
+    if rustix::process::getpid().is_init() {
+        eprintln!("first: {}", first());
+        return;
+    }
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     for key in ["Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"] {
         match status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':')) {
@@ -152,6 +163,9 @@ fn main() {
 fn talk(sys: &System) {
     let app = app_name();
     let test = Test::asked(&app);
+    // Before its Hello, so before another app knows of this one.
+    let _listening = listen_abstract(&app).inspect_err(|e| eprintln!("read: network: listen: {e}"));
+    try_abstract(&app);
     match test {
         Some(Test::SecondHello) => {
             fork_idle();
@@ -180,12 +194,13 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready) | None => {}
+        Some(Test::Unready | Test::Hang) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
+        Some(Test::Hang) => AtReady::Hang,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
@@ -359,6 +374,14 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
                 Err(e) => eprintln!("got: {got}; {e}"),
             }
         }
+        Update::Folder { folder, .. } => {
+            eprintln!("got: {got}");
+            escape(&folder);
+            match count_run(&folder) {
+                Ok(before) => eprintln!("read: folder: {before} run(s) before"),
+                Err(e) => eprintln!("read: folder: {e}"),
+            }
+        }
         update => {
             match update {
                 Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(given.devices.remove(&id.0)),
@@ -368,13 +391,21 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
                     given.devices.clear();
                     given.leases.clear();
                 }
+                Update::Event(Event::Network(network::Event::Connected { .. } | network::Event::Disconnected { .. })) => {
+                    read_network()
+                }
                 _ => {}
             }
             eprintln!("got: {got}");
         }
     }
-    if ready && let AtReady::Exit(code) = at_ready {
-        std::process::exit(code.into());
+    match at_ready {
+        AtReady::Exit(code) if ready => std::process::exit(code.into()),
+        AtReady::Hang if ready => {
+            eprintln!("hangs");
+            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+        }
+        _ => {}
     }
     ControlFlow::Continue(())
 }
@@ -385,7 +416,10 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
 fn read_greetings(other: &apps::Name, conduit: &Greetings) -> bool {
     for _ in 0..READS {
         match conduit.try_recv() {
-            Ok(Some(Greeting(name))) => eprintln!("read: conduit {other}: {name:?}"),
+            Ok(Some(Greeting(name))) => {
+                eprintln!("read: conduit {other}: {name:?}");
+                try_abstract(&name);
+            }
             Ok(None) => break,
             Err(e @ (conduits::Error::Closed | conduits::Error::Io(_))) => {
                 eprintln!("read: conduit {other}: {e}");
@@ -430,6 +464,7 @@ fn line(update: &Update) -> String {
         Update::Conduit { app, world, .. } => {
             return format!("conduit {app} opened{}", if *world { ", which may show a world" } else { "" });
         }
+        Update::Folder { root, .. } => return rooted(root),
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
         Update::Event(event) => event,
@@ -437,14 +472,13 @@ fn line(update: &Update) -> String {
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
-        Event::Storage(storage::Event::Root(root)) => {
-            read_models();
-            format!("root {} at {}", root.part.name, root.mount_point)
-        }
+        Event::System(system::Event::ClockSet) => "clock set".into(),
+        Event::Storage(storage::Event::Root(root)) => rooted(root),
         Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
         Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
         Event::Network(network::Event::Connected { interface }) => format!("connected {interface}"),
+        Event::Network(network::Event::Disconnected { interface }) => format!("disconnected {interface}"),
         Event::Display(display::Event::Ready(info)) => ready(info),
         Event::Display(display::Event::ConnectorChanged(c)) => format!("connector {} {}", c.name, state(c.connected)),
         Event::Display(display::Event::Lost { card }) => format!("display {card} lost"),
@@ -457,6 +491,11 @@ fn line(update: &Update) -> String {
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
+}
+
+fn rooted(root: &storage::MountInfo) -> String {
+    read_models();
+    format!("root {} at {}", root.part.name, root.mount_point)
 }
 
 fn added(device: &input::DeviceInfo) -> String {
@@ -500,6 +539,44 @@ fn read_models() {
     }
 }
 
+/// Prints, as `read: folder: …`, the flags of the mount that `folder` is on, and where each way
+/// out of it leads: up, through a folder in it, by symlinks it makes, and by path.
+fn escape(folder: &OwnedFd) {
+    let flags = fstatvfs(folder).map_or(StatVfsMountFlags::empty(), |stat| stat.f_flag);
+    let all = StatVfsMountFlags::NOSUID | StatVfsMountFlags::NODEV | StatVfsMountFlags::NOEXEC;
+    eprintln!("read: folder: nosuid, nodev and noexec: {}", flags.contains(all));
+    // There since an earlier run, or made now.
+    let _ = mkdirat(folder, "sub", Mode::RWXU);
+    let _ = symlinkat("..", folder, "up");
+    let _ = symlinkat("/qdos/kept/other", folder, "across");
+    let place = |fd: &OwnedFd| fstat(fd).map(|stat| (stat.st_dev, stat.st_ino));
+    let ways = ["..", "sub/../..", "up", "../granted", "../other", "up/other", "across", "/qdos/kept", "/qdos/kept/other"];
+    for way in ways {
+        match openat(folder, way, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()) {
+            Ok(led) if place(&led) == place(folder) => eprintln!("read: folder: {way}: the folder itself"),
+            Ok(_) => eprintln!("read: folder: {way}: opened"),
+            Err(e) => eprintln!("read: folder: {way}: {}", std::io::Error::from(e)),
+        }
+    }
+}
+
+/// How many runs had counted themselves in `folder`'s file `runs`, 0 without it, now
+/// one more: replaced whole, and on the disk once this returns.
+fn count_run(folder: &OwnedFd) -> std::io::Result<u32> {
+    let runs = match openat(folder, "runs", OFlags::RDONLY | OFlags::NOFOLLOW, Mode::empty()) {
+        Ok(file) => std::io::read_to_string(fs::File::from(file))?.parse().map_err(std::io::Error::other)?,
+        Err(rustix::io::Errno::NOENT) => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW;
+    let mut new = fs::File::from(openat(folder, "runs.new", flags, Mode::RUSR | Mode::WUSR)?);
+    std::io::Write::write_all(&mut new, (runs + 1).to_string().as_bytes())?;
+    new.sync_all()?;
+    renameat(folder, "runs.new", folder, "runs")?;
+    fsync(folder)?;
+    Ok(runs)
+}
+
 /// `key:` and each of `values` after a space.
 fn report<T: Display>(key: &str, values: impl IntoIterator<Item = T>) {
     eprintln!("{key}:{}", values.into_iter().map(|v| format!(" {v}")).collect::<String>());
@@ -531,6 +608,7 @@ enum Test {
     Flood,
     Companion,
     Unready,
+    Hang,
 }
 
 impl Test {
@@ -552,6 +630,7 @@ impl Test {
             "flood" => Test::Flood,
             "companion" => Test::Companion,
             "unready" => Test::Unready,
+            "hang" => Test::Hang,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -561,19 +640,113 @@ impl Test {
     }
 }
 
+/// Listens at the abstract Unix socket of `app`, which has no path that a mode could
+/// guard: whoever shares its network namespace can connect.
+fn listen_abstract(app: &str) -> rustix::io::Result<OwnedFd> {
+    let listening = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    rustix::net::bind(&listening, &abstract_address(app)?)?;
+    listen(&listening, 8)?;
+    Ok(listening)
+}
+
+/// Prints, as `read: network: …`, whether it can connect to the abstract socket of `app`.
+fn try_abstract(app: &str) {
+    let tried = socket(AddressFamily::UNIX, SocketType::STREAM, None)
+        .and_then(|socket| connect(&socket, &abstract_address(app)?));
+    match tried {
+        Ok(()) => eprintln!("read: network: abstract socket of {app}: connected"),
+        Err(e) => eprintln!("read: network: abstract socket of {app}: {}", std::io::Error::from(e)),
+    }
+}
+
+fn abstract_address(app: &str) -> rustix::io::Result<SocketAddrUnix> {
+    SocketAddrUnix::new_abstract_name(format!("qdos-user-test/{app}").as_bytes())
+}
+
+/// Prints, as `read: network: …`, the lines of `/etc/resolv.conf`, how many interfaces
+/// netlink lists, and what comes of a connection to QEMU's host, at a port where nothing
+/// listens: refused, the network was reached.
+fn read_network() {
+    match fs::read_to_string("/etc/resolv.conf") {
+        Ok(text) => eprintln!("read: network: resolv.conf: {:?}", text.lines().collect::<Vec<_>>()),
+        Err(e) => eprintln!("read: network: resolv.conf: {e}"),
+    }
+    match interfaces() {
+        Ok(count) => eprintln!("read: network: netlink lists {count} interface(s)"),
+        Err(e) => eprintln!("read: network: netlink: {}", std::io::Error::from(e)),
+    }
+    match TcpStream::connect_timeout(&([10, 0, 2, 2], 1).into(), Duration::from_secs(1)) {
+        Ok(_) => eprintln!("read: network: host: connected"),
+        Err(e) => eprintln!("read: network: host: {e}"),
+    }
+}
+
+/// How many network interfaces a dump over netlink (`RTM_GETLINK`) lists.
+fn interfaces() -> rustix::io::Result<usize> {
+    const RTM_NEWLINK: u16 = 16;
+    const RTM_GETLINK: u16 = 18;
+    const NLMSG_DONE: u16 = 3;
+    const NLM_F_REQUEST_DUMP: u16 = 0x301;
+    // The header, and an empty `ifinfomsg`, which asks for every interface.
+    let mut request = [0; 32];
+    request[..4].copy_from_slice(&32u32.to_ne_bytes());
+    request[4..6].copy_from_slice(&RTM_GETLINK.to_ne_bytes());
+    request[6..8].copy_from_slice(&NLM_F_REQUEST_DUMP.to_ne_bytes());
+    // Protocol 0, the default, is `NETLINK_ROUTE`.
+    let socket = socket(AddressFamily::NETLINK, SocketType::RAW, None)?;
+    send(&socket, &request, SendFlags::empty())?;
+    let (mut buf, mut count) = (vec![0; 1 << 16], 0);
+    loop {
+        let (len, _) = recv(&socket, &mut buf[..], RecvFlags::empty())?;
+        let mut messages = &buf[..len];
+        while let Some((header, _)) = messages.split_first_chunk::<16>() {
+            let [a, b, c, d, kind @ ..] = header;
+            match u16::from_ne_bytes([kind[0], kind[1]]) {
+                RTM_NEWLINK => count += 1,
+                NLMSG_DONE => return Ok(count),
+                _ => return Err(rustix::io::Errno::PROTO),
+            }
+            let len = u32::from_ne_bytes([*a, *b, *c, *d]) as usize;
+            messages = messages.get(len.next_multiple_of(4)..).unwrap_or_default();
+        }
+    }
+}
+
 /// The name of its app, which names its program.
 fn app_name() -> String {
     let program = std::env::args().next().unwrap_or_default();
     program.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-/// What it does at `system ready`: says it is ready, says nothing, or exits with a
-/// code.
+/// What it does at `system ready`: says it is ready, says nothing, exits with a
+/// code, or stops.
 #[derive(Clone, Copy, PartialEq)]
 enum AtReady {
     Say,
     Silent,
     Exit(u8),
+    Hang,
+}
+
+/// Has `hostapd` open an access point on `wlan1` once that is there, then becomes the
+/// system: only what starts before that has the rights for it. Returns why it failed.
+fn first() -> std::io::Error {
+    // The root is read-only later.
+    if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
+        return e;
+    }
+    // SAFETY: the process has one thread.
+    match unsafe { fork() } {
+        0 => {
+            // `/sys` is mounted, and the radios' driver loaded, by the system.
+            while !fs::exists("/sys/class/net/wlan1").unwrap_or(false) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec()
+        }
+        -1 => std::io::Error::last_os_error(),
+        _ => Command::new("/init").args(std::env::args_os().skip(1)).exec(),
+    }
 }
 
 unsafe extern "C" {
