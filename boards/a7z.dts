@@ -10,8 +10,7 @@
  * A7S, and every pin, is checked against Radxa's vendor A7Z tree
  * (sun60i-a733-cubie-a7z.dtb, linux-image-6.6.98-8-aw2511). Parts qdos does
  * not use yet, and parts that the vendor tree does not confirm, are left
- * out: Ethernet, EEPROM, eMMC, PCIe, the USB 2 host on PHY 1 and its hub,
- * Wi-Fi, audio, the GPADC and every pin bank supply.
+ * out: Ethernet, EEPROM, eMMC, PCIe, audio, the GPADC and every pin bank supply.
  */
 
 /dts-v1/;
@@ -63,6 +62,32 @@
 			gpios = <&r_pio 1 2 GPIO_ACTIVE_HIGH>; /* PM2 */
 			linux,default-trigger = "heartbeat";
 		};
+	};
+
+	/*
+	 * The Wi-Fi chip, an AIC8800D80 on USB 1 without a hub between: its power,
+	 * then its enable line. Both stay on, as in the vendor tree.
+	 */
+	reg_wifi_power: regulator-wifi-power {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi-power";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&r_pio 1 0 GPIO_ACTIVE_HIGH>; /* PM0 */
+		enable-active-high;
+		regulator-enable-ramp-delay = <1000>;
+		regulator-always-on;
+	};
+
+	regulator-wifi-enable {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi-enable";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&r_pio 1 1 GPIO_ACTIVE_HIGH>; /* PM1 */
+		enable-active-high;
+		vin-supply = <&reg_wifi_power>;
+		regulator-always-on;
 	};
 
 	reserved-memory {
@@ -386,6 +411,41 @@
 
 &usbphy {
 	status = "okay";
+};
+
+/* The Wi-Fi chip's host. */
+&ehci1 {
+	status = "okay";
+};
+
+&ohci1 {
+	status = "okay";
+};
+
+/*
+ * USB 1's host reads and writes memory in bursts of 16 (INCR16, bit 11 of its
+ * interface register) in place of 8 (bit 10), as under the vendor's kernel. With
+ * 8, DockSeed's A7S lost the same chip within 40 s once the GPU or another part
+ * loaded the memory; their Linux 6.18 has the PHY driver write 16
+ * (phy-sun4i-usb-use-incr16-bursts-on-the-a733). In the release we use that
+ * driver writes 8, once, as the host starts. No property of its own changes that,
+ * so the two bits are given to the kernel as a multiplexer that nobody switches:
+ * it writes its idle state, 16, as it starts. `extcon` only has it start after
+ * the host. This node goes once a release writes 16 itself.
+ */
+&{/soc@0} {
+	syscon@4200800 {
+		compatible = "syscon", "simple-mfd";
+		reg = <0x04200800 0x4>;
+
+		mux-controller {
+			compatible = "mmio-mux";
+			#mux-control-cells = <1>;
+			mux-reg-masks = <0x0 0xc00>;
+			idle-states = <2>;
+			extcon = <&ehci1>;
+		};
+	};
 };
 
 &vo1_ccu {
