@@ -832,9 +832,9 @@ fn first() -> std::io::Error {
 
 /// Runs the access point, stops it with its fifth lease, opens it again, and has it send the system
 /// away with the seventh. Prints the system's addresses in its network before it stops, after, and
-/// once the system was sent away, as `addresses …: …`. With `moves` on the kernel command line it
-/// sends the system away with the second lease, and has another network behind it then. Until it
-/// does it announces an IPv6 router with each lease.
+/// once the system was sent away, as `addresses …: …`, and its routes before it stops. With
+/// `moves` on the kernel command line it sends the system away with the second lease, and has another
+/// network behind it then. Until it does it announces an IPv6 router with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
@@ -869,6 +869,7 @@ fn open_access_point() -> std::io::Result<()> {
         }
         if leases == 5 && !moves {
             println!("addresses in the network: {}", addresses()?.join(" "));
+            println!("routes: {}; ways out by IPv6: {}", routes("route")?.join(", "), routes("ipv6_route")?.join(", "));
             kill_process(Pid::from_child(&access_point), Signal::TERM)?;
             access_point.wait()?;
             // The system keeps them for 3 s, and takes a moment to notice.
@@ -906,6 +907,28 @@ fn addresses() -> std::io::Result<Vec<String>> {
     let (v4, v6) = (fs::read_to_string("/proc/1/net/fib_trie")?, fs::read_to_string("/proc/1/net/if_inet6")?);
     let v4 = v4.contains("10.9.0.2").then(|| "10.9.0.2".into());
     Ok(v4.into_iter().chain(v6.lines().filter(|line| line.starts_with("20010db8")).map(String::from)).collect())
+}
+
+/// The interface and the number of each of the system's routes in the kernel's `list`, that with the
+/// lowest number, which is taken, first: by IPv4 of all, as QEMU's network leads nowhere further; by
+/// IPv6 of the default ones.
+fn routes(list: &str) -> std::io::Result<Vec<String>> {
+    let all = fs::read_to_string(format!("/proc/1/net/{list}"))?;
+    let route = |line: &str| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields[..] {
+            // The first line has titles, so no number there.
+            [interface, _, _, _, _, _, number, _, _, _, _] => Some((number.parse().ok()?, interface.to_owned())),
+            // To where, how much of it counts, from where, how much of that counts, and by which router.
+            [to, "00", _, _, _, number, _, _, _, interface] if to.bytes().all(|c| c == b'0') && interface != "lo" => {
+                Some((u32::from_str_radix(number, 16).ok()?, interface.to_owned()))
+            }
+            _ => None,
+        }
+    };
+    let mut routes: Vec<_> = all.lines().filter_map(route).collect();
+    routes.sort();
+    Ok(routes.into_iter().map(|(number, interface)| format!("{interface} {number}")).collect())
 }
 
 /// The password of the access point.
