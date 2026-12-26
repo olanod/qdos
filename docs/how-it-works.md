@@ -856,8 +856,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and listens again. It also does so if the connection after such a quick return lasts
 less than a minute: an access point that keeps sending us away would keep us from the others.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
-names a network, as that would tell where the device is.
+is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
+A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
+network, as that would tell where the device is.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
