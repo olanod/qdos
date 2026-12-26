@@ -69,6 +69,10 @@ const ENTRIES_MAX: usize = 512;
 /// anyone can take the name, and each takes up to 20 s to fail.
 const TRIES: usize = 3;
 
+/// After a connection at least this long, the waits between looks start over. A shorter one counts as
+/// a failure, and the next network is tried: an access point may let us in only to send us away.
+const SETTLED: Duration = Duration::from_secs(10);
+
 /// The most networks that are listed, besides those that we know.
 const LISTED: usize = 64;
 
@@ -253,13 +257,14 @@ impl Attendant {
                 }
             }
             if choice.is_none() {
-                choice = self.rest(Some(backoff.next(lasted, false))).await;
+                choice = self.rest(Some(wait_after(lasted, &mut backoff))).await;
             }
         }
     }
 
-    /// Joins the first of the networks that can be, the one of `choice` if there is one, and returns
-    /// once we are out of it, with how long we were in it, and what the user chose instead.
+    /// Joins the first of the networks, those of `choice` if there is one, that keeps us for
+    /// `SETTLED`. Returns once we are out of it, with how long we were in it, or zero if there was none,
+    /// and what the user chose instead.
     async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
         keep_first(&mut heard);
         let mut failure = Failure::NoAnswer;
@@ -279,7 +284,7 @@ impl Attendant {
                     break next;
                 }
                 warn!("{}: out of the network after {} s: {why}", self.info.name, after.as_secs());
-                lasted = after;
+                lasted = lasted.max(after);
                 // At the same access point, without a look: if that lets us in soon, the interface
                 // still has its addresses. But one that ends us each time is not to keep us from the
                 // others.
@@ -299,7 +304,7 @@ impl Attendant {
             for answer in next.forgotten {
                 let _ = answer.send(Reply::Ok);
             }
-            if ends || !lasted.is_zero() {
+            if ends || lasted >= SETTLED {
                 return (lasted, next.join);
             }
         }
@@ -498,6 +503,14 @@ fn strength(signal: i32) -> u8 {
         -80.. => 2,
         _ => 1,
     }
+}
+
+/// How long to wait after a look: longer each time, but short again after a connection that `lasted`.
+fn wait_after(lasted: Duration, backoff: &mut Backoff) -> Duration {
+    if lasted >= SETTLED {
+        *backoff = Backoff::default();
+    }
+    backoff.next(lasted, false)
 }
 
 /// Leaves the first `TRIES` of each network.
@@ -797,6 +810,14 @@ mod tests {
         assert!(!is_known(b"two", Security::Open));
         assert!(!is_known(b"two", Security::Other));
         assert!(!is_known(b"three", Security::Wpa2));
+    }
+
+    #[test]
+    fn only_a_connection_that_lasted_shortens_the_wait() {
+        let mut backoff = Backoff::default();
+        let mut wait_after = |millis| wait_after(Duration::from_millis(millis), &mut backoff).as_secs();
+        assert_eq!([500; 7].map(&mut wait_after), [1, 2, 4, 8, 16, 32, 32]);
+        assert_eq!([54_000, 9_999, 0, 10_000].map(&mut wait_after), [1, 2, 4, 1]);
     }
 
     /// Many of one name leave the others their chance.
