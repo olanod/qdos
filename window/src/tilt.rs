@@ -1,0 +1,110 @@
+//! How a phone is tilted, for a world in it to sway: from how its user holds it, however that is.
+
+use std::time::Duration;
+
+/// How far it is to be turned, in radians, for the user to lean as far as they can.
+const MOST: f32 = 0.35;
+/// How long it takes until a new way to hold it is as good as the last, as a power of e.
+const HELD: Duration = Duration::from_secs(4);
+/// How slow a hand that holds it still turns it, in radians a second.
+const STILL: f32 = 0.03;
+/// How fast a sensor may say that a phone turns which rests, and how long it takes to know that, as a power of e.
+const DRIFTS: f32 = 0.1;
+const KNOWN: Duration = Duration::from_secs(10);
+/// In how many steps it leans from the middle to the end: each is a frame to draw.
+const STEPS: f32 = 50.0;
+
+#[derive(Default)]
+pub struct Tilt {
+    /// How far the user looks at it from the right, and from above, each in radians.
+    at: [f32; 2],
+    /// How fast it seems to turn as it rests.
+    drifts: [f32; 2],
+}
+
+impl Tilt {
+    /// It turned for so long, this fast about its own ways to the right and up, in radians a second, as it is upright:
+    /// the picture on it is turned by so many `quarters` to the right against that. What is no number is no turn.
+    pub fn turns(&mut self, speeds: [f32; 2], past: Duration, quarters: u32) {
+        if !speeds.iter().all(|speed| speed.is_finite()) {
+            return;
+        }
+        let left = |of: Duration| (-past.div_duration_f32(of)).exp();
+        let mut turned = [0.0; 2];
+        for ((turned, speed), drifts) in turned.iter_mut().zip(speeds).zip(&mut self.drifts) {
+            if speed.abs() < DRIFTS {
+                *drifts += (speed - *drifts) * (1.0 - left(KNOWN));
+            }
+            let speed = speed - *drifts;
+            *turned = if speed.abs() < STILL { 0.0 } else { speed * past.as_secs_f32() };
+        }
+        let [x, y] = turned;
+        let [x, y] = [[x, y], [-y, x], [-x, -y], [y, -x]][quarters as usize % 4];
+        // Turned to the right, it is seen from the left.
+        for (at, turned) in self.at.iter_mut().zip([-y, x]) {
+            *at = (*at * left(HELD) + turned).clamp(-MOST, MOST);
+        }
+    }
+
+    /// As it is held now is the middle: what is known of the sensor stays.
+    pub fn begins(&mut self) {
+        self.at = [0.0; 2];
+    }
+
+    /// How far the user leans to the right, and up, of 1.
+    pub fn leans(&self) -> [f32; 2] {
+        self.at.map(|at| (at / MOST * STEPS).round() / STEPS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVENT: Duration = Duration::from_millis(20);
+
+    /// It leans the other way than the phone turns, on the picture's own sides, as far as that; and comes to rest in
+    /// the middle, however the phone is held then.
+    #[test]
+    fn the_user_leans_as_the_phone_tilts() {
+        for (turns, quarters, to) in [
+            // Its right edge away from the user, and then its upper one towards them.
+            ([0.0, 0.7], 0, [-1.0, 0.0]),
+            ([0.7, 0.0], 0, [0.0, 1.0]),
+            ([0.7, 0.0], 1, [-1.0, 0.0]),
+            ([0.0, 0.7], 2, [1.0, 0.0]),
+            ([0.7, 0.0], 3, [1.0, 0.0]),
+        ] {
+            let mut tilt = Tilt::default();
+            (0..50).for_each(|_| tilt.turns(turns, EVENT, quarters));
+            let leans = tilt.leans();
+            assert!((0..2).all(|n| (leans[n] - to[n]).abs() < 0.03), "{turns:?} {quarters}: {leans:?}");
+            // As a hand trembles.
+            (0..1500).for_each(|n| tilt.turns([0.02 * (n as f32).sin(), 0.01], EVENT, quarters));
+            assert_eq!(tilt.leans(), [0.0; 2]);
+        }
+    }
+
+    /// A sensor that always says it turns a little doesn't keep it from the middle; and what is no number is skipped,
+    /// as the first that it says too.
+    #[test]
+    fn a_bad_sensor_leaves_it_in_the_middle() {
+        for drift in [0.035, -0.09] {
+            let mut tilt = Tilt::default();
+            for bad in [f32::INFINITY, f32::NAN] {
+                tilt.turns([bad, 0.0], Duration::ZERO, 0);
+                tilt.turns([0.0, bad], EVENT, 0);
+            }
+            assert_eq!(tilt.leans(), [0.0; 2]);
+            (0..3000).for_each(|_| tilt.turns([drift, -drift], EVENT, 0));
+            assert_eq!(tilt.leans(), [0.0; 2], "{drift}");
+            // It needn't learn that again.
+            tilt.begins();
+            (0..500).for_each(|_| tilt.turns([drift, -drift], EVENT, 0));
+            assert_eq!(tilt.leans(), [0.0; 2], "{drift}");
+            // And it is still followed.
+            (0..25).for_each(|_| tilt.turns([0.7, 0.0], EVENT, 0));
+            assert!(tilt.leans()[1] > 0.8);
+        }
+    }
+}
