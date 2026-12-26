@@ -347,8 +347,9 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// network, has no address of it any more, and joins it again as that is back. Sent away for a
 /// moment, it is back at once with the same addresses, and stays connected; but if there is another
 /// network behind the access point by then, it takes nothing of the old one along. It doesn't
-/// listen before it knows the network, and doesn't join an access point with the network's name that
-/// lacks its password, but the next one. Its log never has the password, or the key made of it.
+/// listen before it knows the network, takes the cable first, and doesn't join an access point with
+/// the network's name that lacks its password, but the next one. Its log never has the password, or
+/// the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -366,6 +367,7 @@ fn a_known_network_is_joined() {
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
     let addresses = [
         "addresses in the network: 10.9.0.2 20010db8",
+        "routes: eth0 100, wlan0 600, wlan0 600; ways out by IPv6: eth0 1024, wlan0 2048",
         "addresses after it: .",
         "addresses back in it: 10.9.0.2 20010db8",
     ];

@@ -808,6 +808,9 @@ interface that has an address already, as in a container, is left as it is.
 Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
 
+With a cable and Wi-Fi both connected, the cable goes first, for its name servers too. When it
+is pulled, Wi-Fi is there already.
+
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
 there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
 `/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
