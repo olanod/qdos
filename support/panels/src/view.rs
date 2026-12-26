@@ -70,6 +70,9 @@ const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
+/// The radius from which on a ring is filled, whatever is behind it: its corners are in any case, up to their curve,
+/// and those of a button, whose radius is half the height of one line of it, would be large marks.
+const TOO_ROUND: f32 = 16.0;
 /// How wide the frame of a chosen card, row or column is, in pixels; and the room around what is in
 /// it, with the focus's ring outside the frame and a gap inside.
 pub(crate) const FRAME: f32 = 3.0 * BORDER;
@@ -472,10 +475,8 @@ impl Pen {
         }
         let border = (border, if framed { FRAME } else { BORDER });
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), border, (fill, 0.0)];
-        // With no ground, what is behind a box with no fill still shows in the ring; but not in a pill, whose round
-        // ends are filled.
-        let [[left, top], [right, bottom]] = rect;
-        let is_open = self.bare && fill.is_none() && 2.0 * radius < (right - left).min(bottom - top);
+        // With no ground, what is behind a box with no fill still shows in the ring.
+        let is_open = self.bare && fill.is_none() && radius < TOO_ROUND;
         self.goes_over(rect);
         let mut within = 0.0;
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();

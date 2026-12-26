@@ -53,15 +53,21 @@ fn the_focus_is_a_ring_within_its_target() {
 }
 
 /// On a panel with no ground, what is behind something to press with no fill still shows once that has the focus: all
-/// of the ring is at its edge and in its corners. But a pill is filled, and so is what is on a ground, as it may stand
-/// out before that.
+/// of the ring is at its edge and in its corners. But a button is filled, of one line or more and wherever it is, as
+/// its corners are large; and so is what is on a ground, as it may stand out before that.
 #[test]
 fn the_ring_hides_nothing_behind_what_is_on_no_ground() {
     let command = s4_rui::Command::new("open", "Open", ()).unwrap();
-    let area = |text| view::column().text(text).build().width_units(20.0).height_units(4.0).invoke("open").unwrap();
-    let ghost = view::button("Later", ()).variant(ButtonVariant::Ghost);
-    let page = view::column().command(command).unwrap().child(area("Open")).child(view::card().body(area("Within")));
-    let layout = laid_out(&document(page.row(|row| row.child(ghost))));
+    let area = |text| view::column().text(text).build().width_units(20.0).height_units(2.0).invoke("open").unwrap();
+    let ghost = |text| view::button(text, ()).variant(ButtonVariant::Ghost).build();
+    let wraps = "Later or never";
+    // There it is a little higher than twice its radius, as numbers are rounded.
+    let down = view::column().gap(0.0).child(view::column().build().height_units(19.964 / f64::from(LINE)));
+    let page = view::column().command(command).unwrap().child(down.child(ghost("Later")));
+    let page = page.child(area("Open")).child(view::card().body(area("Within")));
+    let layout = laid_out(&document(page.child(ghost(wraps).width_units(8.0))));
+    let [[_, top], [_, bottom]] = around(&layout, wraps).rect;
+    assert!(bottom - top > 2.5 * LINE && near(around(&layout, "Later").rect[0][1], 19.964));
     // Whether no more is drawn over the middle of it for its focus.
     let is_open = |layout: &Layout, text| {
         let on = around(layout, text);
@@ -71,9 +77,9 @@ fn the_ring_hides_nothing_behind_what_is_on_no_ground() {
         assert!(all(&drawn(layout, on.target())).iter().any(|quad| quad.color == Role::Focus.color()), "{text}");
         over(on.target()) == over(None)
     };
-    assert_eq!(["Open", "Within", "Later"].map(|text| is_open(&layout, text)), [false; 3]);
-    let layout = layout.clear();
-    assert_eq!(["Open", "Within", "Later"].map(|text| is_open(&layout, text)), [true, false, false]);
+    let open = |layout: &Layout| ["Open", "Within", "Later", wraps].map(|text| is_open(layout, text));
+    assert_eq!(open(&layout), [false; 4]);
+    assert_eq!(open(&layout.clear()), [true, false, false, false]);
 }
 
 /// What is over another view has the surface and the edge of what opens over the rest, and what is
