@@ -163,23 +163,28 @@ impl Front {
         self.views.world().or_else(|| self.world.clone())
     }
 
-    /// How the user leans, for this `world` to sway. Not if nothing in it is to be looked into, or they want no motion.
+    /// How the user leans, for this `world` to sway: to where the mouse is, if something in it is to be looked into and
+    /// they want motion. While a finger or the mouse has hold of anything all stays as it is, whatever comes or goes.
     fn leans(&self, world: Option<&Things>) -> Option<Leans> {
-        world.filter(|world| self.sways && !world.floor && world.small.is_some()).map(|_| self.lean())
+        let world = world?;
+        if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
+            return Some(Leans::Holds);
+        }
+        self.may_sway(world).then(|| self.lean())
+    }
+
+    fn may_sway(&self, world: &Things) -> bool {
+        self.sways && !world.floor && world.small.is_some()
     }
 
     /// Whether it matters how they lean: with the window in front.
     #[cfg(target_os = "android")]
     pub fn may_lean(&self) -> bool {
-        self.focused && !self.hidden && self.leans(self.world().as_ref()).is_some()
+        self.focused && !self.hidden && self.world().is_some_and(|world| self.may_sway(&world))
     }
 
-    /// To where the mouse is, or as they tilt the phone; and not while a finger, or the mouse's button, holds
-    /// something.
+    /// To where the mouse is, or as they tilt the phone.
     fn lean(&self) -> Leans {
-        if self.pulls || !self.fingers.is_empty() {
-            return Leans::Holds;
-        }
         Leans::To(self.mouse.map_or(self.tilted, |at| self.look.leans(at)))
     }
 
@@ -1259,11 +1264,15 @@ pub(crate) mod tests {
         }
         front.point(None);
         front.tilted = [0.5, -0.5];
-        for (phase, leans) in [(TouchPhase::Started, Leans::Holds), (TouchPhase::Ended, Leans::To([0.5, -0.5]))] {
+        assert_eq!(front.lean(), Leans::To([0.5, -0.5]), "there is no mouse");
+        // Also if nothing in the world is to be looked into, or not any more.
+        let world = Things::default();
+        for (phase, leans) in [(TouchPhase::Started, Some(Leans::Holds)), (TouchPhase::Ended, None)] {
             front.touch(1, phase, [200.0, 300.0], 1.0);
-            assert_eq!(front.lean(), leans);
+            assert_eq!((front.leans(Some(&world)), front.leans(None)), (leans, None));
         }
-        assert_eq!(front.leans(Some(&Things::default())), None, "nothing in it is to be looked into");
+        front.pull_world([0.0, 0.0, 1.0], None);
+        assert_eq!(front.leans(Some(&world)), Some(Leans::Holds), "the wheel pulls it");
     }
 
     /// Of two fingers, each taps what it is on there, the second also as the first still is on the window.

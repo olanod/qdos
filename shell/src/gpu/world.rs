@@ -771,8 +771,8 @@ impl World {
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
     /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
-    /// shows then, if one does: about that it sways, as who looks at it `leans`, unless the shell's floor is in it, which
-    /// stays.
+    /// shows then, if one does: about that it sways, as who looks at it `leans`, unless the shell's floor is in it,
+    /// which stays.
     pub(super) fn places(&self, time: Duration, leans: Option<Leans>, to: &mut [Place]) -> Option<Opening> {
         let (step, mut goes_on, mut all) = (self.step.load(Ordering::Relaxed), false, Vec::new());
         let (seen, calm) = {
@@ -806,8 +806,9 @@ impl World {
             stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
         }
         let mut sway = lock(&self.ground.sway);
-        let is_open = opening.as_ref().is_some_and(Opening::is_open);
-        sway.goes(time, leans.filter(|_| !self.floor), opening.as_ref().map(Opening::middle), is_open);
+        let on = opening.as_ref().map(|opening| (opening.screen(), opening.middle()));
+        let shows = opening.as_ref().map_or(0.0, Opening::shows_ahead);
+        sway.goes(time, leans.filter(|_| !self.floor), on, shows);
         if let Some(place) = sway.takes() {
             all.iter_mut().for_each(|part| *part = place.takes(part));
             each_stands.iter_mut().for_each(|stands| stands.ball.0 = place.at(stands.ball.0));

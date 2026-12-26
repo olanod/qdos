@@ -8,6 +8,7 @@ use std::{
 
 use glasses::Quat;
 use models::Pose;
+use s4_conduit::s4_protocol::NodeId;
 
 use super::moves::Place;
 use crate::scene::Leans;
@@ -21,6 +22,8 @@ const SWINGS: Duration = Duration::from_secs(3);
 const FAST: f32 = 8.0;
 /// How near that it is there, and how slow it is then: less than any pixel shows.
 const THERE: f32 = 1e-3;
+/// How much of a view shows for its screen to open, and to stay so: one that hovers about either doesn't swing again.
+const OPENS: [f32; 2] = [0.6, 0.3];
 /// The longest between two frames in which it goes on, as it may have been at rest.
 const LONGEST: Duration = Duration::from_millis(50);
 
@@ -31,7 +34,9 @@ pub struct Sway {
     speed: [f32; 2],
     /// How much of its swing it had, from 0 to 1, since a screen opened, if one did.
     swung: Option<f32>,
-    /// Where the middle of the screen is from the eye, or was as there was one last.
+    /// The screen that it sways about, if that is still there: its thing, and which of the screens of that it is; and
+    /// where its middle is from the eye, or was last.
+    on: Option<(NodeId, u8)>,
     about: [f32; 3],
     goes_on: bool,
     /// When it was drawn last.
@@ -39,17 +44,22 @@ pub struct Sway {
 }
 
 impl Sway {
-    /// Goes on until `time`, as who looks at it `leans`: about the middle of a screen that shows a view, if there is one,
-    /// and that `is_open` if they can read it.
-    pub fn goes(&mut self, time: Duration, leans: Option<Leans>, about: Option<[f32; 3]>, is_open: bool) {
+    /// Goes on until `time`, as who looks at it `leans`: about the middle of the screen that has a view, `on` which it
+    /// is, if there is one. So much of it `shows` to them, of 1. If that is another screen than before, it first comes
+    /// to rest about the last.
+    pub fn goes(&mut self, time: Duration, leans: Option<Leans>, on: Option<((NodeId, u8), [f32; 3])>, shows: f32) {
         let past = time.saturating_sub(self.drawn).min(LONGEST);
         self.drawn = time;
-        self.about = about.unwrap_or(self.about);
+        let rests = self.at == [0.0; 2] && self.swing() == 0.0;
+        let on = on.filter(|(screen, _)| rests || self.on.as_ref() == Some(screen));
+        self.on = on.map(|(screen, _)| screen);
+        self.about = on.map_or(self.about, |(_, middle)| middle);
         if leans == Some(Leans::Holds) {
             (self.speed, self.goes_on) = ([0.0; 2], false);
             return;
         }
-        let leans = leans.filter(|_| is_open);
+        let is_open = shows > OPENS[usize::from(self.swung.is_some())];
+        let leans = leans.filter(|_| on.is_some() && is_open);
         if leans.is_none() {
             // From where the swing has it.
             self.at[0] += self.swing();
@@ -112,12 +122,13 @@ mod tests {
 
     const FRAME: Duration = Duration::from_millis(10);
     const ABOUT: [f32; 3] = [0.3, -0.2, -2.0];
+    const SCREEN: (NodeId, u8) = (7, 0);
     const MIDDLE: Option<Leans> = Some(Leans::To([0.0; 2]));
 
     /// So many frames on, how far right the eye went round the screen, and up, in each, to the `MOST`.
     fn goes(sway: &mut Sway, frames: usize, leans: Option<Leans>, is_open: bool) -> Vec<[f32; 2]> {
         let frame = |_| {
-            sway.goes(sway.drawn + FRAME, leans, is_open.then_some(ABOUT), is_open);
+            sway.goes(sway.drawn + FRAME, leans, is_open.then_some((SCREEN, ABOUT)), 1.0);
             // What is nearer than the screen goes the other way.
             let near = ABOUT.map(|c| c / 2.0);
             let goes = sway.takes().map_or([0.0; 3], |place| {
@@ -185,6 +196,51 @@ mod tests {
         let on = goes(&mut sway, 250, MIDDLE, true);
         assert!((on[0][0] - at[0]).abs() < 0.04 && on.iter().any(|at| at[0] < -0.9), "{on:?}");
         ends(&on, [0.0; 2]);
+    }
+
+    /// As the view goes to another screen while they lean, or comes back elsewhere after a while without one, the world
+    /// comes to rest where it was before it sways about that: nothing in it jumps. The same screen is followed.
+    #[test]
+    fn it_goes_to_another_screen_softly() {
+        const THERE: [f32; 3] = [2.0, 0.0, -3.0];
+        let right = Some(Leans::To([1.0, 0.0]));
+        for (screen, without) in [((8, 0), 0), ((7, 1), 0), ((8, 0), 2), (SCREEN, 2)] {
+            for shows in [1.0, 0.0] {
+                let mut sway = Sway::default();
+                goes(&mut sway, 500, right, true);
+                goes(&mut sway, without, right, false);
+                let far = [0.0, 0.0, -4.0];
+                let at = |sway: &Sway| sway.takes().map_or(far, |place| place.at(far));
+                let mut last = at(&sway);
+                for _ in 0..600 {
+                    sway.goes(sway.drawn + FRAME, right, Some((screen, THERE)), shows);
+                    let now = at(&sway);
+                    let went = (0..3).map(|n| (now[n] - last[n]).powi(2)).sum::<f32>().sqrt();
+                    assert!(went < 0.01, "{screen:?} {without} {shows}: {went}");
+                    last = now;
+                }
+                assert_eq!((sway.about, sway.takes().is_some()), (THERE, shows == 1.0));
+            }
+        }
+        let mut sway = Sway::default();
+        goes(&mut sway, 500, right, true);
+        sway.goes(sway.drawn + FRAME, right, Some((SCREEN, THERE)), 1.0);
+        assert_eq!((sway.about, sway.at), (THERE, [1.0, 0.0]));
+    }
+
+    /// A view that is hardly to be read, now more and now less, swings once.
+    #[test]
+    fn a_view_that_hovers_swings_once() {
+        let mut sway = Sway::default();
+        let swings = |sway: &mut Sway, shows: f32| {
+            // For somewhat longer than it takes.
+            (0..310).fold(false, |swings, _| {
+                sway.goes(sway.drawn + FRAME, MIDDLE, Some((SCREEN, ABOUT)), shows);
+                sway.goes_on() || swings
+            })
+        };
+        assert_eq!([0.5, 0.7, 0.4, 0.5, 0.7].map(|shows| swings(&mut sway, shows)), [false, true, false, false, false]);
+        assert_eq!([0.2, 0.7].map(|shows| swings(&mut sway, shows)), [false, true]);
     }
 
     /// Nothing jumps as the view goes in the midst of a swing, or the user wants no motion by then.

@@ -105,18 +105,25 @@ fn notice_on(addresses: &str, program: &str, text: &str, wanted: impl Fn() -> bo
 fn wants_less_motion_on(addresses: &str, wanted: impl Fn() -> bool) -> Result<bool> {
     let mut bus = Bus::connect(addresses, wanted)?;
     bus.ask("Hello", "", |_| {})?;
-    let settings = [PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings"];
-    let call = bus.call(settings, "ReadOne", "ss", |call| {
-        call.text("org.freedesktop.appearance");
-        call.text("reduced-motion");
+    // Not every portal knows the standard's key yet; GNOME's own is the older one.
+    let less = setting(&mut bus, "org.freedesktop.appearance", "reduced-motion", "u").map(|less| less == 1);
+    less.or_else(|_| Ok(setting(&mut bus, "org.gnome.desktop.interface", "enable-animations", "b")? == 0))
+}
+
+/// What the desktop's `key` of these settings is, of a type that is a number: `b` or `u`.
+fn setting<W: Fn() -> bool>(bus: &mut Bus<W>, settings: &str, key: &str, is: &str) -> Result<u32> {
+    let portal = [PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings"];
+    let call = bus.call(portal, "ReadOne", "ss", |call| {
+        call.text(settings);
+        call.text(key);
     })?;
     // Whoever says so: only how much moves hangs on it.
     bus.wait(|mut message| match message.kind {
         _ if message.answers != Some(call) => None,
         wire::REPLY => {
-            let is_number = message.types == "v" && message.body.types() == Some("u");
+            let is_number = message.types == "v" && message.body.types() == Some(is);
             let says = is_number.then(|| message.body.number()).flatten();
-            Some(says.map(|says| says == 1).ok_or_else(|| "the desktop's answer is malformed".into()))
+            Some(says.ok_or_else(|| "the desktop's answer is malformed".into()))
         }
         wire::ERROR => Some(Err(message.failed())),
         _ => None,
@@ -531,29 +538,41 @@ pub(crate) mod tests {
         assert_eq!(ended.unwrap_err().to_string(), "it is no longer wanted");
     }
 
-    /// It is asked of the portal's settings; and what is no answer to that is an error.
+    /// It is asked of the portal's settings, by the standard's key and then by GNOME's; and what is no answer to either
+    /// is an error.
     #[test]
     fn a_desktop_says_whether_less_moves() {
-        let says = |types: &'static str, number: u32| {
+        type Says = Option<(&'static str, u32)>;
+        let says = |standard: Says, gnome: Says| {
             let calls = move |call: &[u8]| {
                 let Message { types: asks, mut body, .. } = Message::of(call).unwrap();
                 assert_eq!(asks, "ss");
-                assert_eq!([body.text(), body.text()], [Some("org.freedesktop.appearance"), Some("reduced-motion")]);
+                let id = self::number(call);
+                let says = match [body.text(), body.text()].map(Option::unwrap) {
+                    ["org.freedesktop.appearance", "reduced-motion"] => standard,
+                    ["org.gnome.desktop.interface", "enable-animations"] => gnome,
+                    other => panic!("{other:?}"),
+                };
+                let Some((types, number)) = says else { return vec![fails(id, OWNER)] };
                 let mut value = Writer::default();
                 value.types(types);
                 value.align(4);
                 value.number(number);
                 let answers = |fields: &mut Writer| {
                     fields.field(5, "u");
-                    fields.number(self::number(call));
+                    fields.number(id);
                 };
-                vec![reply(self::number(call) + 1, OWNER, None, None), message(REPLY, OWNER, answers, "v", &value.0)]
+                vec![reply(id + 1, OWNER, None, None), message(REPLY, OWNER, answers, "v", &value.0)]
             };
             let until = Instant::now() + SOON;
-            wants_less_motion_on(&a_bus(calls), || Instant::now() < until)
+            wants_less_motion_on(&a_bus(calls), || Instant::now() < until).map_err(|e| e.to_string())
         };
-        assert_eq!([0, 1, 2].map(|number| says("u", number).unwrap()), [false, true, false]);
-        assert_eq!(says("i", 1).unwrap_err().to_string(), "the desktop's answer is malformed");
+        assert_eq!([0, 1, 2].map(|number| says(Some(("u", number)), None)), [Ok(false), Ok(true), Ok(false)]);
+        // The standard's counts, if there is one.
+        assert_eq!(says(Some(("u", 1)), Some(("b", 1))), Ok(true));
+        assert_eq!([0, 1].map(|number| says(None, Some(("b", number)))), [Ok(true), Ok(false)]);
+        assert_eq!(says(Some(("i", 1)), Some(("u", 0))), Err("the desktop's answer is malformed".into()));
+        assert_eq!(says(None, None), Err("org.example.No".into()));
         assert!(wants_less_motion_on("", || true).is_err(), "no bus");
     }
 

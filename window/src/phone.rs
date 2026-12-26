@@ -15,12 +15,12 @@ use std::{
 use jni::{Env, JavaVM, errors::Result as Java, objects::JString, refs::Cast};
 use qdos_shell::views::Clipboard;
 use rustix::process::{Signal, getpid, kill_process};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 pub use winit::platform::android::activity::AndroidApp;
 use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
 use winit::platform::android::{ActiveEventLoopExtAndroid, EventLoopBuilderExtAndroid};
 
-use crate::{App, MOVES, Settings, show, tilt::Tilt};
+use crate::{App, MOVES, Settings, Wake, show, tilt::Tilt};
 
 jni::bind_java_type! { Context => "android.content.Context" }
 jni::bind_java_type! {
@@ -98,9 +98,6 @@ const SOON: Duration = Duration::from_millis(100);
 /// A toast's own word for that it shows for long, and how long that is.
 const LONG: (i32, Duration) = (1, Duration::from_millis(3500));
 
-/// What wakes the window's loop, once it is.
-static WINDOW: OnceLock<EventLoopProxy<()>> = OnceLock::new();
-
 /// Runs `apps`, each with the name that is shown of it, and shows their views on the phone, until all
 /// have ended, and with them the program. Should nothing show, as without a GPU for it, or an app have
 /// crashed, the phone says so first. `phone` is what the `android_main` of the program is given. The phone
@@ -115,10 +112,7 @@ pub fn run(
 ) -> ! {
     let title = settings.title.clone();
     let events = EventLoop::with_user_event().with_android_app(phone.clone()).build();
-    let shown = events.map_err(Into::into).and_then(|events| {
-        WINDOW.get_or_init(|| events.create_proxy());
-        show(events, Copied::default(), settings, apps)
-    });
+    let shown = events.map_err(Into::into).and_then(|events| show(events, Copied::default(), settings, apps));
     if let Err(error) = shown {
         eprintln!("{error}");
         let why = "It had to stop. If it never opened, this phone can’t show it: it needs a graphics driver with \
@@ -146,11 +140,14 @@ static QUARTERS: AtomicU32 = AtomicU32::new(0);
 
 /// Has [`edges`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the
 /// thread that is for what the phone shows knows them.
-pub fn measure(desktop: &ActiveEventLoop) {
+pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
         let measured = call(&phone, |env, activity| {
-            MOVES.store(Animator::are_animators_enabled(env)?, Ordering::Relaxed);
+            let moves = Animator::are_animators_enabled(env)?;
+            if let Ok(mut now) = MOVES.lock() {
+                *now = Some(moves);
+            }
             let view = activity.get_window(env)?.get_decor_view(env)?;
             let covered = view.get_root_window_insets(env)?;
             // It is on no screen yet.
@@ -171,9 +168,7 @@ pub fn measure(desktop: &ActiveEventLoop) {
                 if let Ok(mut edges) = EDGES.lock() {
                     *edges = now;
                 }
-                if let Some(window) = WINDOW.get() {
-                    let _ = window.send_event(());
-                }
+                wake();
             }
             Err(error) => eprintln!("the phone: {error}"),
         }
@@ -190,15 +185,23 @@ pub fn leans() -> [f32; 2] {
 
 /// Has [`leans`] follow how the phone is tilted, or not: its sensor is at work only while this has it so. A phone
 /// without one is never tilted.
-pub fn follows_tilt(follows: bool) {
-    static THREAD: OnceLock<Thread> = OnceLock::new();
-    if FOLLOWS.swap(follows, Ordering::Relaxed) != follows && follows {
-        THREAD.get_or_init(|| thread::spawn(follow).thread().clone()).unpark();
+pub fn follows_tilt(follows: bool, wake: &Wake) {
+    static THREAD: OnceLock<Option<Thread>> = OnceLock::new();
+    if FOLLOWS.swap(follows, Ordering::Relaxed) == follows || !follows {
+        return;
+    }
+    let begins = || {
+        let wake = wake.clone();
+        let thread = thread::Builder::new().spawn(move || follow(&wake)).ok()?;
+        Some(thread.thread().clone())
+    };
+    if let Some(thread) = THREAD.get_or_init(begins) {
+        thread.unpark();
     }
 }
 
 /// Follows it for good, on a thread of its own.
-fn follow() {
+fn follow(wake: &Wake) {
     use ndk_sys::*;
     /// How long from one time that the sensor tells to the next, in microseconds: a phone asks nobody for that.
     const EVERY: i32 = 20_000;
@@ -239,11 +242,11 @@ fn follow() {
                 let past = last.replace(now).map_or(Duration::ZERO, |last| now.saturating_sub(last));
                 tilt.turns([x, y], past.min(SOON), QUARTERS.load(Ordering::Relaxed));
             }
-            lean(tilt.leans());
+            lean(tilt.leans(), wake);
         }
         // SAFETY: as above.
         unsafe { ASensorEventQueue_disableSensor(queue, sensor) };
-        lean([0.0; 2]);
+        lean([0.0; 2], wake);
         while !FOLLOWS.load(Ordering::Relaxed) {
             thread::park();
         }
@@ -251,14 +254,12 @@ fn follow() {
 }
 
 /// The user leans so, and the window looks at that if it is news.
-fn lean(leans: [f32; 2]) {
+fn lean(leans: [f32; 2], wake: &Wake) {
     if let Ok(mut last) = LEANS.lock()
         && *last != leans
     {
         *last = leans;
-        if let Some(window) = WINDOW.get() {
-            let _ = window.send_event(());
-        }
+        wake();
     }
 }
 
