@@ -47,7 +47,8 @@ resolver 3).
 - **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `udisks` (the disks that can be
   taken out of a PC), `bootstate` (the A/B boot
   state), `bundle` (signed update bundles and the slot write), `link` (the serial
-  link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
+  link's frames and hello), `wpa2` (joining a Wi-Fi network), `esprom` (the ESP32-S3
+  ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `pinned` (files that are known by their hash), `sntp` (asking a server for the time),
   `speech` (what the shell and the processes that hear and speak say to each other),
