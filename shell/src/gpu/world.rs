@@ -783,18 +783,19 @@ impl World {
     }
 
     /// Gives way to the panels by so many of its steps from the next frame on: what the log is to say of
-    /// it, as the last frames `took` the GPU so long. None if nothing can be left out of it.
+    /// it, as frames `took` the GPU so long, by the watch's count. None if nothing can be left out of it.
     pub(super) fn gives_way(&self, step: usize, took: Duration) -> Option<String> {
         let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
         let says = &lock(&self.gives).says;
         let what = says.get(step.min(before))?;
         let (bound, steps) = (watch::BOUND.as_millis(), says.len());
-        let frames = format!("frames take the GPU {took:.1} ms of {bound}");
         Some(if step > before {
             // Under the bound it is these.
             let late = if took > bound as f32 { "" } else { ", and some came late" };
-            format!("The world gives way by {step} of {steps} steps, as {frames}{late}. The last: {what}")
+            let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
+            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
         } else {
+            let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
             format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
         })
     }
