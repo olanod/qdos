@@ -822,11 +822,12 @@ impl World {
         };
         let gives = lock(&self.gives);
         let (small, mut opening) = (lock(&self.small).clone().filter(|_| step < gives.view), None);
+        let (pictures, mut filled) = (self.pictures(), Vec::new());
         let high = in_high(&self.weighs, &gives, step, &seen);
         let [world, sky] = [&seen[0], &Pose::IDENTITY].map(|from| (Place::new(from), from.scale[0]));
         let each = gives.gone.iter().zip(high);
         let mut each_stands = lock(&self.stands);
-        for (stands, (&gone, high)) in each_stands.iter_mut().zip(each) {
+        for (nth, (stands, (&gone, high))) in each_stands.iter_mut().zip(each).enumerate() {
             stands.high = high;
             let (from, scale) = if stands.in_sky { &sky } else { &world };
             let Stands { node, model, pose, plays, moves, .. } = stands;
@@ -839,6 +840,11 @@ impl World {
                     // One without the screen in this detail would have no ground for it.
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
                     opening = screen.and_then(|_| small.at(&places, calm)).map(|opening| (opening, stands.in_sky));
+                }
+                if let Some(Fills { screen, picture, .. }) =
+                    pictures.iter().find(|on| on.node == stands.node && on.picture.is_there())
+                {
+                    filled.extend(Filled::on(nth, &stands.model, screen, picture, &places));
                 }
             }
             all.push(places);
@@ -853,8 +859,8 @@ impl World {
             sway.takes()
         };
         let sways = |in_sky: bool| sways.as_ref().filter(|_| !in_sky);
-        let (pictures, mut filled, mut left) = (self.pictures(), Vec::new(), &mut to[1..]);
-        for (nth, (stands, mut places)) in each_stands.iter_mut().zip(all).enumerate() {
+        let mut left = &mut to[1..];
+        for (stands, mut places) in each_stands.iter_mut().zip(all) {
             if let Some(place) = sways(stands.in_sky) {
                 places.iter_mut().for_each(|part| *part = place.takes(part));
                 stands.ball.0 = place.at(stands.ball.0);
@@ -862,15 +868,7 @@ impl World {
             let (to, rest) = left.split_at_mut(stands.model.parts.len());
             left = rest;
             // There are none of what isn't drawn.
-            if places.is_empty() {
-                continue;
-            }
-            to.copy_from_slice(&places);
-            if let Some(Fills { screen, picture, .. }) =
-                pictures.iter().find(|on| on.node == stands.node && on.picture.is_there())
-            {
-                filled.extend(Filled::on(nth, &stands.model, screen, picture, &places));
-            }
+            to[..places.len()].copy_from_slice(&places);
         }
         let opening = opening.map(|(opening, in_sky)| match sways(in_sky) {
             Some(place) => opening.taken(place),
