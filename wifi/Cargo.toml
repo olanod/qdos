@@ -9,5 +9,6 @@ publish = false
 # The process that reads is `bin/`, linked with eyra; this crate is tested on the host.
 [dependencies]
 conduits = { path = "../support/conduits" }
+qdos = { path = "../qdos" }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
 wpa2 = { path = "../support/wpa2" }

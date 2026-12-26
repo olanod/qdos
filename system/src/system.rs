@@ -11,7 +11,7 @@ use tracing::{error, info, warn};
 
 use crate::bus::Bus;
 use crate::{
-    app::{self, Apps},
+    app::{self, Apps, Requests},
     hw::{self, companion::Companion},
     network,
 };
@@ -59,11 +59,11 @@ pub async fn run() -> Outcome {
     };
     // Once its driver is loaded, before the services start.
     let watchdog = hw::watchdog::open();
-    // Requests of the apps: one is enough, so the queue holds one.
-    let (requests_tx, mut requests) = mpsc::channel(1);
+    // Requests of the apps. To stop, one is enough, so the queue holds one.
+    let ((power, mut to_stop), (wifi, about_wifi)) = (mpsc::channel(1), mpsc::channel(4));
     // Before the devices run, which commit a trial once the essential apps are ready.
-    let (apps, essential) = app::start(bus.clone(), requests_tx, hw::app_cgroup);
-    let devices = tokio::spawn(devices.run(essential));
+    let (apps, essential) = app::start(bus.clone(), Requests { power, wifi }, hw::app_cgroup);
+    let devices = tokio::spawn(devices.run(essential, about_wifi));
     ready(&bus);
 
     let stop_signal = async {
@@ -73,7 +73,7 @@ pub async fn run() -> Outcome {
         }
     };
     let services = Services { devices, network, apps, companion };
-    wait_and_stop(services, watchdog, &bus, &mut requests, stop_signal).await
+    wait_and_stop(services, watchdog, &bus, &mut to_stop, stop_signal).await
 }
 
 /// The hardware watchdog, as the main loop sees it.

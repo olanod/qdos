@@ -39,9 +39,9 @@ use std::{
 };
 
 use qdos::{
-    CONNECTION_FD, Event, FromUser, System, Update, VERSION, apps,
+    CONNECTION_FD, Event, FromUser, Reply, Request, System, Update, VERSION, apps,
     conduits::{self, Conduit, Message, TrySend},
-    display, glasses, input, network, sound, storage, system,
+    display, glasses, input, network, sound, storage, system, wifi,
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -203,13 +203,14 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang) | None => {}
+        Some(Test::Unready | Test::Hang | Test::Wifi) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
+        Some(Test::Wifi) => AtReady::Choose,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
@@ -257,6 +258,26 @@ struct Given {
     leases: BTreeMap<String, Lease>,
     /// By the app at the other end, until it closes.
     conduits: BTreeMap<apps::Name, Greetings>,
+    /// How many requests about Wi-Fi are answered.
+    chosen: usize,
+}
+
+/// The requests about Wi-Fi after so many were answered.
+fn choose(answered: usize) -> Vec<wifi::Request> {
+    let join = |name: &str, password: Option<&str>| {
+        let name = name.as_bytes().to_vec().try_into().unwrap();
+        wifi::Request::Join { name, password: password.map(|password| password.to_owned().try_into().unwrap()) }
+    };
+    let forget = wifi::Request::Forget(NETWORK.as_bytes().to_vec().try_into().unwrap());
+    match answered {
+        0 | 4 | 6 | 10 => vec![wifi::Request::List],
+        1 => vec![join(NETWORK, None)],
+        2 => vec![join("nowhere", Some(PASSWORD))],
+        3 => vec![join(NETWORK, Some("a wrong one"))],
+        5 => vec![join(NETWORK, Some(PASSWORD))],
+        7 => vec![wifi::Request::List, forget, join("nowhere", Some(PASSWORD))],
+        _ => vec![],
+    }
 }
 
 /// A card's lease, and where its mode was set, to set it again at the end.
@@ -335,12 +356,22 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
     };
     let ready = matches!(update, Update::Event(Event::System(system::Event::Ready)));
     if ready
-        && at_ready == AtReady::Say
+        && matches!(at_ready, AtReady::Say | AtReady::Choose)
         && let Err(e) = sys.ready()
     {
         eprintln!("got: error: {e}");
     }
     let got = line(&update);
+    if at_ready == AtReady::Choose && (ready || matches!(update, Update::Reply { .. })) {
+        // The first is asked until the network is heard, as the access point opens later.
+        let heard = matches!(&update, Update::Reply { reply: Reply::Networks(networks), .. } if !networks.is_empty());
+        given.chosen += usize::from(given.chosen > 0 || heard);
+        for request in choose(given.chosen) {
+            if let Err(e) = sys.request(Request::Wifi(request)) {
+                eprintln!("got: error: {e}");
+            }
+        }
+    }
     match update {
         Update::Input { info, fd } => {
             let access = match rustix::fs::fcntl_getfl(&fd).map(|flags| flags & OFlags::RWMODE) {
@@ -473,6 +504,9 @@ fn line(update: &Update) -> String {
             return format!("conduit {app} opened{}", if *world { ", which may show a world" } else { "" });
         }
         Update::Folder { root, .. } => return rooted(root),
+        Update::Reply { id, reply: Reply::Networks(networks) } => {
+            return format!("reply {id}: networks: {}", networks.iter().map(network).collect::<Vec<_>>().join(", "));
+        }
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
         Update::Event(event) => event,
@@ -499,6 +533,12 @@ fn line(update: &Update) -> String {
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
+}
+
+fn network(network: &wifi::Network) -> String {
+    let wifi::Network { name, security, strength, known, joined } = network;
+    let name = String::from_utf8_lossy(name.as_ref());
+    format!("{name:?} {security:?}, strength {strength:?}, known {known}, joined {joined}")
 }
 
 fn rooted(root: &storage::MountInfo) -> String {
@@ -617,6 +657,8 @@ enum Test {
     Companion,
     Unready,
     Hang,
+    /// Chooses a Wi-Fi network and forgets it, which the system then doesn't know from the start.
+    Wifi,
 }
 
 impl Test {
@@ -639,6 +681,7 @@ impl Test {
             "companion" => Test::Companion,
             "unready" => Test::Unready,
             "hang" => Test::Hang,
+            "wifi" => Test::Wifi,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -750,6 +793,8 @@ enum AtReady {
     Silent,
     Exit(u8),
     Hang,
+    /// Says it, and then asks for what [`choose`] says.
+    Choose,
 }
 
 /// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
@@ -865,6 +910,8 @@ fn addresses() -> std::io::Result<Vec<String>> {
 
 /// The password of the access point.
 const PASSWORD: &str = "only for tests";
+/// The network of `access-point.conf`.
+const NETWORK: &str = "qdos-test";
 
 /// Gives `wlan2` the address 10.9.`network`.1, and has a DHCP server give one to who joins. Returns
 /// that, and what it says.
@@ -909,13 +956,13 @@ fn move_radio() -> std::io::Result<()> {
 }
 
 /// Has the system know the network from its next boot on: writes its file of the passwords, with
-/// this one, if it has none.
+/// this one, if it has none. Not if an app is to choose the network.
 fn know_network() -> std::io::Result<()> {
     let dev = |path| fs::metadata(path).map(|m| m.dev()).ok();
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/secrets")? {
+    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi)) {
         return Ok(());
     }
     // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.
@@ -924,7 +971,7 @@ fn know_network() -> std::io::Result<()> {
     // The format, how many passwords there are, then the network's name and its password, each
     // after its length.
     let length = [PASSWORD.len() as u8];
-    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09qdos-test", &length[..], PASSWORD.as_bytes()].concat())
+    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09", NETWORK.as_bytes(), &length, PASSWORD.as_bytes()].concat())
 }
 
 unsafe extern "C" {
