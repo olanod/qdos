@@ -338,18 +338,32 @@ fn a_cable_is_pulled_and_plugged_in() {
     vm.check(&[], &told);
 }
 
-/// Of two simulated radios one is an access point, which the later tests of Wi-Fi join.
+/// Of two simulated radios one is an access point, out of the system's sight. The system hears
+/// it with the other once it knows its network, and doesn't listen before.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn an_access_point_opens() {
-    let mut vm = boot_two_apps("an_access_point_opens", "rdinit=/apps/granted", &[]);
-    let (opens, told) = ("wlan1: AP-ENABLED", "granted: got: interface wlan0");
-    if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens) && log.contains(told));
-        vm.end("ctrl-alt-delete");
+fn a_known_network_is_heard() {
+    let test = "a_known_network_is_heard";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let both = ["wlan1: AP-ENABLED", "granted: got: interface wlan0"];
+    let listens = "wlan0: listens for 1 known network(s)";
+    let known = "wlan0: 1 network(s) heard, a known one among them, at -";
+    // A look takes 4 s, and two are needed if the first begins before the access point opens.
+    let timeout = Duration::from_secs(20);
+    // In the first boot the system gets to know the network, for the next.
+    for (boot, heard) in [(0, vec![]), (1, vec![listens, known])] {
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), "rdinit=/apps/granted", &[], disk.clone(), false);
+        let wanted = [&both, &heard[..]].concat();
+        if vm.booted() {
+            vm.wait_until(timeout, |log| wanted.iter().all(|line| log.contains(line)));
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&wanted, &[]);
+        assert_eq!(vm.log().contains("listens for"), boot == 1);
     }
-    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-    vm.check(&[opens], &[told]);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];

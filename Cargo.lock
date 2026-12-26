@@ -2818,6 +2818,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tty",
+ "wifi",
 ]
 
 [[package]]
@@ -2859,6 +2860,15 @@ dependencies = [
  "qdos",
  "rustix 1.1.4",
  "voice",
+]
+
+[[package]]
+name = "qdos-wifi"
+version = "0.1.0"
+dependencies = [
+ "conduits",
+ "eyra",
+ "wifi",
 ]
 
 [[package]]
@@ -4815,6 +4825,14 @@ dependencies = [
  "lazy_static",
  "serde",
  "wezterm-dynamic",
+]
+
+[[package]]
+name = "wifi"
+version = "0.1.0"
+dependencies = [
+ "conduits",
+ "serde",
 ]
 
 [[package]]
