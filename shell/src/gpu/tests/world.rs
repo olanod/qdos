@@ -474,6 +474,81 @@ fn pictures_fill_things_screens() {
     assert!(r < 10 && g < 10 && b > 245 && near(at(&pixel, 2, [0.0; 2]), dark));
 }
 
+/// From near to far a picture is over its whole screen, and a plate whose front is 2 cm before that is over the picture.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_plate_close_before_a_picture_hides_it() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let blue = painted([90, 60], |_| [0.0, 0.0, 1.0, 1.0]);
+    for away in [2.0, 5.0, 15.0, 22.0, 30.0, 45.0, 60.0] {
+        // As thin as a thing may be: its front is 2 cm before the screen.
+        let pose = Pose { at: [0.0, -0.2, 0.0255 + 0.015 - away], scale: [0.2, 0.2, 0.01], ..Pose::IDENTITY };
+        let plate = Thing { node: 1, nth: 1, pose, ..a_cube() };
+        let mut things = Things::new(true, [frame(0, [0.0, 0.0, -away], 0.0), plate]);
+        things.pictures = [fills(0, &blue)].into();
+        let world = begun(&card, &gpu, &things);
+        hung(&card, &gpu, &scene, &world);
+        let pixel = shown(&card, &gpu, &scene, Some(&world));
+        let is_blue = |right: f32, up: f32| {
+            let [x, y] = screen(&scene.eyes(SIZE)[0], SIZE[1], [right, up, 0.0255 - away]);
+            let [r, _, b] = pixel(x as u32, y as u32);
+            assert!(r.abs_diff(b) > 20, "{away} m away, at {right} {up}: {r} {b}");
+            b > r
+        };
+        let across = |up: f32| (-20..=20).map(move |n| (0.02 * n as f32, up));
+        for (right, up) in [-0.2, 0.0, 0.2].into_iter().flat_map(across) {
+            let (right_of, over) = ((right.abs() - 0.1) * 1510.0 / away, (up.abs() - 0.1) * 1510.0 / away);
+            // But for the pixels at the plate's edge.
+            if right_of.max(over).abs() > 2.0 {
+                assert_eq!(is_blue(right, up), right_of.max(over) > 0.0, "{away} m away, at {right} {up}");
+            }
+        }
+    }
+}
+
+/// Each eye of the glasses sees a picture where its screen is, and in its own proportions, however unevenly the thing
+/// is scaled. One of a thing that is gone is nowhere.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn each_eye_sees_a_picture_as_it_is() {
+    const EYES: [u32; 2] = [2560, 720];
+    let (card, gpu) = open();
+    let (nothing, fov) = (Panels::default(), glasses::MODELS[0].fov);
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), fov, Some(EYES), &nothing) };
+    // A square of a quarter of its width.
+    let square = painted([400, 200], |[x, y]| {
+        if (x - 0.5).abs() < 0.125 && (y - 0.5).abs() < 0.25 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }
+    });
+    let mut wide = frame(0, [0.0, 0.0, -3.0], 0.0);
+    // Its screen is 1.44 m by 0.48 m: the picture is as wide, and its upper and lower sixths are cut off.
+    wide.pose = Pose { at: [0.0, -0.8, -3.0], scale: [1.6, 0.8, 0.05], ..wide.pose };
+    let mut things = Things::new(true, [wide]);
+    things.pictures = [fills(0, &square), fills(7, &square)].into();
+    let world = begun(&card, &gpu, &things);
+    hung(&card, &gpu, &scene, &world);
+    let (mut target, pixel) = buffer(&card, &gpu, EYES[0], EYES[1]);
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    let eyes = scene.eyes(EYES);
+    assert_eq!(eyes.len(), 2);
+    for eye in &eyes {
+        let at = |right: f32, up: f32| {
+            let [x, y] = screen(eye, EYES[1], [right, up, 0.0255 - 3.0]);
+            pixel(x as u32, y as u32)
+        };
+        let half = 1.44 / 8.0;
+        for (right, up) in [(0.0, 0.0), (0.93, 0.0), (-0.93, 0.0), (0.0, 0.93), (0.0, -0.93)] {
+            let [r, _, b] = at(half * right, half * up);
+            assert!(r > 230 && b < 20, "{right} {up}: {r} {b}");
+            if (right, up) != (0.0, 0.0) {
+                let [r, _, b] = at(1.15 * half * right, 1.15 * half * up);
+                assert!(r < 20 && b > 230, "{right} {up}: {r} {b}");
+            }
+        }
+    }
+}
+
 /// Pictures at different depths, for someone to look at: from ahead and from aside.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]

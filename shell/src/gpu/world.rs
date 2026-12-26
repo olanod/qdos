@@ -862,10 +862,10 @@ impl World {
             shown().filter(|_| step < gives.shades).filter_map(|stands| stands.meshes.shade.as_ref()).collect(),
             in_view.filter_map(Stands::detail).collect(),
         ];
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
         for (&Pipeline { layout, handle }, all) in pipelines.iter().zip(layers) {
             // SAFETY: as the caller ensures; what it is told is floats only.
             unsafe {
-                let graphics = vk::PipelineBindPoint::GRAPHICS;
                 device.cmd_bind_pipeline(commands, graphics, handle);
                 device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[pictures.set], &[]);
                 device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&told));
@@ -886,14 +886,14 @@ impl World {
         };
         // Then the pictures, each over its screen: those that are there, which the frame uses.
         let &Pipeline { layout, handle } = &pipelines[4];
+        // SAFETY: as above.
+        unsafe { device.cmd_bind_pipeline(commands, graphics, handle) };
         for on in &*lock(&self.filled) {
             let Stands { ball: (middle, radius), .. } = stands[on.thing];
             let set = on.picture.set().filter(|_| shows(&told.clip, middle, radius));
             let (Some(set), Some(drawn)) = (set, stands[on.thing].detail()) else { continue };
             // SAFETY: as above.
             unsafe {
-                let graphics = vk::PipelineBindPoint::GRAPHICS;
-                device.cmd_bind_pipeline(commands, graphics, handle);
                 device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[set], &[]);
                 device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&on.told(&told)));
                 drawn.mesh.bind(commands);
@@ -909,7 +909,7 @@ impl World {
         let Some(drawn) = stands.iter().find(|stands| stands.node == node).and_then(Stands::detail) else { return };
         // SAFETY: as above.
         unsafe {
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, handle);
+            device.cmd_bind_pipeline(commands, graphics, handle);
             device.cmd_push_constants(commands, layout, STAGES, 0, bytes(&pane));
             drawn.mesh.bind(commands);
         }

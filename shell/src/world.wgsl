@@ -159,7 +159,7 @@ fn fs_thing(lit: Lit) -> @location(0) vec4<f32> {
 }
 
 // A picture that fills a thing's screen, which is drawn over that.
-struct Filled {
+struct Hung {
     clip: mat4x4<f32>,
     // The eye, the haze near and far, and its colour, as `World` has them.
     eye: vec3<f32>,
@@ -169,13 +169,13 @@ struct Filled {
     across: vec4<f32>,
     down: vec4<f32>,
 }
-var<immediate> filled: Filled;
+var<immediate> hung: Hung;
 
 // Its colours are multiplied by its alpha.
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var clamped: sampler;
 
-struct Hung {
+struct OnPicture {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     // The screen's own colour.
@@ -184,23 +184,24 @@ struct Hung {
 }
 
 @vertex
-fn vs_picture(point: Point, place: Place) -> Hung {
+fn vs_picture(point: Point, place: Place) -> OnPicture {
     let at = place.origin + mat3x3(place.x, place.y, place.z) * point.at;
     let here = vec4(point.at, 1.0);
-    let uv = vec2(dot(filled.across, here), dot(filled.down, here));
-    return Hung(nearer(filled.clip * vec4(at, 1.0)), uv, point.color.rgb, haze(at - filled.eye, filled.gone));
+    let uv = vec2(dot(hung.across, here), dot(hung.down, here));
+    return OnPicture(nearer(hung.clip * vec4(at, 1.0)), uv, point.color.rgb, haze(at - hung.eye, hung.gone));
 }
 
 // It gives its own light, as a screen does.
 @fragment
-fn fs_picture(hung: Hung) -> @location(0) vec4<f32> {
-    let texel = textureSample(picture, clamped, hung.uv);
-    return vec4(mix(texel.rgb + (1.0 - texel.a) * hung.color, filled.horizon.rgb, hung.haze), 1.0);
+fn fs_picture(on: OnPicture) -> @location(0) vec4<f32> {
+    let texel = textureSample(picture, clamped, on.uv);
+    return vec4(mix(texel.rgb + (1.0 - texel.a) * on.color, hung.horizon.rgb, on.haze), 1.0);
 }
 
-// A thousandth nearer than the screen that is at `position`: over that, and under what is before it.
+// Three parts in ten thousand nearer than the screen that is at `position`: over that, and up to 60 m away under what
+// is 2 cm before it. At 200 m, as far as a thing may reach, that is still two steps of a depth of 24 bits.
 fn nearer(position: vec4<f32>) -> vec4<f32> {
-    return vec4(position.xy, 1.001 * position.z, position.w);
+    return vec4(position.xy, 1.0003 * position.z, position.w);
 }
 
 // The ground of a view on a thing's screen, which is drawn over that.

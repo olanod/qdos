@@ -135,7 +135,7 @@ impl Filled {
     }
 }
 
-/// What `world.wgsl` is told of a picture, as it lays it out in `Filled`.
+/// What `world.wgsl` is told of a picture, as it lays it out.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct Hung {
