@@ -1,6 +1,6 @@
 //! Where the world has a plane of its own, which is coarser than the panels', the thing whose screen shows a view is
-//! drawn on theirs, as sharp as they are. What is before it in the world is cut out of it there, so that the world
-//! shows: of the others, only the triangles that may be, as they are drawn once more for that.
+//! drawn on theirs, as sharp as they are, or else those with pictures. What is before one in the world is cut out of it
+//! there, so that the world shows: of the others, only the triangles that may be, as they are drawn once more for that.
 
 use std::ops::Range;
 
@@ -140,20 +140,21 @@ impl Covers {
         self.ends.iter().map(|[from, to]| (to - from) / 2.0).product()
     }
 
-    /// The pixels that it is on, of the eye's part of a screen, which begins there and has this width and height.
-    pub fn on(&self, [left, width, height]: [u32; 3]) -> vk::Rect2D {
+    /// The pixels that these are on together, of the eye's part of a screen, which begins there and has this width and
+    /// height; none without any.
+    pub fn on(all: &[Covers], [left, width, height]: [u32; 3]) -> Option<vk::Rect2D> {
+        let with = |[a, b]: [[f32; 2]; 2]| [a[0].min(b[0]), a[1].max(b[1])];
+        let ends = all.iter().map(|covers| covers.ends);
+        let [across, [bottom, top]] = ends.reduce(|a, b| [with([a[0], b[0]]), with([a[1], b[1]])])?;
         let along = |[from, to]: [f32; 2], size: u32| {
             let on = |at: f32| (at + 1.0) / 2.0 * size as f32;
             // One pixel at the least.
             let from = (on(from) as u32).min(size - 1);
             (from, (on(to).ceil() as u32).clamp(from + 1, size) - from)
         };
-        let [across, [bottom, top]] = self.ends;
         let ((x, width), (y, height)) = (along(across, width), along([-top, -bottom], height));
-        vk::Rect2D {
-            offset: vk::Offset2D { x: (left + x) as i32, y: y as i32 },
-            extent: vk::Extent2D { width, height },
-        }
+        let offset = vk::Offset2D { x: (left + x) as i32, y: y as i32 };
+        Some(vk::Rect2D { offset, extent: vk::Extent2D { width, height } })
     }
 }
 
@@ -187,7 +188,9 @@ mod tests {
     #[test]
     fn what_may_be_before_it() {
         let of = |half, place| Covers::of(&CLIP, &[piece(half)], &[at(place)]);
+        let on = |all: &[Covers], eye| Covers::on(all, eye).unwrap();
         let covers = of(0.5, [1.0, 0.0, -4.0]).unwrap();
+        let share = covers.share();
         for (place, may) in [
             ([0.5, 0.0, -2.0], true),
             ([1.0, 0.0, -4.6], true),
@@ -198,15 +201,21 @@ mod tests {
         ] {
             assert_eq!(!piece(0.2).before(&covers, &at(place)).is_empty(), may, "{place:?}");
         }
-        let vk::Rect2D { offset, extent } = covers.on([1000, 1000, 500]);
+        let vk::Rect2D { offset, extent } = on(&[covers], [1000, 1000, 500]);
         assert_eq!([offset.x, offset.y], [1555, 214]);
         assert_eq!([extent.width, extent.height], [160, 72]);
-        assert!((covers.share() - 160.0 * 72.0 / 500_000.0).abs() < 1e-3);
+        assert!((share - 160.0 * 72.0 / 500_000.0).abs() < 1e-3);
         // One further up is nearer the top.
-        assert_eq!(of(0.5, [1.0, 1.0, -4.0]).unwrap().on([0, 1000, 500]).offset.y, 142);
+        assert_eq!(on(&[of(0.5, [1.0, 1.0, -4.0]).unwrap()], [0, 1000, 500]).offset.y, 142);
         // To the edge of what is seen, and past it.
-        let part = of(0.5, [4.0, 0.0, -4.0]).unwrap().on([0, 1000, 500]);
-        assert_eq!(part.offset.x as u32 + part.extent.width, 1000);
+        let part = || of(0.5, [4.0, 0.0, -4.0]).unwrap();
+        let on_part = on(&[part()], [0, 1000, 500]);
+        assert_eq!(on_part.offset.x as u32 + on_part.extent.width, 1000);
+        // Two together from the first's left to the second's right.
+        let both = on(&[of(0.5, [1.0, 0.0, -4.0]).unwrap(), part()], [0, 1000, 500]);
+        assert_eq!([both.offset.x, both.offset.y], [555, on_part.offset.y.min(214)]);
+        assert_eq!(both.offset.x as u32 + both.extent.width, 1000);
+        assert!(Covers::on(&[], [0, 1000, 500]).is_none());
         assert!(of(0.5, [9.0, 0.0, -4.0]).is_none() && of(0.5, [0.0, 0.0, 4.0]).is_none());
     }
 
