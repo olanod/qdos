@@ -32,7 +32,7 @@ use conduits::{
     tokio::{recv, send_datagram},
 };
 use qdos::{
-    Event, FromUser, Power, Reply, Request, SystemEnd, ToUser, Update, VERSION,
+    Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
     display,
     files::NoFile,
@@ -46,13 +46,14 @@ use tokio::{
             Receiver,
             error::{RecvError, TryRecvError},
         },
-        mpsc, watch,
+        oneshot, watch,
     },
+    task::JoinSet,
 };
 use tracing::{error, info, warn};
 
 use super::{
-    Essential,
+    AboutWifi, Essential, Requests,
     mailboxes::{Mailbox, Mailboxes},
 };
 use crate::bus::{Bus, Sent};
@@ -178,6 +179,9 @@ impl fmt::Display for Fault {
     }
 }
 
+/// The most requests of an app that wait for an answer.
+const ASKED: usize = 4;
+
 /// The daemon's end of an app's connection.
 pub struct Connection {
     conduit: AsyncFd<SystemEnd>,
@@ -206,6 +210,8 @@ pub struct Connection {
     mailboxes: Mailboxes,
     /// The app's mailbox among `mailboxes`, from its Hello.
     mailbox: Option<Mailbox>,
+    /// Its requests that are not answered yet, each with its id: `ASKED` at most.
+    asked: JoinSet<(u32, Reply)>,
     /// Copies of its ends of its conduits, if it is granted `microphone`. The kernel takes no
     /// sound stream back, so only the app's end closes the microphone for sure. Whoever is at the
     /// other end shows the user that it is open: once that has gone, or let go of the app as it
@@ -241,13 +247,14 @@ impl Connection {
             essential,
             mailboxes,
             mailbox: None,
+            asked: JoinSet::new(),
             listening: Vec::new(),
         })
     }
 
     /// Serves the app: its Hello, then its requests, its `Ready` and the events.
     /// Returns once `Stopping` is out, or why the app cannot be served.
-    pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Power>) -> Result<(), Fault> {
+    pub async fn serve(&mut self, bus: &Bus, requests: &Requests) -> Result<(), Fault> {
         if self.events.is_none() {
             match recv(&self.conduit).await.map_err(Fault::Received)? {
                 FromUser::Hello { version: VERSION } => {}
@@ -275,14 +282,9 @@ impl Connection {
                 received = recv(&self.conduit), if idle => match received.map_err(Fault::Received)? {
                     FromUser::Hello { .. } => return Err(Fault::SecondHello),
                     FromUser::Request { id, request } => {
-                        let granted = self.app.grants.contains(&Grant::Power);
-                        let reply = match request {
-                            // One is enough: the system stops either way.
-                            Request::Power(power) if granted && requests.try_send(power).is_ok() => Reply::Ok,
-                            Request::Power(_) => Reply::Refused,
-                            Request::File(_) => Reply::File(Err(NoFile::NoPicker)),
-                        };
-                        self.queue(Update::Reply { id, reply });
+                        if let Some(reply) = self.ask(id, request, requests) {
+                            self.queue(Update::Reply { id, reply });
+                        }
                     }
                     // Only an essential app is waited for; a second changes nothing.
                     FromUser::Ready => {
@@ -291,6 +293,7 @@ impl Connection {
                         }
                     }
                 },
+                Some(Ok((id, reply))) = self.asked.join_next(), if idle => self.queue(Update::Reply { id, reply }),
                 sent = events.recv(), if idle => match sent {
                     Ok((seq, _)) if seq <= self.since => {}
                     Ok((_, event)) => self.send_event(event, bus)?,
@@ -301,6 +304,24 @@ impl Connection {
                 // Whatever waits to go out: an app that hangs takes nothing.
                 () = one_ended(&self.listening) => return Err(Fault::LeftListening),
             }
+        }
+    }
+
+    /// Passes `request` on to who takes it, if the app may ask that. None if the answer comes later.
+    fn ask(&mut self, id: u32, request: Request, requests: &Requests) -> Option<Reply> {
+        let granted = |grant| self.app.grants.contains(&grant);
+        match request {
+            // One is enough: the system stops either way.
+            Request::Power(power) if granted(Grant::Power) && requests.power.try_send(power).is_ok() => Some(Reply::Ok),
+            Request::File(_) => Some(Reply::File(Err(NoFile::NoPicker))),
+            Request::Wifi(request) if granted(Grant::Wifi) && self.asked.len() < ASKED => {
+                let (answer, answered) = oneshot::channel();
+                // If there is no room the answer is dropped at once.
+                let _ = requests.wifi.try_send(AboutWifi { request, answer });
+                self.asked.spawn(async move { (id, answered.await.unwrap_or(Reply::Refused)) });
+                None
+            }
+            Request::Power(_) | Request::Wifi(_) => Some(Reply::Refused),
         }
     }
 
@@ -529,6 +550,7 @@ mod tests {
     use std::{
         cell::RefCell,
         io::{IoSlice, Write},
+        iter,
         mem::MaybeUninit,
         os::fd::{AsFd, BorrowedFd},
         path::{Path, PathBuf},
@@ -537,11 +559,11 @@ mod tests {
     };
 
     use conduits::{DecodeError, Message, encode};
-    use qdos::{AppEnd, apps, sound::Way};
+    use qdos::{AppEnd, Power, apps, sound::Way, wifi};
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-    use tokio::{task::JoinHandle, time::timeout};
+    use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
     use super::super::mailboxes::tests::{AppToApp, app, closed, conduit, joined, name};
     use crate::system::stopping;
@@ -553,7 +575,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 11] = [
+    const ALL: [Grant; 12] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
@@ -565,6 +587,7 @@ mod tests {
         Grant::Say,
         Grant::World,
         Grant::Keep,
+        Grant::Wifi,
     ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
@@ -680,6 +703,7 @@ mod tests {
     struct Test {
         bus: Bus,
         rx: mpsc::Receiver<Power>,
+        about_wifi: mpsc::Receiver<AboutWifi>,
         opened: Opened,
         peer: Peer,
         served: JoinHandle<Result<(), Fault>>,
@@ -697,13 +721,18 @@ mod tests {
     /// `app`, which takes its mailbox among `mailboxes`, served on a bus of its own.
     fn served(app: App, broken: &[Device], mailboxes: &Mailboxes) -> Test {
         let (open, opened) = pipes(broken);
-        let (bus, (requests, rx)) = (Bus::new(16), mpsc::channel(1));
+        let (bus, (power, rx), (wifi, about_wifi)) = (Bus::new(16), mpsc::channel(1), mpsc::channel(ASKED));
         let (connection, peer) = connection(open, app, watch::channel(Essential::of(&[])).0, mailboxes.clone());
-        let served = serve(connection, &bus, &requests);
-        Test { bus, rx, opened, peer, served }
+        let served = serve(connection, &bus, &Requests { power, wifi });
+        Test { bus, rx, about_wifi, opened, peer, served }
     }
 
-    fn serve(mut connection: Connection, bus: &Bus, requests: &mpsc::Sender<Power>) -> JoinHandle<Result<(), Fault>> {
+    /// Takes no request.
+    fn nobody() -> Requests {
+        Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0 }
+    }
+
+    fn serve(mut connection: Connection, bus: &Bus, requests: &Requests) -> JoinHandle<Result<(), Fault>> {
         let (bus, requests) = (bus.clone(), requests.clone());
         tokio::spawn(async move { connection.serve(&bus, &requests).await })
     }
@@ -903,7 +932,7 @@ mod tests {
         lost(&bus, "card0");
         connection.queue_state(&bus);
         ready(&bus, "card1");
-        let served = serve(connection, &bus, &mpsc::channel(1).0);
+        let served = serve(connection, &bus, &nobody());
 
         assert_eq!(peer.all().await, ["ready card1 +fd"]);
         served.abort();
@@ -989,7 +1018,7 @@ mod tests {
             let bus = Bus::new(16);
             let (mut connection, peer) = pair(pipes(&[]).0, granted);
             peer.hello();
-            assert!(timeout(Duration::from_millis(100), connection.serve(&bus, &mpsc::channel(1).0)).await.is_err());
+            assert!(timeout(Duration::from_millis(100), connection.serve(&bus, &nobody())).await.is_err());
             ready(&bus, "card1");
             stopping(&bus);
             // The devices run until they are stopped, after this.
@@ -1191,6 +1220,31 @@ mod tests {
         t.served.abort();
     }
 
+    /// Each is answered once its answer is there, up to four at a time. One that nobody answers is
+    /// refused, as is an app without the grant.
+    #[tokio::test]
+    async fn requests_about_wifi_are_answered_later() {
+        let list = |t: &Test, id| t.peer.say(&FromUser::Request { id, request: Request::Wifi(wifi::Request::List) });
+        let mut t = granted(&[Grant::Network], &[]);
+        t.peer.hello();
+        list(&t, 1);
+        assert_eq!(t.peer.all().await, ["hello", "reply 1 Refused"]);
+        assert!(t.about_wifi.try_recv().is_err());
+        t.served.abort();
+
+        let mut t = granted(&[Grant::Wifi], &[]);
+        t.peer.hello();
+        (1..=5).for_each(|id| list(&t, id));
+        assert_eq!(t.peer.all().await, ["hello", "reply 5 Refused"]);
+        let mut asked: Vec<_> = iter::from_fn(|| t.about_wifi.try_recv().ok()).collect();
+        assert_eq!(asked.len(), 4);
+        asked.remove(1).answer.send(Reply::Ok).unwrap();
+        assert_eq!(t.peer.all().await, ["reply 2 Ok"]);
+        drop(asked.remove(0));
+        assert_eq!(t.peer.all().await, ["reply 1 Refused"]);
+        t.served.abort();
+    }
+
     /// `Ready` takes the app off those waited for, if it is one of them, and is not
     /// answered; a second changes nothing. The reply to the request after each
     /// shows it was read.
@@ -1200,7 +1254,7 @@ mod tests {
         for (waited, changes, left) in cases {
             let (essential, mut rx) = watch::channel(Essential { waiting: [name(waited)].into(), failed: None });
             let (connection, peer) = connected(pipes(&[]).0, &[], essential);
-            let served = serve(connection, &Bus::new(16), &mpsc::channel(1).0);
+            let served = serve(connection, &Bus::new(16), &nobody());
             peer.hello();
             assert_eq!(peer.all().await, ["hello"]);
             for (id, changed) in (1..).zip(changes) {

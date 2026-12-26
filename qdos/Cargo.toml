@@ -10,6 +10,8 @@ conduits = { path = "../support/conduits" }
 rustix = { workspace = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 tokio = { version = "1.49.0", features = ["net"], optional = true }
+# Wiping a password from memory.
+zeroize = { version = "1", features = ["alloc", "serde"] }
 
 [features]
 # `qdos::tokio`: the client under tokio.

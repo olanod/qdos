@@ -23,9 +23,9 @@ modules = [
     "virtio_input", "evdev",
     "button",
     "i6300esb",
-    # Two radios that hear each other, and the cipher of WPA2, which modules.dep doesn't
-    # name.
-    "ccm", "ctr", "mac80211_hwsim",
+    # Two radios that hear each other, and the ciphers of WPA2 and WPA3, which modules.dep
+    # doesn't name.
+    "ccm", "ctr", "cmac", "mac80211_hwsim",
 ]
 
 [boot]

@@ -52,6 +52,11 @@ const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
 pub const STABLE: Duration = Duration::from_secs(60);
 
+/// How long a stop waits for the kill to end a process. Its end closes what it holds,
+/// and the kernel takes milliseconds over each input device, or longer on a busy
+/// machine: past this it is the supervisor that reaps it.
+pub const KILLED: Duration = Duration::from_secs(1);
+
 /// The wait before each start again, `WAIT` at first.
 pub struct Backoff(Duration);
 
