@@ -106,6 +106,7 @@ test:
     cargo clippy -p models -- -D warnings
     cargo clippy -p speaker -- -D warnings
     cargo clippy -p speech -- -D warnings
+    cargo clippy -p cores -- -D warnings
     cargo clippy -p voice -- -D warnings
     cargo clippy -p qdos-voice -- -D warnings
     cargo clippy -p qdos-speaker -- -D warnings
