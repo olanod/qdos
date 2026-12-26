@@ -39,6 +39,13 @@ pub(crate) async fn read_sysfs(path: impl AsRef<std::path::Path>) -> String {
     tokio::fs::read_to_string(path).await.map(|s| s.trim().to_owned()).unwrap_or_default()
 }
 
+/// Bytes that nobody can guess.
+pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes)
+}
+
 unsafe extern "C" {
     fn fork() -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
