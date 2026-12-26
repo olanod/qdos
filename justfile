@@ -91,6 +91,7 @@ test:
     }
     cargo clippy -p link -- -D warnings
     cargo clippy -p wpa2 -- -D warnings
+    cargo clippy -p sae -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
     cargo clippy -p udisks -- -D warnings
