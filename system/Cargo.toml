@@ -28,6 +28,9 @@ postcard = { version = "1", default-features = false, features = ["alloc"], opti
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 companion = { path = "../companion", optional = true }
+# What reads what access points send.
+wifi = { path = "../wifi", optional = true }
+wpa2 = { path = "../support/wpa2", optional = true }
 conduits = { path = "../support/conduits", features = ["tokio"] }
 # The MCU firmware's identity, and the checks of what it is flashed with.
 esprom = { path = "../support/esprom", optional = true }
@@ -36,6 +39,8 @@ tty = { path = "../support/tty", optional = true }
 gpt = { path = "../support/gpt", optional = true }
 # Asking for the time.
 sntp = { path = "../support/sntp", optional = true }
+# Wiping secrets from memory.
+zeroize = { version = "1", features = ["serde"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.49.0", features = ["test-util"] }
@@ -47,4 +52,4 @@ link = { path = "../support/link" }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion","dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:sntp", "dep:tty"]
+distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:sntp", "dep:tty", "dep:wifi", "dep:wpa2", "dep:zeroize"]
