@@ -2851,6 +2851,39 @@ pub(crate) mod tests {
         assert!(world(&steps).are(&first));
     }
 
+    /// The whole of a screen in the world, to press.
+    struct Pane;
+
+    impl App for Pane {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let (model, groups) = board();
+            let body = Body::new(&model, &groups.each_ref()).unwrap();
+            let pane = view::column().width_fraction(1.0).height_fraction(1.0).text("Beans").on_press("Open", ());
+            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", pane);
+            s4_rui::View::new(view::column().child(world().unwrap().child(thing)))
+        }
+
+        fn update(&mut self, _pressed: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// What has no surface has none as it is pressed either: what is behind the screen shows all the time.
+    #[test]
+    fn a_press_covers_nothing_of_the_world() {
+        let mut steps = Steps::connecting(0, Pane);
+        steps.settle();
+        steps.lay_out();
+        steps.settle();
+        let screen = steps.viewer.on_screen.as_mut().unwrap();
+        let drawn = |screen: &OnScreen| format!("{:?}", screen.levels());
+        let (rests, at, nth) = (drawn(screen), screen.targets()[0], screen.small.nth);
+        screen.look(Some(Looked { at, nth }));
+        let now = Instant::now();
+        assert!(screen.press(now).is_some() && screen.comes_up.is_some() && screen.draws());
+        assert_eq!(drawn(screen), rests);
+    }
+
     /// A press on a screen in the world counts though the app is told first that the user has hold of that, and says
     /// anew where it is.
     #[test]
