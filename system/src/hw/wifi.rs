@@ -70,7 +70,7 @@ const ENTRIES_MAX: usize = 512;
 const TRIES: usize = 3;
 
 /// After a connection at least this long, the waits between looks start over. A shorter one counts as
-/// a failure, and the next network is tried: an access point may let us in only to send us away.
+/// a failure, and the next access point is tried: an access point may let us in only to send us away.
 const SETTLED: Duration = Duration::from_secs(10);
 
 /// The most networks that are listed, besides those that we know.
@@ -263,8 +263,8 @@ impl Attendant {
     }
 
     /// Joins the first of the networks, those of `choice` if there is one, that keeps us for
-    /// `SETTLED`. Returns once we are out of it, with how long we were in it, or zero if there was none,
-    /// and what the user chose instead.
+    /// `SETTLED`. Returns once we are out of it, or a request ended any, with how long we were in it and
+    /// what the user chose instead. The time is zero if all were shorter and ended by themselves.
     async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
         keep_first(&mut heard);
         let mut failure = Failure::NoAnswer;
