@@ -427,6 +427,7 @@ fn a_known_network_is_joined() {
         if let Some((_, after)) = log.split_once(moved[0]) {
             assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
         }
+        assert!(!log.contains("the radio doesn't say"), "the handshake's last answer counts as not sent");
         assert_no_password(&log);
     }
 }
