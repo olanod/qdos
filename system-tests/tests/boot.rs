@@ -191,14 +191,11 @@ fn each_app_gets_only_what_it_was_granted() {
     };
     let (no_route, refused) = ("Network unreachable (os error 101)", "Connection refused (os error 111)");
     let network = [
-        // The loopback, and QEMU's card. The host refuses, so it was reached.
+        // The loopback, and QEMU's card. QEMU refuses for the host, so it was reached.
         ("granted", "netlink lists 2 interface(s)".into()),
         ("granted", format!("host: {refused}")),
         ("other", "netlink lists 1 interface(s)".into()),
         ("other", format!("host: {no_route}")),
-        // QEMU's.
-        ("granted", "resolv.conf: [\"nameserver 10.0.2.3\"]".into()),
-        ("other", "resolv.conf: Permission denied (os error 13)".into()),
         // Each listens, and only for its own namespace.
         ("granted", "abstract socket of granted: connected".into()),
         ("other", "abstract socket of other: connected".into()),
@@ -240,6 +237,10 @@ fn each_app_gets_only_what_it_was_granted() {
 /// lease renewed at half its length, once: then the server is silent until the client
 /// starts over, and gets a lease of an hour, whose router it can't have: it keeps the
 /// address. In between, the address and the routes are gone, and the apps are told.
+///
+/// The machine's own clock says 2001, so the system starts at the image's date. It asks for
+/// the time on each connecting: the first answer is from 2001 too, and refused; the second,
+/// from after 2036, when NTP's seconds start again, sets the clock, and the apps are told.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
@@ -253,7 +254,7 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
         at.display(),
         to.display()
     );
-    let mut vm = boot_two_apps(test, "", &["-netdev", &link]);
+    let mut vm = boot_two_apps(test, "", &["-netdev", &link, "-rtc", "base=2001-09-09"]);
     let steps = [
         "eth0 is not configured: DHCP timeout; tried again in 1 s",
         "Configured eth0 via DHCP: 10.0.2.15/24",
@@ -269,13 +270,21 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
         "granted: got: disconnected eth0",
         "granted: got: connected eth0",
     ];
+    let clock = [
+        "INFO clock: The clock said 2001-09-09 00:0",
+        "UTC: it is set to the image's date, 20",
+        "WARN clock: The clock is not set: 10.0.2.2: the time server's time is earlier than the image; tried again in 16 s",
+        "INFO clock: The clock is set to 2036-07-18 13:20:0",
+        "granted: got: clock set",
+    ];
     if vm.booted() {
         // 12 s without load.
-        vm.wait_until(USER_TIMEOUT * 6, |log| log.matches(told[5]).count() == 2);
+        vm.wait_until(USER_TIMEOUT * 6, |log| log.matches(told[5]).count() == 2 && log.contains(clock[4]));
         vm.end("ctrl-alt-delete");
     }
+    vm.check(&[], &clock);
     vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
-    vm.check(&[], &told);
+    vm.check(&["other: read: network: resolv.conf: Permission denied (os error 13)"], &told);
 
     // Whether each has our address in the header, or asks for one in an option.
     let kind = |r: &Request| (r.kind, r.source == ADDRESS, r.held == ADDRESS, r.asks);
@@ -357,13 +366,18 @@ struct Request {
 
 /// Serves DHCP on the Ethernet frames sent to the socket `path`, from 10.0.2.2, and tells
 /// each request. It leaves the first four DISCOVERs unanswered, and every renewal but the first.
+/// It is the name server and the time server too.
 fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
     let socket = UnixDatagram::bind(path).unwrap();
     let (tx, rx) = mpsc::channel();
     let answer = move || {
-        let (mut frame, mut discovers, mut renewals) = ([0; 2048], 0, 0);
+        let (mut frame, mut discovers, mut renewals, mut times) = ([0; 2048], 0, 0, 0);
         loop {
             let (len, from) = socket.recv_from(&mut frame).unwrap();
+            if let Some(reply) = tell_the_time(&frame[..len], &mut times) {
+                _ = socket.send_to_addr(&reply, &from);
+                continue;
+            }
             // Ethernet, IPv4 without options, UDP to the server's port, then the message.
             let Some((head, message)) = frame[..len].split_first_chunk::<42>() else { continue };
             if head[12..14] != [8, 0] || head[23] != 17 || head[36..38] != [0, 67] {
@@ -410,6 +424,40 @@ fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
     };
     std::thread::spawn(answer);
     rx
+}
+
+/// The frame that answers `frame`, if that asks for the MAC address of 10.0.2.2 or 10.0.2.3,
+/// for the address of any name, which is 10.0.2.2, or for the time. That is in 2001 the first
+/// of the `times`, and in 2036 then.
+fn tell_the_time(frame: &[u8], times: &mut u32) -> Option<Vec<u8>> {
+    const SERVER: [u8; 6] = [2, 0, 0, 0, 0, 2];
+    let (head, message) = frame.split_first_chunk::<42>()?;
+    let client: [u8; 6] = head[6..12].try_into().unwrap();
+    if head[12..14] == [8, 6] && head[38..41] == [10, 0, 2] && [2, 3].contains(&head[41]) {
+        return Some([&client, &SERVER, &head[12..20], &[0, 2], &SERVER, &head[38..42], &head[22..32]].concat());
+    }
+    if head[12..14] != [8, 0] || head[23] != 17 {
+        return None;
+    }
+    let port = |at: usize| u16::from_be_bytes([head[at], head[at + 1]]);
+    let reply = match port(36) {
+        53 => {
+            let record = [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2];
+            [&message[..2], &[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], &message[12..], &record].concat()
+        }
+        123 => {
+            *times += 1;
+            // 1,000,000,000 and 2,100,000,000 seconds after 1970.
+            let seconds: u32 = if *times == 1 { 3_208_988_800 } else { 14_021_504 };
+            [&[0x24, 2][..], &[0; 22], &message[40..48], &[0; 8], &seconds.to_be_bytes(), &[0; 4]].concat()
+        }
+        _ => return None,
+    };
+    let (to, from) = (head[26..30].try_into().unwrap(), head[30..34].try_into().unwrap());
+    let packet = PacketBuilder::ethernet2(SERVER, client).ipv4(from, to, 64).udp(port(36), port(34));
+    let mut frame = vec![];
+    packet.write(&mut frame, &reply).unwrap();
+    Some(frame)
 }
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at
@@ -1194,7 +1242,8 @@ impl Vm {
     }
 
     /// Boots `media` with `panic=-1` and `cmdline` added to the kernel command line,
-    /// and `extra` arguments for QEMU, which may have a `-netdev` with the id `net0`.
+    /// and `extra` arguments for QEMU, which may have a `-netdev` with the id `net0`. Without
+    /// one, it gets an address and reaches nobody.
     fn boot_from(test: &str, cmdline: &str, extra: &[&str], media: &Media) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
@@ -1220,7 +1269,7 @@ impl Vm {
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
             .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on,cache=unsafe", image.display()))
-            .args(if extra.contains(&"-netdev") { &[][..] } else { &["-netdev", "user,id=net0"] })
+            .args(if extra.contains(&"-netdev") { &[][..] } else { &["-netdev", "user,id=net0,restrict=on"] })
             .args(["-device", "virtio-net-pci,netdev=net0"])
             .args(extra)
             .arg("-append")

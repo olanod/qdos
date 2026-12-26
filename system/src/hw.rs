@@ -34,6 +34,7 @@ use tokio::{
 };
 use tracing::{debug, info, trace, warn};
 
+mod clock;
 pub(crate) mod companion;
 pub(crate) mod display;
 pub(crate) mod glasses;
@@ -104,6 +105,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
     let links = AsyncFd::with_interest(link::listen()?, Interest::READABLE)?;
     load_modules().await;
+    // After the drivers: the kernel sets the clock from the board's own as that appears.
+    clock::start();
+    tokio::spawn(clock::run(bus.clone()));
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.
