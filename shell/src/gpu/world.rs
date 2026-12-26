@@ -276,6 +276,7 @@ impl Backdrop {
         let ((ask, asked), (next, made)) = (mpsc::channel(), mpsc::channel());
         let _ = ask.send(Asked::Make(things.clone(), next));
         let makes = move || {
+            cores::leave();
             // SAFETY: the GPU's own, which is valid for good.
             let ground = unsafe { Ground::new(device, memory, render_pass, Textures::compute()) };
             let Ok(ground) = ground.inspect_err(|e| eprintln!("no world behind the panels: {e}")) else { return };

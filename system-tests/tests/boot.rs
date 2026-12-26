@@ -16,6 +16,7 @@ mod esp_image;
 
 use common::Vm;
 use mcu::Mcu;
+use qdos::apps::Name;
 use std::{
     env, fs,
     io::{self, Write},
@@ -153,7 +154,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
         }
     }
     let log = vm.log();
-    check_user_report(&log, "test", 1000);
+    check_user_report(&log, "test");
     let missing = missing_received(&log, "test");
     assert!(missing.is_empty(), "the app did not receive {missing:?}");
     // The keyboard's descriptor, read once more after its connection ended: the
@@ -168,11 +169,12 @@ fn boots_and_stops_on_ctrl_alt_del() {
 }
 
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
-/// of its own, and only `granted` gets the display and input. The events of the
+/// of its own, and only `granted` gets the display, input and network. The events of the
 /// system, its root and the network reach both. The two have a conduit between
 /// them: each gets its end, sends its name on it and reads the other's, and `other` is
 /// told that `granted` may show a world. Both read what the image has at `/models`, which only
-/// `other` names. Nothing else reaches `other`. The daemon waits
+/// `other` names. Nothing else reaches `other`, whose network namespace is its own,
+/// though the conduit crosses it. The daemon waits
 /// for the essential `granted` to be ready, not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -184,14 +186,31 @@ fn each_app_gets_only_what_it_was_granted() {
         let line = |app: &str, other: &str| format!(" INFO app: {app}: read: conduit {other}: {other:?}");
         log.contains(&line("granted", "other")) && log.contains(&line("other", "granted"))
     };
+    let (no_route, refused) = ("Network unreachable (os error 101)", "Connection refused (os error 111)");
+    let network = [
+        // The loopback, and QEMU's card. The host refuses, so it was reached.
+        ("granted", "netlink lists 2 interface(s)".into()),
+        ("granted", format!("host: {refused}")),
+        ("other", "netlink lists 1 interface(s)".into()),
+        ("other", format!("host: {no_route}")),
+        // Each listens, and only for its own namespace.
+        ("granted", "abstract socket of granted: connected".into()),
+        ("other", "abstract socket of other: connected".into()),
+        ("granted", format!("abstract socket of other: {refused}")),
+        ("other", format!("abstract socket of granted: {refused}")),
+    ];
+    let network = network.map(|(app, line)| format!(" INFO app: {app}: read: network: {line}"));
     if vm.booted() {
-        let all = |log: &str| log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log);
+        let all = |log: &str| {
+            let reached = network.iter().all(|line| log.contains(line));
+            log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log) && reached
+        };
         vm.wait_until(USER_TIMEOUT, all);
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
-    check_user_report(&log, "granted", 1000);
-    check_user_report(&log, "other", 1001);
+    check_user_report(&log, "granted");
+    check_user_report(&log, "other");
     let missing = missing_received(&log, "granted");
     assert!(missing.is_empty(), "app granted did not receive {missing:?}");
     assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
@@ -206,7 +225,8 @@ fn each_app_gets_only_what_it_was_granted() {
     let (granted, other) = (read("granted"), read("other"));
     let models = "Mounted vda7 at /models (read-only)";
     let seen = [ready, models, &granted, &other, "app: App granted stopped", "app: App other stopped"];
-    vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+    let network = network.each_ref().map(String::as_str);
+    vm.check_board(&[BOOT_MARKERS, &seen, &network].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at
@@ -275,10 +295,68 @@ fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
 /// `out/two-apps`, with `words` on the kernel command line.
 fn boot_two_apps(test: &str, words: &str) -> Vm {
     let out = common::root().join("out/two-apps");
-    let media = Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true };
+    boot_two_apps_on(test, words, out.join(var("QDOS_IMAGE")), true)
+}
+
+/// The same from this `disk`, a copy of that image unless it is a snapshot.
+fn boot_two_apps_on(test: &str, words: &str, disk: PathBuf, snapshot: bool) -> Vm {
+    let out = common::root().join("out/two-apps");
+    let media = Media { initrd: out.join("initrd.cpio"), disk, snapshot };
     let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
     Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &["-no-reboot"], &media)
 }
+
+/// Each app has a folder of its own, and what it keeps there is there at its next start, after a
+/// boot too. Neither gets out of it, to the other's or to the folder above both.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
+    let test = "an_app_keeps_its_files_in_a_folder_it_cannot_leave";
+    // A gigabyte, so not under `/tmp`, and not left behind.
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    // The first boot has `other` run again and again.
+    for (boot, words) in [(0, "qd.user-test=other:exit"), (1, "")] {
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), words, disk.clone(), false);
+        let runs = |log: &str, app: &str| {
+            let read = format!(" INFO app: {app}: read: folder: ");
+            let runs = log.lines().filter_map(|line| line.split_once(&read)?.1.strip_suffix(" run(s) before"));
+            runs.map(|runs| runs.parse().unwrap()).collect::<Vec<u32>>()
+        };
+        let wanted = 2 - boot;
+        vm.wait_until(BOOT_TIMEOUT, |log| !runs(log, "granted").is_empty() && runs(log, "other").len() >= wanted);
+        vm.end("ctrl-alt-delete");
+        vm.check(&[], &[UNMOUNT_MARKER, POWER_OFF]);
+        let log = vm.log();
+        assert_eq!(runs(&log, "granted"), [boot as u32]);
+        let other = runs(&log, "other");
+        assert!(other.len() >= wanted && other.windows(2).all(|two| two[1] == two[0] + 1), "{other:?}");
+        assert_eq!(other[0] > 0, boot > 0, "{other:?}");
+        for app in ["granted", "other"] {
+            for led in FOLDER_WAYS {
+                let line = format!(" INFO app: {app}: read: folder: {led}");
+                assert!(log.lines().any(|got| got.ends_with(&line)), "app {app} did not report {led:?}");
+            }
+        }
+    }
+}
+
+/// Where each way out of its folder leads the stand-in: `..` stays at the top of the folder's own
+/// mount, where there is no other app's folder, and a path or a symlink ends at the closed folder
+/// above them all.
+const FOLDER_WAYS: [&str; 10] = [
+    "nosuid, nodev and noexec: true",
+    "..: the folder itself",
+    "sub/../..: the folder itself",
+    "up: the folder itself",
+    "../granted: No such file or directory (os error 2)",
+    "../other: No such file or directory (os error 2)",
+    "up/other: No such file or directory (os error 2)",
+    "across: Permission denied (os error 13)",
+    "/qdos/kept: Permission denied (os error 13)",
+    "/qdos/kept/other: Permission denied (os error 13)",
+];
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
 /// failure has nowhere to keep its log.
@@ -733,9 +811,10 @@ fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, 
     (vm, Mcu::connect(&socket), dir)
 }
 
-/// Requires the report of the stand-in that runs as the app `app` with uid `id`,
+/// Requires the report of the stand-in that runs as the app `app`,
 /// line by line, as `USER_REPORT` has it.
-fn check_user_report(log: &str, app: &str, id: u32) {
+fn check_user_report(log: &str, app: &str) {
+    let id = Name::try_from(app.to_string()).unwrap().id();
     // A kernel line that cuts into one makes it match nothing.
     let prefix = format!(" INFO app: {app}: ");
     let report: Vec<_> = log
