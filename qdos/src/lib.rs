@@ -72,7 +72,7 @@ pub mod system;
 pub mod tokio;
 pub mod wifi;
 
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -111,6 +111,8 @@ pub enum Request {
     File(files::Endings),
     /// About the Wi-Fi networks. Answered as each says or `Wifi`, or `Refused`.
     Wifi(wifi::Request),
+    /// How loud all is that plays. Answered `Ok` once taken, or `Refused`.
+    Sound(sound::Request),
 }
 
 /// What an app granted `power` may ask for.
@@ -276,6 +278,8 @@ mod tests {
                 Request::Wifi(wifi::Request::Join { name: name.clone(), password: None, hidden: false }),
                 Request::Wifi(wifi::Request::Forget(name)),
                 Request::Wifi(wifi::Request::StartOver),
+                Request::Sound(sound::Request::Loudness { card: u32::MAX, to: 100.try_into().unwrap() }),
+                Request::Sound(sound::Request::Mute(true)),
                 Request::Power(Power::Shutdown),
                 Request::Power(Power::Reboot),
                 Request::File(files::Endings::default()),

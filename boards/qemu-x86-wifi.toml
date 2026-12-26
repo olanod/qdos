@@ -3,9 +3,9 @@ rust_target = "x86_64-unknown-linux-gnu"
 features = ["distro-linux"]
 wifi = true
 # For the tests only: an x86 VM with two simulated radios, `wlan0` for the system, and
-# `wlan1` for an access point (`first` in user-test).
+# `wlan1` for an access point (`first` in user-test), and the driver of USB sound cards.
 alpine = "v3.24"
-# `linux-virt` has no Wi-Fi; `linux-lts` does. `hostapd` is the access point, whose
+# `linux-virt` has neither; `linux-lts` does. `hostapd` is the access point, whose
 # network busybox gives addresses, and the last four are what they are linked with. No other
 # board has them.
 packages = [
@@ -23,6 +23,7 @@ modules = [
     "virtio_input", "evdev",
     "button",
     "i6300esb",
+    "xhci_pci", "snd_usb_audio",
     # Two radios that hear each other, and the ciphers of WPA2 and WPA3, which modules.dep
     # doesn't name.
     "ccm", "ctr", "cmac", "mac80211_hwsim",

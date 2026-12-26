@@ -70,8 +70,8 @@ pub enum Event {
 /// a second open of it is not its master; an input device one app grabs, the
 /// others do not hear; a render node is one user's; an interface one file claims;
 /// most sound streams open once; the user stands in one world at a time; and one app is
-/// enough to be told the passwords of networks. Until the system shares them (#13).
-pub const EXCLUSIVE: [Grant; 8] = [
+/// enough to be told the passwords of networks, and to set how loud it is. Until the system shares them (#13).
+pub const EXCLUSIVE: [Grant; 9] = [
     Grant::Display,
     Grant::Input,
     Grant::Gpu,
@@ -80,6 +80,7 @@ pub const EXCLUSIVE: [Grant; 8] = [
     Grant::Speaker,
     Grant::World,
     Grant::Wifi,
+    Grant::Loudness,
 ];
 
 /// Why apps are not ones a system runs.
@@ -201,6 +202,9 @@ pub enum Grant {
     /// To list the Wi-Fi networks, join one and forget it ([`wifi`](crate::wifi)): without it that is
     /// `Refused`. It is the shell's, so that no other app is told a password.
     Wifi,
+    /// To set how loud all is that plays, and to mute it ([`sound::Request`](crate::sound::Request)):
+    /// without it that is `Refused`, and the app isn't told either. It is the shell's.
+    Loudness,
 }
 
 impl fmt::Display for Grant {
@@ -218,6 +222,7 @@ impl fmt::Display for Grant {
             Grant::World => "world",
             Grant::Keep => "keep",
             Grant::Wifi => "wifi",
+            Grant::Loudness => "loudness",
         };
         f.write_str(name)
     }
