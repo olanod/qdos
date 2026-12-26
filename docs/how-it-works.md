@@ -231,7 +231,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
   it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
   fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
-  GPU too long.
+  GPU too long. Where none is sharp for its view, those with pictures are, from the largest on, as long as they take up
+  no more than a third of it together.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
@@ -256,7 +257,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: that the thing with the view is as sharp as the panels, high detail but for the nearest thing,
+  seen least: that what shows a view or a picture is as sharp as the panels, high detail but for the nearest thing,
   the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
   and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
   elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing

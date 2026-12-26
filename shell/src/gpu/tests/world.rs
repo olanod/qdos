@@ -1197,6 +1197,58 @@ fn a_world_is_seen_from_elsewhere() {
     assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
 }
 
+/// The size of a screen for two eyes, whose world has a plane of its own.
+const APART: [u32; 2] = [2560, 720];
+
+/// What a plane shows at a pixel.
+type Pixels<'a> = Box<dyn Fn(u32, u32) -> [u8; 4] + 'a>;
+
+fn in_apart() -> impl Iterator<Item = (u32, u32)> {
+    (0..APART[1]).flat_map(|y| (0..APART[0]).map(move |x| (x, y)))
+}
+
+fn rgb([r, g, b, _]: [u8; 4]) -> [u8; 3] {
+    [r, g, b]
+}
+
+fn far(a: [u8; 3], b: [u8; 3]) -> bool {
+    (0..3).any(|n| a[n].abs_diff(b[n]) > 40)
+}
+
+/// Draws the world on two planes, where something of it is sharp, as in one frame but for a pixel or two at the edges:
+/// the target, what its panels' plane shows and the one behind that, and the one frame.
+fn as_in_one<'a>(
+    card: &'a OwnedFd,
+    gpu: &Gpu,
+    scene: &Scene,
+    world: &Arc<World>,
+    name: &str,
+) -> (Target, [Pixels<'a>; 2], Vec<[u8; 3]>) {
+    let [width, height] = APART;
+    let (dmabuf, frame, shows) = dumb(card, width, height);
+    let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
+    drawn(gpu.draw(&mut target, scene, Some(world)).unwrap());
+    let whole: Vec<_> = in_apart().map(|(x, y)| rgb(shows(x, y))).collect();
+    let (dmabuf, half, behind) = dumb(card, width / 2, height / 2);
+    gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+    drawn(gpu.draw(&mut target, scene, Some(world)).unwrap());
+    let is_sharp = |x, y| shows(x, y)[3] == 255;
+    let is = |x, y| rgb(if is_sharp(x, y) { shows(x, y) } else { behind(x / 2, y / 2) });
+    write(name, APART, is);
+    let one = |x: u32, y: u32| whole[(y * width + x) as usize];
+    let sharp: Vec<_> = in_apart().filter(|&(x, y)| is_sharp(x, y)).collect();
+    let wrong = sharp.iter().filter(|&&(x, y)| !near(is(x, y), one(x, y))).count();
+    assert!(sharp.len() > 20_000 && wrong == 0, "{wrong} of {}", sharp.len());
+    // What else differs is at an edge, but for a pixel here and there.
+    let is_edge = |x: u32, y: u32| {
+        let about = |at: u32, end: u32| at.saturating_sub(2)..(at + 3).min(end);
+        about(y, height).any(|v| about(x, width).any(|u| far(one(u, v), one(x, y)) || is_sharp(u, v)))
+    };
+    let odd: Vec<_> = in_apart().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
+    assert!(odd.len() < 10, "{odd:?}");
+    (target, [Box::new(shows), Box::new(behind)], whole)
+}
+
 /// The thing whose screen shows a view is as sharp as the panels, on their plane, before and behind others as in one
 /// frame, but for a pixel or two where these end; unless it fills the view. As the world gives way it is behind them
 /// with the others.
@@ -1243,51 +1295,62 @@ fn the_sharp_one_shows_as_in_one_frame() {
     let pink = painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]);
     things.pictures = [Fills { screen: "under".into(), ..fills(0, &pink) }].into();
     let world = begun(&card, &gpu, &things);
-    let [width, height] = [2560, 720];
     let nothing = Panels::default();
-    let scene =
-        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), 0.91, Some([width, height]), &nothing) };
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), 0.91, Some(APART), &nothing) };
     hung(&card, &gpu, &scene, &world);
-    let (dmabuf, frame, shows) = dumb(&card, width, height);
-    let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
-    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-    let all = || (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
-    let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
-    let whole: Vec<_> = all().map(|(x, y)| rgb(shows(x, y))).collect();
-    let (dmabuf, half, behind) = dumb(&card, width / 2, height / 2);
-    gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
-    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-    let is_sharp = |x, y| shows(x, y)[3] == 255;
-    let is = |x, y| rgb(if is_sharp(x, y) { shows(x, y) } else { behind(x / 2, y / 2) });
-    write("sharp", [width, height], is);
-    let one = |x: u32, y: u32| whole[(y * width + x) as usize];
-    let sharp: Vec<_> = all().filter(|&(x, y)| is_sharp(x, y)).collect();
-    let wrong = sharp.iter().filter(|&&(x, y)| !near(is(x, y), one(x, y))).count();
-    assert!(sharp.len() > 20_000 && wrong == 0, "{wrong} of {}", sharp.len());
-    let is_pink = |&&(x, y): &&(u32, u32)| near(is(x, y), [255, 0, 255]);
-    assert!(sharp.iter().filter(is_pink).count() > 500, "the picture is as sharp");
-    // What else differs is at an edge, but for a pixel here and there.
-    let far = |a: [u8; 3], b: [u8; 3]| (0..3).any(|n| a[n].abs_diff(b[n]) > 40);
-    let is_edge = |x: u32, y: u32| {
-        let about = |at: u32, end: u32| at.saturating_sub(2)..(at + 3).min(end);
-        about(y, height).any(|v| about(x, width).any(|u| far(one(u, v), one(x, y)) || is_sharp(u, v)))
-    };
-    let odd: Vec<_> = all().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
-    assert!(odd.len() < 10, "{odd:?}");
+    let (mut target, [shows, behind], whole) = as_in_one(&card, &gpu, &scene, &world, "sharp");
+    let pinks = || in_apart().filter(|&(x, y)| shows(x, y)[3] == 255 && near(rgb(shows(x, y)), [255, 0, 255]));
+    assert!(pinks().count() > 500, "the picture is as sharp");
     // One who looks nearer until it fills the view has it as coarse as the others, but for the view on it; and as sharp
     // again only from farther away than that.
     let sharp_by = |fov| {
         let scene = Scene { reticle: None, ..Scene::new(scene.time, turned(0.0), fov, scene.stereo, &nothing) };
         drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-        all().filter(|&(x, y)| is_sharp(x, y)).count()
+        in_apart().filter(|&(x, y)| shows(x, y)[3] == 255).count()
     };
     let [there, nearer, _, back, again] = [0.91, 0.87, 0.7, 0.87, 0.91].map(sharp_by);
     assert!(nearer > there && nearer > back + 20_000 && again == there, "{there}, {nearer}, {back}, {again}");
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     // Behind the panels it is missing, until the world gives way.
-    let before = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    let wrong = || in_apart().zip(&whole).filter(|&((x, y), one)| far(rgb(behind(x / 2, y / 2)), *one)).count();
+    let before = wrong();
     world.gives_way(1, Duration::ZERO);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
-    let after = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
+    let after = wrong();
     assert!(after + 15_000 < before, "{after}, {before}");
+}
+
+/// Without a view the things with pictures are sharp, as in one frame: the largest first, as far as they don't fill the
+/// view together, and none that looks small. One that is stays so for a while as they come nearer. As the world gives way
+/// none is.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn pictures_are_sharp_without_a_view() {
+    let (card, gpu) = open();
+    let cube =
+        Thing { node: 3, nth: 3, pose: Pose { at: [-0.8, -0.3, -2.5], scale: [0.3; 3], ..Pose::IDENTITY }, ..a_cube() };
+    // The largest partly behind the cube, one beside it, and a small one far behind them.
+    let frames = [([-0.6, 0.0, -3.0], 0.2), ([0.75, 0.0, -3.6], -0.2), ([0.2, 0.0, -14.0], 0.0)];
+    let colours: [[f32; 4]; 3] = [[1.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0]];
+    let mut things = Things::new(false, (0..).zip(frames).map(|(n, (at, turn))| frame(n, at, turn)).chain([cube]));
+    things.pictures = (0..).zip(colours).map(|(n, colour)| fills(n, &painted([90, 60], move |_| colour))).collect();
+    let world = begun(&card, &gpu, &things);
+    let nothing = Panels::default();
+    let from = |fov| Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), fov, Some(APART), &nothing) };
+    let scene = from(1.17);
+    hung(&card, &gpu, &scene, &world);
+    let (mut target, [shows, _], _) = as_in_one(&card, &gpu, &scene, &world, "sharp-pictures");
+    let are_sharp = || {
+        let is =
+            |colour: [f32; 4], [r, g, b, a]: [u8; 4]| a == 255 && near([r, g, b], rgb(colour.map(|c| 255 * c as u8)));
+        colours.map(|colour| in_apart().filter(|&(x, y)| is(colour, shows(x, y))).count() > 5000)
+    };
+    assert_eq!(are_sharp(), [true, true, false]);
+    for (fov, sharp) in [(1.1, [true, true, false]), (0.95, [true, false, false]), (1.1, [true, false, false])] {
+        drawn(gpu.draw(&mut target, &from(fov), Some(&world)).unwrap());
+        assert_eq!(are_sharp(), sharp, "{fov}");
+    }
+    assert!(world.gives_way(1, Duration::ZERO).unwrap().ends_with("no sharper than the others"));
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert!(in_apart().all(|(x, y)| shows(x, y)[3] == 0));
 }
