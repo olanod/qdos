@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
     path::PathBuf,
+    sync::{Mutex, PoisonError},
 };
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,9 @@ impl Secret {
         &self.0
     }
 }
+
+/// Held while a file is changed: another change in between would be lost.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 /// The secrets of one owner.
 pub struct Secrets {
@@ -55,6 +59,7 @@ impl Secrets {
     /// Keeps the secret, in place of one of the same name, and returns once it is on the disk.
     /// If the file is damaged this fails, and leaves it as it is, for what may still be in it.
     pub fn set(&self, name: &[u8], secret: Secret) -> io::Result<()> {
+        let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.load()?;
         all.insert(name.to_vec(), secret);
         let bytes = Zeroizing::new(storage::encode(&all));
@@ -116,6 +121,18 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&store.dir), mode(&store.dir.join("wifi"))), (0o700, 0o600));
         assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn secrets_set_at_once_are_all_kept() {
+        let store = empty("at once");
+        std::thread::scope(|scope| {
+            for name in 0..8u8 {
+                let store = &store;
+                scope.spawn(move || set(store, &[name], "password"));
+            }
+        });
+        assert_eq!(store.names().unwrap().len(), 8);
     }
 
     #[test]
