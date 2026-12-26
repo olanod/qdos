@@ -106,12 +106,14 @@ test:
     cargo clippy -p models -- -D warnings
     cargo clippy -p speaker -- -D warnings
     cargo clippy -p speech -- -D warnings
+    cargo clippy -p cores -- -D warnings
     cargo clippy -p voice -- -D warnings
     cargo clippy -p qdos-voice -- -D warnings
     cargo clippy -p qdos-speaker -- -D warnings
     cargo clippy -p pictures -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
+    cargo check -p qdos-window --lib --target aarch64-linux-android
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
@@ -234,7 +236,7 @@ binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
     let apps = ((open ({{ distro_file }})).app? | default {} | values); \
     let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
-    for built in ([$cfg.module_file? $library_files] | compact | each { values } | flatten) { \
+    for built in ([$cfg.module_file? $cfg.extra_module? $library_files] | compact | each { values } | flatten) { \
         if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
     }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \

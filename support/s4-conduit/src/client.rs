@@ -17,7 +17,7 @@ use s4_protocol::{
         poses::{self, Pose},
     },
 };
-use speech::speaker::{Said, Text, Voice};
+use speech::speaker::{Kept, Said, Text, Voice};
 
 use crate::{
     CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel, say,
@@ -83,6 +83,9 @@ pub enum Received {
     Say { call: CallId, voice: Voice, text: Text },
     /// The app would hear the end of the last text, of which it was told that it began: the same.
     Over { call: CallId },
+    /// The app would have the sound of this `text` kept: the shell is to answer the `call` once, by
+    /// [`Client::kept`].
+    Keep { call: CallId, voice: Voice, text: Text },
 }
 
 /// The bytes of a file, of which its `Debug` says only how many.
@@ -208,8 +211,10 @@ impl Client {
             (Observe::Apply, Message::FacilityCall(asks)) => {
                 let call = asks.call;
                 match say::asked(asks) {
-                    Some(received) => Ok(Some(received)),
-                    None => self.said(call, Said::Refused).map(|()| None),
+                    Ok(received) => Ok(Some(received)),
+                    Err(answer) => {
+                        self.reply(&Message::FacilityResult(FacilityResult { call, result: Ok(answer) })).map(|()| None)
+                    }
                 }
             }
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
@@ -361,6 +366,11 @@ impl Client {
     /// Answers this `call` with how far the text is.
     pub fn said(&mut self, call: CallId, said: Said) -> Result<(), Error> {
         self.reply(&Message::FacilityResult(FacilityResult { call, result: Ok(say::told(said)) }))
+    }
+
+    /// Answers this `call` with whether the text is kept.
+    pub fn kept(&mut self, call: CallId, kept: Kept) -> Result<(), Error> {
+        self.reply(&Message::FacilityResult(FacilityResult { call, result: Ok(say::kept(kept)) }))
     }
 
     /// Where the app's panel is to stand now, if not where any other does.

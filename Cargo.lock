@@ -701,6 +701,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cores"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.4",
+]
+
+[[package]]
 name = "cpio"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2743,6 +2750,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "conduits",
+ "cores",
  "glasses",
  "libloading",
  "models",
@@ -2820,6 +2828,7 @@ dependencies = [
  "bundle",
  "companion",
  "cpio",
+ "etherparse",
  "link",
  "qdos",
  "qdos-system",
@@ -2859,6 +2868,7 @@ dependencies = [
  "ash-window",
  "copypasta",
  "glasses",
+ "jni",
  "models",
  "panels",
  "portal",
@@ -3839,15 +3849,19 @@ name = "speaker"
 version = "0.1.0"
 dependencies = [
  "conduits",
+ "cores",
  "pinned",
  "pulse",
  "qdos",
  "rten",
  "rten-tensor",
  "rustix 1.1.4",
+ "rusty-alsa",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "speech",
+ "tempfile",
  "toml",
 ]
 
@@ -4451,6 +4465,7 @@ version = "0.1.0"
 dependencies = [
  "claxon",
  "conduits",
+ "cores",
  "libm",
  "pinned",
  "pulse",
