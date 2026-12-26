@@ -682,16 +682,19 @@ impl Gpu {
                     &[release],
                 );
             };
-            // Each eye's part of the screen, its whole height, on a canvas as large or smaller.
-            let view = |eye: &Eye, on: &Canvas| {
+            // Each eye's part of the screen, its whole height, on a canvas as large or smaller. What is drawn
+            // `over` all else is before each box, however near that is.
+            let view_over = |eye: &Eye, on: &Canvas, over: bool| {
                 let [x, width] = [eye.x, eye.width].map(|across| across * on.extent.width / extent.width);
                 let on = vk::Extent2D { width, ..on.extent };
                 let (x, width, height) = (x as f32, width as f32, on.height as f32);
-                let viewport = vk::Viewport { x, width, height, max_depth: 1.0, ..Default::default() };
+                let min_depth = if over { 1.0 } else { 0.0 };
+                let viewport = vk::Viewport { x, width, height, min_depth, max_depth: 1.0, ..Default::default() };
                 device.cmd_set_viewport(commands, 0, &[viewport]);
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
+            let view = |eye: &Eye, on: &Canvas| view_over(eye, on, false);
             let places = (target.buffer, PLACES_AT as u64);
             // However near a thing of the world is, it is behind the panels.
             let clear_depth = |of: vk::Rect2D| {
@@ -759,9 +762,10 @@ impl Gpu {
             let behind = screen.iter().map(|screen| {
                 let runs = scene::runs(&[screen.levels()], scene.time, scene.steady);
                 let parts = runs.into_iter().flat_map(|run| run.parts).collect();
-                (Some(screen), Run { kind: Kind::Ink, on_head: false, parts })
+                (Some(screen), Run { kind: Kind::Ink, on_head: false, over_boxes: false, parts })
             });
-            for (screen, Run { kind, on_head, parts }) in behind.chain(scene.runs().into_iter().map(|run| (None, run)))
+            for (screen, Run { kind, on_head, over_boxes, parts }) in
+                behind.chain(scene.runs().into_iter().map(|run| (None, run)))
             {
                 let first = end;
                 for part in parts {
@@ -770,14 +774,18 @@ impl Gpu {
                     end += part.len();
                 }
                 if end > first {
-                    runs.push((screen, kind, on_head, first as u32, (end - first) as u32));
+                    runs.push((screen, kind, [on_head, over_boxes], first as u32, (end - first) as u32));
                 }
             }
             device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
             let mut bound = None;
             for eye in &eyes {
                 view(eye, &target.canvas);
-                for &(screen, kind, on_head, first, count) in &runs {
+                let mut over = false;
+                for &(screen, kind, [on_head, over_boxes], first, count) in &runs {
+                    if mem::replace(&mut over, over_boxes) != over_boxes {
+                        view_over(eye, &target.canvas, over);
+                    }
                     let clip = if on_head { eye.on_head } else { eye.world };
                     let told = Told { clip, ..Told::default() };
                     let (pipeline, set, told) = match (screen, kind) {
@@ -1679,6 +1687,24 @@ mod tests {
             pixels.filter(|&(x, y)| pixel(x, y)[color] > pixel(x, y)[1 - color].saturating_add(40)).count()
         };
         assert!(shown(0) > 5_000 && shown(1) == 0, "{} of the skin, {} within", shown(0), shown(1));
+    }
+
+    /// The menu shows whole, before a box that is nearer; and what is on a panel does not.
+    #[test]
+    #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+    fn the_menu_is_before_boxes() {
+        let (card, gpu) = open();
+        let (width, height) = (640, 480);
+        let (mut target, pixel) = buffer(&card, &gpu, width, height);
+        let (plain, nothing, green) = (plain(), Panels::default(), [0, 200, 0]);
+        let near_box = [cuboid([0.0, 0.0, -1.0], Quat::IDENTITY, [0.5; 3], green)];
+        let (menu, boxes) = (&plain[0].as_ref().unwrap().levels, [&near_box[..]]);
+        for (menu, shown, is_box) in [(&menu[..], &nothing, false), (&[], &plain, true)] {
+            let scene = Scene { menu, ..scene(Quat::IDENTITY, None, shown, &boxes) };
+            drawn(gpu.draw(&mut target, &scene, None).unwrap());
+            let seen = pixel(width / 2, height / 2 + 40);
+            assert!(near(seen, PLAIN[0]) != is_box, "{is_box}: {seen:?}");
+        }
     }
 
     /// The strokes of a strong text are heavier, by about half: eight stems light up as much more.

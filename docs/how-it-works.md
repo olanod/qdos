@@ -159,7 +159,7 @@ around the viewer, in the world, each showing an app's view and the lit boxes of
 volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
 on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
-distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
+distro runs it with `display`, `gpu`, `glasses`, `input` and `power`, as an optional app,
 beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
 hears for it ("Dictation"), `speaker` with the grant of that name, which speaks for it ("Speech"),
 and the stand-in with `power`; `stress` runs it with eight
@@ -445,6 +445,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
   only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
   takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
+- **Menu:** the shell has a menu of its own for what is the system's ([menu.rs](../shell/src/menu.rs)), whatever app
+  is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
+  opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
+  key and select is for the menu. There the user mutes the microphone, and restarts the device or switches it off,
+  which take a second press. A window has no such menu, as its desktop has all that.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
@@ -480,8 +485,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([say.rs](../support/s4-conduit/src/say.rs)). These are calls of S4's to the shell, which has a process of
   its own say it, [`speaker`](../speaker/src/process.rs), one text at a time. It needs no press: an app may greet
   the user as it starts. A text is said only while the app's panel is the one before them; until it is, and
-  something is there to speak, it waits up to 10 seconds, and is then refused. Any press cuts what is said, as
-  does a newer text, and the user's turn to another panel or window; but none cuts a text that still waits.
+  something is there to speak, it waits up to 10 seconds, and is then refused. Any press cuts what is said, but
+  for one in the shell's menu, as does a newer text, and the user's turn to another panel or window; but none cuts
+  a text that still waits.
   Speech and the microphone take turns, which [voice.rs](../shell/src/voice.rs) sees to: from the ask for
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more

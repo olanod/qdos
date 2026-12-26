@@ -21,7 +21,7 @@ use crate::{
     scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{asks, at_rest, bar, benches, drawn_as, heard, keys_lost, stopped, tapped, typed, typing},
+        tests::{asks, at_rest, bar, benches, drawn_as, heard, keys_lost, menu, stopped, tapped, typed, typing},
     },
 };
 
@@ -264,6 +264,30 @@ fn a_bar_at_the_top_is_drawn_as_pictures() {
         let shown = bar(pressed);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         seen_with(&card, &gpu, name, Quat::IDENTITY, &panels, &[&thing]);
+    }
+}
+
+/// The shell's own menu, closed and open, beside a page.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn the_menu_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let [width, height] = [1920, 1080];
+    let (mut target, pixel) = buffer(&card, &gpu, width, height);
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| drawn_as(beds(), None)));
+    for (name, open, listens, keys) in [
+        ("closed", false, Some(true), &[][..]),
+        ("closed-muted", false, Some(false), &[]),
+        ("open", true, Some(true), &[]),
+        ("open-muted", true, Some(false), &[]),
+        ("no-microphone", true, None, &[]),
+        ("restart", true, Some(true), &[Key::Tab, Key::Tab, Key::Enter]),
+        ("off", true, Some(true), &[Key::Tab, Key::Tab, Key::Tab, Key::Enter]),
+    ] {
+        let menu = menu(open, listens, keys);
+        let scene = Scene { menu: &menu.levels, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        write(&format!("menu-{name}"), [width, height], &pixel);
     }
 }
 

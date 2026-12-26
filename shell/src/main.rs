@@ -5,7 +5,7 @@
 //! glasses it is given, if any. The keys of the keyboards it is given (`keys`), the
 //! glasses' select and the gaze, where the head looks at each frame, go to the view on the
 //! panel the head faces, but for the keys while the user types in another (`views`). An app
-//! granted `display`, `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The
+//! granted `display`, `gpu`, `glasses`, `input` and `power` (docs/how-it-works.md, "Apps", "The
 //! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it, and the
 //! system starts it afresh; so does a GPU that is not there, after it says so. Glasses
 //! unplugged leave the view ahead.
@@ -38,7 +38,7 @@ use std::{
 use cores::Work;
 use glasses::{Model, Quat};
 use qdos::{
-    CONNECTION_FD, Event, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
+    CONNECTION_FD, Event, Reply, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
     glasses::Event as GlassesEvent, input::Event as InputEvent, system::Event as SystemEvent,
 };
 use qdos_shell::{
@@ -189,6 +189,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     // Whether the head was tracked at the last turn.
     let mut tracked_before = false;
     let mut reticle = Reticle::default();
+    views.have_menu();
     // The world behind the panels, from when an app first has one, and kept from then on, for when it
     // has one again.
     let mut backdrop = None::<Backdrop>;
@@ -200,16 +201,19 @@ fn run(connection: OwnedFd) -> Result<End> {
         |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
-            let shown = views.shown();
-            let gaze = gaze(glasses, shown[ahead].as_ref());
+            let (shown, menu) = (views.shown(), views.menu());
+            let [on_menu, gaze] = looks(glasses, menu.as_ref(), shown[ahead].as_ref());
             views.faces(ahead);
+            views.gaze_menu(ahead, on_menu);
             views.gaze(ahead, gaze);
             let mut frame = scene(glasses, &shown);
+            frame.menu = menu.as_ref().map_or(&[], |menu| &menu.levels);
             // On no panel, but on a screen in the world.
-            let past = backdrop.as_ref().filter(|_| head.is_some() && gaze.is_none());
+            let past = backdrop.as_ref().filter(|_| head.is_some() && on_menu.or(gaze).is_none());
             let (behind, far) = past.and_then(|backdrop: &Backdrop| backdrop.looked_on(frame.look())).unzip();
             views.looks_behind(behind);
-            frame.reticle = Some(reticle.at(&frame, ahead, &shown, far));
+            let looked_on = if on_menu.is_some() { menu.as_ref() } else { shown[ahead].as_ref() };
+            frame.reticle = Some(reticle.at(&frame, looked_on, far));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
             // The frame committed last is shown now: the GPU drew it.
@@ -275,28 +279,31 @@ fn run(connection: OwnedFd) -> Result<End> {
         }
         // The glasses' selects, then the keyboards' keys, read before the keyboards
         // change, to the panel faced as last reported; the selects with where the head
-        // looks on it, if it does. They are dropped while no picture shows, as while their
-        // display settles back into the mode kept: the wearer saw nothing to press.
-        let shown = views.shown();
+        // looks on it, if it does, or to the menu. They are dropped while no picture shows, as while
+        // their display settles back into the mode kept: the wearer saw nothing to press.
+        let (shown, menu) = (views.shown(), views.menu());
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead, &shown);
         let shows = screen.display().is_some() && settled.is_none();
-        let gaze = gaze(glasses.as_ref(), shown[ahead].as_ref()).filter(|_| shows);
-        if let Some(gaze) = gaze {
-            for _ in 0..told.selects {
-                views.select(ahead, gaze, keyboards.on_screen());
-            }
-        }
+        let [on_menu, gaze] = looks(glasses.as_ref(), menu.as_ref(), shown[ahead].as_ref());
         let tracks = tracked(glasses.as_ref()).is_some();
         let lost = mem::replace(&mut tracked_before, tracks) && !tracks;
         // Pressed beside the panel, or no look is there to follow any more.
         if lost || told.selects > 0 && gaze.is_none() {
             views.put_back();
         }
-        if gaze.is_none() && shows {
-            (0..told.selects).for_each(|_| views.press_behind());
+        for _ in 0..if shows { told.selects } else { 0 } {
+            if !views.select_menu(on_menu, keyboards.on_screen()) {
+                match gaze {
+                    Some(gaze) => views.select(ahead, gaze, keyboards.on_screen()),
+                    None => views.press_behind(),
+                }
+            }
         }
         for typed in keyboards.read(typed) {
             views.typed(ahead, typed);
+        }
+        while let Some(request) = views.asks() {
+            system.request(request)?;
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
@@ -384,6 +391,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     Screen::Waiting { card: given, .. } if *given == card => screen = Screen::None,
                     _ => {}
                 },
+                Update::Reply { reply: Reply::Refused, .. } => views.refused(),
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
                 _ => {}
             }
@@ -567,6 +575,12 @@ fn tracked(glasses: Option<&Glasses>) -> Option<Quat> {
 /// The same without the head's tremble.
 fn steady(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.steady()
+}
+
+/// Where the head looks on the `menu`, and else on what is `shown` on the panel ahead, if it is tracked and does.
+fn looks(glasses: Option<&Glasses>, menu: Option<&Shown>, shown: Option<&Shown>) -> [Option<Aim>; 2] {
+    let on_menu = gaze(glasses, menu);
+    [on_menu, gaze(glasses, shown).filter(|_| on_menu.is_none())]
 }
 
 /// Where the head looks on the panel of what is `shown`, if it is tracked and does.
