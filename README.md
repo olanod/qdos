@@ -32,8 +32,9 @@ resolver 3).
   `just window` hears with them, if they are there, by the desktop's microphone:
   Ctrl+Space in a text field.
 - **`speaker`** — says a text for the shell, in English and one of five voices, on the processor,
-  until the shell cuts it. Neither an image nor the window has it yet. `just says` fetches its model and its lists of words, which are pinned too, and
-  says something through the desktop's speakers.
+  until the shell cuts it. The `shell` distro packs it with the list of its model and its lists of
+  words, which are pinned too. `just says` fetches them into `target/models/` and says something
+  through the desktop's speakers, and `just window` speaks with them.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
