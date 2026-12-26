@@ -173,7 +173,7 @@ fn views_are_drawn_as_pictures() {
         picture(&card, &gpu, name, typed(page, Some(one), &[Key::Enter]), 0.03);
     }
     for (name, share) in [("pills", 1.0), ("pills-going", 0.5), ("pills-gone", 0.0)] {
-        picture(&card, &gpu, name, faded(typed(almanac(), None, &[Key::PageDown]), share), 0.0);
+        picture(&card, &gpu, name, faded(typed(almanac(), None, &[Key::Right]), share), 0.0);
     }
     let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
     let seen = |name, panels: &_| seen(&card, &gpu, name, Quat::IDENTITY, panels);
@@ -394,13 +394,14 @@ fn list(count: u64, selected: u64) -> Node<()> {
     view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
 }
 
-/// A text with more than shows, and beside it what else one may look at.
+/// Texts side by side, more than show, and beside them what else one may look at.
 fn almanac() -> Node<()> {
-    let work = "weed the beds by the wall, water them before noon, and open the frames while it is mild. Sow what the \
+    let work = "Weed the beds by the wall, water them before noon, and open the frames while it is mild. Sow what the \
                 jars by the door say, a hand deep, and keep the rest for the neighbours.";
     let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October"];
-    let text = view::scroll().gap(1.0);
-    let text = months.into_iter().fold(text, |text, month| text.text(format!("{month}: {work}")));
+    let month = |month| page(month).text(work).build().width_units(24.0);
+    let months = months.into_iter().fold(view::row().gap(2.0), |row, name| row.child(month(name)));
+    let text = view::scroll().axis(ScrollAxis::Horizontal).child(months);
     let today = page("Today").text("Mild, no wind").button("Open the frames", ()).build().width_units(24.0);
     let year = page("Through the year").child(text).build().grow(1.0).width_units(24.0);
     view::row().child(year).child(today).into()

@@ -99,6 +99,15 @@ impl Pen {
         }
     }
 
+    /// Fills `rect` with `ground`, but for that it comes from nothing at its top, if `down`, or else at its bottom.
+    pub(super) fn fades(&mut self, rect: Rect, ground: Role, down: bool) -> Option<()> {
+        let [[u, v], [to_u, to_v]] = DISC_CELL;
+        let (mid_u, mid_v, half) = ((u + to_u) / 2.0, (v + to_v) / 2.0, (to_v - v) / 2.0 / SPREAD);
+        let [none, all] = [1.0 + FALL, 1.0 - FALL].map(|far| half * far - mid_v);
+        let [from, to] = if down { [none, all] } else { [all, none] };
+        self.ink(Quad { rect, slant: [0.0; 2], uv: [[-mid_u, from], [-mid_u, to]], color: self.color(ground) })
+    }
+
     /// Draws the shade around what is at `rect`, its corners round by `radius`: `wide` pixels
     /// from its edge it is gone. What is at `rect` covers what of it is under its corners. None
     /// once the view is full.

@@ -120,7 +120,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::{Kept, Key, Layout, Quad, Rect, Role, Said, Target, View, Way};
+use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, Target, View, Way};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -170,6 +170,8 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
+/// How far to the side of the last press on a pill one is at the same place, in these too.
+const STAYS_ON: f32 = 60.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then.
 const DEAF: Duration = Duration::from_millis(400);
@@ -956,6 +958,9 @@ struct Viewer {
     slides: Went,
     /// Whether the last select was on something to press.
     pressed: bool,
+    /// If by a pill it brought a scroll to its end, what of that pill was around it, until the user looks elsewhere on
+    /// the panel: the next one there was for that pill too, and not for what is in its place now.
+    ends: Option<Rect>,
     may: May,
     app: String,
     shared: Arc<Shared>,
@@ -1055,6 +1060,7 @@ impl Viewer {
             glides: Default::default(),
             slides: Went::default(),
             pressed: false,
+            ends: None,
             may: May::default(),
             app: app.into(),
             shared: Arc::new(Shared {
@@ -1560,17 +1566,29 @@ impl Viewer {
                 }
                 let (on, typed_in) = (self.gazed(), self.typed_in());
                 self.pressed = on.is_some();
+                // One too many for a pill that is gone does nothing.
+                let is_over = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
+                let taken = on.filter(|&on| !is_over && self.takes(on, at));
+                let pill = taken.filter(|&on| !self.is_page(on)).and_then(|on| {
+                    let mut targets = self.shown.as_ref()?.view.targets().iter();
+                    Some((on, targets.find(|(target, _)| *target == on)?.1?))
+                });
                 // One that they are in already is picked anew.
-                if on.is_some() && on == self.kept.focus() {
+                if taken.is_some() && taken == self.kept.focus() {
                     self.pick(now);
                 }
-                let taken = on.filter(|&on| self.takes(on, at));
                 // What is open would close, were it not for a pill of its own that the press is on.
-                if taken.is_some() || !on.is_some_and(|on| self.kept.holds(on)) {
+                if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
                         .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
+                    if let Some((Target { node, part: Part::Scroll(way) }, [[left, top], [right, bottom]])) = pill
+                        && !self.kept.more(node, way)
+                    {
+                        let [x, _] = aim.gaze;
+                        self.ends = Some([[left.max(x - STAYS_ON), top], [right.min(x + STAYS_ON), bottom]]);
+                    }
                 } else {
                     self.taken();
                 }
@@ -1728,8 +1746,11 @@ impl Viewer {
     /// Whether the select, made `at` a time, was of `target` as far as the user saw: a pill comes and goes, but
     /// not the page that peeks there.
     fn takes(&self, target: Target, at: Instant) -> bool {
-        let is_page = self.shown.as_ref().is_some_and(|shown| shown.view.is_page(target));
-        is_page || self.pills.takes(target, at)
+        self.is_page(target) || self.pills.takes(target, at)
+    }
+
+    fn is_page(&self, target: Target) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.view.is_page(target))
     }
 
     /// Takes it that this `input` was for nothing; but where the user left, they type no more.
@@ -1933,6 +1954,8 @@ impl Viewer {
     /// comes on. Whether the view is drawn again, without what stays only while it is looked at.
     fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
+        self.ends
+            .take_if(|[from, to]| aim.is_some_and(|aim| (0..2).any(|n| !(from[n]..=to[n]).contains(&aim.gaze[n]))));
         self.aim = aim;
         self.looked |= aim.is_some();
         let on = self.gazed();
@@ -2444,7 +2467,7 @@ pub(crate) mod tests {
 
     use glasses::Quat;
     use models::{Detail, Material};
-    use panels::{DIP, Part};
+    use panels::DIP;
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -2993,11 +3016,11 @@ pub(crate) mod tests {
         assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
     }
 
-    /// Whose world is pulled at, whom it tells how, and how long it shows: it goes elsewhere all the while, and for
-    /// part of it a card shows too, or if it `stops`, it doesn't ask to be told.
+    /// Whose world is pulled at, whom it tells how, whether it asks to be told, and how long it shows: it goes
+    /// elsewhere all the while, and for part of it a card shows too.
     struct Pulled {
         tells: mpsc::Sender<Pull>,
-        stops: bool,
+        asks: Arc<AtomicBool>,
         ticks: u16,
     }
 
@@ -3007,9 +3030,10 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
             let is_odd = (self.ticks / 8) % 2 == 1;
             let world = goes(without_floor().unwrap(), &[(right(self.ticks.into()), Duration::ZERO)]);
+            let world = if self.asks.load(Ordering::Relaxed) { pulled(world, Some).unwrap() } else { world };
             let page = view::column().text("a garden");
             let page = if is_odd { page.text("a card") } else { page };
-            s4_rui::View::new(page.child(if is_odd && self.stops { world } else { pulled(world, Some).unwrap() }))
+            s4_rui::View::new(page.child(world))
         }
 
         fn update(&mut self, pull: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
@@ -3024,14 +3048,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// It, once it shows; and what it tells.
-    fn pulled_at(stops: bool) -> (Views, Server, mpsc::Receiver<Pull>) {
+    /// It, once it shows; what it tells; and whether it is to ask for that.
+    fn pulled_at() -> (Views, Server, mpsc::Receiver<Pull>, Arc<AtomicBool>) {
         let mut views = Views::default();
         let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        let asks = Arc::new(AtomicBool::new(true));
         views.connect("demo", shell, May { have_world: true, ..May::default() });
-        let mut demo = Server::new(view, Pulled { tells, stops, ticks: 0 }).unwrap();
+        let mut demo = Server::new(view, Pulled { tells, asks: asks.clone(), ticks: 0 }).unwrap();
         until(&views, &mut [&mut demo], |_| views.is_pulled());
-        (views, demo, told)
+        (views, demo, told, asks)
     }
 
     fn pulls(right: f32) -> Pull {
@@ -3045,7 +3070,7 @@ pub(crate) mod tests {
     /// However often its view changes meanwhile, an app hears once how each pull ended, in order.
     #[test]
     fn an_app_hears_how_each_pull_ended() {
-        let (views, mut demo, told) = pulled_at(false);
+        let (views, mut demo, told, _) = pulled_at();
         let mut heard = Vec::new();
         for nth in 0..100 {
             views.begins_pull();
@@ -3082,9 +3107,11 @@ pub(crate) mod tests {
     /// One that asks anew in the midst of a pull hears of the next only.
     #[test]
     fn an_app_that_asks_anew_hears_of_the_next_pull() {
-        let (views, mut demo, told) = pulled_at(true);
+        let (views, mut demo, told, asks) = pulled_at();
         views.begins_pull();
+        asks.store(false, Ordering::Relaxed);
         until(&views, &mut [&mut demo], |_| !views.is_pulled());
+        asks.store(true, Ordering::Relaxed);
         until(&views, &mut [&mut demo], |_| views.is_pulled());
         views.pulled(ends(1.0));
         views.begins_pull();
@@ -3791,7 +3818,7 @@ pub(crate) mod tests {
             (pills.next().unwrap().1, !Arc::ptr_eq(&levels, &last))
         }
 
-        /// Whether that is scrolled down, but not to its end: it has two pills then.
+        /// Whether that is scrolled, but not to its end: it has two pills then.
         fn is_scrolled(&self) -> bool {
             lock(&self.viewer.shared).shown.levels[0].pills.len() == 2
         }
@@ -4712,12 +4739,47 @@ pub(crate) mod tests {
         let mut last = first;
         for _ in 0..6 {
             let next = select(middle(at_pill));
-            assert!(next.contains(&(pill, Some(at_pill))), "{next:?}");
+            assert!(next.iter().any(|(target, _)| *target == pill), "{next:?}");
             last = next;
         }
         assert!(last.iter().any(|(target, _)| target.part == Part::Item(39)));
         assert_eq!(select(middle(at_pill)), last);
-        assert!(select([5, 5]).iter().all(|(target, _)| *target != pill), "it goes with the gaze");
+        let beside = [at_pill[0][0] as u16 + 40, middle(at_pill)[1]];
+        assert!(select(beside).iter().all(|(target, _)| *target != pill), "it goes with the gaze");
+        let pressed = steps.viewer.kept.focus().map(|target| target.part);
+        assert_eq!(pressed, Some(Part::Item(39)), "the row beside it");
+    }
+
+    /// Who presses on at one place on the strip of a pill, in its middle or at its side, with the gaze there all the
+    /// time or a finger lifted each time, presses nothing by once too often; but does once they mean what is there, and
+    /// at once in the row above the strip.
+    #[test]
+    fn a_press_too_many_presses_no_row() {
+        let ways = [0.5, 0.1].into_iter().flat_map(|across| [(across, true), (across, false)]);
+        for ((across, is_lifted), above) in ways.flat_map(|way| [(way, true), (way, false)]) {
+            let mut steps = Steps::new(Rows);
+            let (_, Some([[left, top], [right, bottom]])) =
+                *steps.viewer.shown.as_ref().unwrap().view.targets().last().unwrap()
+            else {
+                panic!()
+            };
+            let at = [left + across * (right - left), (top + bottom) / 2.0].map(|along| along as u16);
+            let mut press = |at| {
+                steps.select(at);
+                if is_lifted {
+                    steps.gaze(None, Instant::now());
+                }
+                (steps.viewer.kept.focus().unwrap().part, steps.viewer.ends.is_some())
+            };
+            let pages = (1..).find(|_| press(at) == (Part::Scroll(Way::Down), true)).unwrap();
+            assert!(pages > 1, "{pages}");
+            if above {
+                assert_eq!(press([at[0], top as u16 - 5]).0, Part::Item(38), "{across} {is_lifted}");
+                continue;
+            }
+            assert_eq!(press(at).0, Part::Scroll(Way::Down), "{across} {is_lifted}");
+            assert_eq!(press([at[0] + 100, at[1]]).0, Part::Item(39), "{across} {is_lifted}");
+        }
     }
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
@@ -7523,14 +7585,14 @@ pub(crate) mod tests {
         point.map(f32::from).into()
     }
 
-    /// A menu of so many items beside a button, and how often that was pressed.
-    struct Tools(Presses, u32);
+    /// A menu beside a button, and how often that was pressed.
+    struct Tools(Presses);
 
     impl App for Tools {
         type Message = u32;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
-            let menu = view::menu("Tools", (0..self.1).map(|n| MenuItem::item(format!("Plane {n}"))).collect(), |_| 0);
+            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
             s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
         }
 
@@ -7544,7 +7606,7 @@ pub(crate) mod tests {
     #[test]
     fn a_menu_closes_by_a_press_elsewhere() {
         let presses = Presses::default();
-        let mut steps = Steps::new(Tools(presses.clone(), 1));
+        let mut steps = Steps::new(Tools(presses.clone()));
         let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
         let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
         steps.select(at_menu);
@@ -7561,7 +7623,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The pills of a scroll go once the user has looked elsewhere for a while, and come back as they look
+    /// The pills of a scroll across go once the user has looked elsewhere for a while, and come back as they look
     /// at it, with the view as it was drawn; and nothing is handed over while neither is so. The select at
     /// one that is gone, or on its way back, presses nothing. Until there was any gaze they show.
     #[test]
@@ -7581,24 +7643,24 @@ pub(crate) mod tests {
         }
     }
 
-    /// The select at a pill of an open menu, gone or on its way back, leaves the menu open, and is taken:
+    /// The select at a pill of an open popover, gone or on its way back, leaves that open, and is taken:
     /// the next keys may be for another view.
     #[test]
-    fn a_menu_stays_open_for_a_press_at_its_pill() {
-        let (mut steps, start) = (Steps::new(Tools(Presses::default(), 60)), Instant::now());
-        let [(_, at_menu), (_, beside)] = [0, 1].map(|n| steps.target(n));
+    fn a_popover_stays_open_for_a_press_at_its_pill() {
+        let (mut steps, start) = (Steps::new(Unfolds), Instant::now());
+        let (_, at_button) = steps.target(0);
         let after = |tenths| start + Duration::from_millis(100) * tenths;
-        steps.select(at_menu);
+        steps.select(at_button);
         let view = &steps.viewer.shown.as_ref().unwrap().view;
         let mut targets = view.targets().iter();
         let n = targets.position(|(at, shown)| matches!(at.part, Part::Scroll(_)) && shown.is_some()).unwrap();
         let (_, at_pill) = steps.target(n);
-        steps.gaze(Some(beside), after(0));
+        steps.gaze(Some(at_button), after(0));
         assert_eq!([0, 9].map(|tenths| steps.pill(after(tenths)).0), [true, false]);
         let mut pills = |tenths| {
             steps.press_at(gaze_at(at_pill), after(tenths));
             steps.viewer.watch(after(tenths));
-            lock(&steps.viewer.shared).shown.levels.get(1).map(|menu| menu.pills.len())
+            lock(&steps.viewer.shared).shown.levels.get(1).map(|popover| popover.pills.len())
         };
         assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
     }
@@ -7636,21 +7698,39 @@ pub(crate) mod tests {
         let after = |seconds| start + Duration::from_secs(seconds);
         steps.gaze(Some(beside), after(0));
         assert_eq!([0, 1].map(|seconds| steps.pill(after(seconds)).0), [true, false]);
-        steps.keys(&[Key::PageDown]);
+        steps.keys(&[Key::Right]);
         assert!(steps.is_scrolled());
         assert_eq!([2, 3, 4].map(|seconds| steps.pill(after(seconds))), [(true, true), (false, true), (false, false)]);
     }
 
-    /// A button, and beside it a text with more than shows.
+    /// More texts side by side than show.
+    fn terms() -> NodeBuilder<()> {
+        let terms = (0..60).fold(view::row().gap(2.0), |terms, n| terms.text(format!("Term {n}")));
+        view::scroll().axis(ScrollAxis::Horizontal).child(terms)
+    }
+
+    /// A button, and beside it a scroll across.
     struct Terms;
 
     impl App for Terms {
         type Message = ();
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
-            let text = (0..60).fold(view::scroll(), |text, line| text.text(format!("Term {line}")));
-            let page = view::row().child(view::column().button("Agree", ())).child(text.build().grow(1.0));
-            s4_rui::View::new(page)
+            let terms = view::column().child(terms()).build().grow(1.0);
+            s4_rui::View::new(view::row().child(view::column().button("Agree", ())).child(terms))
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A button that opens them.
+    struct Unfolds;
+
+    impl App for Unfolds {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            s4_rui::View::new(view::popover(view::button("Terms", ())).content(terms()))
         }
 
         fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}

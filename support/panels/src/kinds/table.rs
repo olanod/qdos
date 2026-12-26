@@ -394,7 +394,7 @@ mod tests {
         // Of 300 columns only those there may be room for are laid out.
         assert!(view.cut() && layout.items.len() < 20 * (1 + 10), "{}", layout.items.len());
         assert_in_panel(&view);
-        assert_eq!(rows(&view), [0, 1, 2, 3, 4]);
+        assert_eq!(rows(&view), [0, 1, 2, 3]);
 
         let many = &mut document.root.children[0].children;
         *many = many.iter().cycle().take(2000).cloned().collect();

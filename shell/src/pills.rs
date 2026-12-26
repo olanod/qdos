@@ -1,5 +1,5 @@
-//! Which scrolls of a view have their pills shown. A pill is over what one may want to read, and is of
-//! use only to who is at its scroll ([`panels::Layout::attended`]). So those of the others fade away,
+//! Which scrolls across of a view have their pills shown. A pill at a side is over what one may want to read,
+//! and is of use only to who is at its scroll ([`panels::Layout::attended`]). So those of the others fade away,
 //! but only after a moment, for a look past them to leave them as they are, and come back at once: also
 //! for that moment as a key scrolls one that the user is not at.
 
