@@ -602,7 +602,7 @@ impl Gpu {
         }
         // Those on things have their turn as one more panel's.
         let on_things = world.map(|world| world.pictures()).unwrap_or_default();
-        let all = scene.pictures().chain(on_things.iter().map(|on| (PANELS, &on.picture)));
+        let all = scene.pictures().chain(on_things.iter().filter_map(|on| Some((PANELS, on.picture.as_ref()?))));
         // Once each, in however many places.
         let mut seen = HashSet::new();
         let mut pictures: Vec<_> = all.filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
@@ -646,7 +646,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
-            let screen = world.and_then(|world| world.places(scene.time, scene.leans, target.places));
+            let screen = world.and_then(|world| world.places(scene.time, scene.leans, &eyes, target.places));
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [
