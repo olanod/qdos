@@ -41,6 +41,10 @@ pub enum Failure {
     NotHeard,
     /// It is secured in a way that we can't join yet, or not at all.
     Unsupported,
+    /// It was joined by WPA3 before, and is heard only with WPA2 now. Somebody may pretend to be it, to
+    /// get at its password; or its access point was changed. Only if the user says so, `Forget` it, and
+    /// `Join` it anew, with its password and whether it is `hidden`.
+    OnlyWpa2,
     /// None was given, and none is kept.
     NoPassword,
     /// The access point didn't take it, or lacks it itself.

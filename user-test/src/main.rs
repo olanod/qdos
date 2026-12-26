@@ -205,20 +205,25 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden) | None => {}
+        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden | Test::OnlyWpa2) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
-        Some(Test::Wifi | Test::Hidden) => AtReady::Choose,
+        Some(Test::Wifi | Test::Hidden | Test::OnlyWpa2) => AtReady::Choose,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
     eprintln!("connected: version {VERSION}");
-    // One less, as `ready` counts too then.
-    let mut given = Given { chosen: if matches!(test, Some(Test::Hidden)) { HIDDEN - 1 } else { 0 }, ..Given::default() };
+    let chosen = match test {
+        // One less, as `ready` counts too then.
+        Some(Test::Hidden) => HIDDEN - 1,
+        Some(Test::OnlyWpa2) => ONLY_WPA2 - 1,
+        _ => 0,
+    };
+    let mut given = Given { chosen, ..Given::default() };
     loop {
         let polled: Vec<u32> = given.devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
         let devices = polled.iter().map(|id| given.devices[id].0.as_fd());
@@ -266,8 +271,10 @@ struct Given {
 }
 
 const HIDDEN: usize = 20;
+const ONLY_WPA2: usize = 40;
 
-/// The requests about Wi-Fi after so many were answered. Those of `Test::Hidden` begin at `HIDDEN`.
+/// The requests about Wi-Fi after so many were answered. Those of `Test::Hidden` begin at `HIDDEN`,
+/// and those of `Test::OnlyWpa2` at `ONLY_WPA2`.
 fn choose(answered: usize) -> Vec<wifi::Request> {
     let join_one = |name: &str, password: Option<&str>, hidden| {
         let name = name.as_bytes().to_vec().try_into().unwrap();
@@ -287,6 +294,11 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         26 => vec![join_one(NETWORK, Some("a wrong one"), true)],
         27 => vec![join_one(NETWORK, Some(PASSWORD), true)],
         28 => vec![wifi::Request::List],
+        // For as long as the access point takes to open.
+        ONLY_WPA2..46 => vec![join(NETWORK, None)],
+        46 => vec![join(NETWORK, Some("a wrong one"))],
+        47 => vec![forget],
+        48 => vec![join(NETWORK, Some(PASSWORD))],
         _ => vec![],
     }
 }
@@ -672,6 +684,8 @@ enum Test {
     Wifi,
     /// Joins one that hides its name, which the system doesn't know from the start either.
     Hidden,
+    /// Joins one that had WPA3 before, and has only WPA2 now.
+    OnlyWpa2,
 }
 
 impl Test {
@@ -696,6 +710,7 @@ impl Test {
             "hang" => Test::Hang,
             "wifi" => Test::Wifi,
             "hidden" => Test::Hidden,
+            "only-wpa2" => Test::OnlyWpa2,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -815,8 +830,8 @@ enum AtReady {
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
-/// alone or `both`. As `hidden` says there they hide their name: by `1` an empty one, by `2` zeros.
-/// Returns why it failed.
+/// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`. As `hidden` says there they hide
+/// their name: by `1` an empty one, by `2` zeros. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
@@ -830,8 +845,10 @@ fn first() -> std::io::Error {
     if let Ok(hidden) = std::env::var("hidden") {
         access_point += &format!("ignore_broadcast_ssid={hidden}\n");
     }
+    let has_wpa2 = std::env::var("impostor").is_ok_and(|impostor| impostor == "wpa2");
+    let impostor = if has_wpa2 { include_str!("access-point.conf") } else { &access_point };
+    let impostor = impostor.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
-    let impostor = access_point.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }

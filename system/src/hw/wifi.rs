@@ -63,6 +63,8 @@ const ID: u32 = 997;
 const SECRETS: &str = "wifi";
 /// A byte of marks is kept before a password if any is set. No password begins with one so low.
 const HIDDEN: u8 = 1;
+/// The mark of a network that was joined by WPA3.
+const WPA3: u8 = 2;
 
 /// How long the entries of a scan may take to be read, all together.
 const READ: Duration = Duration::from_secs(5);
@@ -232,20 +234,25 @@ impl Attendant {
             // A task of its own, which ends its process also if this one is aborted.
             let looked = tokio::spawn(look(interface.clone(), self.info.index, hidden)).await.map_err(io::Error::other).flatten();
             drop(air);
+            let looked = looked.map(|mut heard| (leave_out_wpa2(&mut heard, &known.wpa3), heard));
             let mut lasted = Duration::ZERO;
             match (looked, choice.take()) {
-                (Ok(heard), Some(chosen)) => {
+                (Ok((only_wpa2, heard)), Some(chosen)) => {
                     let (joinable, other): (Vec<_>, Vec<_>) = heard
                         .into_iter()
                         .filter(|heard| heard.network.name == chosen.name)
                         .partition(|heard| has_password(heard.network.security));
                     match joinable.is_empty() {
+                        true if only_wpa2.contains(&chosen.name) => chosen.failed(Failure::OnlyWpa2),
                         true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
                         false => (lasted, choice) = self.join_one(joinable, Some(chosen)).await,
                     }
                     backoff = Backoff::default();
                 }
-                (Ok(heard), None) => {
+                (Ok((only_wpa2, heard)), None) => {
+                    if !only_wpa2.is_empty() {
+                        warn!("{interface}: a known network is not joined: it has only WPA2 here, and had WPA3 before");
+                    }
                     let networks = heard.iter().map(|heard| &heard.network).collect::<HashSet<_>>().len();
                     let known: Vec<_> = heard.into_iter().filter(|heard| heard.is_one_of(&known.names)).collect();
                     // Their names would tell where we are, and can hold anything.
@@ -279,9 +286,13 @@ impl Attendant {
     /// `SETTLED`. Returns once we are out of it, or a request ended any, with how long we were in it and
     /// what the user chose instead. The time is zero if all were shorter and ended by themselves.
     async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
-        keep_first(&mut heard);
+        in_order(&mut heard);
         let mut failure = Failure::NoAnswer;
+        let mut once_wpa3 = None;
         for Heard { network, wpa2_too, access_point } in heard {
+            if network.security == Security::Wpa2 && once_wpa3.as_ref() == Some(&network.name) {
+                continue;
+            }
             let (mut lasted, mut again) = (Duration::ZERO, false);
             let next = loop {
                 let (Ended { after, why }, next) = self.join(&network, &access_point, &mut choice).await;
@@ -298,6 +309,9 @@ impl Attendant {
                 }
                 warn!("{}: out of the network after {} s: {why}", self.info.name, after.as_secs());
                 lasted = lasted.max(after);
+                if network.security == Security::Wpa3 {
+                    once_wpa3 = Some(network.name.clone());
+                }
                 // At the same access point, without a look: if that lets us in soon, the interface
                 // still has its addresses. But one that ends us each time is not to keep us from the
                 // others.
@@ -343,9 +357,7 @@ impl Attendant {
                 biased;
                 Some(()) = entered.recv() => {
                     self.radio.joined.send_replace(Some(network.clone()));
-                    if let Some(choice) = choice.take() {
-                        choice.keep().await;
-                    }
+                    keep(network, choice.take()).await;
                 }
                 ended = &mut joined => break ended,
                 Some(asked) = self.asked.recv() => {
@@ -420,12 +432,22 @@ impl Choice {
     fn failed(self, why: Failure) {
         let _ = self.answer.send(Reply::Wifi(why));
     }
+}
 
-    /// We are in: the password was right, and is kept.
-    async fn keep(self) {
-        let Self { name, password, hidden, answer } = self;
-        let kept = secrets(move |secrets| secrets.set(name.as_ref(), |kept| to_keep(kept, password.as_ref(), hidden))).await;
-        let _ = answer.send(reply(kept));
+/// We are in the `network`, that of `choice` if there is one: the password was right, and is kept, with
+/// what the next try has to know.
+async fn keep(network: &Network, choice: Option<Choice>) {
+    let Network { name, security } = network.clone();
+    let (password, hidden, answer) = match choice {
+        Some(Choice { password, hidden, answer, .. }) => (password, hidden, Some(answer)),
+        None => (None, false, None),
+    };
+    let make = move |kept: Option<&Secret>| to_keep(kept, password.as_ref(), hidden, security);
+    let kept = secrets(move |secrets| secrets.set(name.as_ref(), make)).await;
+    match (answer, kept) {
+        (Some(answer), kept) => _ = answer.send(reply(kept)),
+        (None, Err(e)) => warn!("That a network was joined by WPA3 is not kept: {e}"),
+        (None, Ok(())) => {}
     }
 }
 
@@ -435,26 +457,37 @@ struct Known {
     names: Vec<Name>,
     /// Those of them that hide it.
     hidden: Vec<Name>,
+    /// Those of them that were joined by WPA3.
+    wpa3: Vec<Name>,
 }
 
 async fn known() -> io::Result<Known> {
     let mut known = Known::default();
     for (name, secret) in secrets(Secrets::all).await? {
         let Ok(name) = Name::try_from(name) else { continue };
-        if marks_and_password(&secret).0 & HIDDEN != 0 {
-            known.hidden.push(name.clone());
+        let (marks, _) = marks_and_password(&secret);
+        for (mark, marked) in [(HIDDEN, &mut known.hidden), (WPA3, &mut known.wpa3)] {
+            if marks & mark != 0 {
+                marked.push(name.clone());
+            }
         }
         known.names.push(name);
     }
     Ok(known)
 }
 
-/// What to keep of a network that has let us in: the `password` that was given, or the one `kept`; and
-/// that it is `hidden`, for as long as it is kept. None if that is there already, or was forgotten
-/// meanwhile.
-fn to_keep(kept: Option<&Secret>, password: Option<&Password>, hidden: bool) -> Option<Secret> {
+/// What to keep of a network that has let us in: the `password` that was given, or the one `kept`; that
+/// it is `hidden`, and that it was joined by WPA3, for as long as it is kept. None if that is there
+/// already, or was forgotten meanwhile.
+fn to_keep(kept: Option<&Secret>, password: Option<&Password>, hidden: bool, by: Security) -> Option<Secret> {
     let (before, kept) = kept.map(marks_and_password).unzip();
-    let marks = before.unwrap_or(0) | if hidden { HIDDEN } else { 0 };
+    let mut marks = before.unwrap_or(0);
+    if hidden {
+        marks |= HIDDEN;
+    }
+    if by == Security::Wpa3 {
+        marks |= WPA3;
+    }
     let password = password.map(|password| password.expose().as_bytes()).or(kept)?;
     if (before, kept) == (Some(marks), Some(password)) {
         return None;
@@ -556,8 +589,27 @@ fn wait_after(lasted: Duration, backoff: &mut Backoff) -> Duration {
     backoff.next(lasted, false)
 }
 
-/// Leaves the first `TRIES` of each network.
-fn keep_first(known: &mut Vec<Heard>) {
+/// Leaves out the access points with WPA2 of the networks that were joined by WPA3 before (`once_wpa3`),
+/// and returns those of them that are heard only so. Anyone can pretend to be one, to get something to
+/// test passwords on.
+fn leave_out_wpa2(heard: &mut Vec<Heard>, once_wpa3: &[Name]) -> Vec<Name> {
+    let mut only_wpa2 = Vec::new();
+    for name in once_wpa3 {
+        let is = |heard: &Heard, security| heard.network.name == *name && heard.network.security == security;
+        let has_wpa3 = heard.iter().any(|heard| is(heard, Security::Wpa3));
+        if heard.extract_if(.., |heard| is(heard, Security::Wpa2)).count() > 0 && !has_wpa3 {
+            only_wpa2.push(name.clone());
+        }
+    }
+    only_wpa2
+}
+
+/// Leaves the first `TRIES` of each network, in the order that they are tried in: name by name, and of
+/// each name those with WPA3 before those with WPA2.
+fn in_order(known: &mut Vec<Heard>) {
+    // Where the first of each name is.
+    let places: HashMap<_, _> = known.iter().enumerate().rev().map(|(place, heard)| (heard.network.name.clone(), place)).collect();
+    known.sort_by_key(|heard| (places.get(&heard.network.name).copied(), heard.network.security != Security::Wpa3));
     let mut tries = HashMap::new();
     known.retain(|heard| {
         let tries = tries.entry(heard.network.clone()).or_insert(0);
@@ -904,8 +956,42 @@ mod tests {
         assert_eq!([54_000, 9_999, 0, 10_000].map(&mut wait_after), [1, 2, 4, 1]);
     }
 
-    /// The mark is set by a password given or kept, and stays with another password. What was kept before
-    /// there were marks is only a password.
+    #[test]
+    fn a_password_is_kept_with_whether_wpa3_was_there() {
+        let password = Password::try_from("only for tests".to_owned()).unwrap();
+        let cases = [
+            (&b"another one"[..], None, Security::Wpa3, Some(&b"\x02another one"[..])),
+            (b"\x01another one", None, Security::Wpa3, Some(b"\x03another one")),
+            (b"\x02another one", None, Security::Wpa3, None),
+            (b"\x02another one", None, Security::Wpa2, None),
+            (b"\x03another one", Some(&password), Security::Wpa2, Some(b"\x03only for tests")),
+        ];
+        for (kept, password, by, wanted) in cases {
+            let secret = to_keep(Some(&Secret::new(kept.into())), password, false, by);
+            assert_eq!(secret.as_ref().map(Secret::expose), wanted);
+        }
+    }
+
+    #[test]
+    fn a_network_once_joined_by_wpa3_is_not_joined_by_wpa2() {
+        use Security::{Wpa2, Wpa3};
+        let network = |&(name, security): &(&str, _)| Network { name: name.as_bytes().to_vec().try_into().unwrap(), security };
+        let name = |name| network(&(name, Wpa3)).name;
+        let cases: [(&[_], &[_], &[_]); 2] = [
+            (&[("ours", Wpa2), ("other", Wpa2)], &[("other", Wpa2)], &["ours"]),
+            (&[("ours", Wpa2), ("ours", Wpa3)], &[("ours", Wpa3)], &[]),
+        ];
+        for (all, left, only_wpa2) in cases {
+            let of = |of| Heard { network: network(of), wpa2_too: false, access_point: heard(vec![], 0) };
+            let mut all: Vec<_> = all.iter().map(of).collect();
+            let out = leave_out_wpa2(&mut all, &["ours", "away"].map(name));
+            assert_eq!(out, only_wpa2.iter().copied().map(name).collect::<Vec<_>>());
+            assert!(all.iter().map(|heard| &heard.network).eq(&left.iter().map(network).collect::<Vec<_>>()));
+        }
+    }
+
+    /// That it hides its name is set with a password given or kept, and stays with another password. What
+    /// was kept before there were marks is only a password.
     #[test]
     fn a_password_is_kept_with_whether_its_network_hides() {
         let password = Password::try_from("only for tests".to_owned()).unwrap();
@@ -920,7 +1006,7 @@ mod tests {
         ];
         for (kept, password, hidden, wanted) in cases {
             let kept = kept.map(|kept| Secret::new(kept.into()));
-            let secret = to_keep(kept.as_ref(), password, hidden);
+            let secret = to_keep(kept.as_ref(), password, hidden, Security::Wpa2);
             assert_eq!(secret.as_ref().map(Secret::expose), wanted);
         }
         for (kept, read) in [(&b"another one"[..], (0, &b"another one"[..])), (b"\x01another one", (1, b"another one"))] {
@@ -928,18 +1014,19 @@ mod tests {
         }
     }
 
-    /// Many of one name leave the others their chance.
+    /// Many of one name leave the others their chance, and one that pretends to be a network with WPA3
+    /// comes after that.
     #[test]
     fn a_few_access_points_of_each_network_are_tried() {
-        let of = |name: &[u8], signal| {
-            let name = Name::try_from(name.to_vec()).unwrap();
-            let network = Network { name, security: Security::Wpa2 };
+        use Security::{Wpa2, Wpa3};
+        let of = |name: &[u8], security, signal| {
+            let network = Network { name: Name::try_from(name.to_vec()).unwrap(), security };
             Heard { network, wpa2_too: false, access_point: heard(vec![], signal) }
         };
-        let mut known: Vec<_> = (0..5).map(|n| of(b"one", -n)).chain([of(b"two", -5), of(b"one", -6)]).collect();
-        keep_first(&mut known);
+        let mut known: Vec<_> = (0..5).map(|n| of(b"one", Wpa2, -n)).chain([of(b"two", Wpa3, -5), of(b"one", Wpa3, -6)]).collect();
+        in_order(&mut known);
         let signals: Vec<_> = known.iter().map(|heard| heard.access_point.signal).collect();
-        assert_eq!(signals, [0, -1, -2, -5]);
+        assert_eq!(signals, [-6, 0, -1, -2, -5]);
     }
 
     #[test]

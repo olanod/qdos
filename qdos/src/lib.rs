@@ -72,7 +72,7 @@ pub mod system;
 pub mod tokio;
 pub mod wifi;
 
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
