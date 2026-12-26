@@ -66,8 +66,8 @@ pub async fn set_operational(index: u32) -> io::Result<()> {
     set_link(index, None, &attr(IFLA_OPERSTATE, &[IF_OPER_UP])).await
 }
 
-/// Takes the interface down. With that go its connection, if it is a radio, and the IPv6
-/// addresses that the kernel gave it, which would be another network's in the next one.
+/// Takes a radio's interface down. That ends a connection which the driver didn't end, and takes
+/// the IPv6 addresses with it, also if the loss of the link goes unnoticed.
 pub async fn set_down(index: u32) -> io::Result<()> {
     set_link(index, Some(false), &[]).await
 }
