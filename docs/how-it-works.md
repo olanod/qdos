@@ -225,18 +225,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
-  origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
+  origin, so that who is over a round ground stays over it. A place without a time it only follows: it is there in a
+  few frames, and what a screen in it shows stays. Only as an app first says so is a world made for it,
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
   An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
-  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
-  leaves out a step more of the world: first the view on a thing's screen, whose thing goes last of
-  all, then by what is seen least: high detail but for the nearest thing, the shades, that detail too,
-  then thing by thing, the heaviest first, and what is under the viewer's feet, such as an app's own
-  ground, after the others; in a world seen from elsewhere that is only what has the world's origin in it,
-  not a piece of ground that lies on this. Floor and sky stay.
+  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
+  second came late for which it took over 10, the next leaves out a step more of the world, by what is
+  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
+  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
+  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
+  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
+  all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -425,15 +427,22 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glasses alone, the keys on the panel have one to speak, where the system can hear and not
   in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
   which stays so for all fields. While they can't speak, as nothing hears any more, these keys
-  keep their place and only have the marker say why. Another takes the text back while there
+  keep their place, and mute it, as Ctrl+Space does then: the marker says so. Another takes the text back while there
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
-  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
-  app is told that the user speaks, and nothing said is logged. In a window the same process
-  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
-  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
+  user. If the process doesn't say so within 2 s of being asked to close it, it hangs: the shell lets go of
+  it, and the marker says that it is being stopped. The system does that, or in a window the window: an app
+  that has the microphone is killed as soon as a conduit of its own ends, so also if the shell crashes
+  ([connection.rs](../system/src/app/connection.rs)). Two can't be caught: one that says it closed the
+  microphone, keeps it open and tells no more how loud it is, and one that is stuck in the kernel, which no
+  signal ends. Where the marker can't be seen, with the display gone,
+  or the window hidden or not in front, nothing listens; the field does again once it can
+  ([voice.rs](../shell/src/voice.rs)). If the process that hears ends, no field listens
+  to the next one until the user picks it anew, and a mute holds. No app is told that the user speaks, and
+  nothing said is logged. In a window the same process hears, if the window's `Settings` name it. It is
+  started with `desktop` then, and takes the microphone that the user chose for their desktop from its
+  sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
@@ -447,7 +456,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
@@ -522,14 +532,25 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
 - **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
+  Android phone, where an app starts no programs, the library shows views from threads instead
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
+  There the panels keep clear of the phone's own bars, and Back leaves
+  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
+  (`panel::goes_back`), and an Escape presses that too. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
+  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  may press too, as two thumbs type. If its app asks to be told of that
+  (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
+  or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
+  follows. Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
+  top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
@@ -764,17 +785,19 @@ An update bundle is one file, read from the start of a disk:
 ## The network
 
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
-the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
-switch needs no restart. From half the lease on it asks for the lease again. If none is
-given by its end, or its server refuses, the address goes, and with it the routes, and it
-starts over. An interface that has an address already, as in a container, is left as it is.
+the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
+half the lease on it asks for the lease again. If none is given by its end, or its server
+refuses, the address goes, and with it the routes, and it starts over. An interface that
+has an address already, as in a container, is left as it is.
+
+Without a cable the system waits for one. If it is pulled, the address goes at once. When
+one is plugged in, the system asks for a new lease, as it may lead to another network.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
-the link state given is that of before the system brought the interface up. The name
-servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
-programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
-`getent`, which no image has.
+there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
+`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
+names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
+has.
 
 **The clock** starts at the date of the commit the image was built from, unless the board's
 own clock says a later one. Once an interface is connected the system asks

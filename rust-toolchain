@@ -1,1 +1,4 @@
-nightly-2026-03-05
+[toolchain]
+channel = "nightly-2026-03-05"
+# `just test` checks that the window still builds for a phone.
+targets = ["aarch64-linux-android"]

@@ -130,6 +130,7 @@ use rustix::{
 use s4_conduit::{
     AHEAD_BYTES, AHEAD_FILES, Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
+    world::Pull,
 };
 use spatial::{Cuboid, Volumes};
 use speech::{
@@ -175,6 +176,8 @@ const DEAF: Duration = Duration::from_millis(400);
 /// How long a press waits for what the user said before it, and how many inputs wait behind it.
 const HOLDS: Duration = Duration::from_secs(3);
 const HOLDS_MOST: usize = 32;
+/// How many pulls at its world wait for an app that is slow: of more, the last counts.
+const PULLS: usize = 8;
 /// How far a field goes beyond its line, up and down, in pixels.
 const FIELD: f32 = 16.0;
 /// How long what is pressed is down, on its way there and there, before it comes up: the glasses
@@ -227,7 +230,8 @@ enum Aimed {
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
 /// its app has yet to settle something with the user, and what stands in its world, if it has one,
-/// both as it last said; and the CPU time the thread took, in nanoseconds.
+/// both as it last said, and where that rests; what it is to be told of how the user pulls at that, if it asks
+/// for it; and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
@@ -236,6 +240,7 @@ struct Shared {
     unsettled: AtomicBool,
     world: Mutex<Option<Things>>,
     rests: Mutex<Option<Pose>>,
+    pulls: Mutex<Option<Pulls>>,
     cpu: AtomicU64,
 }
 
@@ -249,12 +254,39 @@ impl Shared {
         self.rests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn pulls(&self) -> MutexGuard<'_, Option<Pulls>> {
+        self.pulls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the next keys are for the view alone or for none, or may be by what waits for its
     /// thread.
     fn may_hold(&self) -> bool {
         self.waiting.load(Ordering::Acquire) > 0
             || self.typing.load(Ordering::Relaxed)
             || self.lost.load(Ordering::Relaxed)
+    }
+}
+
+/// How the user pulls at a world, from when its app asked for that on.
+#[derive(Default)]
+struct Pulls {
+    /// Whether they do so now, and began since.
+    goes_on: bool,
+    /// What the app has yet to take, in order: it may have been told of the first already.
+    waits: VecDeque<Pull>,
+}
+
+impl Pulls {
+    fn goes(&mut self, pull: Pull) {
+        if !self.goes_on {
+            return;
+        }
+        self.goes_on = pull.speed.is_none();
+        let is_full = self.waits.len() >= PULLS;
+        match self.waits.back_mut() {
+            Some(last) if last.speed.is_none() || is_full => *last = pull,
+            _ => self.waits.push_back(pull),
+        }
     }
 }
 
@@ -550,6 +582,11 @@ impl Views {
         }
     }
 
+    /// Whether a process hears the user, and the shell has not let go of it.
+    pub fn can_hear(&self) -> bool {
+        self.voice.can_hear()
+    }
+
     /// What the shell shows `now` of a dictation, over all else, if anything.
     pub fn marker(&self, now: Instant) -> Option<Marker> {
         self.voice.marker(now)
@@ -634,6 +671,26 @@ impl Views {
         let Some(view) = self.worlds().find(|view| view.shared.world().is_some()) else { return };
         if mem::replace(&mut *view.shared.rests(), at) != at && at.is_some() {
             view.inputs.wakes();
+        }
+    }
+
+    /// Whether the app whose world shows is told as the user pulls at that.
+    pub fn is_pulled(&self) -> bool {
+        self.worlds().any(|view| view.shared.pulls().is_some())
+    }
+
+    /// The user begins to pull at it, of which its app is [`pulled`](Views::pulled) on.
+    pub fn begins_pull(&self) {
+        self.worlds().filter_map(|view| view.shared.pulls().as_mut().map(|pulls| pulls.goes_on = true)).for_each(drop);
+    }
+
+    /// Tells its app that they pulled so far by now, if it is told of that and was as they began.
+    pub fn pulled(&self, pull: Pull) {
+        for view in self.worlds() {
+            if let Some(pulls) = &mut *view.shared.pulls() {
+                pulls.goes(pull);
+                view.inputs.wakes();
+            }
         }
     }
 
@@ -1006,6 +1063,7 @@ impl Viewer {
                 unsettled: AtomicBool::new(false),
                 world: Mutex::default(),
                 rests: Mutex::default(),
+                pulls: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1071,9 +1129,11 @@ impl Viewer {
         loop {
             let draws = self.posed || self.kept.is_on_way();
             let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
-            // A report or a size there was no room for.
-            let again = (self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some())
-                .then(|| Instant::now() + RELAYOUT);
+            // A report, a pull or a size there was no room for.
+            let pulls = !client.is_pull_open() && self.shared.pulls().as_ref().is_some_and(|of| !of.waits.is_empty());
+            let there = !client.is_arrival_open() && self.is_there().is_some();
+            let waits = self.kept.is_due() || self.owes(&client).is_some() || there || pulls;
+            let again = waits.then(|| Instant::now() + RELAYOUT);
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
@@ -1179,9 +1239,16 @@ impl Viewer {
                     self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     let world = client.world();
                     let files: BTreeSet<_> = world.iter().flat_map(|world| world.bodies()).flatten().copied().collect();
-                    let end = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last()?.0);
+                    // It comes to no end while it only follows.
+                    let last = world.as_ref().and_then(|world| world.seen.as_ref()?.way.last());
+                    let end = last.filter(|(_, time)| !time.is_zero()).and_then(|&(to, _)| to);
                     if end != self.goes.0 {
                         self.goes = (end, false);
+                    }
+                    if world.as_ref().is_some_and(|world| world.pulled) {
+                        self.shared.pulls().get_or_insert_default();
+                    } else {
+                        *self.shared.pulls() = None;
                     }
                     let things = self.stands.named(world);
                     self.shows_things(things);
@@ -1700,18 +1767,19 @@ impl Viewer {
     }
 
     /// Has the user heard from `now` on in the field with the focus, in this `language`, or mutes it if they
-    /// are already.
+    /// are already, or if nothing hears: they may mean either, and the next process is not to take it for less.
     fn speak(&mut self, language: Language, now: Instant) {
         let picked = self.is_picked() && self.voice.language() == language;
         // One that is to close and has not still looks open to them.
         let closes = picked && self.speaks.as_ref().is_some_and(Dictation::finish_again);
         let listens = closes || picked && self.voice.may_listen();
-        if !self.takes_speech() {
+        if !self.voice.can_hear() {
+            self.voice.mute(true);
+            self.voice.says(Why::Muted, now);
+        } else if !self.takes_speech() {
             let secret = |Laid { layout, .. }: &Laid| self.kept.focus().is_some_and(|on| layout.is_password(on));
             let secret = self.shown.as_ref().is_some_and(secret);
             self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
-        } else if !self.voice.can_hear() {
-            self.voice.says(Why::NoVoice, now);
         } else {
             self.voice.speak_in(language);
             self.voice.mute(listens);
@@ -1742,8 +1810,9 @@ impl Viewer {
 
     /// Whether the field that the user picked is to listen. The microphone opens by this alone: in the field
     /// that they picked last, of all views, for as long as they are there (`Typing::picked` in `panels` says
-    /// until when), and once no press waits. It is not for a password, the user sees the marker, and they
-    /// have not muted it. If a dictation breaks off, or the field is full, they are to pick it anew.
+    /// until when) and the same process hears, and once no press waits. It is not for a password, the user sees
+    /// the marker, and they have not muted it. If a dictation breaks off, or the field is full, they are to pick it
+    /// anew.
     fn is_to_listen(&self) -> bool {
         self.holds_until.is_none() && self.may_listen()
     }
@@ -2105,6 +2174,13 @@ impl Viewer {
         {
             self.goes.1 = true;
         }
+        if let Some(Pulls { waits, .. }) = &mut *self.shared.pulls() {
+            while let Some(&pull) = waits.front()
+                && client.pulled(pull).map_err(|e| ended(&e))?
+            {
+                waits.pop_front();
+            }
+        }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
             let may_wait = matches!(event, UiEvent::Scrolled { .. });
@@ -2165,7 +2241,7 @@ impl Viewer {
         let drawn = self.volumes_drawn();
         let (cut, place) = (self.left_out(&drawn), self.stand());
         let shown = match &self.shown {
-            Some(Laid { view, .. }) => {
+            Some(Laid { view, layout, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let app = Some(&*self.app).filter(|_| self.place.is_none() || self.named || ended);
                 let chrome = chrome(app, status, self.place.map(|place| (place, self.size)));
@@ -2184,8 +2260,13 @@ impl Viewer {
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
-                let holds_line = self.kept.holds_line();
-                Shown { levels: levels.into(), boxes: drawn.boxes.into(), place: self.place, holds_line }
+                Shown {
+                    levels: levels.into(),
+                    boxes: drawn.boxes.into(),
+                    place: self.place,
+                    holds_line: self.kept.holds_line(),
+                    goes_back: !ended && layout.goes_back(view, &self.kept),
+                }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
@@ -2360,7 +2441,7 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
             Subscriptions, Tone, ViewContext, view,
         },
-        world::{Body, arrives, goes, thing, without_floor, world},
+        world::{Body, Move, arrives, goes, pulled, thing, without_floor, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
@@ -2806,14 +2887,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// Whose world goes so far to the right as it was told last, and how often it heard that this is there.
-    struct Arrives(mpsc::Receiver<f32>, f32, usize);
+    /// Whose world goes so far to the right as it was told last, or if `follows`, without a way; and how often it heard
+    /// that this is there.
+    struct Arrives(mpsc::Receiver<(f32, bool)>, (f32, bool), usize);
 
     impl App for Arrives {
         type Message = bool;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
-            let way = [(right(self.1), Duration::from_secs(1))];
+            let (to, follows) = self.1;
+            let way = [(right(to), Duration::from_secs(u64::from(!follows)))];
             let world = arrives(goes(without_floor().unwrap(), &way), |_| true).unwrap();
             s4_rui::View::new(view::column().text(".".repeat(self.2)).child(world))
         }
@@ -2840,28 +2923,135 @@ pub(crate) mod tests {
         let _other = connect(&mut views, "other", Counter::default());
         let ((shell, view), (tell, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
         views.connect("demo", shell, May { have_world: true, ..May::default() });
-        let mut demo = Server::new(view, Arrives(told, 0.0, 0)).unwrap();
+        let mut demo = Server::new(view, Arrives(told, (0.0, false), 0)).unwrap();
         let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
         let none =
             ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
-        let mut hears = |to: Option<f32>, rests: Option<f32>| {
-            if let Some(to) = to {
-                tell.send(to).unwrap();
-                let goes = || Some(views.world()?.seen?.way.last()?.0);
-                until(&views, &mut [&mut demo], |_| goes() == Some(right(to)));
+        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>| {
+            if let Some((to, follows)) = to {
+                tell.send((to, follows)).unwrap();
+                let goes = || views.world()?.seen?.way.last().copied();
+                let is = |(at, time): (_, Duration)| at == right(to) && time.is_zero() == follows;
+                until(&views, &mut [&mut demo], |_| goes().is_some_and(is));
             }
             views.rests(rests.map(right));
             // Long enough for a second word to come.
             let until_then = Instant::now() + Duration::from_millis(300);
             ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
         };
-        assert_eq!(hears(None, None), 0);
+        assert_eq!(goes(Some((2.0, true)), Some(2.0)), 0, "it only follows");
+        let mut hears = |to: Option<f32>, rests| goes(to.map(|to| (to, false)), rests);
+        assert_eq!(hears(Some(0.0), None), 0);
         let dot = hears(None, Some(0.0));
         assert!(dot > 0);
         assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
         assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
         assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
         assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
+    }
+
+    /// Whose world is pulled at, whom it tells how, and how long it shows: it goes elsewhere all the while, and for
+    /// part of it a card shows too, or if it `stops`, it doesn't ask to be told.
+    struct Pulled {
+        tells: mpsc::Sender<Pull>,
+        stops: bool,
+        ticks: u16,
+    }
+
+    impl App for Pulled {
+        type Message = Option<Pull>;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
+            let is_odd = (self.ticks / 8) % 2 == 1;
+            let world = goes(without_floor().unwrap(), &[(right(self.ticks.into()), Duration::ZERO)]);
+            let page = view::column().text("a garden");
+            let page = if is_odd { page.text("a card") } else { page };
+            s4_rui::View::new(page.child(if is_odd && self.stops { world } else { pulled(world, Some).unwrap() }))
+        }
+
+        fn update(&mut self, pull: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
+            match pull {
+                Some(pull) => self.tells.send(pull).unwrap(),
+                None => self.ticks = (self.ticks + 1) % 32,
+            }
+        }
+
+        fn subscriptions(&self) -> Subscriptions<Option<Pull>> {
+            Subscriptions::new().timer("goes", 10, |_| None)
+        }
+    }
+
+    /// It, once it shows; and what it tells.
+    fn pulled_at(stops: bool) -> (Views, Server, mpsc::Receiver<Pull>) {
+        let mut views = Views::default();
+        let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, May { have_world: true, ..May::default() });
+        let mut demo = Server::new(view, Pulled { tells, stops, ticks: 0 }).unwrap();
+        until(&views, &mut [&mut demo], |_| views.is_pulled());
+        (views, demo, told)
+    }
+
+    fn pulls(right: f32) -> Pull {
+        Pull { by: [right, 0.0, 0.0].into(), speed: None }
+    }
+
+    fn ends(right: f32) -> Pull {
+        Pull { speed: Some(Move::default()), ..pulls(right) }
+    }
+
+    /// However often its view changes meanwhile, an app hears once how each pull ended, in order.
+    #[test]
+    fn an_app_hears_how_each_pull_ended() {
+        let (views, mut demo, told) = pulled_at(false);
+        let mut heard = Vec::new();
+        for nth in 0..100 {
+            views.begins_pull();
+            [pulls(0.5), ends(nth as f32)].into_iter().for_each(|pull| views.pulled(pull));
+            until(&views, &mut [&mut demo], |_| {
+                heard.extend(told.try_iter().filter(|pull| pull.speed.is_some()));
+                heard.len() > nth
+            });
+        }
+        assert_eq!(heard, (0..100).map(|nth| ends(nth as f32)).collect::<Vec<_>>());
+    }
+
+    /// Of what goes on an app hears the last, but how each pull ended, and of too many the first and the last; and
+    /// of none that began before it asked.
+    #[test]
+    fn pulls_wait_for_an_app() {
+        let mut waits = Pulls::default();
+        let mut goes = |begins: bool, pull| {
+            waits.goes_on |= begins;
+            waits.goes(pull);
+            waits.waits.iter().copied().collect::<Vec<_>>()
+        };
+        assert_eq!([goes(false, pulls(1.0)), goes(false, ends(2.0))], [[], []]);
+        goes(true, pulls(1.0));
+        assert_eq!(goes(false, pulls(2.0)), [pulls(2.0)]);
+        assert_eq!(goes(false, ends(3.0)), [ends(3.0)]);
+        assert_eq!(goes(false, ends(4.0)), [ends(3.0)], "it is over");
+        assert_eq!(goes(true, pulls(1.0)), [ends(3.0), pulls(1.0)]);
+        (5..40).for_each(|nth| _ = goes(true, ends(nth as f32)));
+        let all = goes(true, ends(40.0));
+        assert_eq!((all.len(), all[0], all[PULLS - 1]), (PULLS, ends(3.0), ends(40.0)));
+    }
+
+    /// One that asks anew in the midst of a pull hears of the next only.
+    #[test]
+    fn an_app_that_asks_anew_hears_of_the_next_pull() {
+        let (views, mut demo, told) = pulled_at(true);
+        views.begins_pull();
+        until(&views, &mut [&mut demo], |_| !views.is_pulled());
+        until(&views, &mut [&mut demo], |_| views.is_pulled());
+        views.pulled(ends(1.0));
+        views.begins_pull();
+        views.pulled(ends(2.0));
+        let mut heard = None;
+        until(&views, &mut [&mut demo], |_| {
+            heard = heard.or(told.try_iter().next());
+            heard.is_some()
+        });
+        assert_eq!(heard, Some(ends(2.0)));
     }
 
     /// A notice is on its panel, above its middle and clear of the reticle there.
@@ -3429,6 +3619,37 @@ pub(crate) mod tests {
             views.key(0, key, false);
         }
         until(views, &mut [server], |_| *demo.0.lock().unwrap() == state);
+    }
+
+    /// How far one went in, and back.
+    struct Deep(u64);
+
+    impl App for Deep {
+        type Message = u64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u64> {
+            let page = view::column().text(format!("{} deep", self.0));
+            let out = self.0.checked_sub(1);
+            let out = out.map(|to| panel::goes_back(view::button("Out", to), to).unwrap());
+            s4_rui::View::new(out.into_iter().fold(page, |page, out| page.child(out)))
+        }
+
+        fn update(&mut self, to: u64, _cx: &mut Cx<u64>) {
+            self.0 = to;
+        }
+    }
+
+    /// An Escape goes back in an app that says what does, as far as that goes, and the view says whether it does.
+    #[test]
+    fn an_escape_goes_back_in_the_app() {
+        let mut steps = Steps::new(Deep(2));
+        for goes in [true, true, false, false] {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            assert_eq!(shown.goes_back, goes);
+            steps.keys(&[Key::Escape]);
+            steps.settle();
+            steps.lay_out();
+        }
     }
 
     /// Through the view's thread: Tab and Shift+Tab move the focus among the
@@ -4955,8 +5176,8 @@ pub(crate) mod tests {
             thread::yield_now();
         }
         steps.viewer.heard(Instant::now());
-        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::NoVoice)));
-        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::NoVoice)));
+        assert_eq!(pressed(&mut steps, speak), typed("", Some(Why::Muted)));
+        assert_eq!(pressed(&mut steps, language), typed("", Some(Why::Muted)));
         assert_eq!(pressed(&mut steps, space).0, " ");
         ear = Ear::new(&steps.viewer.voice, || ());
         joins.0.lock().unwrap().secret = true;
@@ -6042,12 +6263,81 @@ pub(crate) mod tests {
         says(&two, Why::BrokeOff);
         two.views.speak(0, Language::ENGLISH);
         two.taken();
-        says(&two, Why::NoVoice);
+        says(&two, Why::Muted);
         let mut ear = Ear::new(&two.views.voice, || ());
         two.views.speak(0, Language::ENGLISH);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
         two.keys(0, &typing("m"));
         two.gets(0, "Water them", 0);
+    }
+
+    /// The process that hears may end and be started again: no microphone opens until the user picks a field
+    /// anew. Not where they spoke, nor on another panel, where they went before the last text was in, nor where
+    /// they come back to as the window is in front again.
+    #[test]
+    fn no_field_listens_to_the_next_process_by_itself() {
+        type Leaves = fn(&mut Two, &mut Ear);
+        let leaves: [(Leaves, usize); 3] = [
+            (|_, _| (), 0),
+            (
+                |two, ear| {
+                    two.views.select(1, two.field, None);
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    two.taken();
+                },
+                1,
+            ),
+            (
+                |two, ear| {
+                    two.views.marker_seen(false);
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    ear.hears(Heard::Sentence(Some(Line::new("Water the").unwrap())));
+                    ear.hears(Heard::Ended(Ok(())));
+                    two.gets(0, "Water the", 0);
+                },
+                0,
+            ),
+        ];
+        for (leaves, panel) in leaves {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            leaves(&mut two, &mut ear);
+            drop(ear);
+            two.until(|two, _| !two.views.voice.can_hear());
+            let mut ear = Ear::new(&two.views.voice, || ());
+            two.views.marker_seen(true);
+            two.keys(panel, &[Key::Copy]);
+            two.taken();
+            assert!(ear.is_asked_nothing());
+            two.views.select(panel, two.field, None);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        }
+    }
+
+    /// What the user muted stays so for the next process that hears, also if they did as none was there: no field
+    /// that they pick listens until they ask for it.
+    #[test]
+    fn a_mute_holds_for_the_next_process() {
+        for hears in [true, false] {
+            let (mut two, mut ear) = heard_so_far("Water the");
+            if hears {
+                two.views.speak(0, Language::ENGLISH);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+            }
+            drop(ear);
+            two.until(|two, _| !two.views.voice.can_hear());
+            if !hears {
+                two.views.speak(0, Language::ENGLISH);
+                two.until(|two, _| two.views.marker(Instant::now()) == Some(Marker::Says(Why::Muted)));
+            }
+            let mut ear = Ear::new(&two.views.voice, || ());
+            for panel in [1, 0] {
+                two.views.select(panel, two.field, None);
+                two.taken();
+            }
+            assert!(ear.is_asked_nothing());
+            two.views.speak(0, Language::ENGLISH);
+            assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+        }
     }
 
     /// Where there is no model at all the marker says so, and nothing is asked again as the user types on,
@@ -6190,7 +6480,10 @@ pub(crate) mod tests {
     /// pick a field, it is cut, and the field listens, though the app wants to go on.
     #[test]
     fn an_app_speaks_until_the_user_does() {
-        use speaker::{Said::{Begun, Cut, Refused, Spoken}, ToSpeaker};
+        use speaker::{
+            Said::{Begun, Cut, Refused, Spoken},
+            ToSpeaker,
+        };
         let (mut views, (mut mouth, socket)) = (Views::for_window(|| (), Board::default()), Mouth::new());
         let mut ear = Ear::new(&views.voice, || ());
         views.connect(SPEAKER, socket, May::default());
@@ -6338,7 +6631,7 @@ pub(crate) mod tests {
         until(&two.views, &mut [], |_| !two.views.voice.can_hear());
         two.keys(0, &[Key::Escape]);
         two.views.speak(1, Language::ENGLISH);
-        marker(&mut two, Why::NoVoice);
+        marker(&mut two, Why::Muted);
         two.keys(1, &typing("peas"));
         two.gets(1, "peas", 0);
     }

@@ -35,6 +35,9 @@ const SEEN: &str = "seen";
 const FADES: &str = "fades";
 /// The world's too: whether its app is to be told once it is there, by an action of this name, with the `POSE`.
 const ARRIVES: &str = "arrives";
+/// The world's too: whether its app is to be told as the user pulls at it, by actions of this name, each with the
+/// numbers of a [`Pull`].
+const PULLED: &str = "pulled";
 
 /// How high the shell's own floor is, in metres from the eye of who sees it.
 pub const FLOOR: f32 = -0.95;
@@ -47,7 +50,7 @@ pub const REACH: f32 = 200.0;
 /// How many places a way may have on which a world [`goes`].
 pub const WAY: usize = 8;
 
-/// How long it may take to each: a shorter or a longer time is as the nearest of these.
+/// How long it may take to each: a shorter or a longer time is as the nearest of these, but for none at all.
 pub const TIMES: RangeInclusive<Duration> = Duration::from_millis(300)..=Duration::from_secs(5);
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
@@ -98,6 +101,10 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// the world on, as another is made for it later. A way with a pose that is none, too far away, or scaled beyond
 /// [`models::limits::SCALE`] is refused as a whole: it stays where it is, and the shell's log says why.
 ///
+/// Without any time to its last pose the world follows: it is there in a few frames, as under the fingers of a user who
+/// [`pulled`] at it. That is not the end of a way: what a screen in the world shows stays, and no app is told that it
+/// [`arrives`].
+///
 /// The panels stay where they are, and no file is sent again. The way begins once all things that are named with it
 /// are there: at once, if their files came [`ahead`]. Someone who sits still with glasses on may feel ill as the world
 /// goes about them: [`fades`] spares them that.
@@ -124,7 +131,7 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// ```
 pub fn goes<M>(world: NodeBuilder<M>, way: &[(Pose, Duration)]) -> NodeBuilder<M> {
     let to = |&(pose, time): &(Pose, Duration)| {
-        let millis = time.clamp(*TIMES.start(), *TIMES.end()).as_millis() as u64;
+        let millis = within(time).as_millis() as u64;
         Value::Array(vec![numbers(pose), Value::Integer(millis.into())])
     };
     world.prop(SEEN, Value::Array(way.iter().map(to).collect()))
@@ -133,7 +140,7 @@ pub fn goes<M>(world: NodeBuilder<M>, way: &[(Pose, Duration)]) -> NodeBuilder<M
 /// The same as a [`world`] that [`goes`] to this pose, but without the way: a haze comes before all of it and goes
 /// again, in so long together, and it has the new pose from the middle of that time on.
 pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilder<M> {
-    goes(world, &[(pose, time)]).prop(FADES, Value::Bool(true))
+    goes(world, &[(pose, time.max(*TIMES.start()))]).prop(FADES, Value::Bool(true))
 }
 
 /// The same `world`, one that [`goes`] or [`fades`] elsewhere, but its app is told once it is there, each time that the
@@ -144,8 +151,9 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
 /// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
 /// never hears.
 ///
-/// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
-/// may never come, as from a shell that draws no world: what the user needs should not wait for it.
+/// It comes once, also if the view changes just then; but not for a pose if the app named another before the world was
+/// there, nor from a shell that draws no world. The app may have named another as it comes: look whether it is the
+/// one named last, which it equals.
 ///
 /// ```
 /// use std::time::Duration;
@@ -170,6 +178,67 @@ pub fn arrives<M>(
     map: impl Fn(Pose) -> M + Send + 'static,
 ) -> Result<NodeBuilder<M>, BuildError> {
     world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
+}
+
+/// How the user pulls at a world, by whatever they do it with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pull {
+    /// How far they did since they began.
+    pub by: Move,
+    /// How fast as they let go, in a second; none until then.
+    pub speed: Option<Move>,
+}
+
+/// How far, or how fast, a world is pulled.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Move {
+    /// In radians, as in the middle of what the user sees, and `up` too.
+    pub right: f32,
+    pub up: f32,
+    /// How often it came twice as near, or if negative, went twice as far away.
+    pub nearer: f32,
+}
+
+impl From<[f32; 3]> for Move {
+    fn from([right, up, nearer]: [f32; 3]) -> Move {
+        Move { right, up, nearer }
+    }
+}
+
+impl From<Move> for [f32; 3] {
+    fn from(Move { right, up, nearer }: Move) -> [f32; 3] {
+        [right, up, nearer]
+    }
+}
+
+/// The same `world`, but its app is told as the user pulls at it where no panel is, by the message that `map` makes of
+/// each [`Pull`]: with a finger or a mouse's button, two fingers, or a wheel. What the world does then is the app's to
+/// say, as by a way without any time ([`goes`]).
+///
+/// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
+/// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
+/// began before the app asked it doesn't hear of; and it may hear of none while it names a new place each millisecond.
+///
+/// ```
+/// use s4_conduit::{
+///     s4_rui::{BuildError, NodeBuilder},
+///     world::{Pull, pulled, without_floor},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Pulled(Pull),
+/// }
+///
+/// fn garden() -> Result<NodeBuilder<Message>, BuildError> {
+///     pulled(without_floor()?, Message::Pulled)
+/// }
+/// ```
+pub fn pulled<M>(
+    world: NodeBuilder<M>,
+    map: impl Fn(Pull) -> M + Send + 'static,
+) -> Result<NodeBuilder<M>, BuildError> {
+    world.prop(PULLED, Value::Bool(true)).on_structured_action(PULLED, move |of| pull(&of).map(&map))
 }
 
 /// A thing in a [`world`], which looks as `body` does and stands at `pose`: in metres, as seen from the
@@ -205,9 +274,13 @@ pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
 
 /// The pose as a property. One that is no number is no place to be at: the shell is told of none.
 fn numbers(Pose { at, turn, scale }: Pose) -> Value {
-    let numbers = Transform { translation: at, rotation: turn, scale }.to_array();
-    let numbers = numbers.map(|number| FiniteF64::new(number.into()).map(Value::Float));
-    Value::Array(numbers.into_iter().collect::<Result<_, _>>().unwrap_or_default())
+    floats(Transform { translation: at, rotation: turn, scale }.to_array())
+}
+
+/// None of them unless each is a number.
+fn floats(numbers: impl IntoIterator<Item = f32>) -> Value {
+    let numbers = numbers.into_iter().map(|number| FiniteF64::new(number.into()).map(Value::Float));
+    Value::Array(numbers.collect::<Result<_, _>>().unwrap_or_default())
 }
 
 /// A [`thing`], to be a child of its [`world`]. It rests unless it plays a clip of its model.
@@ -307,6 +380,8 @@ pub struct World {
     pub floor: bool,
     /// From where it is seen, if the app says that.
     pub seen: Option<Seen>,
+    /// Whether its app is told as the user pulls at it.
+    pub pulled: bool,
     pub things: Vec<Named>,
     /// The files of each body that it names [`ahead`]: its model's, then those of the model's groups.
     pub ahead: Vec<Vec<Name>>,
@@ -363,19 +438,42 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
     let (things, ahead) = (things.into_iter().map(named).collect(), ahead.into_iter().map(files).collect());
     let seen = world.props.get(SEEN).map(|way| {
         let way = if let Value::Array(way) = way { way.iter().take(WAY + 1).map(place).collect() } else { vec![] };
-        Seen { way, fades: world.props.get(FADES) == Some(&Value::Bool(true)) }
+        Seen { way, fades: asks(world, FADES) }
     });
-    Some(World { floor: world.props.get(HAS_FLOOR) != Some(&Value::Bool(false)), seen, things, ahead })
+    let floor = world.props.get(HAS_FLOOR) != Some(&Value::Bool(false));
+    Some(World { floor, seen, pulled: asks(world, PULLED), things, ahead })
 }
 
-/// What tells the app of the view with this `root` that its world is seen from there now, if it asks for that and has
-/// it go nowhere else since.
-pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
+/// Where the world of the view with this `root` is to be in the end, by a way that takes a time, and what tells its app
+/// that it is there, if that asks for it.
+pub(crate) fn arrives_at(root: &WidgetInstance) -> Option<(Pose, UiEvent)> {
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let Some(Value::Array(way)) = world.props.get(SEEN) else { return None };
-    let is_there = way.last().is_some_and(|last| place(last).0 == Some(at));
-    let name = Identifier::new(ARRIVES).ok().filter(|_| world.props.get(ARRIVES) == Some(&Value::Bool(true)))?;
-    is_there.then(|| UiEvent::Action { node: world.id, name, value: numbers(at) })
+    let (to, time) = place(way.last()?);
+    let to = to.filter(|_| !time.is_zero())?;
+    Some((to, tells(world, ARRIVES, numbers(to))?))
+}
+
+/// Whether the app of the view with this `root` asks to be told as the user pulls at its world.
+pub(crate) fn is_pulled(root: &WidgetInstance) -> bool {
+    root.children.iter().find(|child| is(child, WORLD)).is_some_and(|world| asks(world, PULLED))
+}
+
+/// What tells it how they do, if it asks for that.
+pub(crate) fn pulls(root: &WidgetInstance, Pull { by, speed }: Pull) -> Option<UiEvent> {
+    let world = root.children.iter().find(|child| is(child, WORLD))?;
+    let numbers = [by].into_iter().chain(speed).flat_map(<[f32; 3]>::from);
+    tells(world, PULLED, floats(numbers))
+}
+
+/// What tells the app this `value` at its `world`, if it asks for what has this `name`.
+fn tells(world: &WidgetInstance, name: &str, value: Value) -> Option<UiEvent> {
+    let name = Identifier::new(name).ok().filter(|_| asks(world, name))?;
+    Some(UiEvent::Action { node: world.id, name, value })
+}
+
+fn asks(world: &WidgetInstance, name: &str) -> bool {
+    world.props.get(name) == Some(&Value::Bool(true))
 }
 
 fn is(node: &WidgetInstance, kind: &str) -> bool {
@@ -391,7 +489,12 @@ fn place(value: &Value) -> (Option<Pose>, Duration) {
         },
         _ => (None, 0),
     };
-    (at, Duration::from_millis(millis).clamp(*TIMES.start(), *TIMES.end()))
+    (at, within(Duration::from_millis(millis)))
+}
+
+/// The time of a way that is nearest to this, if it is any.
+fn within(time: Duration) -> Duration {
+    if time.is_zero() { time } else { time.clamp(*TIMES.start(), *TIMES.end()) }
 }
 
 fn files(node: &WidgetInstance) -> Vec<Name> {
@@ -414,9 +517,21 @@ fn name(file: &Value) -> Option<Name> {
 }
 
 fn pose(value: &Value) -> Option<Pose> {
+    let Transform { translation, rotation, scale } = Transform::from_array(read(value)?.try_into().ok()?);
+    Some(Pose { at: translation, turn: rotation, scale })
+}
+
+fn pull(value: &Value) -> Option<Pull> {
+    match read(value)?[..] {
+        [a, b, c] => Some(Pull { by: [a, b, c].into(), speed: None }),
+        [a, b, c, d, e, f] => Some(Pull { by: [a, b, c].into(), speed: Some([d, e, f].into()) }),
+        _ => None,
+    }
+}
+
+/// The numbers that [`floats`] wrote.
+fn read(value: &Value) -> Option<Vec<f32>> {
     let Value::Array(numbers) = value else { return None };
     let number = |number: &Value| if let Value::Float(number) = number { Some(number.get() as f32) } else { None };
-    let numbers: Vec<_> = numbers.iter().map(number).collect::<Option<_>>()?;
-    let Transform { translation, rotation, scale } = Transform::from_array(numbers.try_into().ok()?);
-    Some(Pose { at: translation, turn: rotation, scale })
+    numbers.iter().map(number).collect()
 }

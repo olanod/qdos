@@ -301,6 +301,43 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
     assert!(after >= Duration::from_secs(7), "started over {after:?} after renewing");
 }
 
+/// A machine that starts without a cable waits for one, and gets an address as soon as it is
+/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// plugged in again, all is back.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_cable_is_pulled_and_plugged_in() {
+    let mut vm = boot_two_apps("a_cable_is_pulled_and_plugged_in", "", &[]);
+    vm.monitor("set_link net0 off");
+    let steps = [
+        "eth0 is up, and waits for its link",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+        "eth0 has lost its link",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+    ];
+    let told = [
+        "granted: got: interface eth0 link Up",
+        "granted: got: connected eth0",
+        "granted: got: interface eth0 link Down",
+        "granted: read: network: host: Network unreachable (os error 101)",
+        "granted: got: disconnected eth0",
+        "granted: got: interface eth0 link Up",
+        "granted: got: connected eth0",
+    ];
+    vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
+    vm.monitor("set_link net0 on");
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[1]));
+        vm.monitor("set_link net0 off");
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[4]));
+        vm.monitor("set_link net0 on");
+        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[6]).count() == 2);
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
+    vm.check(&[], &told);
+}
+
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
 
 /// A request that the DHCP server got: its type, the address that it comes from, the one
@@ -411,15 +448,25 @@ fn tell_the_time(frame: &[u8], times: &mut u32) -> Option<Vec<u8>> {
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at
 /// each of its runs. The daemon starts it again after a second, afresh: the new
-/// process gets its Hello, the state, and its lease and keyboard again. `other` is
-/// told that `granted` ended and runs again, is served on, and is stopped as before.
+/// process gets its Hello, the state, and its lease and keyboard again. `other`, which has the
+/// microphone, is ended each time their conduit is, though a signal stopped it, and is started
+/// again, too, each time after a second: that is no failure of its own.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
-    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit", &[]);
+    let words = "qd.user-test=granted:exit qd.user-test=other:hang";
+    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", words, &[]);
     let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
-    let other = " INFO app: other: got: app granted";
-    let told = |log: &str| after(log, &format!("{other} ended"), &format!("{other} running"));
+    let left = [
+        "other: hangs",
+        "app: App other lost a conduit, and may still have the microphone open",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+        " INFO app: Started app other (pid ",
+        "other: hangs",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+    ];
     // A run after the first that the daemon started, as its pid shows, and that got
     // all it should, its lease and keyboard among them.
     let served = |log: &str| {
@@ -429,21 +476,21 @@ fn an_app_that_exits_is_started_again() {
         runs(log, "granted").into_iter().skip(1).find(served).map(|(pid, _)| pid)
     };
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && told(log));
+        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && in_order(log, &left));
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
     let first = runs(&log, "granted").first().map(|&(pid, _)| pid);
     assert!(served(&log).is_some(), "no run of app granted after the first ({first:?}) got all it should");
-    assert!(told(&log), "app other was not told that granted ended and runs again");
-    let stopped = ["System shutting down", "app: App other stopped", UNMOUNT_MARKER, POWER_OFF];
+    assert!(in_order(&log, &left), "app other was not ended with its conduit, and started again");
+    let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[&[ended, again, " INFO app: Started app granted (pid "][..], &stopped].concat());
 }
 
 /// In the two-app image `other` exits once it has the state, at each of its runs.
 /// `granted`, at the other end of their conduit, reads `other`'s name on it, then
 /// the close, and once `other` runs again gets a new conduit, on which it reads its
-/// name again.
+/// name again. It is told that `other` ended and runs again, is served on, and is stopped as before.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_ends_gets_a_new_conduit() {
@@ -453,10 +500,12 @@ fn an_app_that_ends_gets_a_new_conduit() {
     // Its own name it sends after `other` may have exited.
     let opened = " INFO app: granted: got: conduit other opened; ";
     let again = [name.as_str(), &closed, opened, &name];
+    let told = |log: &str| after(log, "granted: got: app other ended", "granted: got: app other running");
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again));
+        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again) && told(log));
         vm.end("ctrl-alt-delete");
     }
+    assert!(told(&vm.log()), "app granted was not told that other ended and runs again");
     let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1 s"];
     let stopped = ["System shutting down", "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &ended].concat(), &[&again[..], &stopped].concat());
@@ -653,17 +702,21 @@ const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, then its second start of the stand-in, which does the same and ends with
-/// the daemon's line `again`, and the supervisor's reap of the first run's child
-/// before the system stops on ctrl-alt-del, in the wait before a third start, and
-/// nothing left at the stop.
+/// the daemon's line `again`, and the supervisor's reap of both runs' children before the
+/// system stops on ctrl-alt-del, and nothing left at the stop, unless that came so late,
+/// 2 s after, that it met a third run.
 /// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
-/// an OOM kill takes the child with the stand-in. Of the stand-in only the child's
-/// pid, printed before its end: what it prints after races its kill.
+/// an OOM kill takes the child with the stand-in, and one that is killed takes a while to
+/// be gone. Of the stand-in only the child's pid, printed before its end: what it prints
+/// after races its kill.
 fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let started_again = " INFO app: Started app test (pid ";
-    // Reaped by the supervisor, its parent once the stand-in is gone.
-    let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
+    // The first two runs', reaped by the supervisor, their parent once the stand-in is gone.
+    let reaped = |log: &str| {
+        let children = Vec::from_iter(children_reaped(log).take(2));
+        children.len() == 2 && children.iter().all(|line| log.contains(line))
+    };
     let mut before_stop = String::new();
     if vm.booted() {
         let ended_again = |log: &str| ended.last().is_some_and(|last| after(log, last, again));
@@ -674,17 +727,17 @@ fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again], &stopped].concat());
     let log = vm.log();
-    let child = child_reaped(&log);
-    assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
-    // Each run's child died with its run, before the stop, so none can be counted here.
-    assert!(!log.contains("reaped what was left"), "a process was left at the stop");
+    let children = Vec::from_iter(children_reaped(&log));
+    assert!(reaped(&before_stop), "the stand-in's children ({children:?}) were not killed before the stop");
+    let third = log.matches(started_again).count() > 2;
+    assert!(third || !log.contains("reaped what was left"), "a process was left at the stop");
     assert!(!log.contains("last cgroup cannot be removed"), "a start found its last cgroup in use");
 }
 
-/// The supervisor's line for the stand-in's child, from the pid it printed.
-fn child_reaped(log: &str) -> Option<String> {
-    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse().ok())?;
-    Some(format!("supervisor: reaped child {pid} ("))
+/// The supervisor's line for the child of each run of the stand-in, from the pid that run printed.
+fn children_reaped(log: &str) -> impl Iterator<Item = String> {
+    let pids = log.lines().filter_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse::<u32>().ok());
+    pids.map(|pid| format!("supervisor: reaped child {pid} ("))
 }
 
 /// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted

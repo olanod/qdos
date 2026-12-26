@@ -2869,6 +2869,7 @@ dependencies = [
  "ash-window",
  "copypasta",
  "glasses",
+ "jni",
  "models",
  "panels",
  "portal",

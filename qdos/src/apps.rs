@@ -17,7 +17,8 @@
 //! - A and B speak [`conduits::Conduit`] over it, with messages of their own: each
 //!   takes its socket with `Conduit::try_from`. Their messages may carry
 //!   descriptors ([`conduits::fd`]), those of their grants included.
-//! - The system never reads a conduit, and keeps no copy of a socket it sent. A
+//! - The system never reads a conduit, and keeps no copy of a socket it sent, but for
+//!   those of an app granted [`Grant::Microphone`], to see its conduits end. A
 //!   conduit is not an event: `Lagged` leaves it as it is.
 //! - When B's run ends, A is sent nothing. A receive on A's socket says `Closed`
 //!   once no copy of B's socket is open (a process B passed it to may hold one), and
@@ -171,7 +172,9 @@ pub enum Grant {
     Glasses,
     /// The sound streams that record, of every card, and their events
     /// ([`Update::Sound`](crate::Update::Sound)). No card's controls, which reach all of
-    /// its streams: its volume and its switches are the system's.
+    /// its streams: its volume and its switches are the system's. The holder is ended, at once, as soon
+    /// as one of its conduits ends, and started again: it can't be told from outside that it closed the
+    /// microphone, and nobody shows the user any more that it is open.
     Microphone,
     /// The sound streams that play, in the same way. What it plays the shell knows nothing of.
     Speaker,
