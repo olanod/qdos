@@ -38,12 +38,13 @@ ends ("Health and the watchdog").
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
 - **In a network namespace of its own,** unless it has the grant `network`, which leaves it
-  in the system's. Nothing is in its own but a loopback interface that is down, so it
-  has no address, and reaches neither another's abstract sockets nor, by netlink, the
-  system's network. `/sys/class/net` still shows it the names, MAC addresses and traffic
-  counters of the system's interfaces. Without `CONFIG_NET_NS`, or in a container without
-  `CAP_SYS_ADMIN`, such an app does not start. A socket belongs to the network it was made
-  in: conduits cross, and an app that has the network and hands on a socket of it shares it.
+  in the system's, and in group 998, which may read the name servers. Nothing is in its
+  own but a loopback interface that is down, so it has no address, and reaches neither
+  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
+  still shows it the names, MAC addresses and traffic counters of the system's
+  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
+  app does not start. A socket belongs to the network it was made in: conduits cross, and
+  an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
@@ -446,7 +447,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
@@ -765,6 +767,21 @@ An update bundle is one file, read from the start of a disk:
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
 
+## The network
+
+Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
+the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
+switch needs no restart. From half the lease on it asks for the lease again. If none is
+given by its end, or its server refuses, the address goes, and with it the routes, and it
+starts over. An interface that has an address already, as in a container, is left as it is.
+
+The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
+there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
+the link state given is that of before the system brought the interface up. The name
+servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
+programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
+`getent`, which no image has.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -820,6 +837,5 @@ An update bundle is one file, read from the start of a disk:
   S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities, no
   network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading, SysRq and
-  user namespaces are off;
-  the A7Z's development profile turns SysRq back on for the bench.
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.
