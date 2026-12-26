@@ -25,7 +25,7 @@ use crate::{
             tests::{RED, cube, instances},
         },
     },
-    scene::MARKER_UP,
+    scene::{Leans, MARKER_UP},
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -370,6 +370,43 @@ fn a_view_shows_on_a_things_screen() {
         let [_, view] = [1, 2].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
         assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
         assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
+    }
+}
+
+/// In a window a world sways about the screen that shows a view, once as that comes, and as the user leans: thing and
+/// view are as if they stood turned about the middle of that. In glasses, and with the shell's floor, they stay.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_sways_about_a_view() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
+    let small = a_view(&model, &groups);
+    let made = |floor, turn: f32| {
+        // The middle of the screen is so far before that of the thing.
+        let (out, (sin, cos)) = (0.51, turn.sin_cos());
+        let at = [-out * sin, -1.0, -2.3 + out * (1.0 - cos)];
+        let (sin, cos) = (turn / 2.0).sin_cos();
+        let pose = Pose { at, turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose };
+        let mut things = Things::new(floor, [thing]);
+        things.small = Some(small.clone());
+        begun(&card, &gpu, &things)
+    };
+    let nothing = Panels::default();
+    let millis = Duration::from_millis;
+    let scene = |leans| Scene { reticle: None, leans, ..Scene::new(millis(5000), turned(0.0), FOV, None, &nothing) };
+    let right = Some(Leans::To([1.0, 0.0]));
+    for (floor, leans, turn) in [(false, None, 0.0), (true, right, 0.0), (false, right, -2.7_f32.to_radians())] {
+        let world = made(floor, 0.0);
+        let mut places = vec![Place::new(&Pose::IDENTITY); PLACES];
+        let swings = (0..500).filter(|n| {
+            world.places(millis(10 * n), leans, &mut places);
+            world.goes_on()
+        });
+        assert_eq!(swings.count() > 0, turn != 0.0);
+        let (is, of) = (seen(&card, &gpu, &scene(leans), &world), seen(&card, &gpu, &scene(None), &made(floor, turn)));
+        assert!(near_all(&is, &of) && !world.goes_on(), "{floor} {leans:?}");
     }
 }
 

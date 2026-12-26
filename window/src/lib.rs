@@ -39,9 +39,9 @@ pub use apps::App;
 use apps::Apps;
 use front::Front;
 #[cfg(target_os = "android")]
-use phone::edges;
-#[cfg(target_os = "android")]
 pub use phone::{AndroidApp, run};
+#[cfg(target_os = "android")]
+use phone::{edges, moves};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -62,6 +62,9 @@ pub struct Settings {
     /// Whether the shell's own world, a floor and a sky, is always behind the panels, or a plain colour
     /// while no app has a world.
     pub always_world: bool,
+    /// Whether a world sways a little about what a screen in it shows, with the mouse and as that opens: only so it
+    /// looks deep on one picture for both eyes. Not for a user who wants no motion; on Android their phone says so too.
+    pub sways: bool,
     /// The name of the app that may have a world, if any.
     pub may_have_world: Option<String>,
     /// What hears the user dictate, such as `qdos-voice desktop <the models' folder>`, which waits
@@ -84,6 +87,7 @@ impl Settings {
             size: [1280, 800],
             least: [800, 600],
             always_world: true,
+            sways: true,
             may_have_world: None,
             voice: None,
             speaker: None,
@@ -156,6 +160,12 @@ fn show(
 #[cfg(not(target_os = "android"))]
 const fn edges() -> [f32; 4] {
     [0.0; 4]
+}
+
+/// Whether the user has the system show motion: a desktop isn't asked.
+#[cfg(not(target_os = "android"))]
+const fn moves() -> bool {
+    true
 }
 
 /// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
@@ -268,6 +278,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
         self.front.resize(size, edges());
+        self.front.sways = self.settings.sways && moves();
         self.front.looks_behind(|look| gpu.looked_on(look));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);

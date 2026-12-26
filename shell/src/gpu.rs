@@ -38,6 +38,7 @@ mod moves;
 mod picture;
 mod screen;
 mod sight;
+mod sway;
 pub mod window;
 mod world;
 
@@ -639,7 +640,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
-            let screen = world.and_then(|world| world.places(scene.time, target.places));
+            let screen = world.and_then(|world| world.places(scene.time, scene.leans, target.places));
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [

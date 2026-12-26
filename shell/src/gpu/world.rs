@@ -5,7 +5,7 @@
 use std::{
     cmp::Reverse,
     f32::consts::{FRAC_PI_2, TAU},
-    mem,
+    iter, mem,
     ops::{Deref, Range},
     sync::{
         Arc, Mutex,
@@ -34,11 +34,12 @@ use super::{
     set_layout, shader,
     sight::{Seen, Sight, shows},
     staged,
+    sway::Sway,
 };
 use crate::{
     Result,
     rare::{self, Rare},
-    scene::Eye,
+    scene::{Eye, Leans},
     watch::{self, Watch},
 };
 
@@ -482,6 +483,8 @@ struct Ground {
     left: Mutex<Vec<Staging>>,
     /// From where the world that shows is seen. It goes on as its things change.
     sight: Mutex<Sight>,
+    /// How it sways. So does that.
+    sway: Mutex<Sway>,
 }
 
 impl Ground {
@@ -516,8 +519,10 @@ impl Ground {
                 device.destroy_sampler(sampler, None);
             })?;
             // Before the rest that may fail, so that all of it goes with it.
-            let (pipelines, left, sight) = (Vec::new(), Mutex::new(left), Mutex::default());
-            let mut ground = Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight };
+            let (pipelines, left) = (Vec::new(), Mutex::new(left));
+            let (sight, sway) = Default::default();
+            let mut ground =
+                Ground { device, memory, pipelines, sky, floor, pictures, layout, sampler, left, sight, sway };
             let sets = &[layout];
             for draws in [
                 draws(shader!("world", "vs_sky"), shader!("world", "fs_sky")),
@@ -757,17 +762,19 @@ impl World {
     }
 
     /// Whether the next frame has something in it elsewhere.
-    fn goes_on(&self) -> bool {
+    pub(super) fn goes_on(&self) -> bool {
         let comes = lock(&self.small).is_some();
         let sight = lock(&self.ground.sight);
-        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || comes && sight.calm() < 1.0
+        let calms = comes && sight.calm() < 1.0;
+        self.goes_on.load(Ordering::Relaxed) || sight.goes_on() || calms || lock(&self.ground.sway).goes_on()
     }
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
     /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
-    /// shows then, if one does.
-    pub(super) fn places(&self, time: Duration, to: &mut [Place]) -> Option<Opening> {
-        let (step, mut goes_on, mut left) = (self.step.load(Ordering::Relaxed), false, &mut to[1..]);
+    /// shows then, if one does: about that it sways, as who looks at it `leans`, unless the shell's floor is in it, which
+    /// stays.
+    pub(super) fn places(&self, time: Duration, leans: Option<Leans>, to: &mut [Place]) -> Option<Opening> {
+        let (step, mut goes_on, mut all) = (self.step.load(Ordering::Relaxed), false, Vec::new());
         let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
@@ -778,24 +785,35 @@ impl World {
         let high = in_high(&self.weighs, &gives, step, &seen);
         let ([seen, _], from) = (seen, Place::new(&seen[0]));
         let each = gives.gone.iter().zip(high);
-        for (stands, (&gone, high)) in lock(&self.stands).iter_mut().zip(each) {
+        let mut each_stands = lock(&self.stands);
+        for (stands, (&gone, high)) in each_stands.iter_mut().zip(each) {
             stands.high = high;
             let Stands { node, model, pose, plays, moves, .. } = stands;
-            let (to, rest) = left.split_at_mut(model.parts.len());
-            left = rest;
             if step < gone {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
                 let places = from.all(pose, &model.parts, poses);
-                to.copy_from_slice(&places);
                 if let Some(small) = small.as_ref().filter(|small| small.node == stands.node) {
                     // One without the screen in this detail would have no ground for it.
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
                     opening = screen.and_then(|_| small.at(&places, calm));
                 }
+                all.extend(places);
+            } else {
+                // It isn't drawn.
+                all.extend(iter::repeat_n(from, model.parts.len()));
             }
             stands.ball = (from.at(stands.pose.at), seen.scale[0] * stands.reach);
         }
+        let mut sway = lock(&self.ground.sway);
+        let is_open = opening.as_ref().is_some_and(Opening::is_open);
+        sway.goes(time, leans.filter(|_| !self.floor), opening.as_ref().map(Opening::middle), is_open);
+        if let Some(place) = sway.takes() {
+            all.iter_mut().for_each(|part| *part = place.takes(part));
+            each_stands.iter_mut().for_each(|stands| stands.ball.0 = place.at(stands.ball.0));
+            opening = opening.map(|opening| opening.taken(&place));
+        }
+        to[1..][..all.len()].copy_from_slice(&all);
         self.goes_on.store(goes_on, Ordering::Relaxed);
         lock(&self.opening).clone_from(&opening);
         opening

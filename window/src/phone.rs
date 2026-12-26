@@ -4,6 +4,7 @@ use std::{
     process,
     sync::{
         Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -52,6 +53,10 @@ jni::bind_java_type! {
         fn get_system_window_inset_right() -> jint,
         fn get_system_window_inset_bottom() -> jint,
     }
+}
+jni::bind_java_type! {
+    Animator => "android.animation.ValueAnimator",
+    methods { static fn are_animators_enabled() -> jboolean }
 }
 jni::bind_java_type! {
     Toast => "android.widget.Toast",
@@ -127,12 +132,20 @@ pub fn edges() -> [f32; 4] {
     EDGES.lock().map_or([0.0; 4], |edges| *edges)
 }
 
-/// Has [`edges`] be as they are now, soon, and the window look at them. Only the thread that is for what the phone
-/// shows knows them.
+/// Whether the user has the phone show motion.
+static MOVES: AtomicBool = AtomicBool::new(true);
+
+pub fn moves() -> bool {
+    MOVES.load(Ordering::Relaxed)
+}
+
+/// Has [`edges`] and [`moves`] be as they are now, soon, and the window look at them. Only the thread that is for what
+/// the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
         let measured = call(&phone, |env, activity| {
+            MOVES.store(Animator::are_animators_enabled(env)?, Ordering::Relaxed);
             let covered = activity.get_window(env)?.get_decor_view(env)?.get_root_window_insets(env)?;
             // It is on no screen yet.
             if covered.is_null() {
