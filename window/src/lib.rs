@@ -19,7 +19,7 @@ use std::{
     array,
     error::Error,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -130,10 +130,10 @@ fn show(
 ) -> Result<()> {
     let apps = apps.into_iter().map(|(name, app)| Ok((named(name.as_ref())?, app))).collect::<Result<Vec<_>>>()?;
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
-    let views = events.create_proxy();
+    let window = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
     let wake = move || {
-        let _ = views.send_event(());
+        let _ = window.send_event(());
     };
     let mut shell = Shell {
         front: Front::new(settings.size, settings.always_world, wake.clone(), clipboard),
@@ -142,6 +142,7 @@ fn show(
         speech: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
+        wake: Arc::new(wake.clone()),
         failed: None,
     };
     let voice = shell.settings.voice.take().map(apps::ends_with_us);
@@ -168,13 +169,21 @@ const fn edges() -> [f32; 4] {
     [0.0; 4]
 }
 
-/// Whether the user has the system show motion, as it said last.
-static MOVES: AtomicBool = AtomicBool::new(true);
+/// Whether the user has the system show motion, as it said last. Until it does, nothing is to move that needn't.
+static MOVES: Mutex<Option<bool>> = Mutex::new(None);
 
-/// Asks the desktop for that. One that doesn't know has all move.
+/// Asks the desktop for that, and then has the window look at it. All moves if it never said.
 #[cfg(not(target_os = "android"))]
-fn asks_for_motion() {
-    std::thread::spawn(|| MOVES.store(!portal::wants_less_motion().unwrap_or(false), Ordering::Relaxed));
+fn asks_for_motion(wake: Wake) {
+    let asks = move || {
+        let says = portal::wants_less_motion().ok().map(|less| !less);
+        if let Ok(mut moves) = MOVES.lock() {
+            *moves = says.or(*moves).or(Some(true));
+        }
+        wake();
+    };
+    // Without a thread for it, it isn't known.
+    let _ = std::thread::Builder::new().spawn(asks);
 }
 
 /// The name of an app that is given as `name`. It names threads too, which it cannot with a NUL in
@@ -187,6 +196,9 @@ fn named(name: &str) -> Result<String> {
     Ok(name)
 }
 
+/// Wakes the window's loop.
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// The shell, and its window once the desktop lets it open.
 struct Shell {
     settings: Settings,
@@ -198,6 +210,8 @@ struct Shell {
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
+    /// Has the window look at what the system said by then.
+    wake: Wake,
     /// What ended it, if not the user or its apps.
     failed: Option<Box<dyn Error>>,
 }
@@ -256,11 +270,11 @@ impl ApplicationHandler for Shell {
             event => {
                 #[cfg(target_os = "android")]
                 if let WindowEvent::Resized(_) | WindowEvent::Focused(true) = event {
-                    phone::measure(desktop);
+                    phone::measure(desktop, self.wake.clone());
                 }
                 #[cfg(not(target_os = "android"))]
                 if let WindowEvent::Focused(true) = event {
-                    asks_for_motion();
+                    asks_for_motion(self.wake.clone());
                 }
                 self.told(event);
             }
@@ -291,7 +305,7 @@ impl ApplicationHandler for Shell {
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
         self.front.resize(size, edges());
-        self.front.sways = self.settings.sways && MOVES.load(Ordering::Relaxed);
+        self.front.sways = self.settings.sways && MOVES.lock().is_ok_and(|moves| *moves == Some(true));
         self.front.looks_behind(|look| gpu.looked_on(look));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
@@ -435,7 +449,7 @@ mod tests {
         let (front, _, apps, _) = rows(["notes"], SIZE);
         let settings = Settings::new("", "");
         let (speech, held) = (Apps::default(), ModifiersState::empty());
-        let mut shell = Shell { settings, front, apps, speech, open: None, held, failed: None };
+        let mut shell = Shell { settings, front, apps, speech, open: None, held, wake: Arc::new(|| {}), failed: None };
         for in_front in [true, false] {
             shell.told(WindowEvent::Focused(in_front));
             assert_eq!(shell.front.faces("notes", Instant::now()), in_front);
@@ -450,7 +464,7 @@ mod tests {
         let conduit = speech.start(VOICE, apps::ends_with_us(app("stays")), || ()).unwrap();
         front.connect(VOICE, conduit.try_clone().unwrap(), May::default());
         let (settings, held) = (Settings::new("", ""), ModifiersState::empty());
-        let mut shell = Shell { settings, front, apps, speech, open: None, held, failed: None };
+        let mut shell = Shell { settings, front, apps, speech, open: None, held, wake: Arc::new(|| {}), failed: None };
         shell.speech.stop(VOICE);
         shell.ends_what_hears();
         thread::sleep(Duration::from_millis(100));
