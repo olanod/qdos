@@ -211,6 +211,8 @@ const CLEAR: f32 = 40.0;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
 const PLATE: [f32; 2] = [16.0, 2.0];
+/// How far the chrome of a panel at the top goes over that one's upper edge, with its plate, in its pixels.
+pub const OVER_EDGE: f32 = panels::LINE_HEIGHT * CHROME / 2.0 + PLATE[1];
 const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
@@ -7742,7 +7744,7 @@ pub(crate) mod tests {
     }
 
     /// The chrome is above its panel, on its plate: the app's name, then its status after it,
-    /// bright.
+    /// bright. That of one at the top goes `OVER_EDGE` over its edge.
     #[test]
     fn the_chrome_is_above_the_panel() {
         let [name, both] = [None, Some("stopped")].map(|status| chrome(Some("demo"), status, None));
@@ -7756,6 +7758,9 @@ pub(crate) mod tests {
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
         assert!(status.iter().all(|quad| quad.rect[0][0] > name_right && quad.color == Role::Text.color()));
+        let at_top = chrome(Some("demo"), None, Some((panel::Place::Top, ONE)));
+        let high = at_top.iter().map(|quad| quad.rect[0][1]).fold(0.0, f32::min);
+        assert!((high + OVER_EDGE).abs() < 0.01, "{high}");
     }
 
     /// A demo-like view: a volume of one box, which its pose flow turns a step at
