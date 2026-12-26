@@ -20,16 +20,18 @@
 use std::{
     collections::BTreeMap,
     fmt::Display,
-    fs, iter,
-    net::TcpStream,
+    fs,
+    io::{BufRead, BufReader},
+    iter,
+    net::{Ipv6Addr, SocketAddrV6, TcpStream},
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
-    process::Command,
+    process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use qdos::{
@@ -41,8 +43,10 @@ use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
     net::{
-        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, listen, recv, send, socket,
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, ipproto, listen,
+        netdevice::name_to_index, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
     },
+    process::{Pid, Signal, getpid, kill_process},
     thread::{UnshareFlags, move_into_link_name_space, unshare_unsafe},
 };
 use rusty_drm::{Format, ModeInfo};
@@ -404,7 +408,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
         AtReady::Exit(code) if ready => std::process::exit(code.into()),
         AtReady::Hang if ready => {
             eprintln!("hangs");
-            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+            let _ = kill_process(getpid(), Signal::STOP);
         }
         _ => {}
     }
@@ -746,8 +750,8 @@ fn first() -> std::io::Error {
     }
     // SAFETY: the process has one thread.
     match unsafe { fork() } {
-        0 => match move_radio().and_then(|()| serve_addresses()).and_then(|()| know_network()) {
-            Ok(()) => Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec(),
+        0 => match move_radio().and_then(|()| know_network()).and_then(|()| open_access_point()) {
+            Ok(()) => std::io::Error::other("the DHCP server ended"),
             Err(e) => e,
         },
         -1 => std::io::Error::last_os_error(),
@@ -755,16 +759,72 @@ fn first() -> std::io::Error {
     }
 }
 
+/// Runs the access point, stops it once it has given out five leases, and opens it again. With
+/// each lease it announces an IPv6 router. Prints the system's addresses in its network before
+/// it stops and after, as `addresses …: …`.
+fn open_access_point() -> std::io::Result<()> {
+    let open = || Command::new("/usr/sbin/hostapd").arg("/access-point.conf").spawn();
+    let (mut server, mut access_point) = (serve_addresses()?, open()?);
+    let mut leases = 0;
+    for line in BufReader::new(server.stderr.take().unwrap()).lines() {
+        let line = line?;
+        println!("{line}");
+        if !line.contains("sending ACK") {
+            continue;
+        }
+        leases += 1;
+        announce_router()?;
+        if leases == 5 {
+            println!("addresses in the network: {}", addresses()?.join(" "));
+            kill_process(Pid::from_child(&access_point), Signal::TERM)?;
+            access_point.wait()?;
+            // The system takes a moment to notice.
+            let end = Instant::now() + Duration::from_secs(5);
+            while !addresses()?.is_empty() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(50));
+            }
+            println!("addresses after it: {}.", addresses()?.join(" "));
+            access_point = open()?;
+        }
+    }
+    Ok(())
+}
+
+/// Tells the system of a router with the prefix 2001:db8::/64, of which it makes itself an address.
+fn announce_router() -> std::io::Result<()> {
+    // The kind, no checksum yet, 64 hops, and for how long: half an hour. Then the prefix: its
+    // kind and length, 64 bits, that it is here and for addresses, and for how long, a day each.
+    let router = [134, 0, 0, 0, 64, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let prefix = [3, 4, 64, 0xc0, 0, 1, 0x51, 0x80, 0, 1, 0x51, 0x80, 0, 0, 0, 0];
+    let address = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0).octets();
+    let socket = socket(AddressFamily::INET6, SocketType::RAW, Some(ipproto::ICMPV6))?;
+    // One from further away doesn't count.
+    set_ipv6_unicast_hops(&socket, Some(255))?;
+    // What the kernel makes of the address of `wlan0`, 02:00:00:00:00:00.
+    let system = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0xff, 0xfe00, 0);
+    let system = SocketAddrV6::new(system, 0, 0, name_to_index(&socket, "wlan1")?);
+    sendto(&socket, &[router, prefix, address].concat(), SendFlags::empty(), &system)?;
+    Ok(())
+}
+
+/// The system's addresses in the access point's network. The system is in the first network
+/// namespace, unlike this process.
+fn addresses() -> std::io::Result<Vec<String>> {
+    let (v4, v6) = (fs::read_to_string("/proc/1/net/fib_trie")?, fs::read_to_string("/proc/1/net/if_inet6")?);
+    let v4 = v4.contains("10.9.0.2").then(|| "10.9.0.2".into());
+    Ok(v4.into_iter().chain(v6.lines().filter(|line| line.starts_with("20010db8")).map(String::from)).collect())
+}
+
 /// The password of the access point.
 const PASSWORD: &str = "only for tests";
 
 /// Gives `wlan1` an address, and has a DHCP server give one to who joins.
-fn serve_addresses() -> std::io::Result<()> {
+fn serve_addresses() -> std::io::Result<Child> {
     let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan1"]).status()?;
     if !set.success() {
         return Err(std::io::Error::other(format!("ip: {set}")));
     }
-    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).spawn().map(drop)
+    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).stderr(Stdio::piped()).spawn()
 }
 
 /// Gets a network namespace of its own, and moves the radio of `wlan1` there.
@@ -831,7 +891,7 @@ fn kill_companion() {
     for _ in 0..100 {
         let pids = fs::read_to_string("/sys/fs/cgroup/companion/cgroup.procs").unwrap_or_default();
         if let Some(pid) = pids.lines().find_map(|pid| rustix::process::Pid::from_raw(pid.parse().ok()?)) {
-            return match rustix::process::kill_process(pid, rustix::process::Signal::KILL) {
+            return match kill_process(pid, Signal::KILL) {
                 Ok(()) => eprintln!("kill companion {pid}: killed"),
                 Err(e) => eprintln!("kill companion {pid}: {}", std::io::Error::from(e)),
             };

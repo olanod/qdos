@@ -52,6 +52,7 @@ const SSID: u16 = 52;
 const REASON_CODE: u16 = 54;
 const TIMED_OUT: u16 = 65;
 const STA_FLAGS2: u16 = 67;
+const BY_ACCESS_POINT: u16 = 71;
 const CONTROL_PORT: u16 = 68;
 const PRIVATE: u16 = 70;
 const STATUS_CODE: u16 = 72;
@@ -271,7 +272,7 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
             0 => Change::Connected(*find(attrs, MAC)?.first_chunk()?),
             status => Change::Refused(Some(status)),
         },
-        DISCONNECT => Change::Ended(number(REASON_CODE)),
+        DISCONNECT => Change::Ended(find(attrs, BY_ACCESS_POINT).and_then(|_| number(REASON_CODE))),
         // To another access point, by the driver: the keys are not that one's.
         ROAM => Change::Ended(None),
         _ => return None,
@@ -336,8 +337,10 @@ mod tests {
         assert_eq!(change(&event(CONNECT, 4, &connected), 3), None);
         assert_eq!(of_ours(CONNECT, &[number(STATUS_CODE, 17)]), Some(Change::Refused(Some(17))));
         assert_eq!(of_ours(CONNECT, &[number(STATUS_CODE, 1), attr(TIMED_OUT, &[])]), Some(Change::Refused(None)));
-        assert_eq!(of_ours(DISCONNECT, &[number(REASON_CODE, 15)]), Some(Change::Ended(Some(15))));
-        assert_eq!(of_ours(DISCONNECT, &[]), Some(Change::Ended(None)));
+        let by_it = [number(REASON_CODE, 15), attr(BY_ACCESS_POINT, &[])];
+        assert_eq!(of_ours(DISCONNECT, &by_it), Some(Change::Ended(Some(15))));
+        // The kernel gave up, as it hears nothing any more.
+        assert_eq!(of_ours(DISCONNECT, &by_it[..1]), Some(Change::Ended(None)));
         assert_eq!(of_ours(ROAM, &[address]), Some(Change::Ended(None)));
         assert_eq!(of_ours(NEW_SCAN_RESULTS, &[]), None);
     }

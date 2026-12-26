@@ -57,13 +57,19 @@ pub fn parse(message: &[u8]) -> Option<(u32, LinkState)> {
 /// From now on a link of the interface, once it has one, counts as dormant until
 /// [`set_operational`]: as while who is there hasn't been proven.
 pub async fn set_dormant(index: u32) -> io::Result<()> {
-    set_link(index, 0, &attr(IFLA_LINKMODE, &[IF_LINK_MODE_DORMANT])).await
+    set_link(index, None, &attr(IFLA_LINKMODE, &[IF_LINK_MODE_DORMANT])).await
 }
 
 /// Ends that for the link that the interface has. No failure if it has none, or none that the
 /// kernel has marked as dormant yet: nothing changes then.
 pub async fn set_operational(index: u32) -> io::Result<()> {
-    set_link(index, 0, &attr(IFLA_OPERSTATE, &[IF_OPER_UP])).await
+    set_link(index, None, &attr(IFLA_OPERSTATE, &[IF_OPER_UP])).await
+}
+
+/// Takes the interface down. With that go its connection, if it is a radio, and the IPv6
+/// addresses that the kernel gave it, which would be another network's in the next one.
+pub async fn set_down(index: u32) -> io::Result<()> {
+    set_link(index, Some(false), &[]).await
 }
 
 #[cfg(test)]

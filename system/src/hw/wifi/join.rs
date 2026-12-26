@@ -16,7 +16,7 @@ use tokio::{
     task::spawn_blocking,
     time::{Instant, sleep, sleep_until, timeout},
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use wifi::{FRAME_MAX, JOIN, Join, Joining, Name, Reply, SystemJoinEnd};
 use wpa2::{Address, Keys, NetworkKey, Refused, Step};
 
@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     hw::{link, secrets::Secrets},
-    network::{packet, parse_mac},
+    network::{link::set_link_up, packet, parse_mac},
     random, read_sysfs,
 };
 
@@ -38,6 +38,8 @@ const ID: u32 = 996;
 /// again after 1 s if it gets no answer, and gives up after a few times.
 const CONNECT: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the kernel may take to end a connection.
+const DISCONNECT: Duration = Duration::from_secs(2);
 /// How long the process may take for a frame.
 const REPLY: Duration = Duration::from_secs(5);
 /// How long the kernel may take to notice that the link is there.
@@ -68,14 +70,18 @@ async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Opt
     // Both before we connect, so that nothing is missed.
     let changes = nl80211.changes()?;
     let frames = AsyncFd::new(packet::bind(SocketType::RAW, EAPOL, info.index)?)?;
+    // The connection before took it down.
+    set_link_up(info.index).await?;
     link::set_dormant(info.index).await?;
     let key = network_key(name.clone()).await?;
     let process = Confined::start(&format!("wifi-join-{}", info.name), ID, &[JOIN])?;
-    let mut connection = Connection { info, ours, theirs, nl80211, changes, frames, process, since };
+    let mut connection = Connection { info, ours, theirs, nl80211, changes, frames, process, since, connected: false };
     let ended = connection.run(&name, to, key).await;
-    // It may not be there any more, or never have been.
-    _ = connection.nl80211.disconnect().await;
+    connection.end().await;
     connection.process.end().await;
+    if let Err(e) = link::set_down(info.index).await {
+        warn!("{}: not taken down after the connection: {e}", info.name);
+    }
     ended
 }
 
@@ -99,6 +105,8 @@ struct Connection<'a> {
     frames: AsyncFd<OwnedFd>,
     process: Confined<SystemJoinEnd>,
     since: &'a mut Option<Instant>,
+    /// Whether the kernel has a connection.
+    connected: bool,
 }
 
 impl Connection<'_> {
@@ -121,10 +129,28 @@ impl Connection<'_> {
         }
     }
 
+    /// Ends it, if it hasn't ended, and waits until the driver has, before that is asked for more.
+    async fn end(&mut self) {
+        if !self.connected {
+            return;
+        }
+        let ended = async {
+            self.nl80211.disconnect().await?;
+            while !matches!(self.changes.next().await?, Change::Ended(_)) {}
+            Ok(())
+        };
+        let ended = timeout(DISCONNECT, ended).await;
+        if let Err(e) = ended.unwrap_or_else(|_| Err(io::Error::other("the driver does not say that it has"))) {
+            warn!("{}: the connection did not end: {e}", self.info.name);
+        }
+    }
+
     /// Waits until the access point has let us connect.
     async fn connected(&mut self) -> io::Result<()> {
         loop {
-            return Err(io::Error::other(match self.changes.next().await? {
+            let change = self.changes.next().await?;
+            self.connected = matches!(change, Change::Connected(_));
+            return Err(io::Error::other(match change {
                 Change::Connected(to) if to == self.theirs => return Ok(()),
                 Change::Connected(_) => "it was connected to another access point".into(),
                 Change::Refused(Some(status)) => format!("the access point refused it (status {status})"),
@@ -136,7 +162,8 @@ impl Connection<'_> {
     }
 
     /// Why it is over, now that `change` came.
-    fn ended(&self, change: Change) -> io::Error {
+    fn ended(&mut self, change: Change) -> io::Error {
+        self.connected = !matches!(change, Change::Ended(_));
         let why = match change {
             Change::Ended(Some(reason)) => format!("the access point ended it (reason {reason})"),
             _ => "the connection is gone".into(),

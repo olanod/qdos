@@ -672,7 +672,6 @@ mod tests {
         assert!(parsed > ITERATIONS / 20, "{parsed} parsed");
     }
 
-    /// family, protocol, ifindex, hatype, pkttype, halen and the address.
     #[test]
     fn a_request_goes_from_the_client_port_to_the_broadcast_address() {
         let pkt = wrap_udp(Ipv4Addr::new(10, 0, 0, 50), &[0; 300]);

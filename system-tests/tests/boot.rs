@@ -340,7 +340,8 @@ fn a_cable_is_pulled_and_plugged_in() {
 
 /// Of two simulated radios one is an access point, out of the system's sight. Once the system
 /// knows its network it joins that with the other, gets an address, and stays in it as the access
-/// point changes the key of its frames to all. It doesn't listen before, and doesn't join
+/// point changes the key of its frames to all. Once the access point is stopped it is out of the
+/// network, has no address of it any more, and joins it again as that is back. It doesn't listen before, and doesn't join
 /// an access point with the network's name that lacks its password. Its log never has the
 /// password, or the key made of it.
 #[test]
@@ -357,6 +358,8 @@ fn a_known_network_is_joined() {
         "Configured wlan0 via DHCP: 10.9.0.2/24",
         "granted: got: connected wlan0",
     ];
+    // The access point stops after five leases, and comes back.
+    let lost = ["wlan0: out of the network after ", "granted: got: disconnected wlan0"];
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
     // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all don't
     // come through.
@@ -374,9 +377,18 @@ fn a_known_network_is_joined() {
             // A look takes 4 s, and two are needed if the first begins before the access point opens.
             vm.wait_until(Duration::from_secs(30), |log| wanted.iter().all(|line| log.contains(line)));
             if boot == 1 {
-                let more = |log: &str| log.matches(new_key).count() >= 5 && log.matches(lease).count() >= 4;
-                vm.wait_until(Duration::from_secs(40), more);
-                assert!(more(&vm.log()), "no new keys, or no new leases");
+                let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
+                vm.wait_until(Duration::from_secs(40), stopped);
+                let log = vm.log();
+                assert!(stopped(&log), "the access point's end is not noticed");
+                let count = |what| log.matches(what).count();
+                let has = |line: &str| log.lines().any(|l| l.contains(line));
+                assert!(has("addresses in the network: 10.9.0.2 20010db8"), "it didn't have both addresses");
+                assert!(has("addresses after it: ."), "an address outlives the network");
+                assert!(count(new_key) >= 5 && count(lease) == 5, "no new keys, or no new leases");
+                let again = |log: &str| joined.iter().all(|line| log.matches(line).count() == 2);
+                vm.wait_until(Duration::from_secs(60), again);
+                assert!(again(&vm.log()), "the network is not joined again");
             }
             vm.end("ctrl-alt-delete");
         }
@@ -384,8 +396,8 @@ fn a_known_network_is_joined() {
         vm.check(&wanted, &[]);
         let log = vm.log();
         assert_eq!(log.contains("listens for"), boot > 0);
-        assert_eq!(log.matches(joined[0]).count(), usize::from(boot == 1));
-        assert!(!log.contains("wlan0: out of the network") && !log.contains("disconnected wlan0"));
+        assert_eq!(log.matches(joined[0]).count(), if boot == 1 { 2 } else { 0 });
+        assert!(lost.iter().all(|line| log.matches(line).count() == usize::from(boot == 1)));
         // The first bytes of the network's key.
         for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
             let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());

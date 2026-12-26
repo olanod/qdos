@@ -55,6 +55,10 @@ const READ: Duration = Duration::from_secs(5);
 /// How many entries of a scan are read, the strongest: the kernel keeps up to 1000.
 const ENTRIES_MAX: usize = 512;
 
+/// How many access points of the networks that we know are tried after one look, the strongest:
+/// anyone can take the name, and each takes up to 20 s to fail.
+const TRIES: usize = 3;
+
 /// The wireless interfaces, each with the task that keeps it in a network we know.
 pub struct Wifi {
     known: watch::Sender<Vec<Name>>,
@@ -126,7 +130,7 @@ async fn attend(info: InterfaceInfo, mut known: watch::Receiver<Vec<Name>>) {
 /// Joins the first of the networks that can be, and returns once we are out of it, with how long
 /// we were in it.
 async fn join_one(info: &InterfaceInfo, known: Vec<Heard>) -> Duration {
-    for Heard { network, access_point } in known {
+    for Heard { network, access_point } in known.into_iter().take(TRIES) {
         // A task of its own, as above.
         let joined = tokio::spawn(join(info.clone(), network.name, access_point)).await;
         let Ended { after, why } = joined.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) });
