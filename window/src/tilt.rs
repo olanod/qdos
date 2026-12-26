@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 /// How far it is to be turned, in radians, for the user to lean as far as they can.
-const MOST: f32 = 0.35;
+const MOST: f32 = 0.2;
+/// How far from the middle still is the middle, likewise: as far as a hand trembles that holds it still, also on a bus.
+const TREMBLES: f32 = 0.03;
 /// How long it takes until a new way to hold it is as good as the last, as a power of e.
 const HELD: Duration = Duration::from_secs(4);
 /// How slow a hand that holds it still turns it, in radians a second.
@@ -53,18 +55,31 @@ impl Tilt {
 
     /// How far the user leans to the right, and up, of 1.
     pub fn leans(&self) -> [f32; 2] {
-        self.at.map(|at| (at / MOST * STEPS).round() / STEPS)
+        self.at.map(|at| {
+            let off = (at.abs() - TREMBLES).max(0.0) / (MOST - TREMBLES);
+            (off * STEPS).round().copysign(at) / STEPS
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::TAU;
+
     use super::*;
 
     const EVENT: Duration = Duration::from_millis(20);
 
+    /// How fast a hand turns it, at the `nth` event, that holds it still on a bus: as it breathes, sways, is shaken and
+    /// trembles, each so many times a second and as far as so many radians.
+    fn trembles(nth: usize) -> f32 {
+        let time = nth as f32 * EVENT.as_secs_f32();
+        let each = [(0.25, 0.006), (1.1, 0.006), (2.3, 0.006), (9.0, 0.001)];
+        each.iter().map(|(often, far)| far * TAU * often * (TAU * often * time).sin()).sum()
+    }
+
     /// It leans the other way than the phone turns, on the picture's own sides, as far as that; and comes to rest in
-    /// the middle, however the phone is held then.
+    /// the middle, however the phone is held then, where a hand that trembles leaves it.
     #[test]
     fn the_user_leans_as_the_phone_tilts() {
         for (turns, quarters, to) in [
@@ -79,9 +94,13 @@ mod tests {
             (0..50).for_each(|_| tilt.turns(turns, EVENT, quarters));
             let leans = tilt.leans();
             assert!((0..2).all(|n| (leans[n] - to[n]).abs() < 0.03), "{turns:?} {quarters}: {leans:?}");
-            // As a hand trembles.
-            (0..1500).for_each(|n| tilt.turns([0.02 * (n as f32).sin(), 0.01], EVENT, quarters));
-            assert_eq!(tilt.leans(), [0.0; 2]);
+            // It is there some seconds later, and stays.
+            let still = |nth| [trembles(nth), trembles(nth + 70)];
+            (0..600).for_each(|nth| tilt.turns(still(nth), EVENT, quarters));
+            for nth in 600..5000 {
+                tilt.turns(still(nth), EVENT, quarters);
+                assert_eq!(tilt.leans(), [0.0; 2], "{turns:?} {quarters}: {nth}");
+            }
         }
     }
 
