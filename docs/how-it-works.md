@@ -855,12 +855,14 @@ once it has let us in: a wrong one is never kept. A request that fails says why.
 is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
-**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3 alone; one that
-offers WPA2 too is joined with that. Whoever records a handshake of WPA2 can try passwords on it for
-as long as they like. With the exchange each try takes one with us or the access point. It makes the
-handshake's key, new each time. The access point's orders, such as to leave, are proven with a key of
-their own then. It needs a driver that leaves the exchange to us, and an access point with the newer
-way to use the password (hash to element): how long the older one takes tells of the password.
+**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has
+WPA2 too and the radio can't do WPA3, it is joined with that. If the exchange fails, WPA2 isn't tried
+at that access point, and the log says so: whoever records a handshake of WPA2 can try passwords on it
+for as long as they like. With the exchange each try takes one with us or the access point. It makes
+the handshake's key, new each time. The access point's orders, such as to leave, are proven with a key
+of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
+access point with the newer way to use the password (hash to element): how long the older one takes
+tells of the password.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
