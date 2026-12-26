@@ -115,6 +115,12 @@ pub const fn sized(pixels: [u32; 2]) -> Viewport {
     size
 }
 
+/// The size of the panel of the shell's own menu, for what stands on it.
+pub(crate) const MENU: Viewport = sized([600, 900]);
+/// How far its upper left corner is left of the middle of the panel ahead, and above it, in pixels: beside that
+/// panel, and nearer to it than the next one.
+const CORNER: [f32; 2] = [854.0, 494.0];
+
 /// The size of a panel so `wide`, in pixels, with as many whole lines as `high` has room for, but for no more text
 /// than `VIEWPORT` has.
 pub fn reaching(wide: u32, high: u32) -> Viewport {
@@ -137,12 +143,14 @@ pub(crate) const PAD: Viewport = {
 /// `panels`' most for `VIEWPORT`, as they go by the text there is room for: the view's chrome.
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
-/// screen, which are over the one view typed in, the view on a thing's screen, and what is behind that, the
-/// reticle, and the microphone's marker. About 271,000, 6.5 MB of each display buffer's vertex buffer, which the
-/// eyes share.
+/// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
+/// is behind that, the reticle, and the microphone's marker. About 290,000, 7.0 MB of each display buffer's
+/// vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)
         + panels::max_quads(PAD)
+        + panels::max_quads(MENU)
+        + CHROME_QUADS
         + panels::max_quads(MOST)
         + 3
         + MARKER_QUADS);
@@ -795,12 +803,13 @@ pub fn marker_at(shown: Option<&Shown>) -> [f32; 2] {
     [0.0, if at_top { -MARKER_UP } else { MARKER_UP }]
 }
 
-/// Quads a frame draws at once, all of a kind; in the head's frame, or the world's; their vertices in
-/// parts.
+/// Quads a frame draws at once, all of a kind; in the head's frame, or the world's; over all boxes, however near
+/// those are, or not; their vertices in parts.
 #[derive(Debug)]
 pub(crate) struct Run<'a> {
     pub kind: Kind<'a>,
     pub on_head: bool,
+    pub over_boxes: bool,
     pub parts: Vec<Cow<'a, [Vertex]>>,
 }
 
@@ -848,6 +857,8 @@ pub struct Scene<'a> {
     pub leans: Option<Leans>,
     /// What each panel that shows anything shows.
     pub world: Vec<&'a [Level]>,
+    /// What the shell's own menu shows, over all of that.
+    pub menu: &'a [Level],
     /// The boxes in it, in parts: each view's, once its panel is where it stands.
     pub boxes: Vec<&'a [Cuboid]>,
     /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
@@ -886,10 +897,10 @@ impl Default for Reticle {
 }
 
 impl Reticle {
-    /// How far ahead of the eyes it is in `scene`, whose head has `panel` ahead, of those `shown`; or if the look is on
-    /// none, on a screen `behind`, so far away.
-    pub fn at(&mut self, scene: &Scene, panel: usize, shown: &[Option<Shown>; PANELS], behind: Option<f32>) -> f32 {
-        let on = shown.get(panel).and_then(Option::as_ref).and_then(|shown| {
+    /// How far ahead of the eyes it is in `scene`, on what is `shown` where the head looks; or if the look goes past
+    /// that, on a screen `behind`, so far away.
+    pub fn at(&mut self, scene: &Scene, shown: Option<&Shown>, behind: Option<f32>) -> f32 {
+        let on = shown.and_then(|shown| {
             let aim = shown.gaze(scene.orientation, scene.steady)?;
             Some((shown.levels.first()?.panel, shown.height(aim) + HAIR))
         });
@@ -919,6 +930,12 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 });
 
 impl<'a> Scene<'a> {
+    /// Leaves nothing of any app in it: the shell's own menu shows alone.
+    pub fn leaves_menu(&mut self) {
+        self.world.clear();
+        self.boxes.clear();
+    }
+
     /// From where in the world the head looks, and which way.
     pub fn look(&self) -> [[f32; 3]; 2] {
         looks(self.orientation, FORWARD)
@@ -948,6 +965,7 @@ impl<'a> Scene<'a> {
             shift_behind: [0.0; 2],
             leans: None,
             world,
+            menu: &[],
             boxes,
             background: DARK,
             reticle: Some(FAR),
@@ -969,7 +987,7 @@ impl Scene<'_> {
     /// Whether anything in it moves by the time, or is on its way, and so is otherwise in a frame after
     /// it.
     pub fn moves(&self) -> bool {
-        self.world.iter().copied().flatten().any(|level| level.moves(self.time))
+        self.world.iter().copied().flatten().chain(self.menu).any(|level| level.moves(self.time))
     }
 
     /// The boxes a frame draws, in the world, of at most `MAX_BOXES`: a bound of
@@ -979,10 +997,11 @@ impl Scene<'_> {
         boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
-    /// The quads a frame draws over the boxes, in order: every panel's, then the reticle and the marker, if they
-    /// show.
+    /// The quads a frame draws over the boxes, in order: every panel's, the menu's, then the reticle and the
+    /// marker, if they show.
     pub(crate) fn runs(&self) -> Vec<Run<'_>> {
-        let mut runs = runs(&self.world, self.time, self.steady);
+        let [mut runs, menu] = [&self.world[..], &[self.menu]].map(|levels| runs(levels, self.time, self.steady));
+        runs.extend(menu.into_iter().map(|run| Run { over_boxes: true, ..run }));
         let reticle = self.reticle.map(|ahead| {
             // As large to the eye, however far.
             let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
@@ -991,7 +1010,7 @@ impl Scene<'_> {
         let marker = self.marker.map(|(marker, middle)| before(&marker.ink(), middle).into());
         let parts: Vec<_> = reticle.into_iter().chain(marker).collect();
         if !parts.is_empty() {
-            runs.push(Run { kind: Kind::Ink, on_head: true, parts });
+            runs.push(Run { kind: Kind::Ink, on_head: true, over_boxes: false, parts });
         }
         runs
     }
@@ -1043,7 +1062,7 @@ pub(crate) fn runs<'a>(world: &[&'a [Level]], time: Duration, steady: Quat) -> V
     for nth in 0..most {
         let levels = || world.iter().filter_map(|levels| levels.get(nth));
         let parts = levels().flat_map(|level| level.parts(false, time, steady)).collect();
-        runs.push(Run { kind: Kind::Solid, on_head: false, parts });
+        runs.push(Run { kind: Kind::Solid, on_head: false, over_boxes: false, parts });
         let mut taken: Vec<_> = levels()
             .map(|level| {
                 let parts = Taken::new(level.parts(true, time, steady));
@@ -1070,14 +1089,14 @@ pub(crate) fn runs<'a>(world: &[&'a [Level]], time: Duration, steady: Quat) -> V
                     let key = (picture.of.digest, size.map(f32::to_bits), radius.to_bits());
                     let run = *alike.entry(key).or_insert_with(|| {
                         let kind = Kind::Picture { picture, size: *size, radius: *radius };
-                        pictures.push(Run { kind, on_head: false, parts: Vec::new() });
+                        pictures.push(Run { kind, on_head: false, over_boxes: false, parts: Vec::new() });
                         pictures.len() - 1
                     });
                     pictures[run].parts.extend(parts.to(after));
                 }
                 ink.extend(parts.to(round.saturating_mul(6)));
             }
-            runs.push(Run { kind: Kind::Ink, on_head: false, parts: ink });
+            runs.push(Run { kind: Kind::Ink, on_head: false, over_boxes: false, parts: ink });
             runs.append(&mut pictures);
         }
     }
@@ -1204,6 +1223,13 @@ impl Stand {
             Some(panel::Place::Top) => (0.0, RAISED * PIXEL),
         };
         Stand { left: (nth as f32 - aside) * TAU / PANELS as f32, up }
+    }
+
+    /// That of the shell's own menu, beside the `nth` panel of those that stand as any.
+    pub(crate) fn of_menu(nth: usize) -> Stand {
+        let ([left, up], [wide, high]) = (CORNER, pixels(MENU));
+        let aside = (left - wide / 2.0) * PIXEL / RADIUS;
+        Stand { left: Stand::new(nth, None).left + aside, up: (up - high / 2.0) * PIXEL }
     }
 
     /// How far left of the `other` it is, and how far above it.
@@ -1758,6 +1784,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The menu is in sight while the head faces the panel ahead, all but its sign's outer end, and not over the middle
+    /// of that. Wherever the user looks on it, the panel that it is beside stays ahead, whatever stands beside that.
+    #[test]
+    fn the_menu_is_beside_the_panel_ahead() {
+        let on_menu = |nth, at| super::on_panel(Stand::of_menu(nth), MENU, at);
+        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+            let ([x, y, _], front) = shown(&eye.world, on_menu(0, [58.0, 32.0]));
+            assert!(front && (-1.0..0.0).contains(&x) && (0.0..1.0).contains(&y), "{x} {y}");
+        }
+        let [wide, high] = pixels(MENU);
+        for place in [None, Some(panel::Place::Side), Some(panel::Place::Top)] {
+            let shown: [_; PANELS] = std::array::from_fn(|nth| Some(full(nth, place)));
+            for (nth, at) in (0..PANELS)
+                .flat_map(|nth| [[0.0, 0.0], [116.0, 64.0], [0.0, high], [wide, 0.0], [wide, high]].map(|at| (nth, at)))
+            {
+                assert_eq!(ahead(facing(on_menu(nth, at)), nth, &shown), nth, "{place:?} {at:?}");
+            }
+        }
+    }
+
     /// The panel at the top begins where `panel::Place::Top` says, in sight of either eye while the head faces
     /// what is straight ahead, with its app's name, which is on that edge; and ends there. The look that is on
     /// nothing there is on no panel, and the marker is below then.
@@ -1968,7 +2014,7 @@ pub(crate) mod tests {
 
     /// How far ahead `reticle` is once it is where it goes.
     fn settled(reticle: &mut Reticle, orientation: Quat, panel: usize, on: &[Option<Shown>; PANELS]) -> f32 {
-        let mut ahead = |time| reticle.at(&Scene { time, ..looking(orientation) }, panel, on, None);
+        let mut ahead = |time| reticle.at(&Scene { time, ..looking(orientation) }, on[panel].as_ref(), None);
         ahead(Duration::ZERO);
         ahead(GOES)
     }
@@ -1986,7 +2032,7 @@ pub(crate) mod tests {
         let (mut reticle, mut now) = (Reticle::default(), Duration::ZERO);
         let mut ahead = |orientation, after| {
             now += Duration::from_millis(after);
-            reticle.at(&Scene { time: now, ..looking(orientation) }, 0, &shown, None)
+            reticle.at(&Scene { time: now, ..looking(orientation) }, shown[0].as_ref(), None)
         };
         ahead(point(500.0), 0);
         let mut was = ahead(point(500.0), 200);
@@ -2013,9 +2059,10 @@ pub(crate) mod tests {
     /// It goes over to a screen in the world likewise, however far that is, if the look is on no panel.
     #[test]
     fn the_reticle_goes_to_a_screen_in_the_world() {
-        let shown = over(0, vec![(WHOLE, 0.0)]);
+        let [shown, ..] = over(0, vec![(WHOLE, 0.0)]);
         let (mut reticle, away) = (Reticle::default(), Quat::from_rotation_vector([0.0, PI, 0.0]));
-        let mut at = |orientation, time, behind| reticle.at(&Scene { time, ..looking(orientation) }, 0, &shown, behind);
+        let mut at =
+            |orientation, time, behind| reticle.at(&Scene { time, ..looking(orientation) }, shown.as_ref(), behind);
         let far = at(Quat::IDENTITY, Duration::ZERO, Some(4.0));
         assert!(far < 3.0 && at(away, GOES, Some(4.0)) == far);
         assert!((at(away, 2 * GOES, Some(4.0)) - 4.0).abs() < 0.05);
@@ -2107,13 +2154,16 @@ pub(crate) mod tests {
             ..Level::default()
         };
         let views = [vec![level(0.into()), level(0.into())], vec![level(3.into())]];
-        let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), time, ..looking(Quat::IDENTITY) };
+        let (world, menu) = (views.iter().map(Vec::as_slice).collect(), [level(1.into())]);
+        let scene = Scene { world, menu: &menu, time, ..looking(Quat::IDENTITY) };
         let [a, b] = &views;
         let expected = [
             (false, false, vec![&a[0].solid[..], &b[0].solid]),
             (true, false, vec![&a[0].ink, &b[0].ink]),
             (false, false, vec![&a[1].solid]),
             (true, false, vec![&a[1].ink]),
+            (false, false, vec![&menu[0].solid]),
+            (true, false, vec![&menu[0].ink]),
             (true, true, vec![&RETICLE[..]]),
         ];
         let runs = scene.runs();
@@ -2122,6 +2172,9 @@ pub(crate) mod tests {
             .map(|run| (matches!(run.kind, Kind::Ink), run.on_head, run.parts.iter().map(|part| &part[..]).collect()))
             .collect();
         assert_eq!(shown, expected);
+        // Only the menu is before boxes that are nearer.
+        let over: Vec<_> = runs.iter().map(|run| run.over_boxes).collect();
+        assert_eq!(over, [false, false, false, false, true, true, false]);
         // A knob that is where it went is copied no more.
         assert!(
             runs.iter()

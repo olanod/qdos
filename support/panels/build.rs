@@ -227,6 +227,20 @@ const ICONS: &[(&str, &[Stroke])] = &[
             Line(&[[8.5, 21.0], [15.5, 21.0]]),
         ],
     ),
+    // With no foot, which the line across it would come too near to.
+    (
+        "MicrophoneOff",
+        &[
+            Arc([12.0, 6.0], 3.0, 205, 360),
+            Line(&[[15.0, 6.0], [15.0, 10.8]]),
+            Arc([12.0, 11.0], 3.0, 60, 180),
+            Line(&[[9.0, 11.0], [9.0, 8.81]]),
+            Arc([12.0, 11.0], 6.5, 0, 25),
+            Arc([12.0, 11.0], 6.5, 53, 180),
+            Line(&[[12.0, 17.5], [12.0, 21.0]]),
+            ACROSS,
+        ],
+    ),
     ("Minus", &[Line(&[[5.5, 12.0], [18.5, 12.0]])]),
     // A disc less another: each arc ends where the two circles meet.
     ("Moon", &[Arc([13.0, 12.0], 8.5, 36, 288), Arc([19.0, 10.0], 7.0, 82, 241)]),
@@ -252,6 +266,7 @@ const ICONS: &[(&str, &[Stroke])] = &[
     ),
     ("Play", &[Line(&[[7.0, 4.5], [19.0, 12.0], [7.0, 19.5], [7.0, 4.5]])]),
     ("Plus", &[Line(&[[5.5, 12.0], [18.5, 12.0]]), Line(&[[12.0, 5.5], [12.0, 18.5]])]),
+    ("Power", &[Arc([12.0, 13.0], 7.75, -50, 230), Line(&[[12.0, 3.5], [12.0, 11.5]])]),
     (
         "Refresh",
         // The sides of the head are 5 long, at 55° to the end of the arc.
@@ -286,6 +301,8 @@ const ICONS: &[(&str, &[Stroke])] = &[
             Line(&[[9.76, 13.78], [15.81, 17.36]]),
         ],
     ),
+    ("Sound", &[SPEAKER, Arc([11.5, 12.0], 4.5, -45, 45), Arc([11.5, 12.0], 8.5, -45, 45)]),
+    ("SoundOff", &[SPEAKER, Line(&[[15.5, 9.0], [21.0, 15.0]]), Line(&[[21.0, 9.0], [15.5, 15.0]])]),
     ("Star", &[Line(&STAR)]),
     // Smaller ones in it, near enough to each other to leave nothing between them.
     ("StarFull", &[Line(&STAR), Line(&smaller(STAR, 0.72)), Line(&smaller(STAR, 0.44)), Line(&smaller(STAR, 0.16))]),
@@ -308,6 +325,18 @@ const ICONS: &[(&str, &[Stroke])] = &[
         ],
     ),
     ("Upload", &[Line(&[[12.0, 15.5], [12.0, 4.0]]), Line(&[[7.75, 8.25], [12.0, 4.0], [16.25, 8.25]]), TRAY]),
+    ("Wifi", &[Arc(WIFI_AT, 13.5, -135, -45), Arc(WIFI_AT, 8.0, -135, -45), WIFI_DOT]),
+    (
+        "WifiOff",
+        &[
+            Arc(WIFI_AT, 13.5, -135, -112),
+            Arc(WIFI_AT, 13.5, -98, -45),
+            Arc(WIFI_AT, 8.0, -135, -96),
+            Arc(WIFI_AT, 8.0, -57, -45),
+            WIFI_DOT,
+            ACROSS,
+        ],
+    ),
 ];
 /// A stroke of an icon: a line through points, or an arc around a middle, of a radius, from an
 /// angle to another, in degrees from the right on clockwise.
@@ -319,6 +348,12 @@ use Stroke::{Arc, Line};
 
 const CIRCLE: Stroke = Arc([12.0, 12.0], 9.0, 0, 360);
 const TRAY: Stroke = Line(&[[3.5, 16.0], [5.0, 20.0], [19.0, 20.0], [20.5, 16.0]]);
+const SPEAKER: Stroke =
+    Line(&[[3.0, 9.5], [6.5, 9.5], [11.5, 5.0], [11.5, 19.0], [6.5, 14.5], [3.0, 14.5], [3.0, 9.5]]);
+const WIFI_AT: Point = [12.0, 19.0];
+const WIFI_DOT: Stroke = dot([12.0, 18.0]);
+/// Through what is off. Nothing else is within 3 units above it.
+const ACROSS: Stroke = Line(&[[4.0, 3.5], [20.0, 20.5]]);
 /// A dot, `at` its middle, twice as wide as a stroke.
 const fn dot(at: Point) -> Stroke {
     Arc(at, 1.0, 0, 360)

@@ -306,7 +306,8 @@ impl ApplicationHandler for Shell {
         self.front.sways = self.settings.sways && MOVES.lock().is_ok_and(|moves| *moves == Some(true));
         #[cfg(target_os = "android")]
         {
-            phone::follows_tilt(self.front.may_lean(), &self.wake);
+            let sways = self.open.as_ref().is_some_and(|Open { gpu, .. }| gpu.sways());
+            phone::follows_tilt(sways && self.front.is_used(), &self.wake);
             self.front.tilted = phone::leans();
         }
         let Some(Open { gpu, window }) = &self.open else { return };

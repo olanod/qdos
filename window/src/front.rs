@@ -171,17 +171,13 @@ impl Front {
         if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
             return Some(Leans::Holds);
         }
-        self.may_sway(world).then(|| self.lean())
+        (self.sways && world.may_sway()).then(|| self.lean())
     }
 
-    fn may_sway(&self, world: &Things) -> bool {
-        self.sways && world.may_sway()
-    }
-
-    /// Whether it matters how they lean: with the window in front.
+    /// Whether the window is in front.
     #[cfg(target_os = "android")]
-    pub fn may_lean(&self) -> bool {
-        self.focused && !self.hidden && self.world().is_some_and(|world| self.may_sway(&world))
+    pub fn is_used(&self) -> bool {
+        self.focused && !self.hidden
     }
 
     /// To where the mouse is, or as they tilt the phone.

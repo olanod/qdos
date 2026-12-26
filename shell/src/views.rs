@@ -121,6 +121,7 @@ use std::{
 
 use models::Pose;
 use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, Target, View, Way};
+use qdos::{Reply, Request, network};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -142,10 +143,13 @@ use crate::{
     clock,
     gpu::{Fills, Looked, Picture, Things},
     keymap::Keymap,
+    menu::{Menu, Told},
     on_screen::OnScreen,
     pad::{Does, Pad},
     pills::Pills,
-    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed},
+    scene::{
+        self, Aim, CHROME_QUADS, Level, MENU, PANELS, Place, Shown, Sizes, Stand, VIEWPORT, Went, go, pixels, placed,
+    },
     things::Stands,
     voice::{Dictation, Keep, Marker, READS, Speech, Unsaid, Voice, Why, Words},
 };
@@ -210,6 +214,9 @@ pub const SPEAKER: &str = "speaker";
 /// is, clear of the reticle of a head that faces it.
 pub(crate) const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
+/// How far in front of its panel what the shell's own menu is over may be, in pixels between the eyes, for the menu to
+/// be as near as what opens over the rest of an app's view.
+const MENU_ON: f32 = 2.7;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
 const PLATE: [f32; 2] = [16.0, 2.0];
@@ -301,6 +308,8 @@ pub enum Typed {
     Key { key: Key, repeat: bool },
     /// What has the user heard in this language, or mutes that.
     Speak(Language),
+    /// What opens the shell's own menu, or closes it.
+    Menu,
 }
 
 impl Typed {
@@ -331,6 +340,26 @@ pub struct Views {
     closed: Option<Instant>,
     /// What hears the user speak.
     voice: Voice,
+    /// The shell's own menu, if it has one.
+    menu: Option<Own>,
+}
+
+/// The shell's own menu, whose view stands beside the panel ahead.
+struct Own {
+    menu: Arc<Menu>,
+    /// What it asks of the system, and what the system has yet to reply to, by the ids of that.
+    asks: Receiver<Request>,
+    asked: Vec<(u32, Request)>,
+    view: AppView,
+    /// The panel that it was told last is ahead, and whether the microphone may listen, if there is any.
+    beside: usize,
+    listens: Option<bool>,
+}
+
+impl Own {
+    fn is_open(&self) -> bool {
+        self.menu.is_open() && !self.view.ended()
+    }
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -388,8 +417,9 @@ struct AppView {
     left: bool,
     /// Whether it is the one ahead, or was and its thread is still to be told that it isn't.
     ahead: bool,
-    /// Whether its thread was told last to say that the keys are for no view.
+    /// Whether its thread was told last to say that the keys are for no view, and that they are for the menu.
     says_lost: bool,
+    hides_focus: bool,
     /// How often its app was asked to close since the user last did anything in a view, if it was
     /// asked at all; and as its thread was told last, or its panel says if that ended.
     asked: Option<usize>,
@@ -432,10 +462,14 @@ enum Input {
     StopTyping,
     /// Whether the view is to say that the keys are for none.
     SayLost(bool),
+    /// Whether the keys are for the shell's own menu, for the focus not to show here too.
+    HideFocus(bool),
     /// How often the app was asked to close, for the view to say: once more, unless it is none.
     Asked(usize),
     /// The panels that stand elsewhere have these sizes now, and whether the app is named there.
     Sizes(Sizes, bool),
+    /// This panel is ahead, for the shell's own menu to stand beside.
+    Beside(usize),
 }
 
 impl Input {
@@ -521,6 +555,17 @@ impl AppView {
 
     fn ended(&self) -> bool {
         lock(&self.shared).ended
+    }
+
+    /// Tells its thread where the user looks on its panel, if they do, once that is elsewhere than it was told:
+    /// false if there is no room.
+    fn look(&mut self, aim: Option<Aim>) -> bool {
+        let part = |of: fn(Aim) -> [f32; 2]| moved(self.told.map(of), aim.map(of));
+        let moved = part(|aim| aim.gaze) || part(|aim| aim.steady);
+        if moved && self.inputs.give(Input::Gaze(aim)) {
+            self.told = aim;
+        }
+        !moved || self.told == aim
     }
 
     /// Whether its app `runs` and has something to settle with the user.
@@ -626,36 +671,110 @@ impl Views {
         let (pointer, sizes, voice) = (self.pointer, self.sizes, self.voice.clone());
         let viewer = Viewer::new(panel, VIEWPORT, app);
         let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, ..viewer };
-        let shared = viewer.shared.clone();
-        let spawned = inputs().and_then(|(giver, inputs)| {
-            thread::Builder::new().name(format!("view {app}")).spawn(move || {
-                cores::leave();
-                viewer.run(socket, &inputs)
-            })?;
-            Ok(giver)
-        });
-        match spawned {
-            Ok(inputs) => {
+        match viewer.begin(socket) {
+            Ok(view) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
-                let (app, spent) = (app.into(), Duration::ZERO);
-                self.views[panel] = Some(AppView {
-                    app,
-                    shared,
-                    inputs,
-                    told: None,
-                    told_behind: None,
-                    told_sizes: (sizes, false),
-                    left: false,
-                    ahead: false,
-                    says_lost: false,
-                    asked: None,
-                    told_asked: 0,
-                    warned: false,
-                    runs: true,
-                    spent,
-                });
+                self.views[panel] = Some(view);
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
+        }
+    }
+
+    /// Has the shell have a menu of its own for what is the system's, as where it is all the user has of that.
+    pub fn have_menu(&mut self) {
+        let voice = self.voice.clone();
+        let begun = Menu::begin(voice.clone()).and_then(|(menu, asks, socket)| {
+            let sizes = Sizes { top: MENU, ..self.sizes };
+            let viewer = Viewer { sizes, voice, menu: Some((menu.clone(), 0)), ..Viewer::new(PANELS, MENU, "menu") };
+            Ok(Own { menu, asks, asked: Vec::new(), view: viewer.begin(socket)?, beside: 0, listens: None })
+        });
+        match begun {
+            Ok(own) => self.menu = Some(own),
+            Err(e) => eprintln!("No menu: {e}"),
+        }
+    }
+
+    /// What the menu shows, once it does.
+    pub fn menu(&self) -> Option<Shown> {
+        let handover = lock(&self.menu.as_ref()?.view.shared);
+        Some(handover.shown.clone()).filter(|shown| shown.place.is_some() && !handover.ended)
+    }
+
+    /// Whether nothing else is to show, as the user types a password in the menu.
+    pub fn is_menu_alone(&self) -> bool {
+        self.menu.as_ref().is_some_and(|own| own.is_open() && own.menu.is_alone())
+    }
+
+    /// The menu, while it is open: it alone is for the user then.
+    fn open_menu(&mut self) -> Option<&mut Own> {
+        self.menu.as_mut().filter(|own| own.is_open())
+    }
+
+    /// Opens the menu, if there is one. The next keys are for it, and none is for the view that the user typed in.
+    fn opens_menu(&mut self) {
+        let Some(own) = &self.menu else { return };
+        own.menu.opens(true);
+        self.lost = false;
+        let Some(last) = self.last.take() else { return };
+        for view in self.views.iter_mut().flatten().filter(|view| Arc::ptr_eq(&last, &view.shared)) {
+            view.left = !view.inputs.give(Input::StopTyping);
+        }
+    }
+
+    /// Gives the glasses' select to the menu if it is for that, with where the user looks on it, their `aim`, if they
+    /// do: whether so. One beside it, while it is open, only closes it. It cuts nothing that is said.
+    pub fn select_menu(&mut self, aim: Option<Aim>, keymap: Option<Keymap>) -> bool {
+        match (self.open_menu(), aim) {
+            (Some(own), Some(aim)) => {
+                self.lost = !own.view.give(Input::Select { aim, keymap, at: Instant::now() });
+            }
+            (Some(own), None) => own.menu.opens(false),
+            // It is only its sign.
+            (None, Some(_)) => self.opens_menu(),
+            (None, None) => return false,
+        }
+        true
+    }
+
+    /// Tells the menu that the panel `ahead` is, and where the user looks on it, their `aim`, if they do; and wakes it
+    /// if whether the microphone may listen changed.
+    pub fn gaze_menu(&mut self, ahead: usize, aim: Option<Aim>) {
+        let listens = self.voice.can_hear().then(|| !self.voice.is_muted());
+        let Some(own) = &mut self.menu else { return };
+        if own.beside != ahead && own.view.inputs.give(Input::Beside(ahead)) {
+            own.beside = ahead;
+        }
+        own.view.look(aim);
+        if own.listens != listens {
+            own.listens = listens;
+            own.menu.wakes();
+        }
+    }
+
+    /// Asks the `system`, which gives each request an id, for what the menu asks of it.
+    pub fn asks<E>(
+        &mut self,
+        mut system: impl FnMut(Request) -> std::result::Result<u32, E>,
+    ) -> std::result::Result<(), E> {
+        let Some(own) = &mut self.menu else { return Ok(()) };
+        while let Ok(request) = own.asks.try_recv() {
+            own.asked.push((system(request.clone())?, request));
+        }
+        Ok(())
+    }
+
+    /// Tells the menu the system's `reply` to the request of this `id`, if that is the menu's.
+    pub fn replied(&mut self, id: u32, reply: Reply) {
+        let Some(own) = &mut self.menu else { return };
+        if let Some(at) = own.asked.iter().position(|&(asked, _)| asked == id) {
+            own.menu.says(Told::Reply(own.asked.swap_remove(at).1, reply));
+        }
+    }
+
+    /// Tells the menu what the system tells of the network: nothing is so any more if that is `None`, and comes anew.
+    pub fn network(&self, event: Option<network::Event>) {
+        if let Some(own) = &self.menu {
+            own.menu.says(event.map_or(Told::Lagged, Told::Network));
         }
     }
 
@@ -703,8 +822,10 @@ impl Views {
         self.views.iter().flatten().filter(|view| view.runs && !view.ended())
     }
 
-    /// Tells the view whose world shows where the user looks on what a screen in that shows, if they do.
-    pub fn looks_behind(&mut self, mut at: Option<Looked>) {
+    /// Tells the view whose world shows where the user looks on what a screen in that shows, if they do, and the menu
+    /// is not open.
+    pub fn looks_behind(&mut self, at: Option<Looked>) {
+        let mut at = at.filter(|_| self.open_menu().is_none());
         for view in self.views.iter_mut().flatten() {
             let has_world = view.runs && !view.ended() && view.shared.world().is_some();
             let at = if has_world { at.take() } else { None };
@@ -730,6 +851,10 @@ impl Views {
         match typed {
             Typed::Key { key, repeat } => self.key(ahead, key, repeat),
             Typed::Speak(language) => self.speak(ahead, language),
+            Typed::Menu => match self.open_menu() {
+                Some(own) => own.menu.opens(false),
+                None => self.opens_menu(),
+            },
         }
     }
 
@@ -743,21 +868,32 @@ impl Views {
     }
 
     /// Has the user heard from now on where a key would go, in this `language`; or if they are already,
-    /// mutes it, for all fields.
+    /// mutes it, for all fields. While the menu is open it works the switch there.
     fn speak(&mut self, ahead: usize, language: Language) {
+        if self.open_menu().is_some() {
+            if self.voice.can_hear() {
+                self.voice.mute(!self.voice.is_muted());
+            }
+            return;
+        }
         self.press(ahead, false, false, |faced| Input::Speak { language, faced });
     }
 
     /// Gives the `input` that a press, or a `repeat` of it, is, by whether the view is the one on the
     /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not. It cuts what
-    /// is said, and before the app can answer it with more.
+    /// is said, and before the app can answer it with more. One for the menu, as each is while that is open, cuts
+    /// nothing.
     fn press(&mut self, ahead: usize, ends: bool, repeat: bool, input: impl Fn(bool) -> Input) {
-        self.voice.hush(Instant::now());
         self.goes_on();
         if self.lost {
             self.lost = !ends;
             return;
         }
+        if let Some(own) = self.open_menu() {
+            self.lost = !own.view.give(input(true)) && !ends && !repeat;
+            return;
+        }
+        self.voice.hush(Instant::now());
         self.last.take_if(|last| !last.may_hold());
         // Until a view has room for it.
         self.lost = !ends && !repeat;
@@ -868,9 +1004,10 @@ impl Views {
         }
     }
 
-    /// The user has the `panel` before them: only its app is to speak. A pointer may be on another.
+    /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer
+    /// may be on another.
     pub fn faces(&self, panel: usize) {
-        self.voice.faces(panel, Instant::now());
+        self.voice.faces(if self.is_menu_alone() { PANELS } else { panel }, Instant::now());
     }
 
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
@@ -879,32 +1016,35 @@ impl Views {
     /// back once they turned to another. And has the view on `ahead` say it while the keys are for none; and
     /// each what sizes the panels that stand elsewhere have, and whether its app is named there, as it is
     /// unless no other has a view. A view whose thread has many inputs waiting is told later, as it is that
-    /// the user left, or closes the window: at the next call, which is due if this is false.
+    /// the user left, or closes the window: at the next call, which is due if this is false. While the menu is
+    /// open the look is on none, and no focus shows but the menu's.
     pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
-        let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
+        let menu = self.open_menu().map(|own| own.view.shared.clone());
+        let aim = aim.filter(|_| menu.is_none());
+        let on_menu = menu.is_some();
+        let is_lost = |shared: &Arc<Shared>| shared.lost.load(Ordering::Relaxed);
+        let lost = self.lost || menu.or(self.last.clone()).as_ref().is_some_and(is_lost);
         let named = self.views.iter().flatten().count() > 1;
         let sizes = (self.sizes, named);
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
             view.ahead = panel == ahead || view.ahead && !view.inputs.give(Input::PutBack);
-            let aim = aim.filter(|_| panel == ahead);
-            let part = |of: fn(Aim) -> [f32; 2]| moved(view.told.map(of), aim.map(of));
-            let moved = part(|aim| aim.gaze) || part(|aim| aim.steady);
-            if moved && view.inputs.give(Input::Gaze(aim)) {
-                view.told = aim;
-            }
+            let looks = view.look(aim.filter(|_| panel == ahead));
             let lost = lost && panel == ahead;
             if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
                 view.says_lost = lost;
+            }
+            if view.hides_focus != on_menu && view.inputs.give(Input::HideFocus(on_menu)) {
+                view.hides_focus = on_menu;
             }
             if view.told_sizes != sizes && view.inputs.give(Input::Sizes(self.sizes, named)) {
                 view.told_sizes = sizes;
             }
             let asked = view.tell_asked();
-            told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
-            told &= view.told_sizes == sizes && view.ahead == (panel == ahead);
+            told &= !view.left && looks && view.says_lost == lost && asked;
+            told &= view.hides_focus == on_menu && view.told_sizes == sizes && view.ahead == (panel == ahead);
         }
         told
     }
@@ -929,7 +1069,7 @@ impl Views {
     /// Each view's app, and the CPU time its thread took since the last call, or
     /// since it started.
     pub fn spent(&mut self) -> Vec<(&str, Duration)> {
-        let views = self.views.iter_mut().flatten();
+        let views = self.views.iter_mut().flatten().chain(self.menu.as_mut().map(|own| &mut own.view));
         let spent = views.map(|view| {
             let total = Duration::from_nanos(view.shared.cpu.load(Ordering::Relaxed));
             (view.app.as_str(), total.saturating_sub(mem::replace(&mut view.spent, total)))
@@ -963,6 +1103,8 @@ struct Viewer {
     ends: Option<Rect>,
     may: May,
     app: String,
+    /// If it is the shell's own menu, that, and the panel that it stands beside.
+    menu: Option<(Arc<Menu>, usize)>,
     shared: Arc<Shared>,
     /// As of the `Views`.
     pointer: bool,
@@ -1063,6 +1205,7 @@ impl Viewer {
             ends: None,
             may: May::default(),
             app: app.into(),
+            menu: None,
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
@@ -1111,6 +1254,33 @@ impl Viewer {
             posed: false,
             next_draw: Instant::now(),
         }
+    }
+
+    /// Has a thread of its own [`run`](Viewer::run) it.
+    fn begin(self, socket: OwnedFd) -> io::Result<AppView> {
+        let (giver, inputs) = inputs()?;
+        let view = AppView {
+            app: self.app.clone(),
+            shared: self.shared.clone(),
+            inputs: giver,
+            told: None,
+            told_behind: None,
+            told_sizes: (self.sizes, false),
+            left: false,
+            ahead: false,
+            says_lost: false,
+            hides_focus: false,
+            asked: None,
+            told_asked: 0,
+            warned: false,
+            runs: true,
+            spent: Duration::ZERO,
+        };
+        thread::Builder::new().name(format!("view {}", self.app)).spawn(move || {
+            cores::leave();
+            self.run(socket, &inputs)
+        })?;
+        Ok(view)
     }
 
     /// Shows the app's view over its conduit `socket`, with the `inputs` given, until the
@@ -1462,6 +1632,7 @@ impl Viewer {
         let (place, size) = self.panel_of(client);
         let layout = Layout::kept(document, size, &self.kept);
         let layout = if place == Some(panel::Place::Top) { layout.clear() } else { layout };
+        let layout = if self.menu.is_some() { layout.over(MENU_ON) } else { layout };
         self.input(client, inputs.take()?, Instant::now())?;
         self.goes(place, size);
         let (focus, gazed) = (self.kept.focus(), self.gazed());
@@ -1645,6 +1816,7 @@ impl Viewer {
                 // Until it shows, a notice is all there is.
                 drawn |= self.shown.is_some();
             }
+            Input::HideFocus(hides) => self.kept.hide_focus(hides),
             Input::Asked(times) => {
                 self.asked = times;
                 // Only of what it was told all of: one with no room for that is asked again at
@@ -1658,6 +1830,12 @@ impl Viewer {
                 self.changed |= sizes.at(client.place()) != self.sizes.at(client.place());
                 drawn |= self.place.is_some() && self.named != named;
                 (self.sizes, self.named) = (sizes, named);
+            }
+            Input::Beside(panel) => {
+                if let Some((_, beside)) = &mut self.menu {
+                    *beside = panel;
+                    drawn = true;
+                }
             }
         }
         Ok(drawn)
@@ -1985,7 +2163,7 @@ impl Viewer {
                 Typed::Speak(language) => self.speak(language, now),
                 // Done ends the typing as Escape does, but keeps the words that show.
                 Typed::Key { key: Key::Escape, .. } => self.keep_heard(now),
-                Typed::Key { .. } => {}
+                Typed::Key { .. } | Typed::Menu => {}
             }
         }
         self.does(client, now, false, |Laid { layout, view, .. }, kept| {
@@ -2003,9 +2181,11 @@ impl Viewer {
         Ok(true)
     }
 
-    /// Whether the user can speak in the field with the focus, as last drawn.
+    /// Whether the user can speak in the field with the focus, as last drawn. In the shell's own menu they can't: a
+    /// password that shows there is in a field like any other.
     fn takes_speech(&self) -> bool {
-        self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
+        self.menu.is_none()
+            && self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
     }
 
     /// The language that they can do so in now, if something hears.
@@ -2039,7 +2219,8 @@ impl Viewer {
         let line = self.typed_on();
         let language = self.speaks_in();
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
-        let typed = self.kept.before_caret(&shown.layout);
+        // The words that the keys complete are no names or passwords.
+        let typed = self.kept.before_caret(&shown.layout).filter(|_| self.menu.is_none());
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
@@ -2186,6 +2367,10 @@ impl Viewer {
     /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
+        // The menu's sign has no focus while the user is elsewhere.
+        if self.menu.as_ref().is_some_and(|(menu, _)| !menu.is_open()) && self.aim.is_none() {
+            self.kept.focus_on(None);
+        }
         loop {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
@@ -2258,7 +2443,10 @@ impl Viewer {
     /// Where its panel stands in the ring. A window has every one stand as any other, and shifts what it
     /// shows instead.
     fn stand(&self) -> Stand {
-        Stand::new(self.panel, self.place.filter(|_| !self.pointer))
+        match self.menu {
+            Some((_, beside)) => Stand::of_menu(beside),
+            None => Stand::new(self.panel, self.place.filter(|_| !self.pointer)),
+        }
     }
 
     /// The view is to be drawn for a panel of this `size` at `place`: it glides there from where it is.
@@ -2465,9 +2653,11 @@ pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
+    use crate::menu::TWICE;
     use glasses::Quat;
     use models::{Detail, Material};
     use panels::DIP;
+    use qdos::wifi;
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -2730,7 +2920,9 @@ pub(crate) mod tests {
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
         let small = panels::max_quads(crate::gpu::MOST) + 1;
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + small + 2 + crate::voice::MARKER_QUADS);
+        let menu = panels::max_quads(MENU) + CHROME_QUADS;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + crate::voice::MARKER_QUADS);
+
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 
@@ -4599,6 +4791,7 @@ pub(crate) mod tests {
             left: false,
             ahead: false,
             says_lost: false,
+            hides_focus: false,
             asked: None,
             told_asked: 0,
             warned: false,
@@ -5755,6 +5948,276 @@ pub(crate) mod tests {
                 let (typed, all) = two.apps[n].got();
                 typed.last().map_or("", String::as_str) == text && all.len() == submitted
             });
+        }
+    }
+
+    /// Two apps' views and the menu, whose sign shows, and where that is.
+    fn with_menu() -> (Two, Aim) {
+        let mut views = Views::default();
+        views.have_menu();
+        let mut two = Two::of(views, [|field| field; 2]);
+        two.on_fields();
+        let mut sign = None;
+        two.until(|two, _| {
+            sign = two.views.menu().and_then(|shown| shown.levels[0].surfaces.first().map(|&(sign, _)| sign));
+            sign.is_some()
+        });
+        let [from, to] = sign.unwrap();
+        (two, [0, 1].map(|i| (from[i] + to[i]) / 2.0).into())
+    }
+
+    /// What the menu shows, open or not, with a microphone if that listens or not, once `keys` are pressed.
+    pub(crate) fn menu(open: bool, listens: Option<bool>, keys: &[Key]) -> Shown {
+        menu_of(&mut with_menu().0, open, listens, keys, wifi::Failure::NoRadio)
+    }
+
+    /// The same, with a radio that is connected or not, and joins no network, for this reason; and whether it shows
+    /// alone.
+    pub(crate) fn wifi_menu(open: bool, connected: bool, keys: &[Key], why: wifi::Failure) -> (Shown, bool) {
+        let (mut two, _) = with_menu();
+        has_radio(&two.views, connected);
+        let shown = menu_of(&mut two, open, Some(true), keys, why);
+        (shown, two.views.is_menu_alone())
+    }
+
+    fn menu_of(two: &mut Two, open: bool, listens: Option<bool>, keys: &[Key], why: wifi::Failure) -> Shown {
+        let _ear = listens.map(|listens| {
+            two.views.voice.mute(!listens);
+            Ear::new(&two.views.voice, || ())
+        });
+        two.views.gaze_menu(0, None);
+        if open {
+            two.views.typed(0, Typed::Menu);
+            shows_menu(two, true);
+        }
+        settle(two, why);
+        for keys in keys.chunk_by(|a, b| matches!((a, b), (Key::Char(_), Key::Char(_)))) {
+            two.keys(0, keys);
+            settle(two, why);
+        }
+        risen(two.views.menu().unwrap())
+    }
+
+    /// Waits until nothing new comes of what was pressed, and of what the system replies to that, for its part
+    /// ([`replies`]), and what is on the page then can be pressed. What the menu asked for.
+    fn settle(two: &mut Two, why: wifi::Failure) -> Vec<wifi::Request> {
+        let asked = [(); 2].map(|()| {
+            let since = Instant::now();
+            two.until(|_, _| since.elapsed() > HELD + TWICE);
+            replies(&mut two.views, why)
+        });
+        asked.concat()
+    }
+
+    /// Tells `views` of a radio, connected or not.
+    fn has_radio(views: &Views, connected: bool) {
+        use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
+        let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
+        let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
+        views.network(Some(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 })));
+        if connected {
+            views.network(Some(Event::Connected { interface }));
+        }
+    }
+
+    /// Does the system's part for the menu's Wi-Fi: some networks are heard, one of them joined, and none is joined
+    /// anew, for the reason `why`. What was asked for.
+    fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
+        use wifi::Security::{Open, Wpa2, Wpa3};
+        let mut asked = Vec::new();
+        let ids = |request| {
+            let Request::Wifi(request) = request else { panic!("{request:?}") };
+            asked.push(request);
+            Ok::<_, ()>(asked.len() as u32)
+        };
+        views.asks(ids).unwrap();
+        let networks = [
+            ("Chestnut Lane 12", Wpa3, 4, true),
+            ("Upstairs", Wpa2, 3, false),
+            ("Corner Cafe Guests", Open, 3, false),
+            ("Workshop", Wpa3, 1, true),
+            ("Garden House", Wpa2, 1, false),
+        ];
+        let heard = networks.map(|(name, security, strength, known)| wifi::Network {
+            name: name.as_bytes().to_vec().try_into().unwrap(),
+            security,
+            strength: Some(strength),
+            known,
+            joined: strength == 4,
+        });
+        for (id, request) in (1..).zip(&asked) {
+            views.replied(
+                id,
+                match request {
+                    wifi::Request::List => Reply::Networks(heard.to_vec()),
+                    wifi::Request::Join { .. } => Reply::Wifi(why),
+                    _ => Reply::Ok,
+                },
+            );
+        }
+        asked
+    }
+
+    /// A network is picked and joined by the keys alone, its password typed where the focus is, and each reply goes to
+    /// what it is for. Nothing but the menu shows while the password is typed. Escape goes back a page at a time, and
+    /// closes the menu from its first. Each page has the focus as it comes.
+    #[test]
+    fn a_network_is_joined_by_the_keys() {
+        let (mut two, _) = with_menu();
+        has_radio(&two.views, false);
+        two.views.typed(0, Typed::Menu);
+        shows_menu(&mut two, true);
+        settle(&mut two, wifi::Failure::WrongPassword);
+        let mut press = |keys: &[Key]| {
+            two.keys(0, keys);
+            let asked = settle(&mut two, wifi::Failure::WrongPassword);
+            (asked, [two.views.open_menu().is_some(), two.views.is_menu_alone()])
+        };
+        let [closed, open, alone] = [[false, false], [true, false], [true, true]];
+        assert_eq!(press(&[Key::Tab, Key::Enter]), (vec![wifi::Request::List], open));
+        // One that is known, and from there back with what has the focus.
+        assert_eq!(press(&[Key::Tab, Key::Enter]), (vec![], open));
+        assert_eq!(press(&[Key::Enter]), (vec![], open));
+        assert_eq!(press(&[Key::Tab, Key::Tab, Key::Enter]), (vec![], alone));
+        let name = wifi::Name::try_from(b"Upstairs".to_vec()).unwrap();
+        for (typed, all) in [("seven brown", "seven brown"), (" hens", "seven brown hens")] {
+            let password = wifi::Password::try_from(all.to_string()).ok();
+            let keys: Vec<_> = typing(typed).into_iter().chain([Key::Enter]).collect();
+            let joins = wifi::Request::Join { name: name.clone(), password, hidden: false };
+            assert_eq!(press(&keys), (vec![joins], alone));
+        }
+        for shows in [open, open, closed] {
+            assert_eq!(press(&[Key::Escape]), (vec![], shows));
+        }
+    }
+
+    /// A password that the user has shown is not to be heard either: the microphone stays closed as they pick its
+    /// field, and as the menu closes over it, either way.
+    #[test]
+    fn a_password_that_shows_is_not_spoken() {
+        for by_key in [true, false] {
+            let (mut two, _) = with_menu();
+            let _ear = Ear::new(&two.views.voice, || ());
+            has_radio(&two.views, false);
+            two.views.typed(0, Typed::Menu);
+            shows_menu(&mut two, true);
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
+                two.keys(0, keys);
+                settle(&mut two, wifi::Failure::NotHeard);
+            }
+            two.keys(0, &[Key::BackTab, Key::Select]);
+            settle(&mut two, wifi::Failure::NotHeard);
+            assert!(two.views.is_menu_alone() && two.views.marker(Instant::now()).is_none());
+            if by_key {
+                two.views.typed(0, Typed::Menu);
+            } else {
+                assert!(two.views.select_menu(None, None));
+            }
+            let since = Instant::now();
+            two.until(|two, _| {
+                assert!(two.views.marker(Instant::now()).is_none());
+                since.elapsed() > 2 * HELD
+            });
+        }
+    }
+
+    /// Waits until the menu shows open, or closed, which is only the sign.
+    fn shows_menu(two: &mut Two, open: bool) {
+        let is_under = |&([[_, top], _], _): &(Rect, f32)| top > CLEAR;
+        two.until(|two, _| two.views.menu().unwrap().levels[0].surfaces.iter().any(is_under) == open);
+        assert_eq!(two.views.open_menu().is_some(), open);
+    }
+
+    /// While the menu is open the keys are for it alone. Meta+S and Escape close it, and then they are for the panel
+    /// ahead, whichever the user typed in before, and go on in its field. It opens each time with the focus on its sign,
+    /// and that is the only one that shows.
+    #[test]
+    fn the_keys_are_for_the_menu_while_it_is_open() {
+        let (mut two, _) = with_menu();
+        two.keys(0, &[Key::Char('a')]);
+        two.gets(0, "a", 0);
+        let focuses =
+            |two: &Two| [two.views.menu(), two.views.shown()[0].clone()].map(|shown| has_focus(&shown.unwrap()));
+        let keys = [Key::Escape, Key::Enter].map(|key| Typed::Key { key, repeat: false });
+        for close in keys.into_iter().chain([Typed::Menu]) {
+            two.views.typed(0, Typed::Menu);
+            shows_menu(&mut two, true);
+            assert!(two.views.gaze(0, None));
+            two.until(|two, _| focuses(two) == [true, false]);
+            two.keys(0, &[Key::Char('b')]);
+            two.views.typed(0, close);
+            shows_menu(&mut two, false);
+            assert!(two.views.gaze(0, None));
+            two.until(|two, _| focuses(two) == [false, true]);
+        }
+        two.keys(1, &[Key::Char('c')]);
+        two.gets(1, "c", 0);
+        two.views.typed(1, Typed::Menu);
+        shows_menu(&mut two, true);
+        two.views.typed(1, Typed::Menu);
+        two.keys(0, &[Key::Char('d')]);
+        two.gets(0, "ad", 0);
+    }
+
+    /// Whether the focus shows on what is `shown`.
+    fn has_focus(shown: &Shown) -> bool {
+        shown.levels[0].rising.iter().any(|(raised, _)| raised.most > raised.rest)
+    }
+
+    /// The menu's sign, while it is closed, has the focus only while the user looks at it.
+    #[test]
+    fn the_sign_has_the_focus_only_as_it_is_looked_at() {
+        let (mut two, sign) = with_menu();
+        for aim in [Some(sign), None] {
+            two.views.gaze_menu(0, aim);
+            two.until(|two, _| has_focus(&two.views.menu().unwrap()) == aim.is_some());
+        }
+    }
+
+    /// A select on the sign opens the menu, and closes it; one beside it closes it too, and does nothing else. With it
+    /// closed one beside it is for what is there.
+    #[test]
+    fn a_select_beside_the_menu_closes_it() {
+        let (mut two, sign) = with_menu();
+        assert!(!two.views.select_menu(None, None));
+        for close in [Some(sign), None] {
+            assert!(two.views.select_menu(Some(sign), None));
+            shows_menu(&mut two, true);
+            assert!(two.views.select_menu(close, None));
+            shows_menu(&mut two, false);
+        }
+        assert!(!two.views.select_menu(None, None));
+    }
+
+    /// The menu goes with the panel ahead, open or not.
+    #[test]
+    fn the_menu_goes_with_the_panel_ahead() {
+        let (mut two, _) = with_menu();
+        let beside = |two: &Two| two.views.menu().unwrap().levels[0].panel;
+        assert_eq!(beside(&two), Stand::of_menu(0));
+        two.views.typed(0, Typed::Menu);
+        two.views.gaze_menu(1, None);
+        two.until(|two, _| beside(two) == Stand::of_menu(1));
+        shows_menu(&mut two, true);
+    }
+
+    /// The menu has no part for a microphone that isn't there; and its sign says that it is muted. While it is open
+    /// Ctrl+Space mutes it, and no more.
+    #[test]
+    fn the_menu_says_that_the_microphone_is_muted() {
+        let (mut two, _) = with_menu();
+        let signs = |two: &Two| two.views.menu().unwrap().levels[0].ink.len();
+        let one = signs(&two);
+        let _ear = Ear::new(&two.views.voice, || ());
+        for (muted, more) in [(true, true), (false, false)] {
+            two.views.voice.mute(muted);
+            two.views.gaze_menu(0, None);
+            two.until(|two, _| (signs(two) > one) == more);
+        }
+        two.views.typed(0, Typed::Menu);
+        for muted in [true, false] {
+            two.views.typed(0, Typed::speak(false));
+            assert_eq!(two.views.voice.is_muted(), muted);
         }
     }
 
@@ -8297,7 +8760,11 @@ pub(crate) mod tests {
 
     /// What the view shows, all risen to where it rests.
     fn rested(steps: &Steps) -> Shown {
-        let mut shown = lock(&steps.viewer.shared).shown.clone();
+        risen(lock(&steps.viewer.shared).shown.clone())
+    }
+
+    /// What is `shown`, all risen so.
+    fn risen(mut shown: Shown) -> Shown {
         let at_rest = |level: &Level| {
             let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();
             Level { rose: Went::default(), rising, ..level.clone() }
