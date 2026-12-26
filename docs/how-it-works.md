@@ -801,8 +801,8 @@ An update bundle is one file, read from the start of a disk:
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
 the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
 half the lease on it asks for the lease again. If none is given by its end, or its server
-refuses, the address goes, and with it the routes, and it starts over. An interface that
-has an address already, as in a container, is left as it is.
+refuses, the addresses go, IPv6's too, and with them the routes, and it starts over. An
+interface that has an address already, as in a container, is left as it is.
 
 Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
@@ -830,11 +830,16 @@ The system joins the networks whose password it has (`/qdos/secrets`, under "Tru
 there are none, no radio listens. Then each wireless interface listens on every channel that the
 rules for the radio leave open, until a known network is heard, with a wait between two looks of
 1 s and up to 32 s. It tries the strongest three access points of each known network, and is
-configured as an Ethernet interface is once one let it in. When that connection ends, the
-interface is taken down, so that no address of the network is left, and listens again. Only
-networks with a WPA2 password count, as nothing would prove that an open one is ours. A radio
-that listens sends nothing, so nobody learns that we are there. The log never names a network,
-as that would tell where the device is.
+configured as an Ethernet interface is once one let it in. When a connection ends, it joins the
+same access point again at once, and keeps its addresses if that takes no more than 3 s. The
+apps see the link go and come, but stay connected. As there may be another network behind the
+access point by now, a server is asked whether the lease still counts. If joining fails, the
+interface is taken down, so that no address of the network is left, and listens again. It also
+does so if the connection after such a quick return lasts less than a minute: an access point
+that keeps sending us away would keep us from the others. Only networks with a WPA2 password
+count, as nothing would prove that an open one is ours. A radio that listens sends nothing, so
+nobody learns that we are there. The log never names a network, as that would tell where the
+device is.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as

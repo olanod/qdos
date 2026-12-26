@@ -344,9 +344,11 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// Of two simulated radios one is an access point, out of the system's sight. Once the system
 /// knows its network it joins that with the other, gets an address, and stays in it as the access
 /// point changes the key of its frames to all. Once the access point is stopped it is out of the
-/// network, has no address of it any more, and joins it again as that is back. It doesn't
-/// listen before, and doesn't join an access point with the network's name that lacks its
-/// password, but the next one. Its log never has the password, or the key made of it.
+/// network, has no address of it any more, and joins it again as that is back. Sent away for a
+/// moment, it is back at once with the same addresses, and stays connected; but if there is another
+/// network behind the access point by then, it takes nothing of the old one along. It doesn't
+/// listen before it knows the network, and doesn't join an access point with the network's name that
+/// lacks its password, but the next one. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -361,48 +363,50 @@ fn a_known_network_is_joined() {
         "Configured wlan0 via DHCP: 10.9.0.2/24",
         "granted: got: connected wlan0",
     ];
-    // The access point stops after five leases, and comes back.
-    let lost = ["wlan0: out of the network after ", "granted: got: disconnected wlan0"];
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
-    // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all don't
-    // come through.
-    let (new_key, lease) = ("WPA: group key handshake completed", "udhcpd: sending ACK to 10.9.0.2");
+    let addresses = [
+        "addresses in the network: 10.9.0.2 20010db8",
+        "addresses after it: .",
+        "addresses back in it: 10.9.0.2 20010db8",
+    ];
+    let moved = ["wlan0 is not configured: DHCP NAK", "Configured wlan0 via DHCP: 10.9.1.2/24"];
+    // How often it joins, is out of the network, and the app is told that it is connected, and isn't.
+    let events = [joined[0], "wlan0: out of the network after ", joined[2], "granted: got: disconnected wlan0"];
+    let counts = |log: &str| events.map(|line| log.matches(line).count());
     // In the first boot the system gets to know the network, for the next ones.
-    for (boot, password, wanted) in [
-        (0, "", vec![]),
-        (1, "", [&heard[..], &refused, &joined].concat()),
+    for (boot, (word, wanted, times)) in [
+        ("", vec![], [0; 4]),
+        ("", [&heard[..], &refused, &joined, &addresses].concat(), [3, 2, 2, 1]),
         // Not the impostor alone is tried.
-        (2, "password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat()),
-    ] {
-        let words = format!("rdinit=/apps/granted {password}");
+        ("password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat(), [0; 4]),
+        ("moves=1", [&heard[..], &refused, &joined, &moved].concat(), [2, 1, 2, 1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let words = format!("rdinit=/apps/granted {word}");
         let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
         let wanted = [&both, &wanted[..]].concat();
         if vm.booted() {
-            // A look takes 4 s, and two are needed if the first begins before the access point opens.
-            // One that lacks the password takes 5 s.
-            vm.wait_until(Duration::from_secs(45), |log| wanted.iter().all(|line| log.contains(line)));
-            if boot == 1 {
-                let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
-                vm.wait_until(Duration::from_secs(40), stopped);
-                let log = vm.log();
-                assert!(stopped(&log), "the access point's end is not noticed");
-                let count = |what| log.matches(what).count();
-                let has = |line: &str| log.lines().any(|l| l.contains(line));
-                assert!(has("addresses in the network: 10.9.0.2 20010db8"), "it didn't have both addresses");
-                assert!(has("addresses after it: ."), "an address outlives the network");
-                assert!(count(new_key) >= 5 && count(lease) >= 5, "no new keys, or no new leases");
-                let again = |log: &str| joined.iter().all(|line| log.matches(line).count() == 2);
-                vm.wait_until(Duration::from_secs(60), again);
-                assert!(again(&vm.log()), "the network is not joined again");
-            }
+            // A look takes 4 s, one that lacks the password 5 s, and a lease is given every 6 s.
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && counts(log) == times;
+            vm.wait_until(Duration::from_secs(120), done);
             vm.end("ctrl-alt-delete");
         }
         vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
         vm.check(&wanted, &[]);
         let log = vm.log();
+        assert_eq!(counts(&log), times, "in boot {boot}");
         assert_eq!(log.contains("listens for"), boot > 0);
-        assert_eq!(log.matches(joined[0]).count(), if boot == 1 { 2 } else { 0 });
-        assert!(lost.iter().all(|line| log.matches(line).count() == usize::from(boot == 1)));
+        if boot == 1 {
+            // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all
+            // don't come through.
+            let keys = log.matches("WPA: group key handshake completed").count();
+            assert!(keys >= 5, "no new keys");
+        }
+        if let Some((_, after)) = log.split_once(moved[0]) {
+            assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
+        }
         // The first bytes of the network's key.
         for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
             let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());

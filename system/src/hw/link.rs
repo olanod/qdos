@@ -10,7 +10,7 @@ use qdos::network::LinkState;
 
 use crate::{
     netlink::{attr, attrs, messages},
-    network::link::set_link,
+    network::link::{IFF_UP, set_link},
 };
 
 const RTM_NEWLINK: u16 = 16;
@@ -37,13 +37,13 @@ pub fn listen(protocol: Option<Protocol>, group: u32) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
-/// The index of the interface that `message` tells of, and its state; none if the message is
-/// another, such as of a radio that heard something.
-pub fn parse(message: &[u8]) -> Option<(u32, LinkState)> {
+/// The index of the interface that `message` tells of, its state, and whether it is up, as it is
+/// until it is taken down; none if the message is another, such as of a radio that heard something.
+pub fn parse(message: &[u8]) -> Option<(u32, LinkState, bool)> {
     let (kind, message) = messages(message).next()?;
     // ifinfomsg: family(1) + pad(1) + type(2) + index(4) + flags(4) + change(4)
     let (about, rest) = message.split_first_chunk::<16>()?;
-    let [_, _, _, _, a, b, c, d, ..] = *about;
+    let [_, _, _, _, a, b, c, d, e, f, g, h, ..] = *about;
     let (_, state) = attrs(rest).find(|(attr, _)| kind == RTM_NEWLINK && *attr == IFLA_OPERSTATE)?;
     let state = match *state.first()? {
         IF_OPER_UNKNOWN => LinkState::Unknown,
@@ -51,7 +51,7 @@ pub fn parse(message: &[u8]) -> Option<(u32, LinkState)> {
         IF_OPER_UP => LinkState::Up,
         _ => LinkState::Down,
     };
-    Some((u32::from_ne_bytes([a, b, c, d]), state))
+    Some((u32::from_ne_bytes([a, b, c, d]), state, u32::from_ne_bytes([e, f, g, h]) & IFF_UP != 0))
 }
 
 /// From now on a link of the interface, once it has one, counts as dormant until
@@ -79,15 +79,18 @@ mod tests {
     #[test]
     fn a_state_is_read_from_the_kernels_message() {
         let message = |kind: u16, attrs: &[u8]| {
-            let about = [&[0; 4][..], &7u32.to_ne_bytes(), &[0; 8]].concat();
+            let about = [&[0; 4][..], &7u32.to_ne_bytes(), &0x1043u32.to_ne_bytes(), &[0; 4]].concat();
             let len = 32 + attrs.len() as u32;
             [&len.to_ne_bytes()[..], &kind.to_ne_bytes(), &[0; 10], &about, attrs].concat()
         };
         let state = |state: u8| [attr(3, b"wlan0\0"), attr(IFLA_OPERSTATE, &[state])].concat();
-        assert_eq!(parse(&message(RTM_NEWLINK, &state(6))), Some((7, LinkState::Up)));
-        assert_eq!(parse(&message(RTM_NEWLINK, &state(5))), Some((7, LinkState::Dormant)));
-        assert_eq!(parse(&message(RTM_NEWLINK, &state(3))), Some((7, LinkState::Down)));
-        assert_eq!(parse(&message(RTM_NEWLINK, &state(0))), Some((7, LinkState::Unknown)));
+        assert_eq!(parse(&message(RTM_NEWLINK, &state(6))), Some((7, LinkState::Up, true)));
+        assert_eq!(parse(&message(RTM_NEWLINK, &state(5))), Some((7, LinkState::Dormant, true)));
+        assert_eq!(parse(&message(RTM_NEWLINK, &state(3))), Some((7, LinkState::Down, true)));
+        assert_eq!(parse(&message(RTM_NEWLINK, &state(0))), Some((7, LinkState::Unknown, true)));
+        let mut down = message(RTM_NEWLINK, &state(2));
+        down[24] = 0;
+        assert_eq!(parse(&down), Some((7, LinkState::Down, false)));
         assert_eq!(parse(&message(RTM_NEWLINK + 1, &state(6))), None);
         assert_eq!(parse(&message(RTM_NEWLINK, &attr(3, b"wlan0\0"))), None);
         assert_eq!(parse(&message(RTM_NEWLINK, &state(6))[..20]), None);

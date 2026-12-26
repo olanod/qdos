@@ -38,7 +38,7 @@ pub const ELEMENTS_MAX: usize = 8 << 10;
 const NAME_MAX: usize = 32;
 
 /// An access point as a scan heard it.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     /// It takes no frames in the clear: the bit "privacy" of its capabilities.
     pub private: bool,

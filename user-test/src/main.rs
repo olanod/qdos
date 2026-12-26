@@ -21,15 +21,19 @@ use std::{
     collections::BTreeMap,
     fmt::Display,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Lines},
     iter,
     net::{Ipv6Addr, SocketAddrV6, TcpStream},
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
+        unix::{
+            fs::MetadataExt,
+            net::{UnixDatagram, UnixStream},
+            process::CommandExt,
+        },
     },
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStderr, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -761,7 +765,12 @@ fn first() -> std::io::Error {
     let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
-        .and_then(|()| fs::write("/dhcp-server.conf", include_str!("dhcp-server.conf")));
+        .and_then(|()| {
+            [0, 1].into_iter().try_for_each(|network| {
+                let conf = include_str!("dhcp-server.conf").replace("NETWORK", &network.to_string());
+                fs::write(format!("/dhcp-server-{network}.conf"), conf)
+            })
+        });
     if let Err(e) = written {
         return e;
     }
@@ -776,32 +785,49 @@ fn first() -> std::io::Error {
     }
 }
 
-/// Runs the access point, stops it once it has given out five leases, and opens it again. With
-/// each lease it announces an IPv6 router. Prints the system's addresses in its network before
-/// it stops and after, as `addresses …: …`.
+/// Runs the access point, stops it with its fifth lease, opens it again, and has it send the system
+/// away with the seventh. Prints the system's addresses in its network before it stops, after, and
+/// once the system was sent away, as `addresses …: …`. With `moves` on the kernel command line it
+/// sends the system away with the second lease, and has another network behind it then. Until it
+/// does it announces an IPv6 router with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
     open("/impostor.conf")?;
-    let (mut server, mut access_point) = (serve_addresses()?, open("/access-point.conf")?);
-    let mut leases = 0;
-    for line in BufReader::new(server.stderr.take().unwrap()).lines() {
+    let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
+    let moves = std::env::var_os("moves").is_some();
+    let away = if moves { 2 } else { 7 };
+    let (mut leases, mut last) = (0, None::<Instant>);
+    while let Some(line) = lines.next() {
         let line = line?;
         println!("{line}");
-        if !line.contains("sending ACK") {
+        // One is given twice if the first answer was slow.
+        if !line.contains("sending ACK") || last.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
             continue;
         }
+        last = Some(Instant::now());
         leases += 1;
-        // Once it was stopped its interface may be down.
-        if leases <= 5 {
+        if leases < away {
             announce_router()?;
         }
-        if leases == 5 {
+        if leases == away {
+            if moves {
+                server.kill()?;
+                server.wait()?;
+                (server, lines) = serve_addresses(1)?;
+            }
+            // What `hostapd_cli` would send.
+            UnixDatagram::unbound()?.send_to(b"DEAUTHENTICATE 02:00:00:00:00:00", "/run/hostapd/wlan2")?;
+        }
+        if leases == away + 1 {
+            println!("addresses back in it: {}", addresses()?.join(" "));
+        }
+        if leases == 5 && !moves {
             println!("addresses in the network: {}", addresses()?.join(" "));
             kill_process(Pid::from_child(&access_point), Signal::TERM)?;
             access_point.wait()?;
-            // The system takes a moment to notice.
-            let end = Instant::now() + Duration::from_secs(5);
+            // The system keeps them for 3 s, and takes a moment to notice.
+            let end = Instant::now() + Duration::from_secs(10);
             while !addresses()?.is_empty() && Instant::now() < end {
                 thread::sleep(Duration::from_millis(50));
             }
@@ -840,13 +866,20 @@ fn addresses() -> std::io::Result<Vec<String>> {
 /// The password of the access point.
 const PASSWORD: &str = "only for tests";
 
-/// Gives `wlan2` an address, and has a DHCP server give one to who joins.
-fn serve_addresses() -> std::io::Result<Child> {
-    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan2"]).status()?;
-    if !set.success() {
-        return Err(std::io::Error::other(format!("ip: {set}")));
+/// Gives `wlan2` the address 10.9.`network`.1, and has a DHCP server give one to who joins. Returns
+/// that, and what it says.
+fn serve_addresses(network: u8) -> std::io::Result<(Child, Lines<BufReader<ChildStderr>>)> {
+    let address = format!("10.9.{network}.1/24");
+    for args in [&["flush"][..], &["add", &address]] {
+        let set = Command::new("/bin/busybox").args(["ip", "address"]).args(args).args(["dev", "wlan2"]).status()?;
+        if !set.success() {
+            return Err(std::io::Error::other(format!("ip: {set}")));
+        }
     }
-    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).stderr(Stdio::piped()).spawn()
+    let mut server = Command::new("/bin/busybox-extras");
+    let mut server = server.args(["udhcpd", "-f", &format!("/dhcp-server-{network}.conf")]).stderr(Stdio::piped()).spawn()?;
+    let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+    Ok((server, lines))
 }
 
 /// Gets a network namespace of its own, moves the radio of `wlan1` there, and gives it a second

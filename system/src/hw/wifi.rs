@@ -35,9 +35,9 @@ use self::{
     join::{Ended, join},
     nl80211::{AccessPoint, Nl80211},
 };
-use super::{confined_cgroup, secrets::Secrets};
+use super::{confined_cgroup, link, secrets::Secrets};
 use crate::{
-    child::{Backoff, Child, Exit},
+    child::{Backoff, Child, Exit, STABLE},
     network::link::set_link_up,
 };
 
@@ -142,14 +142,31 @@ fn keep_first(known: &mut Vec<Heard>) {
 async fn join_one(info: &InterfaceInfo, mut known: Vec<Heard>) -> Duration {
     keep_first(&mut known);
     for Heard { network, access_point } in known {
-        // A task of its own, as above.
-        let joined = tokio::spawn(join(info.clone(), network.name, access_point)).await;
-        let Ended { after, why } = joined.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) });
-        if !after.is_zero() {
+        let (mut lasted, mut again) = (Duration::ZERO, false);
+        loop {
+            // A task of its own, as above.
+            let joined = tokio::spawn(join(info.clone(), network.name.clone(), access_point.clone())).await;
+            let Ended { after, why } = joined.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) });
+            if after.is_zero() {
+                warn!("{}: a known network is not joined: {why}", info.name);
+                break;
+            }
             warn!("{}: out of the network after {} s: {why}", info.name, after.as_secs());
-            return after;
+            lasted = after;
+            // At the same access point, without a look: if that lets us in soon, the interface still
+            // has its addresses. But one that ends us each time is not to keep us from the others.
+            if again && after < STABLE {
+                break;
+            }
+            again = true;
         }
-        warn!("{}: a known network is not joined: {why}", info.name);
+        // Before any other network, so that no address of this one is left.
+        if let Err(e) = link::set_down(info.index).await {
+            warn!("{}: not taken down after the connection: {e}", info.name);
+        }
+        if !lasted.is_zero() {
+            return lasted;
+        }
     }
     Duration::ZERO
 }
