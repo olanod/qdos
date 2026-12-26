@@ -1,0 +1,179 @@
+//! What must stay secret, such as the password of a Wi-Fi network. A secret belongs to an
+//! owner, who reaches only its own, by their names.
+//!
+//! Each owner has one file, replaced whole, so a power cut leaves the old one or the new one.
+//! The file isn't encrypted yet: only the system process can read it, but so can whoever holds
+//! the disk.
+
+use std::{
+    collections::BTreeMap,
+    io::{self, ErrorKind},
+    path::PathBuf,
+};
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::storage;
+
+/// A secret. It is wiped from memory when it is dropped. It has no `Debug`, so that it can't end
+/// up in a log.
+#[derive(Serialize, Deserialize)]
+pub struct Secret(Zeroizing<Vec<u8>>);
+
+impl Secret {
+    pub fn new(value: Vec<u8>) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    /// The value itself, not to be copied or shown.
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The secrets of one owner.
+pub struct Secrets {
+    dir: PathBuf,
+    owner: &'static str,
+}
+
+impl Secrets {
+    /// The owner is named in the code, never by what comes from outside.
+    pub fn of(owner: &'static str) -> Self {
+        Self { dir: "/qdos/secrets".into(), owner }
+    }
+
+    pub fn names(&self) -> io::Result<Vec<Vec<u8>>> {
+        Ok(self.load()?.into_keys().collect())
+    }
+
+    pub fn get(&self, name: &[u8]) -> io::Result<Option<Secret>> {
+        Ok(self.load()?.remove(name))
+    }
+
+    /// Keeps the secret, in place of one of the same name, and returns once it is on the disk.
+    /// If the file is damaged this fails, and leaves it as it is, for what may still be in it.
+    pub fn set(&self, name: &[u8], secret: Secret) -> io::Result<()> {
+        let mut all = self.load()?;
+        all.insert(name.to_vec(), secret);
+        let bytes = Zeroizing::new(storage::encode(&all));
+        if bytes.len() > storage::RECORD_MAX {
+            return Err(io::Error::other(format!("{} has too many secrets", self.owner)));
+        }
+        storage::replace(&self.dir, self.owner, &bytes)
+    }
+
+    fn load(&self) -> io::Result<BTreeMap<Vec<u8>, Secret>> {
+        let Some(bytes) = storage::read_private(&self.dir, self.owner, storage::RECORD_MAX)?.map(Zeroizing::new) else {
+            return Ok(BTreeMap::new());
+        };
+        storage::decode(&bytes)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, format!("the secrets of {} are damaged", self.owner)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    use super::*;
+
+    fn store(test: &str, owner: &'static str) -> Secrets {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-secrets").join(test);
+        Secrets { dir, owner }
+    }
+
+    /// The store of a test, with nothing in it.
+    fn empty(test: &str) -> Secrets {
+        let store = store(test, "wifi");
+        let _ = fs::remove_dir_all(&store.dir);
+        fs::create_dir_all(store.dir.parent().unwrap()).unwrap();
+        store
+    }
+
+    fn set(store: &Secrets, name: &[u8], value: &str) {
+        store.set(name, Secret::new(value.into())).unwrap();
+    }
+
+    fn get(store: &Secrets, name: &[u8]) -> Option<String> {
+        store.get(name).unwrap().map(|secret| String::from_utf8(secret.expose().to_vec()).unwrap())
+    }
+
+    #[test]
+    fn a_secret_is_kept_by_its_name() {
+        let store = empty("kept");
+        assert!(store.names().unwrap().is_empty());
+        assert_eq!(get(&store, b"home"), None);
+        // A network's name can be any bytes.
+        let named = [(&b"home"[..], "first"), (b"../\0\xff", "other"), (b"home.new", "third"), (b"home", "second")];
+        for (name, value) in named {
+            set(&store, name, value);
+        }
+        assert_eq!(get(&store, b"home").as_deref(), Some("second"));
+        assert_eq!(get(&store, b"../\0\xff").as_deref(), Some("other"));
+        assert_eq!(store.names().unwrap(), [&b"../\0\xff"[..], b"home", b"home.new"]);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&store.dir), mode(&store.dir.join("wifi"))), (0o700, 0o600));
+        assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_owner_reaches_only_its_own() {
+        let (wifi, other) = (empty("owners"), store("owners", "other"));
+        set(&wifi, b"home", "of wifi");
+        assert_eq!(get(&other, b"home"), None);
+        assert!(other.names().unwrap().is_empty());
+        set(&other, b"home", "of the other");
+        assert_eq!(get(&wifi, b"home").as_deref(), Some("of wifi"));
+    }
+
+    /// The file as versions to come will find it.
+    #[test]
+    fn a_file_is_one_of_format_1() {
+        let store = empty("format");
+        set(&store, b"home", "key");
+        assert_eq!(fs::read(store.dir.join("wifi")).unwrap(), b"\x01\x01\x04home\x03key");
+    }
+
+    /// The new file is written beside the old one, but not yet renamed over it.
+    #[test]
+    fn a_power_cut_in_a_write_leaves_the_old_secrets() {
+        let store = empty("cut");
+        set(&store, b"home", "old");
+        for beside in [&b"\x01\x01\x04home\x03new"[..], b"\x01\x01\x04ho", b""] {
+            fs::write(store.dir.join("wifi.new"), beside).unwrap();
+            assert_eq!(get(&store, b"home").as_deref(), Some("old"));
+        }
+        set(&store, b"work", "new");
+        assert_eq!(get(&store, b"home").as_deref(), Some("old"));
+        assert!(!store.dir.join("wifi.new").exists());
+    }
+
+    #[test]
+    fn a_damaged_file_is_an_error_and_stays() {
+        let store = empty("damaged");
+        set(&store, b"home", "password");
+        let file = store.dir.join("wifi");
+        let good = fs::read(&file).unwrap();
+        for damaged in [&good[..good.len() - 1], &[&good[..], b"x"].concat(), &[&[2], &good[1..]].concat(), b""] {
+            fs::write(&file, damaged).unwrap();
+            for error in [
+                store.get(b"home").err().unwrap(),
+                store.names().unwrap_err(),
+                store.set(b"work", Secret::new(b"new".into())).unwrap_err(),
+            ] {
+                assert_eq!(error.to_string(), "the secrets of wifi are damaged");
+            }
+            assert_eq!(fs::read(&file).unwrap(), damaged);
+        }
+    }
+
+    #[test]
+    fn more_than_can_be_read_again_is_not_kept() {
+        let store = empty("many");
+        set(&store, b"home", "password");
+        assert!(store.set(b"big", Secret::new(vec![0; storage::RECORD_MAX])).is_err());
+        assert_eq!(get(&store, b"home").as_deref(), Some("password"));
+    }
+}

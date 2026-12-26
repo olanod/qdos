@@ -40,11 +40,12 @@ pub(crate) mod display;
 pub(crate) mod glasses;
 pub mod input;
 mod link;
-mod wifi;
+pub mod secrets;
 pub(crate) mod sound;
 pub(crate) mod storage;
 mod update;
 pub(crate) mod watchdog;
+mod wifi;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
 

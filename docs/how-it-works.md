@@ -875,6 +875,10 @@ the 512 strongest access points, each up to 8 KiB, and logs how many it left out
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
+  owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
+  process can read them, and it shows none in its log. They are not encrypted yet, so
+  whoever holds the card can read them.
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, what access points send, update bundles, disks' GPTs, the boot
