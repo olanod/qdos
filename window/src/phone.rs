@@ -144,8 +144,8 @@ pub fn edges() -> [f32; 4] {
 /// By how many quarters what the phone shows is turned.
 static QUARTERS: AtomicU32 = AtomicU32::new(0);
 
-/// Has [`edges`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the thread that is for what
-/// the phone shows knows them.
+/// Has [`edges`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the
+/// thread that is for what the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
@@ -205,7 +205,8 @@ fn follow() {
     // SAFETY: the looper is this thread's own, which never ends, and with it the queue; the manager and the sensor are
     // the phone's, for good. Either may be none.
     let (sensor, queue) = unsafe {
-        let looper = ALooper_prepare(0);
+        // A queue without a callback, as this is, wakes no looper that doesn't say so.
+        let looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as i32);
         let manager = ASensorManager_getInstance();
         if manager.is_null() {
             return;
@@ -224,7 +225,8 @@ fn follow() {
         unsafe { ASensorEventQueue_registerSensor(queue, sensor, EVERY, 0) };
         let (mut tilt, mut last) = (Tilt::default(), None);
         while FOLLOWS.load(Ordering::Relaxed) {
-            // SAFETY: the looper is this thread's, and may be told of nothing it asks for.
+            // It wakes as the sensor tells something, or a while later, to look whether that is still wanted.
+            // SAFETY: the looper is this thread's; what it could tell of why it woke isn't asked for.
             unsafe { ALooper_pollOnce(SOON.as_millis() as i32, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
             let mut event = MaybeUninit::<ASensorEvent>::uninit();
             // SAFETY: there is room for one event, which is there if it says so.
