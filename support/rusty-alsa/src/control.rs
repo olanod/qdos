@@ -164,7 +164,8 @@ const TENTH: f64 = 6000.0;
 
 impl Volume {
     /// The value that is heard as `percent` of the greatest, as `alsamixer` has it: 50 is
-    /// some 18 dB less than 100. Without a scale it is that much of the values.
+    /// some 18 dB less than 100. Without a scale it is that much of the values. The least value, if it is
+    /// silence, is only for 0: on a short scale others would come to it too.
     pub fn at(&self, percent: u8) -> i64 {
         let part = f64::from(percent.min(100)) / 100.0;
         let part = match self.curve() {
@@ -173,8 +174,9 @@ impl Volume {
             None => part,
         };
         let above = (part.clamp(0.0, 1.0) * self.length()).round();
+        let least = i64::from(percent > 0 && self.decibels.is_some_and(|decibels| decibels.mutes));
         // The float may be past the greatest, or past all.
-        self.min.saturating_add(above as i64).min(self.max.max(self.min))
+        self.min.saturating_add((above as i64).max(least)).min(self.max.max(self.min))
     }
 
     /// How loud `value` is heard, as [`at`](Self::at) has it.
@@ -255,7 +257,10 @@ mod tests {
     fn a_volume_is_set_as_it_is_heard() {
         // Half a dB a step, 100 dB in all: a tenth is 60 dB less, a half 18.
         let silent = volume(0, 200, Some((-10_000, 0, true)));
-        assert_eq!([0, 1, 10, 50, 100, 255].map(|percent| silent.at(percent)), [0, 0, 80, 164, 200, 200]);
+        assert_eq!([0, 1, 10, 50, 100, 255].map(|percent| silent.at(percent)), [0, 1, 80, 164, 200, 200]);
+        // 28 dB, on which a third as loud is less than the least value.
+        let short = volume(0, 151, Some((-2800, 0, true)));
+        assert_eq!([0, 1, 30, 33, 100].map(|percent| short.at(percent)), [0, 1, 1, 1, 151]);
         // The least value is heard, and is 0: the rest lies above it.
         let heard = volume(-10, 90, Some((-5000, 0, false)));
         assert_eq!([0, 30, 100].map(|percent| heard.at(percent)), [-10, 43, 90]);
