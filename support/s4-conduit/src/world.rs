@@ -19,6 +19,8 @@ const THING: &str = "qdos.thing";
 const MAJOR: u16 = 1;
 /// A thing's property, as a `Transform` of S4 is written. Its files are in S4's own.
 const POSE: &str = "pose";
+/// Whether that is from the eye wherever its world goes.
+const IN_SKY: &str = "in-sky";
 /// The name of the screen of its model that its child shows on.
 const SCREEN: &str = "screen";
 /// The clip that it plays, and the one after that, by their names; and a number, which changes for the clip to
@@ -295,6 +297,24 @@ impl<M> Thing<M> {
         Self(self.0.key(key))
     }
 
+    /// It stands in the sky, as a moon does: its pose is from the eye for good, not in the world. It keeps that place
+    /// and that size, in metres of the eye, however its world [`goes`], is turned or scaled, or follows as the user
+    /// [`pulled`] at it. So it is still against the sky, and looks as far away as that: a thing in the world, however
+    /// far, turns with the world and looks as near as what one turns.
+    ///
+    /// All else is as with any thing: also that a view on its [`screen`](Thing::screen) doesn't show while the world
+    /// goes elsewhere, though the thing stays still. It must not reach further than [`REACH`], though it may look much
+    /// larger and further away: from there both eyes see the same of it. Haze hides less of it the higher up it is, and
+    /// all of it as the world [`fades`]. What is nearer hides it, and it hides what is further off. It has no shade on
+    /// the floor.
+    ///
+    /// It is in its new place at once, as any thing with another pose: one that is to begin to stand here, or to end,
+    /// without a jump needs the pose there at which it shows now. That is its pose in the world, moved by the one from
+    /// which the world is seen; and the world has to be at rest.
+    pub fn in_sky(self) -> Self {
+        Self(self.0.prop(IN_SKY, Value::Bool(true)))
+    }
+
     /// Its model's screen of this name shows `view`: a few short lines, or a button. It fills that, cut by its outline,
     /// with some 18 characters across, and stands in its middle, up and down; if it is too high for that, its end is
     /// cut off. The user reads it only from near by: from further off, or far aside, and while the world goes
@@ -410,6 +430,8 @@ pub struct Named {
     pub files: Vec<Name>,
     /// Where it stands, if the app says a place.
     pub pose: Option<Pose>,
+    /// Whether that is from the eye, not in the world.
+    pub in_sky: bool,
     pub plays: Plays,
     /// The name of the screen that shows a view, and that.
     pub screen: Option<(String, WidgetInstance)>,
@@ -472,8 +494,8 @@ fn tells(world: &WidgetInstance, name: &str, value: Value) -> Option<UiEvent> {
     Some(UiEvent::Action { node: world.id, name, value })
 }
 
-fn asks(world: &WidgetInstance, name: &str) -> bool {
-    world.props.get(name) == Some(&Value::Bool(true))
+fn asks(node: &WidgetInstance, name: &str) -> bool {
+    node.props.get(name) == Some(&Value::Bool(true))
 }
 
 fn is(node: &WidgetInstance, kind: &str) -> bool {
@@ -509,7 +531,8 @@ fn named(node: &WidgetInstance) -> Named {
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
     let plays = Plays { clip: text(CLIP), then: text(THEN), again };
     let screen = text(SCREEN).zip(node.children.first().cloned());
-    Named { node: node.id, files: files(node), pose: node.props.get(POSE).and_then(pose), plays, screen }
+    let (pose, in_sky) = (node.props.get(POSE).and_then(pose), asks(node, IN_SKY));
+    Named { node: node.id, files: files(node), pose, in_sky, plays, screen }
 }
 
 fn name(file: &Value) -> Option<Name> {
