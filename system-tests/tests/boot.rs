@@ -382,8 +382,12 @@ fn a_known_network_is_joined() {
         ("", [&heard[..], &refused, &joined, &addresses].concat(), [3, 2, 2, 1]),
         // Not the impostor alone is tried.
         ("password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat(), [0; 4]),
-        // With WPA3 too, which it doesn't take then.
-        ("moves=1 wpa=both", [&heard[..], &refused, &joined, &moved, &["wpa_key_mgmt=WPA-PSK SAE"]].concat(), [2, 1, 2, 1]),
+        // With both it takes WPA3.
+        (
+            "moves=1 wpa=both",
+            [&heard[..], &refused_by_wpa3, &joined, &moved, &["wpa_key_mgmt=WPA-PSK SAE"]].concat(),
+            [2, 1, 2, 1],
+        ),
         ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses].concat(), [3, 2, 2, 1]),
         ("wpa=3 password=another-one", [&heard[..], &refused_by_wpa3].concat(), [0; 4]),
     ]
@@ -406,6 +410,8 @@ fn a_known_network_is_joined() {
         let log = vm.log();
         assert!(counts(&log) == times && tried(&log), "in boot {boot}: {:?}", counts(&log));
         assert_eq!(log.contains("listens for"), boot > 0);
+        // What an access point says of a failed handshake of WPA2.
+        assert!(boot < 3 || !log.contains("POSSIBLE-PSK-MISMATCH"), "WPA2 was tried in boot {boot}");
         if [1, 4].contains(&boot) {
             // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all
             // don't come through.

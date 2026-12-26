@@ -67,9 +67,11 @@ pub struct Network {
 pub enum Security {
     /// Not at all.
     Open,
-    /// By a password, as WPA2 has it, with AES-CCMP for every frame. Perhaps by WPA3 as well.
+    /// By a password, as WPA2 has it, with AES-CCMP for every frame. Perhaps by WPA3 as well, but
+    /// not as our radio and we can do it.
     Wpa2,
-    /// By a password, as WPA3 has it, alone.
+    /// By a password, as WPA3 has it. Perhaps by WPA2 as well, which
+    /// isn't tried then.
     Wpa3,
     /// In a way that we don't know: by accounts, by the broken WEP and TKIP, or by WPA3 with only
     /// its older way to use the password.

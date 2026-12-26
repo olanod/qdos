@@ -28,6 +28,7 @@ const GROUP_NAME: u16 = 1;
 const GROUP_ID: u16 = 2;
 
 /// The commands of nl80211, `linux/nl80211.h`.
+const GET_WIPHY: u8 = 1;
 const GET_SCAN: u8 = 32;
 const TRIGGER_SCAN: u8 = 33;
 const NEW_SCAN_RESULTS: u8 = 34;
@@ -50,6 +51,7 @@ const KEY_SEQ: u16 = 10;
 const WIPHY_FREQ: u16 = 38;
 const IE: u16 = 42;
 const BSS: u16 = 47;
+const SUPPORTED_COMMANDS: u16 = 50;
 const SSID: u16 = 52;
 const FRAME: u16 = 51;
 const AUTH_TYPE: u16 = 53;
@@ -65,7 +67,9 @@ const CIPHER_SUITES_PAIRWISE: u16 = 73;
 const CIPHER_SUITE_GROUP: u16 = 74;
 const WPA_VERSIONS: u16 = 75;
 const AKM_SUITES: u16 = 76;
+const FEATURE_FLAGS: u16 = 143;
 const AUTH_DATA: u16 = 156;
+const SPLIT_WIPHY_DUMP: u16 = 174;
 const BSS_BSSID: u16 = 1;
 const BSS_FREQUENCY: u16 = 2;
 const BSS_CAPABILITY: u16 = 5;
@@ -83,8 +87,9 @@ const PSK: u32 = 0x000f_ac02;
 const SAE: u32 = 0x000f_ac08;
 const CMAC: u32 = 0x000f_ac06;
 const PROTECTED: u32 = 1;
-/// The kind of authentication that is WPA3's exchange.
+/// The kind of authentication that is WPA3's exchange, and the feature of a radio that does it.
 const SAE_EXCHANGE: u32 = 4;
+const FEATURE_SAE: u32 = 1 << 5;
 /// The flag of a station whose data goes through.
 const AUTHORIZED: u32 = 1 << 1;
 
@@ -156,7 +161,13 @@ impl Nl80211 {
 
     /// The access points that the kernel knows of.
     pub async fn access_points(&self) -> io::Result<Vec<AccessPoint>> {
-        Ok(self.ask(GET_SCAN, DUMP, &[]).await?.iter().filter_map(|answer| access_point(answer)).collect())
+        let wpa3 = self.has_wpa3().await?;
+        Ok(self.ask(GET_SCAN, DUMP, &[]).await?.iter().filter_map(|answer| access_point(answer, wpa3)).collect())
+    }
+
+    /// Whether the radio can join by WPA3 as we do.
+    pub async fn has_wpa3(&self) -> io::Result<bool> {
+        Ok(has_wpa3(&self.ask(GET_WIPHY, DUMP, &[attr(SPLIT_WIPHY_DUMP, &[])]).await?))
     }
 
     /// What happens to the interface's connection from now on.
@@ -320,9 +331,19 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
     })
 }
 
-/// The access point that a message of the answer to `GET_SCAN` tells of. Its elements are not
-/// looked at.
-fn access_point(message: &[u8]) -> Option<AccessPoint> {
+/// Whether a radio, by the answers to `GET_WIPHY`, can do WPA3's exchange, and leaves it to us: one
+/// without `AUTHENTICATE` starts it itself, and asks for the messages.
+fn has_wpa3(answers: &[Vec<u8>]) -> bool {
+    let find = |kind| answers.iter().find_map(|answer| find(answer.get(4..)?, kind));
+    let features = find(FEATURE_FLAGS).and_then(|flags| flags.first_chunk()).map_or(0, |flags| u32::from_ne_bytes(*flags));
+    let authenticate = u32::from(AUTHENTICATE).to_ne_bytes();
+    let left = find(SUPPORTED_COMMANDS).is_some_and(|all| attrs(all).any(|(_, command)| command == authenticate));
+    left && features & FEATURE_SAE != 0
+}
+
+/// The access point that a message of the answer to `GET_SCAN` tells of, to a radio that can do
+/// `wpa3` or not. Its elements are not looked at.
+fn access_point(message: &[u8], wpa3: bool) -> Option<AccessPoint> {
     let bss = find(message.get(4..)?, BSS)?;
     Some(AccessPoint {
         address: *find(bss, BSS_BSSID)?.first_chunk()?,
@@ -330,6 +351,7 @@ fn access_point(message: &[u8]) -> Option<AccessPoint> {
         signal: find(bss, BSS_SIGNAL).and_then(|signal| signal.first_chunk()).map_or(i32::MIN, |s| i32::from_ne_bytes(*s)),
         entry: Entry {
             private: u16::from_ne_bytes(*find(bss, BSS_CAPABILITY)?.first_chunk()?) & PRIVACY != 0,
+            wpa3,
             elements: find(bss, BSS_ELEMENTS)?.to_vec(),
         },
     })
@@ -348,10 +370,25 @@ mod tests {
             attr(BSS_ELEMENTS, b"\0\x03one"),
             attr(BSS_SIGNAL, &(-4200i32).to_ne_bytes()),
         ];
-        let heard = access_point(&message(NEW_SCAN_RESULTS, &attr(BSS, &bss.concat()))).unwrap();
+        let heard = access_point(&message(NEW_SCAN_RESULTS, &attr(BSS, &bss.concat())), true).unwrap();
         assert_eq!((heard.address, heard.frequency, heard.signal), ([2, 0, 0, 0, 0, 2], 2437, -4200));
-        assert_eq!((heard.entry.private, &heard.entry.elements[..]), (true, &b"\0\x03one"[..]));
-        assert!(access_point(&message(NEW_SCAN_RESULTS, &[])).is_none());
+        assert_eq!((heard.entry.private, heard.entry.wpa3, &heard.entry.elements[..]), (true, true, &b"\0\x03one"[..]));
+        assert!(access_point(&message(NEW_SCAN_RESULTS, &[]), true).is_none());
+    }
+
+    /// The kernel's answer is in several parts.
+    #[test]
+    fn a_radio_has_wpa3_if_its_driver_leaves_that_to_us() {
+        let answers = |features: u32, commands: &[u8]| {
+            let command = |(at, &command): (usize, &u8)| attr(at as u16 + 1, &u32::from(command).to_ne_bytes());
+            let commands = commands.iter().enumerate().map(command).collect::<Vec<_>>().concat();
+            [vec![], attr(SUPPORTED_COMMANDS, &commands), attr(FEATURE_FLAGS, &features.to_ne_bytes())]
+                .map(|part| message(3, &part))
+        };
+        assert!(has_wpa3(&answers(FEATURE_SAE | 1, &[NEW_KEY, AUTHENTICATE, ASSOCIATE])));
+        assert!(!has_wpa3(&answers(!FEATURE_SAE, &[AUTHENTICATE])));
+        assert!(!has_wpa3(&answers(FEATURE_SAE, &[CONNECT])));
+        assert!(!has_wpa3(&[]));
     }
 
     /// An event of the kernel about the interface `index`.

@@ -47,13 +47,15 @@ pub const ELEMENTS_MAX: usize = 8 << 10;
 pub struct Entry {
     /// It takes no frames in the clear: the bit "privacy" of its capabilities.
     pub private: bool,
+    /// Our radio can join by WPA3.
+    pub wpa3: bool,
     /// Its elements, as it sent them.
     pub elements: Vec<u8>,
 }
 
 impl Message for Entry {
-    /// A bool, a length of up to 2 bytes, and the elements.
-    const MAX_LEN: usize = 3 + ELEMENTS_MAX;
+    /// Two bools, a length of up to 2 bytes, and the elements.
+    const MAX_LEN: usize = 4 + ELEMENTS_MAX;
 }
 
 /// What an entry says; none if it doesn't tell a name, as of a hidden network.
@@ -157,7 +159,7 @@ impl Entry {
         let security = match first(RSN) {
             Some(rsn) => {
                 let newer = first(RSNX).and_then(|rsnx| rsnx.first()).is_some_and(|bits| bits & HASH_TO_ELEMENT != 0);
-                by_password(rsn, newer).unwrap_or(Security::Other)
+                by_password(rsn, newer, self.wpa3).unwrap_or(Security::Other)
             }
             None if !self.private => Security::Open,
             None => Security::Other,
@@ -177,9 +179,9 @@ fn elements(mut bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
 }
 
 /// How an RSN element offers to join with a password and AES-CCMP: version 1, the cipher of the
-/// frames to all, those of the frames to one, and the ways to prove oneself. WPA2 goes first, and
-/// WPA3 needs the `newer` way from the password to a point, and proven orders.
-fn by_password(rsn: &[u8], newer: bool) -> Option<Security> {
+/// frames to all, those of the frames to one, and the ways to prove oneself. WPA3 needs the `newer`
+/// way from the password to a point, and proven orders. With both, it is WPA3 if the radio `can`.
+fn by_password(rsn: &[u8], newer: bool, can: bool) -> Option<Security> {
     let (version, rest) = rsn.split_first_chunk()?;
     let (to_all, rest) = rest.split_first_chunk()?;
     let (to_one, rest) = suites(rest)?;
@@ -187,10 +189,11 @@ fn by_password(rsn: &[u8], newer: bool) -> Option<Security> {
     if u16::from_le_bytes(*version) != 1 || *to_all != CCMP || !to_one.contains(&CCMP) {
         return None;
     }
-    if proofs.contains(&PSK) {
+    let wpa3 = newer && proofs.contains(&SAE) && proves_orders(rest);
+    if proofs.contains(&PSK) && !(wpa3 && can) {
         return Some(Security::Wpa2);
     }
-    (newer && proofs.contains(&SAE) && proves_orders(rest)).then_some(Security::Wpa3)
+    wpa3.then_some(Security::Wpa3)
 }
 
 /// Whether the end of an RSN element says that the access point proves its orders, those to all by

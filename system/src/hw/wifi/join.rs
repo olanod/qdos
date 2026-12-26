@@ -105,6 +105,9 @@ async fn stay(
 ) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
+    if way(&network) == Way::Wpa3 && !nl80211.has_wpa3().await? {
+        return Err(io::Error::new(ErrorKind::Unsupported, "its radio can't do WPA3, or not as we do"));
+    }
     // It was taken down after another network, and a socket of an interface that is down fails.
     set_link_up(info.index).await?;
     // Both before we connect, so that nothing is missed.

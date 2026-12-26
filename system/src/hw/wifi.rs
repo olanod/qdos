@@ -631,7 +631,7 @@ mod tests {
     use wifi::Entry;
 
     fn heard(elements: Vec<u8>, signal: i32) -> AccessPoint {
-        AccessPoint { address: [0; 6], frequency: 2437, signal, entry: Entry { private: false, elements } }
+        AccessPoint { address: [0; 6], frequency: 2437, signal, entry: Entry { private: false, wpa3: true, elements } }
     }
 
     fn named(name: &[u8]) -> Vec<u8> {
