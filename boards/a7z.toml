@@ -184,8 +184,9 @@ keys = [
 packages = ["u-boot-dlan17"]
 
 # The firmware of the Wi-Fi chip, an AIC8800D80, from Radxa's package of the driver. It comes
-# without any terms that would allow passing it on; the project's owner decided to include it
-# all the same. The driver takes the second file for a variant of the chip.
+# without terms from its maker; the package lists it under GPL-2, without a source. The
+# project's owner decided to include it all the same. The driver takes the second file for a
+# variant of the chip.
 [[file]]
 url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fmacfw_8800d80_u02.bin"
 size = 358072

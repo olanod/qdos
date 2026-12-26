@@ -319,8 +319,9 @@ display_modules: _a7z_kernel
 # Linux 7.3 (all at the commits below). It is built against the symbols of the release's own
 # kernel and modules, which its headers hold: so each module names what it needs, and a
 # symbol that is missing stops the build.
-# As the vendor builds it the driver doesn't tell the chip on which channels it must only listen, or
-# which are shared with radar. With CONFIG_RADAR_OR_IR_DETECT it does.
+# With CONFIG_RADAR_OR_IR_DETECT, which the vendor leaves off, the driver tells the chip on
+# which channels it must only listen, and which are shared with radar. A scan that names no
+# network, as ours, is then to listen on all.
 # Build the Wi-Fi chip's modules, which the kernel hasn't: target/a7z/{aic_load_fw,aic8800_fdrv}.ko.
 wifi_modules: _a7z_kernel
     let work = "{{ a7z_kernel }}/work"; \
@@ -330,12 +331,11 @@ wifi_modules: _a7z_kernel
     let radxa = [b6e136a9fe30a4babf0dde5ba9d02313e1c99c30 5a7b23b5e0b4f984718dedfa92bb4d85fa94be73]; \
     do $fetch $"($work)/aic8800" https://github.com/radxa-pkg/aic8800 $radxa; \
     do $fetch $"($work)/a7s-linux-lts" https://github.com/DockSeed/a7s-linux-lts [10a98f688f2d30723f40ce758c8195fd957e65af]; \
-    let shell = {|script| ^{{ a7z_kernel }}/build.sh shell bash -euc $script }; \
-    do $shell "ROOT_DIR=/work/a7s-linux-lts; for lib in common series aic8800; do . $ROOT_DIR/scripts/lib/$lib.sh; done; \
+    ^{{ a7z_kernel }}/build.sh shell bash -euc "ROOT_DIR=/work/a7s-linux-lts; for lib in common series aic8800; do . $ROOT_DIR/scripts/lib/$lib.sh; done; \
         aic8800_prepare_tree /work/aic8800 $ROOT_DIR/out-of-tree/aic8800/patches"; \
     git -C $"($work)/aic8800" show $"($radxa.1):debian/patches/fix-linux-7.3-usb-firmware-init-fs.patch" \
         | save -f $"($work)/aic8800/7.3.patch"; \
-    do $shell "patch -d /work/aic8800 -p1 --fuzz=0 --batch --forward -i 7.3.patch"; \
+    ^{{ a7z_kernel }}/build.sh shell patch -d /work/aic8800 -p1 --fuzz=0 --batch --forward -i 7.3.patch; \
     let headers = (http get --raw "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1-headers.tar.gz"); \
     if ($headers | hash sha256) != "dd9f2a9a92e1188db82851d76d0faa5f4afbfcdd6dadef2ae70ade4e1240deda" { error make { msg: "other headers than the release's" } }; \
     $headers | tar -xzO --wildcards "*/Module.symvers" | save -f $"($work)/obj/Module.symvers"; \
@@ -343,7 +343,7 @@ wifi_modules: _a7z_kernel
     just _a7z_make modules_prepare; \
     just _a7z_make $"M=/work/($driver)" CONFIG_RADAR_OR_IR_DETECT=y modules; \
     for module in [aic_load_fw aic8800_fdrv] { \
-        do $shell $"aarch64-linux-gnu-strip --strip-debug /work/($driver)/($module)/($module).ko"; \
+        ^{{ a7z_kernel }}/build.sh shell aarch64-linux-gnu-strip --strip-debug $"/work/($driver)/($module)/($module).ko"; \
         let built = $"target/a7z/($module).ko"; \
         cp $"($work)/($driver)/($module)/($module).ko" $built; \
         print $"($built): SHA-256 (open --raw $built | hash sha256)" \

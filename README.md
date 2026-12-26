@@ -100,5 +100,5 @@ Primary hardware target is **aarch64**; x86 QEMU is for dev testing.
 
 qdos is under the GPL-3.0 ([LICENSE](LICENSE)); [docs/how-it-works.md](docs/how-it-works.md) says what else
 holds for the parts with S4 or fonts in them. The A7Z's image has the firmware of its Wi-Fi
-chip too, which comes without any terms: that is to be settled before an image goes public
-([#236](https://github.com/olanod/qdos/issues/236)).
+chip too, which comes without terms from its maker: that is to be settled before an image
+goes public ([#236](https://github.com/olanod/qdos/issues/236)).
