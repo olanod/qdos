@@ -55,7 +55,10 @@
 //!
 //! The gaze moves the focus too ([`View::target`], [`Kept::rest_on`]). Only the gaze puts
 //! it on a pill. But when the app sends other items and the focused one goes, the focus goes
-//! to a pill of its scroll, if it has one, for the keys to go on from there.
+//! to a pill of its scroll, if it has one, for the keys to go on from there. When it switches off what
+//! has the focus, or takes that away, nothing has it: Enter and Space do nothing then, and Tab and the
+//! arrows go on from that place: Tab to what is there again, or else next, and Shift+Tab to what is
+//! before. The focus never comes back by itself, as another may be there by then.
 
 use std::collections::BTreeSet;
 
@@ -457,6 +460,9 @@ impl Layout {
     /// Where Tab goes from the focus, `way` down or up: into the next stop, or round to the
     /// first or the last.
     fn stop(&self, kept: &Kept, way: Way) -> Option<Target> {
+        if let Some(to) = self.beside_place(kept, way) {
+            return Some(to);
+        }
         // Each group once, though another may be in it.
         let mut seen = BTreeSet::new();
         let groups = self.presses(kept).into_iter().map(|press| press.group);
@@ -487,7 +493,8 @@ impl Layout {
     /// Where an arrow goes `way` from the focus in its group: to the next one there, or from a
     /// pill, or if it does not show in `view`, to the first that does.
     fn walk(&self, view: &View, kept: &Kept, way: Way) -> Option<Target> {
-        let (focus, group) = (kept.focus()?, self.group(kept));
+        let Some(focus) = kept.focus() else { return self.beside_place(kept, way) };
+        let group = self.group(kept);
         if matches!(focus.part, Part::Scroll(_)) || !view.shows(focus) {
             return first_shown(view, &group, way);
         }
@@ -497,6 +504,20 @@ impl Layout {
             Way::Down => at + 1,
         };
         group.get(to).copied()
+    }
+
+    /// The first target that `way` from the place where the focus was, if it was lost there: another stop is entered
+    /// as by Tab.
+    fn beside_place(&self, kept: &Kept, way: Way) -> Option<Target> {
+        let place = kept.place.as_ref().filter(|_| kept.focus().is_none())?;
+        let at = place.at(self)?;
+        let live = self.live(&self.stands(kept).0);
+        let mut presses = live.into_iter().filter_map(|(n, item)| Some((n, item.press.as_ref()?)));
+        let (_, to) = match way {
+            Way::Up => presses.rfind(|&(n, _)| n < at),
+            Way::Down => presses.find(|&(n, _)| n >= at),
+        }?;
+        if to.group == place.group { Some(to.target) } else { self.entry(to.group, kept) }
     }
 
     /// The last target that `way` of the group the focus is in, if it does not go on there

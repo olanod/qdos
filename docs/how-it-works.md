@@ -389,8 +389,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the focus or presses what it is on. The key model, simpler than that of S4's own
   client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
-  ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
-  turning a switch, shows at once, until the app answers with its own, and so does
+  ([press.rs](../support/panels/src/press.rs)). When the app switches off or takes away what has
+  the focus, nothing has it, and Tab and the arrows go on from that place. A value the user
+  gives, as by turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. The line of a splitter has a grip: a
   press there takes the line, which alone goes with the look, by twentieths of the room,
   over a page that stays as it is, and the next press sets it, wherever it is. Then the app

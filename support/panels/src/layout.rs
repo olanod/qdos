@@ -262,7 +262,7 @@ impl Layout {
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
     pub(crate) fn presses(&self, kept: &Kept) -> Vec<&Press> {
-        self.live(&self.stands(kept).0).into_iter().filter_map(|item| item.press.as_ref()).collect()
+        self.live(&self.stands(kept).0).into_iter().filter_map(|(_, item)| item.press.as_ref()).collect()
     }
 
     /// Whether pressing `target` only tells the app of that, as a button does: it gives no value, opens nothing, and
