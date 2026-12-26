@@ -353,8 +353,8 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_known_network_is_joined() {
-    let test = "a_known_network_is_joined";
+fn wifi_joins_a_known_network() {
+    let test = "wifi_joins_a_known_network";
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
@@ -437,8 +437,8 @@ fn a_known_network_is_joined() {
 /// access point hides its name.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_hidden_network_is_joined() {
-    let test = "a_hidden_network_is_joined";
+fn wifi_joins_a_hidden_network() {
+    let test = "wifi_joins_a_hidden_network";
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
@@ -498,9 +498,9 @@ fn assert_no_password(log: &str) {
 /// just before is made all the same, and so is what is asked for just after.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn a_network_is_chosen_and_forgotten() {
+fn wifi_is_chosen_and_forgotten() {
     let words = "rdinit=/apps/granted qd.user-test=granted:wifi";
-    let mut vm = boot_two_apps("a_network_is_chosen_and_forgotten", words, &[]);
+    let mut vm = boot_two_apps("wifi_is_chosen_and_forgotten", words, &[]);
     let listed = |known| format!("networks: \"qdos-test\" Wpa2, strength Some(4), known {known}, joined {known}");
     let answers = [
         "Wifi(NoPassword)",
