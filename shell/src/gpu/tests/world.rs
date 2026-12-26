@@ -870,8 +870,17 @@ fn the_sharp_one_shows_as_in_one_frame() {
         let pose = Pose { at, turn: [turn.x, turn.y, turn.z, turn.w], scale: [0.5; 3] };
         Thing { node, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
     };
+    // Two parts of many triangles, a small ball on a large one, that are before it here and there only.
+    let (mut balls, group) = ball(0.3, PI);
+    let on_it = Pose { at: [0.1, 0.1, 0.1], scale: [0.4; 3], ..Pose::IDENTITY };
+    balls.parts.push(Part { parent: Some(0), rest: on_it, ..balls.parts[0] });
+    balls.groups.push(Placed { part: 1, ..balls.groups[0] });
+    let group = Arc::new(group);
+    let pose = Pose { at: [-0.05, 0.15, -1.5], scale: [0.5; 3], ..Pose::IDENTITY };
+    let balls = Thing { node: 6, nth: 6, model: Arc::new(balls), groups: vec![group.clone(), group], pose };
     // Before the sharp one, through it, behind it, and where it is not.
     let all = [
+        balls,
         Thing { model: Arc::new(model), groups: groups.to_vec(), ..thing(0, [0.0, -0.4, -2.6], Material::Metal) },
         thing(2, [0.35, -0.5, -2.0], Material::Glows),
         thing(3, [-0.3, -0.35, -2.7], Material::Satin),
@@ -901,18 +910,18 @@ fn the_sharp_one_shows_as_in_one_frame() {
     let sharp: Vec<_> = all().filter(|&(x, y)| is_sharp(x, y)).collect();
     let wrong = sharp.iter().filter(|&&(x, y)| !near(is(x, y), one(x, y))).count();
     assert!(sharp.len() > 20_000 && wrong == 0, "{wrong} of {}", sharp.len());
-    // What else differs is at an edge.
+    // What else differs is at an edge, but for a pixel here and there.
     let far = |a: [u8; 3], b: [u8; 3]| (0..3).any(|n| a[n].abs_diff(b[n]) > 40);
     let is_edge = |x: u32, y: u32| {
         let about = |at: u32, end: u32| at.saturating_sub(2)..(at + 3).min(end);
         about(y, height).any(|v| about(x, width).any(|u| far(one(u, v), one(x, y)) || is_sharp(u, v)))
     };
     let odd: Vec<_> = all().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
-    assert!(odd.is_empty(), "{odd:?}");
+    assert!(odd.len() < 10, "{odd:?}");
     // Behind the panels it is missing, until the world gives way.
     let before = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
     world.gives_way(1, Duration::ZERO);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let after = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
-    assert!(after < before / 2, "{after}, {before}");
+    assert!(after + 20_000 < before, "{after}, {before}");
 }

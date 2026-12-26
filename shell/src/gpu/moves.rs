@@ -212,15 +212,11 @@ impl Place {
         [0, 1, 2].map(|n| self.origin[n] + from[n])
     }
 
-    /// How much longer what is in it is here, at the most.
-    pub fn scale(&self) -> f32 {
-        // Exact while the axes are square to each other; no less than it is if they are askew.
-        let along = |[a, b, c]: [f32; 3], [x, y, z]: [f32; 3]| (a * x + b * y + c * z).abs();
-        self.axes
-            .map(|axis| self.axes.map(|other| along(axis, other)).iter().sum::<f32>())
-            .into_iter()
-            .fold(0.0, f32::max)
-            .sqrt()
+    /// A plane of the frame that this is in, by what each axis and the origin have of it, as what is in this has it.
+    pub fn plane(&self, [a, b, c, d]: [f32; 4]) -> [f32; 4] {
+        let of = |[x, y, z]: [f32; 3]| a * x + b * y + c * z;
+        let [x, y, z] = self.axes.map(of);
+        [x, y, z, of(self.origin) + d]
     }
 
     pub fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {

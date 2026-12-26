@@ -33,7 +33,7 @@ use super::{
     pipeline,
     screen::{Looked, Opening, Pane, Small},
     set_layout,
-    sharp::{Ball, Block, Covers},
+    sharp::{Covers, Piece},
     sight::{Seen, Sight, shows},
     staged,
 };
@@ -568,11 +568,10 @@ impl Ground {
         // of four bytes.
         let shade = shade.map(|shade| unsafe { mesh(device, memory, &shade, &grid(1, 1)) });
         let [high, low] = shapes.map(|shape| {
-            shape.map(|Shape { corners, triangles, parts, screens, .. }| -> Result<Drawn> {
-                let blocks = Block::all(&parts, |n| corners[usize::from(triangles[n as usize])].at);
+            shape.map(|Shape { corners, triangles, parts, screens, pieces, .. }| -> Result<Drawn> {
                 // SAFETY: as above.
                 let mesh = unsafe { mesh(device, memory, &corners, &triangles)? };
-                Ok(Drawn { mesh, parts, screens, blocks })
+                Ok(Drawn { mesh, parts, screens, pieces })
             })
         });
         Ok((
@@ -868,7 +867,7 @@ impl World {
         let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
         let sharp = &stands[self.sharp(&gives)?];
         let drawn = sharp.detail()?;
-        let covers = Covers::of(&told.clip, sharp.blocks().map(|(_, ball)| ball))?;
+        let covers = Covers::of(&told.clip, &drawn.pieces, &sharp.places)?;
         let on = covers.on([eye.x, eye.width, height]);
         // SAFETY: as the caller ensures; what it is told is floats only.
         unsafe {
@@ -879,11 +878,12 @@ impl World {
             for (other, &gone) in stands.iter().zip(&gives.gone) {
                 if other.node != sharp.node
                     && step < gone
-                    && covers.is_behind(other.ball)
                     && let Some(drawn) = other.detail()
                 {
-                    let before = other.blocks().filter(|&(_, ball)| covers.is_behind(ball));
-                    let before = before.map(|(block, _)| (other.first + block.part, block.indices.clone()));
+                    let before = drawn.pieces.iter().flat_map(|piece| {
+                        let all = piece.before(&covers, &other.places[piece.part]);
+                        all.into_iter().map(|indices| (other.first + piece.part as u32, indices))
+                    });
                     self.draws(commands, drawn, before);
                 }
             }
@@ -908,7 +908,7 @@ impl World {
         }
     }
 
-    /// Draws these of its instances and indices, those that follow each other at once.
+    /// Draws these of its instances and indices.
     ///
     /// # Safety
     /// As that of [`World::record`], with a pipeline for it bound.
@@ -920,10 +920,7 @@ impl World {
             if all.peek().is_some() {
                 drawn.mesh.bind(commands);
             }
-            while let Some((instance, Range { start, mut end })) = all.next() {
-                while let Some((_, next)) = all.next_if(|(other, next)| *other == instance && next.start == end) {
-                    end = next.end;
-                }
+            for (instance, Range { start, end }) in all {
                 device.cmd_draw_indexed(commands, end - start, 1, start, 0, instance);
             }
         }
@@ -984,12 +981,12 @@ fn in_a_line(faults: &[String]) -> Option<String> {
 }
 
 /// A mesh, and which of its indices are of which instance: that is where they are, if it is a thing's. And which of
-/// these are its screens', by their numbers; and a thing's triangles by where they are.
+/// these are its screens', by their numbers; and its triangles, by where they are.
 struct Drawn {
     mesh: Mesh,
     parts: Parts,
     screens: Screens,
-    blocks: Vec<Block>,
+    pieces: Vec<Piece>,
 }
 
 type Parts = Vec<(u32, Range<u32>)>;
@@ -998,7 +995,7 @@ type Screens = Vec<(u8, u32, Range<u32>)>;
 impl Drawn {
     fn whole(mesh: Mesh) -> Drawn {
         let parts = vec![(0, 0..mesh.indices)];
-        Drawn { mesh, parts, screens: Screens::new(), blocks: Vec::new() }
+        Drawn { mesh, parts, screens: Screens::new(), pieces: Vec::new() }
     }
 
     /// What of it is the screen of this number.
@@ -1019,7 +1016,7 @@ struct Stands {
     /// How far from where it stands it may reach.
     reach: f32,
     /// As seen from the eye in the frame that is drawn: a ball that has all of it, and whether it is in high detail.
-    ball: Ball,
+    ball: ([f32; 3], f32),
     high: bool,
     /// Where its parts are then, and which instance the first is.
     places: Vec<Place>,
@@ -1035,12 +1032,6 @@ impl Stands {
         Stands { node, nth, model, pose, plays, moves, meshes, reach, ball, high, places, first }
     }
 
-    /// The blocks of what is drawn of it, each with its ball as seen from the eye.
-    fn blocks(&self) -> impl Iterator<Item = (&Block, Ball)> {
-        let blocks = self.detail().into_iter().flat_map(|drawn| &drawn.blocks);
-        blocks.filter_map(|block| Some((block, block.ball(self.places.get(block.part as usize)?))))
-    }
-
     fn detail(&self) -> Option<&Drawn> {
         let Meshes { high, low, .. } = &self.meshes;
         if self.high { high.as_ref() } else { low.as_ref() }
@@ -1048,12 +1039,13 @@ impl Stands {
 }
 
 /// Corners, each in the frame of its part, and the triangles between them, each by three of their numbers;
-/// which of these each part moves; and the ends of all of it in the world, at rest.
+/// which of these each part moves, and where in its frame they are; and the ends of all of it in the world, at rest.
 struct Shape {
     corners: Vec<Corner>,
     triangles: Vec<u16>,
     parts: Parts,
     screens: Screens,
+    pieces: Vec<Piece>,
     ends: Ends,
 }
 
@@ -1273,7 +1265,7 @@ impl Thing {
     fn in_detail(&self, detail: Detail) -> Result<Shape> {
         let within = |at: [f32; 3]| at.iter().map(|c| c * c).sum::<f32>() < REACH * REACH;
         let (mut corners, mut triangles, mut parts) = (Vec::new(), Vec::new(), Parts::new());
-        let (mut screens, mut ends) = (Screens::new(), [[f32::MAX, f32::MIN]; 3]);
+        let (mut screens, mut pieces, mut ends) = (Screens::new(), Vec::<Piece>::new(), [[f32::MAX, f32::MIN]; 3]);
         let places = Place::new(&Pose::IDENTITY).all(
             &self.pose,
             &self.model.parts,
@@ -1283,7 +1275,14 @@ impl Thing {
         groups.sort_by_key(|(placed, _)| placed.part);
         for (placed, group) in groups {
             let (first, from) = (corners.len() as u16, triangles.len() as u32);
-            triangles.extend(group.triangles.iter().flatten().map(|corner| first + corner));
+            let (mut own, part) = (group.triangles.clone(), usize::from(placed.part));
+            if pieces.last().is_none_or(|piece| piece.part != part) {
+                pieces.push(Piece::new(part));
+            }
+            if let Some(piece) = pieces.last_mut() {
+                piece.add(&mut own, from, |corner| group.corners[usize::from(corner)].at);
+            }
+            triangles.extend(own.iter().flatten().map(|corner| first + corner));
             let to = triangles.len() as u32;
             let part = placed.part.into();
             match parts.last_mut() {
@@ -1318,12 +1317,12 @@ impl Thing {
                 corners.push(Corner { at: corner.at, normal: corner.normal, color: [r, g, b, ball] });
             }
         }
-        Ok(Shape { corners, triangles, parts, screens, ends })
+        Ok(Shape { corners, triangles, parts, screens, pieces, ends })
     }
 }
 
 /// The least and the most of a thing's corners along each axis, in the world.
-type Ends = [[f32; 2]; 3];
+pub(super) type Ends = [[f32; 2]; 3];
 
 /// The longest side of what has these ends.
 fn size(ends: Ends) -> f32 {

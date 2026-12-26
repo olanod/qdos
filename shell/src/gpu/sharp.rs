@@ -7,91 +7,133 @@ use std::ops::Range;
 use ash::vk;
 use spatial::Matrix;
 
-use super::{moves::Place, sight::shows};
+use super::{moves::Place, world::Ends};
 
-/// The middle of a ball, and its radius.
-pub type Ball = ([f32; 3], f32);
-
-/// Some triangles of a part of a thing that are one after the other in its mesh: which of its indices, and a ball in
-/// the part's own frame that has them all.
-pub struct Block {
-    pub part: u32,
-    pub indices: Range<u32>,
-    ball: Ball,
+/// What of a mesh one part of a thing moves: its number, its ends, and its triangles in blocks that are each close
+/// together, by which of the mesh's indices they are. All ends are in the part's own frame.
+pub struct Piece {
+    pub part: usize,
+    ends: Ends,
+    blocks: Vec<(Range<u32>, Ends)>,
 }
 
-impl Block {
-    /// How many indices one has at the most.
-    const MOST: u32 = 3 * 32;
+impl Piece {
+    /// How many triangles a block has at the most.
+    const MOST: usize = 32;
+    /// So many indices more are drawn along rather than drawing twice: that takes the frames' thread longer than
+    /// these the GPU.
+    const ALONG: u32 = 4 * 3 * Piece::MOST as u32;
 
-    /// Those of the `parts` of a mesh, the corner of each of whose indices is `at` a place.
-    pub fn all(parts: &[(u32, Range<u32>)], at: impl Fn(u32) -> [f32; 3]) -> Vec<Block> {
-        let blocks = parts.iter().flat_map(|(part, Range { start, end })| {
-            let of = |from| Block::new(*part, from..(from + Block::MOST).min(*end), &at);
-            (*start..*end).step_by(Block::MOST as usize).map(of).collect::<Vec<_>>()
-        });
-        blocks.collect()
+    pub fn new(part: usize) -> Piece {
+        Piece { part, ends: NONE, blocks: Vec::new() }
     }
 
-    fn new(part: u32, indices: Range<u32>, at: impl Fn(u32) -> [f32; 3]) -> Block {
-        let corners = || indices.clone().map(&at);
-        let middle = [0, 1, 2].map(|n| {
-            let along = || corners().map(|at| at[n]);
-            (along().fold(f32::MAX, f32::min) + along().fold(f32::MIN, f32::max)) / 2.0
+    /// Adds these triangles, whose corners are `at` their places, and whose indices are those from `first` on. It
+    /// puts them in the order of the blocks: along a curve through all of the box about them that seldom leaps.
+    pub fn add(&mut self, triangles: &mut [[u16; 3]], first: u32, at: impl Fn(u16) -> [f32; 3]) {
+        let ends_of = |triangles: &[[u16; 3]]| triangles.iter().flatten().map(|&corner| at(corner)).fold(NONE, with);
+        let all = ends_of(triangles);
+        triangles.sort_by_cached_key(|corners| {
+            let corners = corners.map(&at);
+            // Of three numbers of ten bits, how far along each side it is, those of the same weight side by side.
+            let along = [0, 1, 2].map(|n| {
+                let ([low, high], sum) = (all[n], corners[0][n] + corners[1][n] + corners[2][n]);
+                (1023.0 * (sum / 3.0 - low) / (high - low)) as u32
+            });
+            (0..30).map(|bit| (along[bit % 3] >> (bit / 3) & 1) << bit).sum::<u32>()
         });
-        let radius = corners().map(|at| long([0, 1, 2].map(|n| at[n] - middle[n]))).fold(0.0, f32::max);
-        Block { part, indices, ball: (middle, radius) }
+        for (block, first) in triangles.chunks(Piece::MOST).zip((first..).step_by(3 * Piece::MOST)) {
+            let ends = ends_of(block);
+            self.ends = [0, 1].map(|end| ends.map(|along| along[end])).into_iter().fold(self.ends, with);
+            self.blocks.push((first..first + 3 * block.len() as u32, ends));
+        }
     }
 
-    /// A ball that has them all, as its part is in this `place`.
-    pub fn ball(&self, place: &Place) -> Ball {
-        let (middle, radius) = self.ball;
-        (place.at(middle), radius * place.scale())
+    /// The indices to draw for all of its triangles that may be before what `covers` this, as its part is in this
+    /// `place`.
+    pub fn before(&self, covers: &Covers, place: &Place) -> Vec<Range<u32>> {
+        let planes = covers.planes.map(|plane| place.plane(plane));
+        // Some corner of a box is on the inner side of each.
+        let is_in = |ends: &Ends| {
+            planes.iter().all(|[of @ .., from]| {
+                from + ends.iter().zip(of).map(|([low, high], of)| (low * of).max(high * of)).sum::<f32>() >= 0.0
+            })
+        };
+        let mut all = Vec::<Range<u32>>::new();
+        if !is_in(&self.ends) {
+            return all;
+        }
+        for (block, _) in self.blocks.iter().filter(|(_, ends)| is_in(ends)) {
+            match all.last_mut() {
+                Some(last) if block.start <= last.end + Piece::ALONG => last.end = block.end,
+                _ => all.push(block.clone()),
+            }
+        }
+        all
     }
 }
 
-/// What a thing takes up of what an eye sees, and how far away it goes.
+const NONE: Ends = [[f32::MAX, f32::MIN]; 3];
+
+/// The ends of what is in these, and at this place too.
+fn with(ends: Ends, at: [f32; 3]) -> Ends {
+    [0, 1, 2].map(|n| [ends[n][0].min(at[n]), ends[n][1].max(at[n])])
+}
+
+/// What a thing takes up of what an eye sees.
 pub struct Covers {
-    /// As the eye's, but that only this is in view.
-    clip: Matrix,
-    /// From where to where it is across and down, from 0 to 1.
+    /// From where to where it is across and up, in clip space, as the shaders have it: 1 is at the top.
     ends: [[f32; 2]; 2],
-    far: f32,
+    /// Those of its sides, of the eye, and behind it: what is before it has some of it on the inner side of each.
+    planes: [[f32; 4]; 6],
 }
 
 impl Covers {
-    /// What has these balls takes up, as `clip` has the eye see it; none if nothing of it is in view.
-    pub fn of(clip: &Matrix, balls: impl Iterator<Item = Ball>) -> Option<Covers> {
-        let (mut ends, mut far) = ([[1.0f32, -1.0f32]; 2], f32::MIN);
-        for ball in balls.filter(|&(middle, radius)| shows(clip, middle, radius)) {
-            for (end, [from, to]) in ends.iter_mut().zip(ends_of(clip, ball)) {
-                *end = [end[0].min(from).max(-1.0), end[1].max(to).min(1.0)];
+    /// What a thing of these pieces takes up, whose parts are in these `places`, as `clip` has the eye see it; none if
+    /// nothing of it is in view.
+    pub fn of(clip: &Matrix, pieces: &[Piece], places: &[Place]) -> Option<Covers> {
+        let row = |n: usize| clip.map(|column| column[n]);
+        let [across, up, away] = [0, 1, 3].map(row);
+        let (mut ends, mut far) = ([[1.0f32, -1.0f32]; 2], 0.0f32);
+        for piece in pieces {
+            for corner in 0..8 {
+                let at = places.get(piece.part)?.at([0, 1, 2].map(|n| piece.ends[n][corner >> n & 1]));
+                let [x, y, w] = [across, up, away].map(|[a, b, c, d]| a * at[0] + b * at[1] + c * at[2] + d);
+                // What is beside the eye or behind it may be anywhere.
+                let on = if w > 0.05 { [[x / w; 2], [y / w; 2]] } else { [[-1.0, 1.0]; 2] };
+                for (end, [from, to]) in ends.iter_mut().zip(on) {
+                    *end = [end[0].min(from).max(-1.0), end[1].max(to).min(1.0)];
+                }
+                far = far.max(w);
             }
-            far = far.max(away(clip, ball)[1]);
         }
-        let [[left, right], [top, bottom]] = ends;
-        if left >= right || top >= bottom {
+        let [[left, right], [bottom, top]] = ends;
+        if far <= 0.0 || left >= right || bottom >= top {
             return None;
         }
-        let clip = clip.map(|[x, y, z, w]| {
-            let within = |at: f32, [from, to]: [f32; 2]| (2.0 * at - (from + to) * w) / (to - from);
-            [within(x, ends[0]), within(y, ends[1]), z, w]
-        });
-        Some(Covers { clip, ends: ends.map(|end| end.map(|at| (at + 1.0) / 2.0)), far })
-    }
-
-    /// Whether what has this ball may be before some of it.
-    pub fn is_behind(&self, ball: Ball) -> bool {
-        away(&self.clip, ball)[0] < self.far && shows(&self.clip, ball.0, ball.1)
+        let side = |of: [f32; 4], at: f32, by: f32| [0, 1, 2, 3].map(|n| by * (of[n] - at * away[n]));
+        let [a, b, c, d] = away;
+        let planes = [
+            side(across, left, 1.0),
+            side(across, right, -1.0),
+            side(up, bottom, 1.0),
+            side(up, top, -1.0),
+            away,
+            [-a, -b, -c, far - d],
+        ];
+        Some(Covers { ends, planes })
     }
 
     /// The pixels that it is on, of the eye's part of a screen, which begins there and has this width and height.
     pub fn on(&self, [left, width, height]: [u32; 3]) -> vk::Rect2D {
         let along = |[from, to]: [f32; 2], size: u32| {
-            let [from, to] = [(from * size as f32).floor(), (to * size as f32).ceil()].map(|at| at as u32);
-            (from, to.min(size) - from)
+            let on = |at: f32| (at + 1.0) / 2.0 * size as f32;
+            // One pixel at the least.
+            let from = (on(from) as u32).min(size - 1);
+            (from, (on(to).ceil() as u32).clamp(from + 1, size) - from)
         };
-        let ((x, width), (y, height)) = (along(self.ends[0], width), along(self.ends[1], height));
+        let [across, [bottom, top]] = self.ends;
+        let ((x, width), (y, height)) = (along(across, width), along([-top, -bottom], height));
         vk::Rect2D {
             offset: vk::Offset2D { x: (left + x) as i32, y: y as i32 },
             extent: vk::Extent2D { width, height },
@@ -99,78 +141,74 @@ impl Covers {
     }
 }
 
-/// How far ahead of the eye a ball begins and ends.
-fn away(clip: &Matrix, ([x, y, z], radius): Ball) -> [f32; 2] {
-    let [a, b, c, d] = clip.map(|column| column[3]);
-    let (middle, radius) = (a * x + b * y + c * z + d, radius * long([a, b, c]));
-    [middle - radius, middle + radius]
-}
-
-/// From where to where in clip space a ball is, across and down, at the most.
-fn ends_of(clip: &Matrix, (middle, radius): Ball) -> [[f32; 2]; 2] {
-    let mut ends = [[f32::MAX, f32::MIN]; 2];
-    for corner in 0..8 {
-        let at = [0, 1, 2].map(|n| middle[n] + if corner >> n & 1 == 1 { radius } else { -radius });
-        let [x, y, _, w]: [f32; 4] =
-            std::array::from_fn(|row| (0..3).map(|n| clip[n][row] * at[n]).sum::<f32>() + clip[3][row]);
-        // One beside the eye or behind it may be anywhere.
-        let on = if w > 0.05 { [[x / w; 2], [y / w; 2]] } else { [[-1.0, 1.0]; 2] };
-        for (end, [from, to]) in ends.iter_mut().zip(on) {
-            *end = [end[0].min(from), end[1].max(to)];
-        }
-    }
-    ends
-}
-
-fn long(at: [f32; 3]) -> f32 {
-    at.iter().map(|c| c * c).sum::<f32>().sqrt()
-}
-
 #[cfg(test)]
 mod tests {
+    use models::Pose;
+
     use super::*;
 
     /// An eye that sees 45° to each side, ahead towards -z, with the depth of 0.1 m over the distance.
-    const CLIP: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.1, 0.0]];
+    const CLIP: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.1, 0.0]];
+
+    fn at(at: [f32; 3]) -> Place {
+        Place::new(&Pose { at, ..Pose::IDENTITY })
+    }
+
+    /// A triangle as large as its box, which is so far to each side.
+    fn piece(half: f32) -> Piece {
+        let mut piece = Piece::new(0);
+        let corners = [[-half; 3], [half; 3], [half, -half, half]];
+        piece.add(&mut [[0, 1, 2]], 0, |n| corners[usize::from(n)]);
+        piece
+    }
 
     /// What is before a thing, beside its middle or through it may hide it; what is behind it, to its side, above it or
     /// behind the eye does not.
     #[test]
     fn what_may_be_before_it() {
-        let covers = Covers::of(&CLIP, [([1.0, 0.0, -4.0], 0.5)].into_iter()).unwrap();
-        for (at, may) in [
+        let of = |half, place| Covers::of(&CLIP, &[piece(half)], &[at(place)]);
+        let covers = of(0.5, [1.0, 0.0, -4.0]).unwrap();
+        for (place, may) in [
             ([0.5, 0.0, -2.0], true),
-            ([1.0, 0.0, -4.5], true),
-            ([1.0, 0.0, -4.9], false),
+            ([1.0, 0.0, -4.6], true),
+            ([1.0, 0.0, -4.8], false),
             ([-0.5, 0.0, -2.0], false),
             ([0.5, 1.0, -2.0], false),
             ([0.0, 0.0, 1.0], false),
         ] {
-            assert_eq!(covers.is_behind((at, 0.2)), may, "{at:?}");
+            assert_eq!(!piece(0.2).before(&covers, &at(place)).is_empty(), may, "{place:?}");
         }
-        // A large one that it stands on, and one so far below that all of it is.
-        assert!(covers.is_behind(([1.0, -20.4, -4.0], 20.0)) && !covers.is_behind(([0.0, -20.5, 0.0], 20.0)));
         let vk::Rect2D { offset, extent } = covers.on([1000, 1000, 500]);
-        assert!((1500..1600).contains(&offset.x) && (180..250).contains(&offset.y));
-        assert!((140..260).contains(&extent.width) && (60..130).contains(&extent.height));
+        assert_eq!([offset.x, offset.y], [1555, 214]);
+        assert_eq!([extent.width, extent.height], [160, 72]);
+        // One further up is nearer the top.
+        assert_eq!(of(0.5, [1.0, 1.0, -4.0]).unwrap().on([0, 1000, 500]).offset.y, 142);
         // To the edge of what is seen, and past it.
-        let part = Covers::of(&CLIP, [([4.0, 0.0, -4.0], 0.5)].into_iter()).unwrap().on([0, 1000, 500]);
+        let part = of(0.5, [4.0, 0.0, -4.0]).unwrap().on([0, 1000, 500]);
         assert_eq!(part.offset.x as u32 + part.extent.width, 1000);
-        assert!(Covers::of(&CLIP, [([9.0, 0.0, -4.0], 0.5)].into_iter()).is_none());
-        assert!(Covers::of(&CLIP, [([0.0, 0.0, 4.0], 0.5)].into_iter()).is_none());
+        assert!(of(0.5, [9.0, 0.0, -4.0]).is_none() && of(0.5, [0.0, 0.0, 4.0]).is_none());
     }
 
-    /// Each triangle of each part is in one block, and each of its corners in the block's ball.
+    /// Each triangle is in one block, with all its corners, and those of one are mostly close together, in whatever
+    /// order they came.
     #[test]
     fn blocks_have_all_triangles() {
-        let at = |n: u32| [n as f32, (n % 7) as f32, 1.0];
-        let blocks = Block::all(&[(3, 0..300), (5, 300..306)], at);
-        let indices: Vec<_> = blocks.iter().map(|block| (block.part, block.indices.clone())).collect();
-        assert_eq!(indices, [(3, 0..96), (3, 96..192), (3, 192..288), (3, 288..300), (5, 300..306)]);
-        for Block { indices, ball: (middle, radius), .. } in blocks {
-            for corner in indices.map(at) {
-                assert!(long([0, 1, 2].map(|n| corner[n] - middle[n])) <= radius);
-            }
+        let corner = |n: u16| [f32::from(n * 37 % 1000), 0.0, f32::from(n % 3)];
+        let mut triangles: Vec<_> = (0..1000).map(|n| [n; 3]).collect();
+        let mut piece = Piece::new(0);
+        piece.add(&mut triangles, 6, corner);
+        let mut end = 6;
+        for (Range { start, end: to }, ends) in &piece.blocks {
+            assert_eq!(*start, std::mem::replace(&mut end, *to));
+            let of = &triangles[(*start as usize - 6) / 3..(*to as usize - 6) / 3];
+            assert!(of.len() <= Piece::MOST);
+            assert!(of.iter().flatten().all(|&n| (0..3).all(|k| (ends[k][0]..=ends[k][1]).contains(&corner(n)[k]))));
         }
+        assert_eq!(end, 3006);
+        // Of all 1000 across, a block has 100 to 200 mostly, some more where the curve leaps.
+        let across = piece.blocks.iter().map(|(_, ends)| ends[0][1] - ends[0][0]).sum::<f32>();
+        assert!(across / (piece.blocks.len() as f32) < 250.0, "{across}");
+        triangles.sort();
+        assert!(triangles.iter().zip(0..).all(|(triangle, n)| *triangle == [n; 3]));
     }
 }
