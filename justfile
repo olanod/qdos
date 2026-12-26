@@ -319,6 +319,8 @@ display_modules: _a7z_kernel
 # Linux 7.3 (all at the commits below). It is built against the symbols of the release's own
 # kernel and modules, which its headers hold: so each module names what it needs, and a
 # symbol that is missing stops the build.
+# As the vendor builds it the driver doesn't tell the chip on which channels it must only listen, or
+# which are shared with radar. With CONFIG_RADAR_OR_IR_DETECT it does.
 # Build the Wi-Fi chip's modules, which the kernel hasn't: target/a7z/{aic_load_fw,aic8800_fdrv}.ko.
 wifi_modules: _a7z_kernel
     let work = "{{ a7z_kernel }}/work"; \
@@ -339,7 +341,7 @@ wifi_modules: _a7z_kernel
     $headers | tar -xzO --wildcards "*/Module.symvers" | save -f $"($work)/obj/Module.symvers"; \
     let driver = "aic8800/src/USB/driver_fw/drivers/aic8800"; \
     just _a7z_make modules_prepare; \
-    just _a7z_make $"M=/work/($driver)" modules; \
+    just _a7z_make $"M=/work/($driver)" CONFIG_RADAR_OR_IR_DETECT=y modules; \
     for module in [aic_load_fw aic8800_fdrv] { \
         do $shell $"aarch64-linux-gnu-strip --strip-debug /work/($driver)/($module)/($module).ko"; \
         let built = $"target/a7z/($module).ko"; \

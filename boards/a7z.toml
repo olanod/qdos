@@ -93,11 +93,11 @@ recipe = "display_modules"
 # The Wi-Fi chip's driver, which mainline Linux hasn't: `just wifi_modules` tells its source.
 [extra_module.aic_load_fw]
 file = "../target/a7z/aic_load_fw.ko"
-sha256 = "d06dbe14627fa018f11fe84033ec0269f187a8044feccf1998f1c4c8c2f66c96"
+sha256 = "b4bb202e91eac0d37762d7bc1ef1abedc2d60e9dff4729ee419b0769d5896070"
 recipe = "wifi_modules"
 [extra_module.aic8800_fdrv]
 file = "../target/a7z/aic8800_fdrv.ko"
-sha256 = "cef8b49b2e820f9eba50c5bf25506fead752a158062ca83c09d38556fbc86c3d"
+sha256 = "6888051a92ac52f3adea886abd1917f1cf5b716f20bb6a87eec570ec1630c699"
 recipe = "wifi_modules"
 
 # Mesa checks in every fragment shader whether the pixel is discarded, also where
