@@ -35,7 +35,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tracing::{info, warn};
-use wifi::{ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
+use wifi::{Answer, ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
 
 use self::{
     join::{Ended, Entrance, is_of_password, join},
@@ -263,16 +263,17 @@ impl Attendant {
     async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
         keep_first(&mut heard);
         let mut failure = Failure::NoAnswer;
-        for Heard { network, access_point } in heard {
+        for Heard { network, wpa2_too, access_point } in heard {
             let (mut lasted, mut again) = (Duration::ZERO, false);
             let next = loop {
                 let (Ended { after, why }, next) = self.join(&network, &access_point, &mut choice).await;
                 if after.is_zero() {
-                    warn!("{}: a known network is not joined: {why}", self.info.name);
+                    let too = if wpa2_too { "; it has WPA2 too, which isn't tried" } else { "" };
+                    warn!("{}: a known network is not joined: {why}{too}", self.info.name);
                     if is_of_password(&why) {
                         failure = Failure::WrongPassword;
                     } else if why.kind() == ErrorKind::Unsupported {
-                        // The driver doesn't leave WPA3's exchange to us.
+                        // The radio can't do WPA3, or not as we do.
                         failure = Failure::Unsupported;
                     }
                     break next;
@@ -518,6 +519,8 @@ fn keep_first(known: &mut Vec<Heard>) {
 /// nothing but to tell the networks that we know, and for the user to choose by.
 struct Heard {
     network: Network,
+    /// It is joined by WPA3, and has WPA2 too.
+    wpa2_too: bool,
     access_point: AccessPoint,
 }
 
@@ -615,7 +618,8 @@ async fn read(socket: &AsyncFd<SystemEnd>, access_points: Vec<AccessPoint>) -> R
         let mut heard = vec![];
         for access_point in access_points {
             send(socket, &access_point.entry).await?;
-            heard.extend(recv(socket).await?.0.map(|network| Heard { network, access_point }));
+            let Answer { network, wpa2_too } = recv(socket).await?;
+            heard.extend(network.map(|network| Heard { network, wpa2_too, access_point }));
         }
         Ok(heard)
     };
@@ -723,6 +727,7 @@ mod tests {
         let name = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
         let heard = |of: &str, security, signal| Heard {
             network: Network { name: name(of), security },
+            wpa2_too: false,
             access_point: AccessPoint { signal, ..heard(vec![], 0) },
         };
         let all = vec![
@@ -784,7 +789,8 @@ mod tests {
         let name = |name: &[u8]| Name::try_from(name.to_vec()).unwrap();
         let known = [name(b"one"), name(b"two")];
         let is_known = |named, security| {
-            Heard { network: Network { name: name(named), security }, access_point: heard(vec![], 0) }.is_one_of(&known)
+            let network = Network { name: name(named), security };
+            Heard { network, wpa2_too: false, access_point: heard(vec![], 0) }.is_one_of(&known)
         };
         assert!(is_known(b"two", Security::Wpa2));
         assert!(is_known(b"two", Security::Wpa3));
@@ -798,7 +804,8 @@ mod tests {
     fn a_few_access_points_of_each_network_are_tried() {
         let of = |name: &[u8], signal| {
             let name = Name::try_from(name.to_vec()).unwrap();
-            Heard { network: Network { name, security: Security::Wpa2 }, access_point: heard(vec![], signal) }
+            let network = Network { name, security: Security::Wpa2 };
+            Heard { network, wpa2_too: false, access_point: heard(vec![], signal) }
         };
         let mut known: Vec<_> = (0..5).map(|n| of(b"one", -n)).chain([of(b"two", -5), of(b"one", -6)]).collect();
         keep_first(&mut known);

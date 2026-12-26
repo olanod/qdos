@@ -57,6 +57,7 @@ const FRAME: u16 = 51;
 const AUTH_TYPE: u16 = 53;
 const REASON_CODE: u16 = 54;
 const TIMED_OUT: u16 = 65;
+const CIPHER_SUITES: u16 = 57;
 const USE_MFP: u16 = 66;
 const STA_FLAGS2: u16 = 67;
 const BY_ACCESS_POINT: u16 = 71;
@@ -331,14 +332,16 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
     })
 }
 
-/// Whether a radio, by the answers to `GET_WIPHY`, can do WPA3's exchange, and leaves it to us: one
-/// without `AUTHENTICATE` starts it itself, and asks for the messages.
+/// Whether a radio, by the answers to `GET_WIPHY`, can join by WPA3 as we do. It must do the exchange,
+/// and leave it to us: a driver without `AUTHENTICATE` starts it itself, and asks for the messages.
+/// And it must take the key that proves the orders to all, which some can't.
 fn has_wpa3(answers: &[Vec<u8>]) -> bool {
     let find = |kind| answers.iter().find_map(|answer| find(answer.get(4..)?, kind));
     let features = find(FEATURE_FLAGS).and_then(|flags| flags.first_chunk()).map_or(0, |flags| u32::from_ne_bytes(*flags));
     let authenticate = u32::from(AUTHENTICATE).to_ne_bytes();
     let left = find(SUPPORTED_COMMANDS).is_some_and(|all| attrs(all).any(|(_, command)| command == authenticate));
-    left && features & FEATURE_SAE != 0
+    let proves = find(CIPHER_SUITES).is_some_and(|all| all.chunks(4).any(|cipher| cipher == CMAC.to_ne_bytes()));
+    left && proves && features & FEATURE_SAE != 0
 }
 
 /// The access point that a message of the answer to `GET_SCAN` tells of, to a radio that can do
@@ -379,15 +382,18 @@ mod tests {
     /// The kernel's answer is in several parts.
     #[test]
     fn a_radio_has_wpa3_if_its_driver_leaves_that_to_us() {
-        let answers = |features: u32, commands: &[u8]| {
+        let answers = |features: u32, commands: &[u8], ciphers: [u32; 2]| {
             let command = |(at, &command): (usize, &u8)| attr(at as u16 + 1, &u32::from(command).to_ne_bytes());
             let commands = commands.iter().enumerate().map(command).collect::<Vec<_>>().concat();
-            [vec![], attr(SUPPORTED_COMMANDS, &commands), attr(FEATURE_FLAGS, &features.to_ne_bytes())]
+            let ciphers = attr(CIPHER_SUITES, &ciphers.map(u32::to_ne_bytes).concat());
+            [vec![], ciphers, attr(SUPPORTED_COMMANDS, &commands), attr(FEATURE_FLAGS, &features.to_ne_bytes())]
                 .map(|part| message(3, &part))
         };
-        assert!(has_wpa3(&answers(FEATURE_SAE | 1, &[NEW_KEY, AUTHENTICATE, ASSOCIATE])));
-        assert!(!has_wpa3(&answers(!FEATURE_SAE, &[AUTHENTICATE])));
-        assert!(!has_wpa3(&answers(FEATURE_SAE, &[CONNECT])));
+        assert!(has_wpa3(&answers(FEATURE_SAE | 1, &[NEW_KEY, AUTHENTICATE, ASSOCIATE], [CCMP, CMAC])));
+        assert!(!has_wpa3(&answers(!FEATURE_SAE, &[AUTHENTICATE], [CCMP, CMAC])));
+        assert!(!has_wpa3(&answers(FEATURE_SAE, &[CONNECT], [CCMP, CMAC])));
+        // It can't take the key that proves the orders to all.
+        assert!(!has_wpa3(&answers(FEATURE_SAE, &[AUTHENTICATE], [CCMP, CCMP])));
         assert!(!has_wpa3(&[]));
     }
 

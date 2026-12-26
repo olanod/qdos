@@ -366,6 +366,7 @@ fn a_known_network_is_joined() {
     ];
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
     let refused_by_wpa3 = ["the access point refused WPA3's exchange (status 15), as with a wrong password"];
+    let with_both = ["wpa_key_mgmt=WPA-PSK SAE", "; it has WPA2 too, which isn't tried"];
     let addresses = [
         "addresses in the network: 10.9.0.2 20010db8",
         "routes: eth0 100, wlan0 600, wlan0 600; ways out by IPv6: eth0 1024, wlan0 2048",
@@ -385,7 +386,7 @@ fn a_known_network_is_joined() {
         // With both it takes WPA3.
         (
             "moves=1 wpa=both",
-            [&heard[..], &refused_by_wpa3, &joined, &moved, &["wpa_key_mgmt=WPA-PSK SAE"]].concat(),
+            [&heard[..], &refused_by_wpa3, &joined, &moved, &with_both].concat(),
             [2, 1, 2, 1],
         ),
         ("wpa=3", [&heard[..], &refused_by_wpa3, &joined, &addresses].concat(), [3, 2, 2, 1]),

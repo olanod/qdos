@@ -26,7 +26,7 @@ fn element(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn read(private: bool, elements: &[Vec<u8>]) -> Option<Network> {
-    Entry { private, wpa3: true, elements: elements.concat() }.read().0
+    Entry { private, wpa3: true, elements: elements.concat() }.read().network
 }
 
 fn network(name: &[u8], security: Security) -> Option<Network> {
@@ -81,11 +81,12 @@ fn a_network_is_known_by_its_name_and_how_it_is_secured() {
 fn a_network_with_both_goes_by_the_radio() {
     let of = |proofs, wpa3| {
         let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], proofs)), element(RSNX, &[0x20])].concat();
-        Entry { private: true, wpa3, elements }.read().0.unwrap().security
+        let Answer { network, wpa2_too } = Entry { private: true, wpa3, elements }.read();
+        (network.unwrap().security, wpa2_too)
     };
-    assert_eq!([of(&[2, 8], true), of(&[2, 8], false)], [Security::Wpa3, Security::Wpa2]);
+    assert_eq!([of(&[2, 8], true), of(&[2, 8], false)], [(Security::Wpa3, true), (Security::Wpa2, false)]);
     // It is told all the same what a network with WPA3 alone has.
-    assert_eq!(of(&[8], false), Security::Wpa3);
+    assert_eq!(of(&[8], false), (Security::Wpa3, false));
 }
 
 /// Bytes of a name are kept as they are, whatever they mean as text.
@@ -117,7 +118,7 @@ fn of_repeated_elements_the_first_counts() {
 fn elements_cut_short_end_the_entry() {
     let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], &[2]))].concat();
     for end in 0..=elements.len() {
-        let read = Entry { private: true, wpa3: true, elements: elements[..end].to_vec() }.read().0;
+        let read = Entry { private: true, wpa3: true, elements: elements[..end].to_vec() }.read().network;
         let security = if end == elements.len() { Security::Wpa2 } else { Security::Other };
         assert_eq!(read, if end < 6 { None } else { network(b"home", security) }, "{end}");
     }
@@ -164,7 +165,7 @@ fn any_bytes_give_an_answer() {
         reader.send(&answer).unwrap();
         assert_eq!(system.recv().unwrap(), answer);
         if n % 2 == 0 {
-            assert_eq!(answer.0.map(|network| network.name), Name::try_from(name).ok());
+            assert_eq!(answer.network.map(|network| network.name), Name::try_from(name).ok());
         }
     }
 }
@@ -175,7 +176,7 @@ fn the_limits_hold_what_they_say() {
     let (system, reader) = SystemEnd::pair().unwrap();
     system.send(&Entry { private: true, wpa3: true, elements: vec![1; ELEMENTS_MAX] }).unwrap();
     assert!(system.send(&Entry { private: true, wpa3: true, elements: vec![1; ELEMENTS_MAX + 1] }).is_err());
-    let largest = Answer(network(&[7; NAME_MAX], Security::Other));
+    let largest = Answer { network: network(&[7; NAME_MAX], Security::Other), wpa2_too: true };
     reader.send(&largest).unwrap();
     assert_eq!(system.recv().unwrap(), largest);
 }
