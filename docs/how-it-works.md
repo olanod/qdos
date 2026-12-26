@@ -776,6 +776,13 @@ servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our o
 programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
 `getent`, which no image has.
 
+**The clock** starts at the date of the commit the image was built from, unless the board's
+own clock says a later one. Once an interface is connected the system asks
+`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
+apps get `ClockSet` the first time: what needs the right time, such as a certificate's
+check, waits for that. An answer from before the image's date is refused. Any later one is
+believed, so who controls the network can still set the clock ahead.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,

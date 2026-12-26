@@ -40,6 +40,7 @@ pub(crate) mod glasses;
 pub mod input;
 pub(crate) mod sound;
 pub(crate) mod storage;
+mod clock;
 mod update;
 pub(crate) mod watchdog;
 
@@ -102,6 +103,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
     load_modules().await;
+    // After the drivers: the kernel sets the clock from the board's own as that appears.
+    clock::start();
+    tokio::spawn(clock::run(bus.clone()));
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.
