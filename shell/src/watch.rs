@@ -6,9 +6,10 @@ use std::{collections::VecDeque, mem, time::Duration};
 /// How long the GPU may take for a frame that comes in time: a sixtieth of a second, less the 3 to 5 ms
 /// from a vblank until the frame after it is submitted.
 pub const BOUND: Duration = Duration::from_millis(12);
-/// The most that one may take, a step taken back, for it to be taken back: under the bound by more than frames of one
-/// world differ, of which one in a hundred takes the A733's GPU 0.2 ms more than most.
-const ROOM: Duration = Duration::from_micros(11_500);
+/// The most that nine in ten may take, a step taken back, for it to be taken back. As close to the bound as a sharp
+/// thing's 11.5 ms on the A733's GPU need, of whose coarse frames some take 0.7 ms more than most. If that fails, the
+/// wait that doubles keeps it seldom.
+const ROOM: Duration = Duration::from_micros(11_700);
 /// It is too much if so many of the last frames are over the bound, of this many. One alone isn't.
 const OVER: usize = 4;
 const LAST: usize = 8;
@@ -51,8 +52,8 @@ pub struct Watch {
 struct Room {
     since: Option<Duration>,
     frames: usize,
-    known: usize,
-    without: usize,
+    /// How long those took of which that is known.
+    took: Vec<Duration>,
 }
 
 impl Watch {
@@ -88,7 +89,8 @@ impl Watch {
     }
 
     /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known. If it takes a
-    /// step then, it says how long the longest `OVER` of the last frames took on average.
+    /// step then, it says how long they took: for one down the longest `OVER` of the last on average, for one up nine in
+    /// ten of those of the last `WAIT` at the most.
     pub fn frame(&mut self, now: Duration, took: Option<Duration>) -> Option<Duration> {
         let apart = self.shown.replace(now).map(|last| now.saturating_sub(last));
         if mem::take(&mut self.first) {
@@ -107,9 +109,7 @@ impl Watch {
                 self.last.pop_front();
             }
             self.last.push_back(took);
-            let back = self.step.checked_sub(1).filter(|_| !held).and_then(|last| self.saved.get(last));
-            self.room.known += 1;
-            self.room.without += usize::from(took + back.copied().unwrap_or_default() > ROOM);
+            self.room.took.push(took);
         }
         // Of the longest alone, as the others may be from before what is too much came.
         let mut longest: Vec<_> = self.last.iter().copied().collect();
@@ -145,14 +145,20 @@ impl Watch {
         if now.saturating_sub(since) < WAIT {
             return None;
         }
-        let Room { frames, known, without, .. } = mem::take(&mut self.room);
+        let Room { frames, mut took, .. } = mem::take(&mut self.room);
         let waited = self.taken.is_none_or(|(at, _)| now.saturating_sub(at) >= self.wait);
-        if self.step == 0 || !waited || 2 * known < frames || 100 * without > known {
+        if self.step == 0 || !waited || 2 * took.len() < frames {
+            return None;
+        }
+        took.sort();
+        let most = took[took.len() - 1 - took.len() / 10];
+        let saved = self.saved.get(self.step - 1).filter(|_| !held).copied().unwrap_or_default();
+        if most + saved > ROOM {
             return None;
         }
         // Steps that this world doesn't have are not waited for.
         self.goes(now, self.step.min(self.saved.len()).max(1) - 1);
-        Some(mean)
+        Some(most)
     }
 
     /// Takes the step to `step`: what the frames before it took says nothing of those after.
@@ -265,31 +271,41 @@ mod tests {
     }
 
     /// What drew in time before a load came is taken back soon after that is gone, also if it is not far under the
-    /// bound: a thing as sharp as the panels, as the A733 draws it, and a flight.
+    /// bound, and though some frames without it take longer than most: a thing as sharp as the panels, as the A733 draws
+    /// it in two worlds.
     #[test]
     fn what_was_in_time_is_taken_back() {
-        let took = |nth: usize, step: usize, more: f32| {
-            let differs = if nth % 500 == 499 {
-                1.0
-            } else if nth.is_multiple_of(50) {
-                0.25
-            } else {
-                0.0
+        for (most, longer) in [([10.8, 8.9], [0.25, 0.25]), ([11.5, 9.2], [0.1, 0.7])] {
+            let took = |nth: usize, step: usize, more: f32| {
+                let differs = if nth % 500 == 499 {
+                    1.0
+                } else if nth.is_multiple_of(12) {
+                    longer[step]
+                } else {
+                    0.0
+                };
+                Some(most[step] + differs + more)
             };
-            Some([10.8, 8.9][step] + differs + more)
-        };
-        let mut row = Row::new(1);
-        assert_eq!(row.goes(20.0, |nth, step| took(nth, step, 0.0)), []);
-        assert_eq!(row.goes(2.4, |nth, step| took(nth, step, 1.5)).len(), 1);
-        let back = row.goes(600.0, |nth, step| took(nth, step, 0.0));
-        assert!(back.len() == 1 && back[0].0 < 11_000, "{back:?}");
+            let mut row = Row::new(1);
+            assert_eq!(row.goes(20.0, |nth, step| took(nth, step, 0.0)), []);
+            assert_eq!(row.goes(4.0, |nth, step| took(nth, step, 1.6)).len(), 1);
+            let back = row.goes(600.0, |nth, step| took(nth, step, 0.0));
+            assert!(back.len() == 1 && back[0].0 < 11_000, "{back:?}");
+        }
     }
 
-    /// What swings about the bound goes down once, and not up again, as there would be no room.
+    /// What swings about the bound goes down, and up again once in 5 minutes at the most.
     #[test]
-    fn swinging_about_the_bound_goes_down_once() {
-        let took = |nth: usize, step| Some(11.6 + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
-        assert_eq!(Row::new(1).goes(600.0, took).len(), 1);
+    fn what_swings_about_the_bound_seldom_comes_back() {
+        for about in [11.4, 11.6, 11.8] {
+            let took = |nth: usize, step| Some(about + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
+            let (_, seconds) = apart(&Row::new(1).goes(3600.0, took));
+            let stays = seconds.iter().step_by(2);
+            assert!(
+                stays.clone().count() <= 12 && stays.clone().all(|&seconds| seconds >= 290),
+                "{about}: {seconds:?}"
+            );
+        }
     }
 
     /// Once what was too much is gone, it goes up a step each 5 s, to where all is drawn.

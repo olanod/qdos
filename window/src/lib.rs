@@ -14,6 +14,8 @@ mod phone;
 mod pull;
 mod requests;
 mod size;
+#[cfg(any(target_os = "android", test))]
+mod tilt;
 
 use std::{
     array,
@@ -301,11 +303,16 @@ impl ApplicationHandler for Shell {
             return desktop.exit();
         }
         self.apps.face(|app| self.front.faces(app, Instant::now()));
+        self.front.sways = self.settings.sways && MOVES.lock().is_ok_and(|moves| *moves == Some(true));
+        #[cfg(target_os = "android")]
+        {
+            phone::follows_tilt(self.front.may_lean(), &self.wake);
+            self.front.tilted = phone::leans();
+        }
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
         self.front.resize(size, edges());
-        self.front.sways = self.settings.sways && MOVES.lock().is_ok_and(|moves| *moves == Some(true));
         self.front.looks_behind(|look| gpu.looked_on(look));
         // X11 doesn't say that a window is hidden as it is minimised.
         let unseen = size.contains(&0) || window.is_minimized() == Some(true);
@@ -322,6 +329,8 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        phone::follows_tilt(false, &self.wake);
         // The microphone closes before the marker goes with the window.
         self.speech.kill(VOICE);
         let Some(closing) = self.open.take() else { return };
