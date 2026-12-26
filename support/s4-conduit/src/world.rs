@@ -302,11 +302,11 @@ impl<M> Thing<M> {
     /// [`pulled`] at it. So it is still against the sky, and looks as far away as that: a thing in the world, however
     /// far, turns with the world and looks as near as what one turns.
     ///
-    /// All else is as with any thing: also that a view on its [`screen`](Thing::screen) doesn't show while the world
-    /// goes elsewhere, though the thing stays still. It must not reach further than [`REACH`], though it may look much
-    /// larger and further away: from there both eyes see the same of it. Haze hides less of it the higher up it is, and
-    /// all of it as the world [`fades`]. What is nearer hides it, and it hides what is further off. It has no shade on
-    /// the floor.
+    /// All else is as with any thing: also that a view on its [`screen`](Thing::screen) that is more than a picture
+    /// doesn't show while the world goes elsewhere, though the thing stays still. It must not reach further than
+    /// [`REACH`], though it may look much larger and further away: from there both eyes see the same of it. Haze hides
+    /// less of it the higher up it is, and all of it as the world [`fades`]. What is nearer hides it, and it hides what
+    /// is further off. It has no shade on the floor.
     ///
     /// It is in its new place at once, as any thing with another pose: one that is to begin to stand here, or to end,
     /// without a jump needs the pose there at which it shows now. That is its pose in the world, moved by the one from
@@ -315,23 +315,29 @@ impl<M> Thing<M> {
         Self(self.0.prop(IN_SKY, Value::Bool(true)))
     }
 
-    /// Its model's screen of this name shows `view`: a few short lines, or a button. It fills that, cut by its outline,
-    /// with some 18 characters across, and stands in its middle, up and down; if it is too high for that, its end is
-    /// cut off. The user reads it only from near by: from further off, or far aside, and while the world goes
-    /// elsewhere, the model's own screen shows.
+    /// Its model's screen of this name shows `view`: a picture, or a few short lines, or a button.
+    ///
+    /// An image alone (`view::image`) fills the screen from its middle, and what of it is past the screen's outline is
+    /// left out. It is in the world as the rest of the thing, from however far away: what is before it hides it. Until
+    /// it came, and if the shell can't show it, the model's own screen shows. Any number of things may have one, and
+    /// all of them count to the room that a view has for pictures ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
+    ///
+    /// Any other view fills it, cut by its outline, with some 18 characters across, and stands in its middle, up and
+    /// down; if it is too high for that, its end is cut off. The user reads it only from near by: from further off, or
+    /// far aside, and while the world goes elsewhere, the model's own screen shows.
     ///
     /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind
     /// the text, but the text itself is drawn over it.
     ///
     /// Buttons and links can be pressed there, and nothing else: a switch, a field or a choice only shows. A look at
     /// the screen and a press are for the button under the look; beside all, for the only one, if there is just one.
-    /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Pictures and volumes
-    /// don't show.
+    /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Volumes don't show in it,
+    /// nor pictures.
     ///
     /// A press may come for what the screen said a moment ago, if the buttons are the same since. So a question that
     /// changes should change its button too: "Clear" and "Water" rather than "Yes" for both.
     ///
-    /// One screen in a world shows a view: that of the first thing which names one. With a name that its model
+    /// One screen in a world shows such a view: that of the first thing which names one. With a name that its model
     /// doesn't have, the shell's log says so.
     ///
     /// ```

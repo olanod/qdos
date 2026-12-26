@@ -11,7 +11,7 @@ use panels::{CH, LINE_HEIGHT, Role, SOLID};
 use s4_conduit::s4_protocol::{NodeId, Viewport};
 use spatial::Matrix;
 
-use super::{Told, moves::Place};
+use super::{Picture, Told, moves::Place, world};
 use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Went, multiply};
 
 /// How many `ch` of body text go across a view on a screen, and how many lines down at the most.
@@ -86,6 +86,65 @@ impl Glass {
         let rounds = (2.0 - SQRT_2) * self.radius;
         (self.size[0] - rounds) / (COLUMNS as f32 * CH * BODY + SQRT_2 * MARGIN)
     }
+}
+
+/// A picture that an app has fill a thing's screen.
+#[derive(Clone)]
+pub struct Fills {
+    /// The thing's.
+    pub node: NodeId,
+    /// The name of its model's screen.
+    pub screen: String,
+    pub picture: Arc<Picture>,
+}
+
+/// One that is there, in a frame: on which of the things, and of the screens of that; and how far across it, and how
+/// far down, a place in the screen's part is.
+pub(super) struct Filled {
+    pub thing: usize,
+    pub screen: u8,
+    pub picture: Arc<Picture>,
+    across: [f32; 4],
+    down: [f32; 4],
+}
+
+impl Filled {
+    /// The `picture` on the screen of this `name` of the `model` of that `thing`, whose parts are at these places. It
+    /// fills that from the middle: what is past it, as it has another shape there, is left out.
+    pub fn on(thing: usize, model: &Model, name: &str, picture: &Arc<Picture>, places: &[Place]) -> Option<Filled> {
+        let nth = model.screens.iter().position(|screen| screen.name == name)?;
+        let on = |material| matches!(material, Material::Screen(n) if usize::from(n) == nth);
+        let part = model.groups.iter().find(|placed| on(placed.material))?.part;
+        let (place, screen) = (places.get(usize::from(part))?, &model.screens[nth]);
+        let sides = [screen.across, screen.down];
+        // As large as the screen is in the world by now.
+        let sizes = sides.map(|side| place.along(side)).map(|side| dot(side, side).sqrt());
+        let scale = [sizes[0] / picture.of.width as f32, sizes[1] / picture.of.height as f32];
+        let shows = scale.map(|by| by / scale[0].max(scale[1]));
+        let [across, down] = [0, 1].map(|n| {
+            let [x, y, z] = sides[n].map(|c| c * shows[n] / dot(sides[n], sides[n]));
+            [x, y, z, (1.0 - shows[n]) / 2.0 - dot([x, y, z], screen.corner)]
+        });
+        Some(Filled { thing, screen: nth as u8, picture: picture.clone(), across, down })
+    }
+
+    /// What `world.wgsl` is told of it, as the world is told this.
+    pub fn told(&self, world: &world::Told) -> Hung {
+        let (&world::Told { clip, eye, gone, horizon: [r, g, b], .. }, &Filled { across, down, .. }) = (world, self);
+        Hung { clip, eye, gone, horizon: [r, g, b, 1.0], across, down }
+    }
+}
+
+/// What `world.wgsl` is told of a picture, as it lays it out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Hung {
+    clip: Matrix,
+    eye: [f32; 3],
+    gone: f32,
+    horizon: [f32; 4],
+    across: [f32; 4],
+    down: [f32; 4],
 }
 
 /// Where someone looks on the view on a screen: in its pixels, and on which one ([`Small::nth`]).
