@@ -302,7 +302,7 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
 }
 
 /// A machine that starts without a cable waits for one, and gets an address as soon as it is
-/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// plugged in. If it is pulled, the addresses and the routes go, and the apps are told;
 /// plugged in again, all is back.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -315,13 +315,16 @@ fn a_cable_is_pulled_and_plugged_in() {
         "eth0 has lost its link",
         "Configured eth0 via DHCP: 10.0.2.15/24",
     ];
+    // An app that starts after the first plugging in isn't told of it.
     let told = [
-        "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
         "granted: got: interface eth0 link Down",
+        "granted: read: network: IPv6 addresses: []",
         "granted: read: network: host: Network unreachable (os error 101)",
         "granted: got: disconnected eth0",
         "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
     ];
     vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
@@ -329,9 +332,9 @@ fn a_cable_is_pulled_and_plugged_in() {
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(told[1]));
         vm.monitor("set_link net0 off");
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[4]));
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[5]));
         vm.monitor("set_link net0 on");
-        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[6]).count() == 2);
+        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[1]).count() == 2);
         vm.end("ctrl-alt-delete");
     }
     vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
