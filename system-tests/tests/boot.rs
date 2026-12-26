@@ -344,9 +344,11 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// Of two simulated radios one is an access point, out of the system's sight. Once the system
 /// knows its network it joins that with the other, gets an address, and stays in it as the access
 /// point changes the key of its frames to all. Once the access point is stopped it is out of the
-/// network, has no address of it any more, and joins it again as that is back. It doesn't
-/// listen before, and doesn't join an access point with the network's name that lacks its
-/// password, but the next one. Its log never has the password, or the key made of it.
+/// network, has no address of it any more, and joins it again as that is back. Sent away for a
+/// moment, it is back at once with the same addresses, and stays connected; but if there is another
+/// network behind the access point by then, it takes nothing of the old one along. It doesn't
+/// listen before it knows the network, and doesn't join an access point with the network's name that
+/// lacks its password, but the next one. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -361,64 +363,106 @@ fn a_known_network_is_joined() {
         "Configured wlan0 via DHCP: 10.9.0.2/24",
         "granted: got: connected wlan0",
     ];
-    // The access point stops after five leases, and comes back.
-    let lost = ["wlan0: out of the network after ", "granted: got: disconnected wlan0"];
     let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
-    // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all don't
-    // come through.
-    let (new_key, lease) = ("WPA: group key handshake completed", "udhcpd: sending ACK to 10.9.0.2");
+    let addresses = [
+        "addresses in the network: 10.9.0.2 20010db8",
+        "addresses after it: .",
+        "addresses back in it: 10.9.0.2 20010db8",
+    ];
+    let moved = ["wlan0 is not configured: DHCP NAK", "Configured wlan0 via DHCP: 10.9.1.2/24"];
+    // How often it joins, is out of the network, and the app is told that it is connected, and isn't.
+    let events = [joined[0], "wlan0: out of the network after ", joined[2], "granted: got: disconnected wlan0"];
+    let counts = |log: &str| events.map(|line| log.matches(line).count());
     // In the first boot the system gets to know the network, for the next ones.
-    for (boot, password, wanted) in [
-        (0, "", vec![]),
-        (1, "", [&heard[..], &refused, &joined].concat()),
-        (2, "password=another-one", [&heard[..], &refused].concat()),
-    ] {
-        let words = format!("rdinit=/apps/granted {password}");
+    for (boot, (word, wanted, times)) in [
+        ("", vec![], [0; 4]),
+        ("", [&heard[..], &refused, &joined, &addresses].concat(), [3, 2, 2, 1]),
+        // Not the impostor alone is tried.
+        ("password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat(), [0; 4]),
+        ("moves=1", [&heard[..], &refused, &joined, &moved].concat(), [2, 1, 2, 1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let words = format!("rdinit=/apps/granted {word}");
         let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
         let wanted = [&both, &wanted[..]].concat();
         if vm.booted() {
-            // A look takes 4 s, and two are needed if the first begins before the access point opens.
-            // One that lacks the password takes 5 s.
-            // The impostor refuses us, and with another password the right one does so too.
-            let both_refuse = |log: &str| log.matches(refused[0]).count() >= 2;
-            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && (boot != 2 || both_refuse(log));
-            vm.wait_until(Duration::from_secs(45), done);
-            assert!(boot != 2 || both_refuse(&vm.log()), "not both access points were tried");
-            if boot == 1 {
-                let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
-                vm.wait_until(Duration::from_secs(40), stopped);
-                let log = vm.log();
-                assert!(stopped(&log), "the access point's end is not noticed");
-                let count = |what| log.matches(what).count();
-                let has = |line: &str| log.lines().any(|l| l.contains(line));
-                assert!(has("addresses in the network: 10.9.0.2 20010db8"), "it didn't have both addresses");
-                assert!(has("addresses after it: ."), "an address outlives the network");
-                assert!(count(new_key) >= 5 && count(lease) >= 5, "no new keys, or no new leases");
-                let again = |log: &str| joined.iter().all(|line| log.matches(line).count() == 2);
-                vm.wait_until(Duration::from_secs(60), again);
-                assert!(again(&vm.log()), "the network is not joined again");
-            }
+            // A look takes 4 s, one that lacks the password 5 s, and a lease is given every 6 s.
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && counts(log) == times;
+            vm.wait_until(Duration::from_secs(120), done);
             vm.end("ctrl-alt-delete");
         }
         vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
         vm.check(&wanted, &[]);
         let log = vm.log();
+        assert_eq!(counts(&log), times, "in boot {boot}");
         assert_eq!(log.contains("listens for"), boot > 0);
-        assert_eq!(log.matches(joined[0]).count(), if boot == 1 { 2 } else { 0 });
-        assert!(lost.iter().all(|line| log.matches(line).count() == usize::from(boot == 1)));
-        // The first bytes of the network's key.
-        for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
-            let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
-            let shown = [
-                String::from_utf8_lossy(secret).into_owned(),
-                secret.iter().map(hex).collect(),
-                secret.iter().map(hex).collect::<Vec<_>>().join(" "),
-                secret.iter().map(hex).collect::<Vec<_>>().join(", "),
-                secret.iter().map(list).collect::<Vec<_>>().join(", "),
-            ];
-            assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+        if boot == 1 {
+            // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all
+            // don't come through.
+            let keys = log.matches("WPA: group key handshake completed").count();
+            assert!(keys >= 5, "no new keys");
         }
+        if let Some((_, after)) = log.split_once(moved[0]) {
+            assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
+        }
+        assert_no_password(&log);
     }
+}
+
+/// The log has neither the network's password nor the first bytes of the key made of it.
+fn assert_no_password(log: &str) {
+    for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
+        let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
+        let shown = [
+            String::from_utf8_lossy(secret).into_owned(),
+            secret.iter().map(hex).collect(),
+            secret.iter().map(hex).collect::<Vec<_>>().join(" "),
+            secret.iter().map(hex).collect::<Vec<_>>().join(", "),
+            secret.iter().map(list).collect::<Vec<_>>().join(", "),
+        ];
+        assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+    }
+}
+
+/// An app with the grant `wifi` lists the networks, joins one and forgets it, at the same access
+/// points. Why it isn't joined is told, and a wrong password is not kept. A list that is asked for
+/// just before is made all the same, and so is what is asked for just after.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn a_network_is_chosen_and_forgotten() {
+    let words = "rdinit=/apps/granted qd.user-test=granted:wifi";
+    let mut vm = boot_two_apps("a_network_is_chosen_and_forgotten", words, &[]);
+    let listed = |known| format!("networks: \"qdos-test\" Wpa2, strength Some(4), known {known}, joined {known}");
+    let answers = [
+        "Wifi(NoPassword)",
+        "Wifi(NotHeard)",
+        "Wifi(WrongPassword)",
+        &listed(false),
+        "Ok",
+        &listed(true),
+        // Asked for at once: a list, to forget it, and to join one that isn't there.
+        &listed(false),
+        "Ok",
+        "Wifi(NotHeard)",
+        &listed(false),
+    ];
+    // The first ones are lists, until the network is heard.
+    let told = |log: &str| {
+        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
+        replies.skip_while(|reply| !reply.starts_with("Wifi")).map(String::from).collect::<Vec<_>>()
+    };
+    let gone = "granted: got: disconnected wlan0";
+    if vm.booted() {
+        vm.wait_until(Duration::from_secs(90), |log| told(log).len() == answers.len() && log.contains(gone));
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    vm.check(&["granted: got: connected wlan0", gone], &[]);
+    let log = vm.log();
+    assert_eq!(told(&log), answers);
+    assert_no_password(&log);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];

@@ -602,7 +602,7 @@ impl Gpu {
         }
         // Those on things have their turn as one more panel's.
         let on_things = world.map(|world| world.pictures()).unwrap_or_default();
-        let all = scene.pictures().chain(on_things.iter().map(|on| (PANELS, &on.picture)));
+        let all = scene.pictures().chain(on_things.iter().filter_map(|on| Some((PANELS, on.picture.as_ref()?))));
         // Once each, in however many places.
         let mut seen = HashSet::new();
         let mut pictures: Vec<_> = all.filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();

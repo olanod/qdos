@@ -1,7 +1,11 @@
-use qdos::network::{InterfaceInfo, InterfaceKind, LinkState};
+use qdos::{
+    Reply,
+    network::{InterfaceInfo, InterfaceKind, LinkState},
+    wifi::Failure,
+};
 
 use crate::{
-    app::{Essential, Readiness},
+    app::{AboutWifi, Essential, Readiness},
     bus::Bus,
     network::{Iface, RESOLV_CONF, has_link, read_iface},
 };
@@ -409,7 +413,7 @@ impl Devices {
     /// Looks at what exists, then handles uevents and changes of links. A trial commits
     /// once healthy and once `essential` has every essential app ready. Returns only if
     /// receiving fails, or a trial did not commit in time, or an essential app failed in it.
-    pub async fn run(mut self, mut essential: watch::Receiver<Essential>) -> io::Result<()> {
+    pub async fn run(mut self, mut essential: watch::Receiver<Essential>, mut about_wifi: mpsc::Receiver<AboutWifi>) -> io::Result<()> {
         self.scan().await;
         // Each future of the loop has one of its own.
         let (mut buf, mut link_buf) = (vec![0u8; 8192], vec![0u8; 8192]);
@@ -441,11 +445,11 @@ impl Devices {
                         changes.clear();
                         for name in self.ifaces.keys() {
                             let info = read_iface(name).await;
-                            changes.push((info.index, info.link_state));
+                            changes.push((info.index, info.link_state, true));
                         }
                     }
-                    for (index, state) in changes {
-                        self.link_changed(index, state).await;
+                    for (index, state, up) in changes {
+                        self.link_changed(index, state, up).await;
                     }
                 },
                 received = recv(&self.uevents, &mut buf, parse_uevent) => {
@@ -469,6 +473,10 @@ impl Devices {
                         }
                         self.scan().await;
                     }
+                },
+                Some(asked) = about_wifi.recv() => match &self.wifi {
+                    Some(wifi) => wifi.ask(asked),
+                    None => _ = asked.answer.send(Reply::Wifi(Failure::NoRadio)),
                 },
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
                 () = sleep_until(self.retries.next()) => {
@@ -850,14 +858,17 @@ impl Devices {
         }
     }
 
-    /// The interface `index`, if it is known, is in `state` now. Told only if it got its link, or
-    /// lost it.
-    async fn link_changed(&mut self, index: u32, state: LinkState) {
+    /// The interface `index`, if it is known, is in `state` now, and `up` or not. Told if it got its
+    /// link or lost it, and if it is down.
+    async fn link_changed(&mut self, index: u32, state: LinkState, up: bool) {
         let Some(info) = self.ifaces.values_mut().find(|info| info.index == index) else { return };
         let had_link = has_link(info);
         info.link_state = state;
         if has_link(info) != had_link {
             let _ = self.net.send(Iface::Changed(info.clone())).await;
+        }
+        if !up {
+            let _ = self.net.send(Iface::TakenDown(info.name.clone())).await;
         }
     }
 
@@ -990,7 +1001,7 @@ mod tests {
             }
             let (links, lost) = recv(&socket, &mut buf, link::parse).await.unwrap();
             assert_eq!(lost, overrun);
-            assert!(links.iter().any(|&(index, _)| index == 1));
+            assert!(links.iter().any(|&(index, ..)| index == 1));
         }
     }
 

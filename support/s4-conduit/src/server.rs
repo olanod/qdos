@@ -143,7 +143,7 @@ impl Server {
         if let Some(asked) = &mut self.asked {
             asked.file = Some(match reply {
                 Reply::File(file) => file,
-                Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
+                _ => Err(NoFile::NoPicker),
             });
         }
     }

@@ -1389,11 +1389,11 @@ impl Viewer {
         }
     }
 
-    /// The pictures that fill things' screens, as far as they came.
+    /// The pictures that fill things' screens, and those that are still to come.
     fn on_things(&self) -> Arc<[Fills]> {
-        let fills = self.stands.pictures().filter_map(|(node, screen, of)| {
-            let picture = self.pictures.iter().find(|picture| picture.of == of)?.clone();
-            Some(Fills { node, screen: screen.into(), picture })
+        let fills = self.stands.pictures().map(|(node, screen, of)| {
+            let picture = self.pictures.iter().find(|picture| picture.of == of).cloned();
+            Fills { node, screen: screen.into(), picture }
         });
         fills.collect()
     }
@@ -2756,8 +2756,9 @@ pub(crate) mod tests {
 
     /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
     /// "Back", which goes with the second press of the other, and one that is called something else after its third.
+    /// And how often it hears of a pull: its world goes on by as much.
     #[derive(Default)]
-    struct Sign([usize; 2]);
+    struct Sign([usize; 3]);
 
     impl App for Sign {
         type Message = usize;
@@ -2765,7 +2766,7 @@ pub(crate) mod tests {
         fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
             let (model, groups) = board();
             let body = Body::new(&model, &groups.each_ref()).unwrap();
-            let [back, next] = self.0;
+            let [back, next, pulls] = self.0;
             // As wide.
             let row = view::row().button(if next < 3 { "Spot" } else { "Stop" }, 1);
             let sign = view::column()
@@ -2774,7 +2775,9 @@ pub(crate) mod tests {
                 .text(format!("{} of 5, {back} back", next % 3))
                 .child(if next < 2 { row.button("Back", 0) } else { row });
             let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
-            s4_rui::View::new(view::column().button("Next", 0).child(world().unwrap().child(thing)))
+            let world = goes(without_floor().unwrap(), &[(right(pulls as f32), Duration::ZERO)]);
+            let world = pulled(world, |_| 2).unwrap().child(thing);
+            s4_rui::View::new(view::column().button("Next", 0).child(world))
         }
 
         fn update(&mut self, pressed: usize, _cx: &mut Cx<usize>) {
@@ -2846,6 +2849,30 @@ pub(crate) mod tests {
         assert_eq!(press(&mut steps, Some((beside, new))), (true, 3));
         assert!(small(&steps).nth != new, "the button says something else");
         assert!(world(&steps).are(&first));
+    }
+
+    /// A press on a screen in the world counts though the app is told first that the user has hold of that, and says
+    /// anew where it is.
+    #[test]
+    fn a_screen_is_pressed_in_a_world_that_is_held() {
+        let mut steps = Steps::connecting(0, Sign::default());
+        steps.settle();
+        steps.lay_out();
+        steps.settle();
+        let (now, nth) = (Instant::now(), steps.viewer.on_screen.as_ref().unwrap().small.nth);
+        let [.., next, _] = steps.viewer.on_screen.as_ref().unwrap().targets()[..] else { panic!() };
+        *steps.viewer.shared.pulls() = Some(Pulls { goes_on: true, ..Pulls::default() });
+        steps.viewer.shared.pulls().as_mut().unwrap().goes(pulls(0.0));
+        steps.viewer.report(&mut steps.client).unwrap();
+        // The app has said so before the press comes, and the view not taken that in.
+        (0..4).for_each(|_| assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(())));
+        let looks = Input::Behind(Some(Looked { at: next, nth }));
+        steps.viewer.input(&mut steps.client, [looks, Input::PressBehind], now).unwrap();
+        steps.viewer.shared.pulls().as_mut().unwrap().goes(ends(0.0));
+        steps.viewer.report(&mut steps.client).unwrap();
+        steps.settle();
+        let root = format!("{:?}", steps.client.documents().document().unwrap().root);
+        assert!(root.contains("1 of 5, 0 back"), "{root}");
     }
 
     /// The look and a press on a screen in the world are for the app whose world shows.
@@ -3984,17 +4011,26 @@ pub(crate) mod tests {
         steps.lay_out();
         steps.settle();
         let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
-        let of = |things: &Things| things.pictures.iter().map(|on| on.picture.of).collect::<Vec<_>>();
+        let of =
+            |things: &Things| things.pictures.iter().filter_map(|on| Some(on.picture.as_ref()?.of)).collect::<Vec<_>>();
         let first = world(&steps);
         assert_eq!((of(&first), first.small.is_none()), (vec![beans.reference(), peas.reference()], true));
         assert!(first.iter().map(|thing| thing.node).eq(first.pictures.iter().map(|on| on.node)));
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
+        // The next one is still to come: its thing has none until then.
+        let nodes = |things: &Things| things.pictures.iter().map(|on| on.node).collect::<Vec<_>>();
+        assert_eq!(nodes(&world(&steps)), nodes(&first));
+        let mut there = Things::new(false, []);
+        assert!(!there.may_sway());
+        there.pictures = first.pictures.clone();
+        assert!(there.may_sway());
         steps.lay_out();
         steps.settle();
         let next = world(&steps);
         assert_eq!(of(&next), [chard.reference(), peas.reference()]);
-        assert!(next.are(&first) && Arc::ptr_eq(&next.pictures[1].picture, &first.pictures[1].picture));
+        let second = |things: &Things| things.pictures[1].picture.clone().unwrap();
+        assert!(next.are(&first) && Arc::ptr_eq(&second(&next), &second(&first)));
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view
@@ -6625,7 +6661,10 @@ pub(crate) mod tests {
     /// that goes, or for an app that may not speak, which what speaks never hears of.
     #[test]
     fn an_app_has_a_text_kept_and_then_says_it() {
-        use {Greeted::{Kept, Said}, speaker::Kept::{No, Yes}};
+        use {
+            Greeted::{Kept, Said},
+            speaker::Kept::{No, Yes},
+        };
         for (may, kept, heard) in [
             (true, Some(Yes), &[Kept(Yes), Said(speaker::Said::NotKept)][..]),
             (true, None, &[Kept(No)]),

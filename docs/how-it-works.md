@@ -64,7 +64,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below. The events of the
+  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
+  ("Wi-Fi"). The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -232,10 +233,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse, or as a phone
-  is tilted from how it is held, for which its gyroscope is at work only while such a view shows. What is in the sky
-  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
-  user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse, or as a phone is tilted
+  from how it is held, for which its gyroscope is at work only while there is something to sway about. Where no view can
+  be read, it does so about a picture on a screen: the one that looks largest as the world comes to rest, and that one
+  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
+  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
+  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -561,9 +564,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   may press too, as two thumbs type. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. An app whose view says so
-  (`panel::stands`) has its panel at the side: at the right of the window, or below once that
+  follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
+  pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
+  whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
   top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
@@ -784,9 +787,9 @@ An update bundle is one file, read from the start of a disk:
   the committed slot. An earlier failure powers off, so a system that cannot run does
   not loop. Before either it kills what is left, syncs and unmounts the root.
 - **The watchdog** belongs to the system process: it asks for 10 s, and only its main
-  loop feeds it, every third of that. An orderly end stops the timer with the magic
-  character. A crashed system process leaves it running, which gives the supervisor
-  one timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
+  loop feeds it, every third of that and as a stop begins. An orderly end stops the timer with
+  the magic character. A crashed system process leaves it running, which gives the supervisor one
+  timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
 - **A restart** is the kernel's emergency restart, with the watchdog armed again at
   1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
   board through the ARISC; if one hangs anyway, the timer resets it a second later.
@@ -802,8 +805,8 @@ An update bundle is one file, read from the start of a disk:
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
 the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
 half the lease on it asks for the lease again. If none is given by its end, or its server
-refuses, the address goes, and with it the routes, and it starts over. An interface that
-has an address already, as in a container, is left as it is.
+refuses, the addresses go, IPv6's too, and with them the routes, and it starts over. An
+interface that has an address already, as in a container, is left as it is.
 
 Without a cable the system waits for one. If it is pulled, the addresses go at once. When
 one is plugged in, the system asks for a new lease, as it may lead to another network.
@@ -828,14 +831,27 @@ time through a restart, until an honest answer.
 ### Wi-Fi
 
 The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
-there are none, no radio listens. Then each wireless interface listens on every channel that the
-rules for the radio leave open, until a known network is heard, with a wait between two looks of
-1 s and up to 32 s. It tries the strongest three access points of each known network, and is
-configured as an Ethernet interface is once one let it in. When that connection ends, the
-interface is taken down, so that no address of the network is left, and listens again. Only
-networks with a WPA2 password count, as nothing would prove that an open one is ours. A radio
-that listens sends nothing, so nobody learns that we are there. The log never names a network,
-as that would tell where the device is.
+there are none, no radio listens unless an app asks for a list. Then each wireless interface
+listens on every channel that the rules for the radio leave open, until a known network is
+heard, with a wait between two looks of 1 s and up to 32 s. It tries the strongest three access
+points of each known network, and is configured as an Ethernet interface is once one let it in.
+When a connection ends, it joins the same access point again at once, and keeps its addresses
+if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
+may be another network behind the access point by now, a server is asked whether the lease
+still counts. If joining fails, the interface is taken down, so that no address of the network
+is left, and listens again. It also does so if the connection after such a quick return lasts
+less than a minute: an access point that keeps sending us away would keep us from the others.
+Only networks with a WPA2 password count, as nothing would prove that an open one is ours. A
+radio that listens sends nothing, so nobody learns that we are there. The log never names a
+network, as that would tell where the device is.
+
+**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
+it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
+what one look hears, and the known networks; only the app that asks gets it, as it tells where
+the device is. To join a network ends the connection before it. The password goes to the store
+once it has let us in: a wrong one is never kept. A request that fails says why. If the store
+is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
+(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as

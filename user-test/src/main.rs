@@ -21,23 +21,27 @@ use std::{
     collections::BTreeMap,
     fmt::Display,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Lines},
     iter,
     net::{Ipv6Addr, SocketAddrV6, TcpStream},
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
+        unix::{
+            fs::MetadataExt,
+            net::{UnixDatagram, UnixStream},
+            process::CommandExt,
+        },
     },
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStderr, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use qdos::{
-    CONNECTION_FD, Event, FromUser, System, Update, VERSION, apps,
+    CONNECTION_FD, Event, FromUser, Reply, Request, System, Update, VERSION, apps,
     conduits::{self, Conduit, Message, TrySend},
-    display, glasses, input, network, sound, storage, system,
+    display, glasses, input, network, sound, storage, system, wifi,
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -199,13 +203,14 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang) | None => {}
+        Some(Test::Unready | Test::Hang | Test::Wifi) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
+        Some(Test::Wifi) => AtReady::Choose,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
@@ -253,6 +258,26 @@ struct Given {
     leases: BTreeMap<String, Lease>,
     /// By the app at the other end, until it closes.
     conduits: BTreeMap<apps::Name, Greetings>,
+    /// How many requests about Wi-Fi are answered.
+    chosen: usize,
+}
+
+/// The requests about Wi-Fi after so many were answered.
+fn choose(answered: usize) -> Vec<wifi::Request> {
+    let join = |name: &str, password: Option<&str>| {
+        let name = name.as_bytes().to_vec().try_into().unwrap();
+        wifi::Request::Join { name, password: password.map(|password| password.to_owned().try_into().unwrap()) }
+    };
+    let forget = wifi::Request::Forget(NETWORK.as_bytes().to_vec().try_into().unwrap());
+    match answered {
+        0 | 4 | 6 | 10 => vec![wifi::Request::List],
+        1 => vec![join(NETWORK, None)],
+        2 => vec![join("nowhere", Some(PASSWORD))],
+        3 => vec![join(NETWORK, Some("a wrong one"))],
+        5 => vec![join(NETWORK, Some(PASSWORD))],
+        7 => vec![wifi::Request::List, forget, join("nowhere", Some(PASSWORD))],
+        _ => vec![],
+    }
 }
 
 /// A card's lease, and where its mode was set, to set it again at the end.
@@ -331,12 +356,22 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
     };
     let ready = matches!(update, Update::Event(Event::System(system::Event::Ready)));
     if ready
-        && at_ready == AtReady::Say
+        && matches!(at_ready, AtReady::Say | AtReady::Choose)
         && let Err(e) = sys.ready()
     {
         eprintln!("got: error: {e}");
     }
     let got = line(&update);
+    if at_ready == AtReady::Choose && (ready || matches!(update, Update::Reply { .. })) {
+        // The first is asked until the network is heard, as the access point opens later.
+        let heard = matches!(&update, Update::Reply { reply: Reply::Networks(networks), .. } if !networks.is_empty());
+        given.chosen += usize::from(given.chosen > 0 || heard);
+        for request in choose(given.chosen) {
+            if let Err(e) = sys.request(Request::Wifi(request)) {
+                eprintln!("got: error: {e}");
+            }
+        }
+    }
     match update {
         Update::Input { info, fd } => {
             let access = match rustix::fs::fcntl_getfl(&fd).map(|flags| flags & OFlags::RWMODE) {
@@ -469,6 +504,9 @@ fn line(update: &Update) -> String {
             return format!("conduit {app} opened{}", if *world { ", which may show a world" } else { "" });
         }
         Update::Folder { root, .. } => return rooted(root),
+        Update::Reply { id, reply: Reply::Networks(networks) } => {
+            return format!("reply {id}: networks: {}", networks.iter().map(network).collect::<Vec<_>>().join(", "));
+        }
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
         Update::Event(event) => event,
@@ -495,6 +533,12 @@ fn line(update: &Update) -> String {
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
+}
+
+fn network(network: &wifi::Network) -> String {
+    let wifi::Network { name, security, strength, known, joined } = network;
+    let name = String::from_utf8_lossy(name.as_ref());
+    format!("{name:?} {security:?}, strength {strength:?}, known {known}, joined {joined}")
 }
 
 fn rooted(root: &storage::MountInfo) -> String {
@@ -613,6 +657,8 @@ enum Test {
     Companion,
     Unready,
     Hang,
+    /// Chooses a Wi-Fi network and forgets it, which the system then doesn't know from the start.
+    Wifi,
 }
 
 impl Test {
@@ -635,6 +681,7 @@ impl Test {
             "companion" => Test::Companion,
             "unready" => Test::Unready,
             "hang" => Test::Hang,
+            "wifi" => Test::Wifi,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -668,8 +715,8 @@ fn abstract_address(app: &str) -> rustix::io::Result<SocketAddrUnix> {
 }
 
 /// Prints, as `read: network: …`, the lines of `/etc/resolv.conf`, how many interfaces
-/// netlink lists, the IPv6 addresses that others can reach, which may come or go a moment after
-/// it is `connected` or not, and what comes of a connection to QEMU's host, at a port where nothing
+/// netlink lists, the IPv6 addresses that others can reach, which may come a moment after it is
+/// `connected`, and what comes of a connection to QEMU's host, at a port where nothing
 /// listens: refused, the network was reached.
 fn read_network(connected: bool) {
     match fs::read_to_string("/etc/resolv.conf") {
@@ -683,7 +730,7 @@ fn read_network(connected: bool) {
     }
     if count.is_ok_and(|count| count > 1) {
         let end = Instant::now() + Duration::from_secs(5);
-        while ipv6_addresses().is_empty() == connected && Instant::now() < end {
+        while connected && ipv6_addresses().is_empty() && Instant::now() < end {
             thread::sleep(Duration::from_millis(50));
         }
         eprintln!("read: network: IPv6 addresses: {:?}", ipv6_addresses());
@@ -746,6 +793,8 @@ enum AtReady {
     Silent,
     Exit(u8),
     Hang,
+    /// Says it, and then asks for what [`choose`] says.
+    Choose,
 }
 
 /// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
@@ -761,7 +810,12 @@ fn first() -> std::io::Error {
     let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
-        .and_then(|()| fs::write("/dhcp-server.conf", include_str!("dhcp-server.conf")));
+        .and_then(|()| {
+            [0, 1].into_iter().try_for_each(|network| {
+                let conf = include_str!("dhcp-server.conf").replace("NETWORK", &network.to_string());
+                fs::write(format!("/dhcp-server-{network}.conf"), conf)
+            })
+        });
     if let Err(e) = written {
         return e;
     }
@@ -776,32 +830,49 @@ fn first() -> std::io::Error {
     }
 }
 
-/// Runs the access point, stops it once it has given out five leases, and opens it again. With
-/// each lease it announces an IPv6 router. Prints the system's addresses in its network before
-/// it stops and after, as `addresses …: …`.
+/// Runs the access point, stops it with its fifth lease, opens it again, and has it send the system
+/// away with the seventh. Prints the system's addresses in its network before it stops, after, and
+/// once the system was sent away, as `addresses …: …`. With `moves` on the kernel command line it
+/// sends the system away with the second lease, and has another network behind it then. Until it
+/// does it announces an IPv6 router with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
     open("/impostor.conf")?;
-    let (mut server, mut access_point) = (serve_addresses()?, open("/access-point.conf")?);
-    let mut leases = 0;
-    for line in BufReader::new(server.stderr.take().unwrap()).lines() {
+    let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
+    let moves = std::env::var_os("moves").is_some();
+    let away = if moves { 2 } else { 7 };
+    let (mut leases, mut last) = (0, None::<Instant>);
+    while let Some(line) = lines.next() {
         let line = line?;
         println!("{line}");
-        if !line.contains("sending ACK") {
+        // One is given twice if the first answer was slow.
+        if !line.contains("sending ACK") || last.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
             continue;
         }
+        last = Some(Instant::now());
         leases += 1;
-        // Once it was stopped its interface may be down.
-        if leases <= 5 {
+        if leases < away {
             announce_router()?;
         }
-        if leases == 5 {
+        if leases == away {
+            if moves {
+                server.kill()?;
+                server.wait()?;
+                (server, lines) = serve_addresses(1)?;
+            }
+            // What `hostapd_cli` would send.
+            UnixDatagram::unbound()?.send_to(b"DEAUTHENTICATE 02:00:00:00:00:00", "/run/hostapd/wlan2")?;
+        }
+        if leases == away + 1 {
+            println!("addresses back in it: {}", addresses()?.join(" "));
+        }
+        if leases == 5 && !moves {
             println!("addresses in the network: {}", addresses()?.join(" "));
             kill_process(Pid::from_child(&access_point), Signal::TERM)?;
             access_point.wait()?;
-            // The system takes a moment to notice.
-            let end = Instant::now() + Duration::from_secs(5);
+            // The system keeps them for 3 s, and takes a moment to notice.
+            let end = Instant::now() + Duration::from_secs(10);
             while !addresses()?.is_empty() && Instant::now() < end {
                 thread::sleep(Duration::from_millis(50));
             }
@@ -839,14 +910,23 @@ fn addresses() -> std::io::Result<Vec<String>> {
 
 /// The password of the access point.
 const PASSWORD: &str = "only for tests";
+/// The network of `access-point.conf`.
+const NETWORK: &str = "qdos-test";
 
-/// Gives `wlan2` an address, and has a DHCP server give one to who joins.
-fn serve_addresses() -> std::io::Result<Child> {
-    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan2"]).status()?;
-    if !set.success() {
-        return Err(std::io::Error::other(format!("ip: {set}")));
+/// Gives `wlan2` the address 10.9.`network`.1, and has a DHCP server give one to who joins. Returns
+/// that, and what it says.
+fn serve_addresses(network: u8) -> std::io::Result<(Child, Lines<BufReader<ChildStderr>>)> {
+    let address = format!("10.9.{network}.1/24");
+    for args in [&["flush"][..], &["add", &address]] {
+        let set = Command::new("/bin/busybox").args(["ip", "address"]).args(args).args(["dev", "wlan2"]).status()?;
+        if !set.success() {
+            return Err(std::io::Error::other(format!("ip: {set}")));
+        }
     }
-    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).stderr(Stdio::piped()).spawn()
+    let mut server = Command::new("/bin/busybox-extras");
+    let mut server = server.args(["udhcpd", "-f", &format!("/dhcp-server-{network}.conf")]).stderr(Stdio::piped()).spawn()?;
+    let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+    Ok((server, lines))
 }
 
 /// Gets a network namespace of its own, moves the radio of `wlan1` there, and gives it a second
@@ -876,13 +956,13 @@ fn move_radio() -> std::io::Result<()> {
 }
 
 /// Has the system know the network from its next boot on: writes its file of the passwords, with
-/// this one, if it has none.
+/// this one, if it has none. Not if an app is to choose the network.
 fn know_network() -> std::io::Result<()> {
     let dev = |path| fs::metadata(path).map(|m| m.dev()).ok();
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/secrets")? {
+    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi)) {
         return Ok(());
     }
     // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.
@@ -891,7 +971,7 @@ fn know_network() -> std::io::Result<()> {
     // The format, how many passwords there are, then the network's name and its password, each
     // after its length.
     let length = [PASSWORD.len() as u8];
-    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09qdos-test", &length[..], PASSWORD.as_bytes()].concat())
+    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09", NETWORK.as_bytes(), &length, PASSWORD.as_bytes()].concat())
 }
 
 unsafe extern "C" {
