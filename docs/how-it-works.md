@@ -222,12 +222,17 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows a view.
+  a world shows such a view.
+- **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
+  the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
+  It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
+  smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. It rests under a finger,
-  while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, which an
-  Android phone says by itself (`Settings::sways`). In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
+  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
+  user wants no motion, which an Android phone says by itself (`Settings::sways`). In glasses the eyes see it, and
+  nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -236,7 +241,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
-  An app that asks for it is told once the world is there.
+  An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
+  the world: its place and its size are from the eye.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
