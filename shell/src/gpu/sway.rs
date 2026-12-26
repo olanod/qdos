@@ -122,6 +122,11 @@ impl Sway {
             .or_else(|| open().max_by(|a, b| a.shows.total_cmp(&b.shows)))
     }
 
+    /// Whether it sways about something, so that it matters how who looks at it leans.
+    pub fn sways(&self) -> bool {
+        self.swung.is_some()
+    }
+
     /// Whether the next frame has it elsewhere.
     pub fn goes_on(&self) -> bool {
         self.goes_on
@@ -213,11 +218,11 @@ mod tests {
             let way = goes(&mut sway, 150, leans, is_open);
             ends(&way, to);
             assert!(way.windows(2).all(|two| (0..2).all(|n| (two[1][n] - two[0][n]).abs() < 0.07)), "{way:?}");
-            assert!(!sway.goes_on());
+            assert_eq!((sway.goes_on(), sway.sways()), (false, is_open));
         }
         goes(&mut sway, 400, Some(Leans::To([1.0; 2])), true);
         ends(&goes(&mut sway, 150, None, true), [0.0; 2]);
-        assert!(!sway.goes_on() && sway.takes().is_none());
+        assert!(!sway.goes_on() && !sway.sways() && sway.takes().is_none());
     }
 
     /// Under a finger nothing moves, in the midst of a swing too, which goes on once that is lifted.
