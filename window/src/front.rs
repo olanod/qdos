@@ -177,6 +177,8 @@ impl Front {
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        // Not every system still has it as the window comes back.
+        self.drawn.take_if(|_| hidden);
         self.views.marker_seen(self.focused && !hidden);
     }
 
@@ -864,6 +866,11 @@ pub(crate) mod tests {
         assert_eq!(front.due(Some(again)), None);
         front.hidden(false);
         assert!(front.due(Some(again)).is_some_and(|at| at <= Instant::now()));
+        rest(&mut front, &woken);
+        assert_eq!(front.due(None), None);
+        front.hidden(true);
+        front.hidden(false);
+        assert!(front.due(None).is_some(), "it is drawn anew, though nothing changed");
     }
 
     /// An app that says the same all along, with a world or without, as it was told last.

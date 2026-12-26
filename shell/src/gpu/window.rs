@@ -27,8 +27,11 @@ const FREE: Duration = Duration::from_millis(100);
 /// A window, and the GPU that draws into it.
 pub struct Window {
     gpu: Gpu,
+    entry: ManuallyDrop<ash::Entry>,
+    instance: ash::Instance,
     physical: vk::PhysicalDevice,
     surfaces: khr::surface::Instance,
+    /// Null while the window has none.
     surface: vk::SurfaceKHR,
     swapchains: khr::swapchain::Device,
     /// The swapchain, null before the first, and the size it is for, unless a new one is due.
@@ -92,6 +95,8 @@ impl Window {
             let next = gpu.semaphore()?;
             Ok(Window {
                 gpu,
+                entry,
+                instance,
                 physical,
                 surfaces,
                 surface,
@@ -106,6 +111,39 @@ impl Window {
                 draws_worlds: is != vk::PhysicalDeviceType::CPU,
             })
         }
+    }
+
+    /// Lets go of the window's surface, which the system takes back as its user leaves the app, as on a phone. All
+    /// else stays. Until it [comes back](Self::come_back), nothing shows.
+    pub fn leave(&mut self) {
+        // SAFETY: as in `resize`; and nothing draws into the window any more.
+        unsafe {
+            let _ = self.gpu.device.device_wait_idle();
+            self.swapchains.destroy_swapchain(mem::take(&mut self.swapchain), None);
+            self.surfaces.destroy_surface(mem::take(&mut self.surface), None);
+        }
+        (self.size, self.late) = (None, false);
+    }
+
+    /// Shows in the surface that `surface` makes of the window, as `open` does, in place of the last.
+    ///
+    /// # Safety
+    /// The window outlives this, or has its surface until this `leave`s it.
+    pub unsafe fn come_back(
+        &mut self,
+        surface: impl FnOnce(&ash::Entry, &ash::Instance) -> ash::prelude::VkResult<vk::SurfaceKHR>,
+    ) -> Result<()> {
+        self.leave();
+        let (surfaces, physical) = (&self.surfaces, self.physical);
+        // SAFETY: valid handles and structures, as in `Gpu::open`.
+        let shows = unsafe {
+            self.surface = surface(&self.entry, &self.instance).map_err(failed("a surface of the window"))?;
+            surfaces.get_physical_device_surface_support(physical, self.gpu.family, self.surface) == Ok(true)
+                && surfaces
+                    .get_physical_device_surface_formats(physical, self.surface)
+                    .is_ok_and(|formats| format(&formats) == Some(self.gpu.format))
+        };
+        if shows { Ok(()) } else { Err("the GPU shows in the window no more".into()) }
     }
 
     /// The GPU, as its driver names it.
@@ -140,6 +178,9 @@ impl Window {
         world: Option<&Things>,
         mut shows: impl FnMut(),
     ) -> Result<bool> {
+        if self.surface == vk::SurfaceKHR::null() {
+            return Ok(false);
+        }
         let things = world.filter(|_| self.draws_worlds);
         self.has_world = things.is_some();
         // Once more if the window changed since the swapchain was made.
@@ -287,12 +328,7 @@ fn due(was: &mut bool, late: bool) -> bool {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        // SAFETY: as in `resize`; and nothing draws into the window any more.
-        unsafe {
-            let _ = self.gpu.device.device_wait_idle();
-            self.swapchains.destroy_swapchain(self.swapchain, None);
-            self.surfaces.destroy_surface(self.surface, None);
-        }
+        self.leave();
     }
 }
 
@@ -344,18 +380,19 @@ mod tests {
         assert!(format(&[phone, desktop].map(of(vk::ColorSpaceKHR::DISPLAY_P3_NONLINEAR_EXT))).is_none());
     }
 
-    /// A window goes on as it is resized and minimised, and as a world comes and goes. On a surface
+    /// A window goes on as it is resized and minimised, as its surface and as a world comes and goes. On a surface
     /// that needs no desktop, and through the system's driver.
     #[test]
     #[ignore = "draws with the host's GPU"]
     fn a_window_changes_its_size() {
+        // SAFETY: a valid structure; and what is given has the extension.
+        let surface = |entry: &ash::Entry, instance: &ash::Instance| unsafe {
+            ext::headless_surface::Instance::new(entry, instance).create_headless_surface(&Default::default(), None)
+        };
         // SAFETY: a Vulkan loader, or driver, runs no code at its load that the process must
         // prepare for; and the names are its extensions'.
         let mut window = unsafe {
             let names = [khr::surface::NAME.as_ptr(), ext::headless_surface::NAME.as_ptr()];
-            let surface = |entry: &ash::Entry, instance: &ash::Instance| {
-                ext::headless_surface::Instance::new(entry, instance).create_headless_surface(&Default::default(), None)
-            };
             Window::open(ash::Entry::load().unwrap(), &names, surface, &panels::ATLAS).unwrap()
         };
         let nothing = [const { None }; PANELS];
@@ -372,6 +409,13 @@ mod tests {
         for world in [Some(&things), None].repeat(10) {
             assert!(window.draw([640, 480], &scene, world, || ()).unwrap());
             assert_eq!(window.again().is_some(), world.is_some());
+        }
+        for _ in 0..3 {
+            window.leave();
+            assert!(!window.draw([640, 480], &scene, Some(&things), || ()).unwrap());
+            // SAFETY: the surface is of no window.
+            unsafe { window.come_back(surface) }.unwrap();
+            assert!(window.draw([640, 480], &scene, Some(&things), || ()).unwrap());
         }
     }
 }
