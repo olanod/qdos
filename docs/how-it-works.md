@@ -447,7 +447,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
   the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
   the glasses' first. Once they go the text is cut, and each is refused until there are others.
@@ -522,11 +523,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
 - **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
+  Android phone, where an app starts no programs, the library shows views from threads instead
+  (`App::Thread`), which nothing keeps from each other. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
+  what is under it goes along; and a field that it presses has keys on the screen. Where the
+  pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
