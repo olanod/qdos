@@ -72,6 +72,8 @@ pub struct Kept {
     pub(crate) held: Option<Held>,
     /// Whether nothing stands out of its level.
     pub(crate) flat: bool,
+    /// Whether the focus does not show.
+    pub(crate) hides_focus: bool,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -257,6 +259,12 @@ impl Kept {
     /// shell draws over it.
     pub fn flatten(&mut self, flat: bool) {
         self.redraw |= mem::replace(&mut self.flat, flat) != flat;
+    }
+
+    /// Has the view drawn without its focus, if it `hides`, which stays where it is: as while the keys are for
+    /// something else.
+    pub fn hide_focus(&mut self, hides: bool) {
+        self.redraw |= mem::replace(&mut self.hides_focus, hides) != hides;
     }
 
     /// The target the user is on, if any.

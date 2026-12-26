@@ -304,7 +304,7 @@ impl Layout {
     }
 
     /// The same, on a panel with no surface of its own: only what stands on it is drawn, and what is behind
-    /// shows between that.
+    /// shows between that. So it is with one that is [`over`](Layout::over) the rest.
     pub fn clear(self) -> Layout {
         Layout { clear: true, ..self }
     }
