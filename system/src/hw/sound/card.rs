@@ -1,0 +1,384 @@
+//! The volume of one card, which reaches whatever plays on it. A call to its device can take seconds if
+//! that hangs, so each card has a thread of its own.
+
+use std::{
+    error,
+    fs::File,
+    io,
+    os::fd::{AsFd, OwnedFd},
+    time::Duration,
+};
+
+use rusty_alsa::{Control, Controls, Error, Kind, Volume};
+use tokio::{
+    io::unix::AsyncFd,
+    runtime::Handle,
+    sync::watch,
+    task::{self, JoinHandle},
+    time::sleep,
+};
+use tracing::{debug, info, warn};
+
+/// So much louder and quieter, of 100, at each step, so that no change is heard as a crack.
+const LOUDER: u8 = 2;
+const QUIETER: u8 = 10;
+const STEP: Duration = Duration::from_millis(10);
+/// Between two looks at what others changed, as a device can report changes without end.
+const LOOK: Duration = Duration::from_millis(50);
+/// Between two tries to silence a card that failed.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// What becomes of a card.
+#[derive(Debug, PartialEq)]
+pub enum Told {
+    /// It is as silent as it can be, and from now on as loud as it is told.
+    Silent(Info),
+    /// It was set so loud by others, such as its own buttons.
+    Set(u8),
+    /// It can't be set, or no more, for this reason.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    /// The kernel's name for it.
+    pub name: String,
+    /// Its USB vendor and product, for example.
+    pub components: String,
+    pub can_be_silent: bool,
+}
+
+type Result<T> = std::result::Result<T, Box<dyn error::Error>>;
+
+/// Silences the card, then makes it as loud as `target` says until that is dropped or the card is gone,
+/// and tells `tell`. 0 is silence. It waits for `before`, the thread that did so for the last card of this
+/// number, which may be the same one.
+pub fn follow(
+    card: u32,
+    before: Option<JoinHandle<()>>,
+    target: watch::Receiver<u8>,
+    tell: impl Fn(Told) + Send + 'static,
+) -> JoinHandle<()> {
+    task::spawn_blocking(move || {
+        Handle::current().block_on(async {
+            if let Some(before) = before {
+                _ = before.await;
+            }
+            attend(card, target, tell).await;
+        })
+    })
+}
+
+async fn attend(card: u32, mut target: watch::Receiver<u8>, tell: impl Fn(Told)) {
+    let failed = |e: Box<dyn error::Error>| {
+        if e.downcast_ref() != Some(&Error::Gone) {
+            tell(Told::Failed(e.to_string()));
+        }
+    };
+    let mut mixer = match Mixer::open(card) {
+        Ok(mixer) => mixer,
+        Err(e) => return failed(e),
+    };
+    if let Err(e) = set_again(card, &mut mixer, &mut target, &tell).await {
+        failed(e);
+        keep_silent(&mut mixer, &target).await;
+    }
+}
+
+async fn set_again(
+    card: u32,
+    mixer: &mut Mixer<Controls>,
+    target: &mut watch::Receiver<u8>,
+    tell: &impl Fn(Told),
+) -> Result<()> {
+    let events = AsyncFd::new(mixer.events()?)?;
+    let (mut now, mut to) = (0, 0);
+    mixer.set(now)?;
+    tell(Told::Silent(mixer.info()?));
+    loop {
+        if now != to {
+            now = step(now, to);
+            mixer.set(now)?;
+            if now == to {
+                debug!("Sound card {card} is at {now} of 100: {:?}", mixer.values());
+            }
+            sleep(STEP).await;
+            let Ok(is_changed) = target.has_changed() else { return Ok(()) };
+            if is_changed {
+                to = *target.borrow_and_update();
+            }
+            continue;
+        }
+        tokio::select! {
+            changed = target.changed() => match changed {
+                Ok(()) => {
+                    to = *target.borrow_and_update();
+                    if now == to {
+                        // What others set is right, and may need the switches.
+                        mixer.switch(now > 0)?;
+                    }
+                }
+                Err(_) => return Ok(()),
+            },
+            ready = events.readable() => {
+                let mut ready = ready?;
+                if mixer.controls.changed()? && let Some(set) = mixer.set_by_others()? {
+                    (now, to) = (set, set);
+                    tell(Told::Set(set));
+                }
+                ready.clear_ready();
+                sleep(LOOK).await;
+            }
+        }
+    }
+}
+
+/// Silences a card that failed, until it is gone: what plays on it goes on, as an app's copy of a stream
+/// can't be taken back.
+async fn keep_silent<C: Levels>(mixer: &mut Mixer<C>, target: &watch::Receiver<u8>) {
+    while target.has_changed().is_ok() && mixer.set(0) != Err(Error::Gone) {
+        sleep(AGAIN).await;
+    }
+}
+
+/// How loud it is next on its way.
+fn step(now: u8, to: u8) -> u8 {
+    match now < to {
+        true => now.saturating_add(LOUDER).min(to),
+        false => now.saturating_sub(QUIETER).max(to),
+    }
+}
+
+/// What a mixer needs of a card's controls.
+trait Levels {
+    type Control;
+    fn set(&self, control: &Self::Control, to: i64) -> rusty_alsa::Result<()>;
+    fn value(&self, control: &Self::Control) -> rusty_alsa::Result<i64>;
+}
+
+impl Levels for Controls {
+    type Control = Control;
+
+    fn set(&self, control: &Control, to: i64) -> rusty_alsa::Result<()> {
+        Controls::set(self, control, to)
+    }
+
+    fn value(&self, control: &Control) -> rusty_alsa::Result<i64> {
+        Controls::value(self, control)
+    }
+}
+
+/// What a card has to make all that plays on it louder and quieter.
+struct Mixer<C: Levels> {
+    controls: C,
+    /// Each with the value that it has since it was set.
+    volumes: Vec<(C::Control, Volume, i64)>,
+    switches: Vec<C::Control>,
+    can_be_silent: bool,
+}
+
+impl Mixer<Controls> {
+    fn open(card: u32) -> Result<Self> {
+        let file = File::options().read(true).write(true).open(format!("/dev/snd/controlC{card}"))?;
+        let controls = Controls::new(file)?;
+        let all = controls.all()?;
+        let (mut volumes, mut switches) = (Vec::new(), Vec::new());
+        for control in &all {
+            match control.kind() {
+                Kind::Volume(volume) if volume.min < volume.max => {
+                    volumes.extend(control.name().strip_suffix(" Playback Volume").map(|of| (of, control, volume)));
+                }
+                Kind::Volume(_) => {}
+                Kind::Switch => switches.extend(control.name().strip_suffix(" Playback Switch").map(|of| (of, control))),
+            }
+        }
+        let that_play = that_play(&volumes.iter().map(|(of, ..)| *of).collect::<Vec<_>>());
+        volumes.retain(|(of, ..)| that_play.contains(of));
+        switches.retain(|(of, _)| that_play.contains(of));
+        if volumes.is_empty() {
+            return Err("it has no volume that is known to be of what plays".into());
+        }
+        let set_by: Vec<_> = volumes.iter().map(|(_, control, _)| control).chain(switches.iter().map(|(_, control)| control)).collect();
+        info!("Sound card {card} is set by {set_by:?}");
+        let can_be_silent = volumes.iter().all(|(of, _, volume)| {
+            volume.decibels.is_some_and(|decibels| decibels.mutes) || switches.iter().any(|(switch, _)| switch == of)
+        });
+        if !can_be_silent {
+            warn!("Sound card {card} may be heard when it is muted: it has no switch, and doesn't say that its least volume is silence");
+        }
+        let volumes = volumes.into_iter().map(|(_, control, volume)| (control.clone(), volume, volume.min)).collect();
+        let switches = switches.into_iter().map(|(_, control)| control.clone()).collect();
+        Ok(Mixer { controls, volumes, switches, can_be_silent })
+    }
+
+    fn info(&self) -> Result<Info> {
+        let (name, components) = (self.controls.name()?, self.controls.components()?);
+        Ok(Info { name, components, can_be_silent: self.can_be_silent })
+    }
+
+    /// What a poll tells changes by.
+    fn events(&self) -> io::Result<OwnedFd> {
+        self.controls.as_fd().try_clone_to_owned()
+    }
+}
+
+impl<C: Levels> Mixer<C> {
+    /// The switches come last, so that they turn on at the least volume, and off at it.
+    fn set(&mut self, percent: u8) -> rusty_alsa::Result<()> {
+        self.set_volumes(percent).and(self.switch(percent > 0))
+    }
+
+    /// Sets all, also after one failed: the others are to be silent all the same.
+    fn set_volumes(&mut self, percent: u8) -> rusty_alsa::Result<()> {
+        let mut result = Ok(());
+        for (control, volume, value) in &mut self.volumes {
+            // It may have no such value, and take one near it.
+            match self.controls.set(control, volume.at(percent)).and_then(|()| self.controls.value(control)) {
+                Ok(is) => *value = is,
+                Err(e) => result = result.and(Err(e)),
+            }
+        }
+        result
+    }
+
+    /// All, as [`set_volumes`](Self::set_volumes).
+    fn switch(&self, on: bool) -> rusty_alsa::Result<()> {
+        let mut result = Ok(());
+        for switch in &self.switches {
+            result = result.and(self.controls.set(switch, on.into()));
+        }
+        result
+    }
+
+    fn values(&self) -> Vec<i64> {
+        self.volumes.iter().map(|(.., value)| *value).collect()
+    }
+
+    /// How loud it is, if a volume has another value than we set. If one of several was changed, all get as
+    /// loud as the least, as one number is to be true of all, and none louder by it.
+    fn set_by_others(&mut self) -> rusty_alsa::Result<Option<u8>> {
+        let mut is_changed = false;
+        for (control, _, value) in &mut self.volumes {
+            let is = self.controls.value(control)?;
+            is_changed |= is != *value;
+            *value = is;
+        }
+        let least = self.volumes.iter().map(|(_, volume, value)| volume.percent(*value)).min();
+        let Some(least) = least.filter(|_| is_changed) else { return Ok(None) };
+        if self.volumes.len() > 1 {
+            self.set_volumes(least)?;
+        }
+        Ok(Some(least))
+    }
+}
+
+/// Of the `sources` with a volume for playback, those that reach what plays: `Master`, or else `PCM`, as the
+/// kernel calls what comes from programs, or else each way out. Not one that may be an input, which a card
+/// lets through to be heard: what plays would stay as loud as it was.
+fn that_play<'a>(sources: &[&'a str]) -> Vec<&'a str> {
+    match ["Master", "PCM"].into_iter().find(|main| sources.contains(main)) {
+        Some(main) => vec![main],
+        None => sources.iter().copied().filter(|source| !may_be_input(source)).collect(),
+    }
+}
+
+/// `Headset` too, by which the kernel can mean its microphone. `Line Out` isn't one.
+fn may_be_input(source: &str) -> bool {
+    const INPUTS: [&str; 14] = [
+        "Aux", "Beep", "Bypass", "CD", "Headset", "IEC958", "In", "Input", "Mic", "Microphone", "Monitor", "Phone", "Sidetone",
+        "Tuner",
+    ];
+    // Such as `Mic1`.
+    let words = || source.split(' ').map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit()));
+    let has = |name: &str| words().any(|word| word.eq_ignore_ascii_case(name));
+    INPUTS.into_iter().any(has) || has("Line") && !has("Out")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Controls by number. The first is `broken` for so many calls that set it.
+    struct Card {
+        values: RefCell<Vec<i64>>,
+        broken: Cell<usize>,
+    }
+
+    impl Levels for Card {
+        type Control = usize;
+
+        fn set(&self, control: &usize, to: i64) -> rusty_alsa::Result<()> {
+            if *control == 0 && self.broken.get() > 0 {
+                self.broken.update(|broken| broken - 1);
+                return Err(Error::InvalidParam);
+            }
+            self.values.borrow_mut()[*control] = to;
+            Ok(())
+        }
+
+        fn value(&self, control: &usize) -> rusty_alsa::Result<i64> {
+            Ok(self.values.borrow()[*control])
+        }
+    }
+
+    /// Of two volumes and a switch, at 50.
+    fn mixer() -> Mixer<Card> {
+        let controls = Card { values: vec![0; 3].into(), broken: 0.into() };
+        let volume = Volume { min: 0, max: 100, decibels: None };
+        let volumes = vec![(0, volume, 0), (1, volume, 0)];
+        let mut mixer = Mixer { controls, volumes, switches: vec![2], can_be_silent: true };
+        mixer.set(50).unwrap();
+        assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1]);
+        mixer
+    }
+
+    #[test]
+    fn it_gets_louder_slowly_and_quieter_fast() {
+        let way = |from, to| std::iter::successors(Some(from), |now| (*now != to).then(|| step(*now, to))).collect::<Vec<_>>();
+        assert_eq!(way(0, 5), [0, 2, 4, 5]);
+        assert_eq!(way(95, 70), [95, 85, 75, 70]);
+        assert_eq!([way(0, 100).len(), way(100, 0).len(), way(7, 7).len()], [51, 11, 1]);
+    }
+
+    #[test]
+    fn what_others_set_makes_nothing_else_louder() {
+        let mut mixer = mixer();
+        assert_eq!(mixer.set_by_others(), Ok(None));
+        mixer.controls.values.borrow_mut()[0] = 100;
+        assert_eq!(mixer.set_by_others(), Ok(Some(50)));
+        assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1]);
+        mixer.controls.values.borrow_mut()[1] = 20;
+        assert_eq!(mixer.set_by_others(), Ok(Some(20)));
+        assert_eq!(*mixer.controls.values.borrow(), [20, 20, 1]);
+        assert_eq!(mixer.set_by_others(), Ok(None));
+    }
+
+    /// One that can't be set keeps no other from it, and is tried again until its card is silent.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_that_failed_is_silenced_again_and_again() {
+        let mut mixer = mixer();
+        mixer.controls.broken.set(3);
+        assert_eq!(mixer.set(0), Err(Error::InvalidParam));
+        assert_eq!(*mixer.controls.values.borrow(), [50, 0, 0]);
+        let (tell, target) = watch::channel(50);
+        let began = tokio::time::Instant::now();
+        let gone = async {
+            sleep(AGAIN * 5 / 2).await;
+            drop(tell);
+        };
+        tokio::join!(keep_silent(&mut mixer, &target), gone);
+        assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
+        assert_eq!(began.elapsed(), AGAIN * 3, "it ends once nobody asks for the card");
+    }
+
+    #[test]
+    fn only_what_plays_is_set() {
+        assert_eq!(that_play(&["Speaker", "PCM", "Master"]), ["Master"]);
+        assert_eq!(that_play(&["Headset", "Speaker", "PCM"]), ["PCM"]);
+        let out = ["Speaker", "Headphone", "Line Out", "Microsoft LifeChat", "Audio Output Volume Control"];
+        assert_eq!(that_play(&out), out);
+        let inputs = ["Mic", "Front Mic", "Mic1", "microphone", "Sidetone", "Headset", "Line", "Line 1 In", "CD", "Digital In", "Phone"];
+        assert!(that_play(&inputs).is_empty(), "{:?}", that_play(&inputs));
+    }
+}

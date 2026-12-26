@@ -46,14 +46,14 @@ use tokio::{
             Receiver,
             error::{RecvError, TryRecvError},
         },
-        oneshot, watch,
+        mpsc, oneshot, watch,
     },
     task::JoinSet,
 };
 use tracing::{error, info, warn};
 
 use super::{
-    AboutWifi, Essential, Requests,
+    About, Essential, Requests,
     mailboxes::{Mailbox, Mailboxes},
 };
 use crate::bus::{Bus, Sent};
@@ -314,15 +314,21 @@ impl Connection {
             // One is enough: the system stops either way.
             Request::Power(power) if granted(Grant::Power) && requests.power.try_send(power).is_ok() => Some(Reply::Ok),
             Request::File(_) => Some(Reply::File(Err(NoFile::NoPicker))),
-            Request::Wifi(request) if granted(Grant::Wifi) && self.asked.len() < ASKED => {
-                let (answer, answered) = oneshot::channel();
-                // If there is no room the answer is dropped at once.
-                let _ = requests.wifi.try_send(AboutWifi { request, answer });
-                self.asked.spawn(async move { (id, answered.await.unwrap_or(Reply::Refused)) });
-                None
-            }
-            Request::Power(_) | Request::Wifi(_) => Some(Reply::Refused),
+            Request::Wifi(request) if granted(Grant::Wifi) => self.pass_on(id, request, &requests.wifi),
+            Request::Sound(request) if granted(Grant::Loudness) => self.pass_on(id, request, &requests.sound),
+            Request::Power(_) | Request::Wifi(_) | Request::Sound(_) => Some(Reply::Refused),
         }
+    }
+
+    fn pass_on<R>(&mut self, id: u32, request: R, to: &mpsc::Sender<About<R>>) -> Option<Reply> {
+        if self.asked.len() >= ASKED {
+            return Some(Reply::Refused);
+        }
+        let (answer, answered) = oneshot::channel();
+        // If there is no room the answer is dropped at once.
+        let _ = to.try_send(About { request, answer });
+        self.asked.spawn(async move { (id, answered.await.unwrap_or(Reply::Refused)) });
+        None
     }
 
     /// At a stop, what is queued and the events not sent yet, up to `Stopping`, go
@@ -519,6 +525,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
         Event::Sound(sound::Event::Added(sound::StreamInfo { id, .. }) | sound::Event::Removed(id)) => {
             Some(id.way.into())
         }
+        Event::Sound(_) => Some(Grant::Loudness),
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
@@ -563,9 +570,12 @@ mod tests {
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-    use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+    use tokio::{task::JoinHandle, time::timeout};
 
-    use super::super::mailboxes::tests::{AppToApp, app, closed, conduit, joined, name};
+    use super::super::{
+        AboutWifi,
+        mailboxes::tests::{AppToApp, app, closed, conduit, joined, name},
+    };
     use crate::system::stopping;
 
     /// The app's end, and the descriptors it received, in their order.
@@ -575,7 +585,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 12] = [
+    const ALL: [Grant; 13] = [
         Grant::Display,
         Grant::Input,
         Grant::Power,
@@ -588,6 +598,7 @@ mod tests {
         Grant::World,
         Grant::Keep,
         Grant::Wifi,
+        Grant::Loudness,
     ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
@@ -723,13 +734,13 @@ mod tests {
         let (open, opened) = pipes(broken);
         let (bus, (power, rx), (wifi, about_wifi)) = (Bus::new(16), mpsc::channel(1), mpsc::channel(ASKED));
         let (connection, peer) = connection(open, app, watch::channel(Essential::of(&[])).0, mailboxes.clone());
-        let served = serve(connection, &bus, &Requests { power, wifi });
+        let served = serve(connection, &bus, &Requests { power, wifi, sound: mpsc::channel(1).0 });
         Test { bus, rx, about_wifi, opened, peer, served }
     }
 
     /// Takes no request.
     fn nobody() -> Requests {
-        Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0 }
+        Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 }
     }
 
     fn serve(mut connection: Connection, bus: &Bus, requests: &Requests) -> JoinHandle<Result<(), Fault>> {

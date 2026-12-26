@@ -69,6 +69,51 @@ pub struct StreamInfo {
     pub glasses: Option<String>,
 }
 
+/// How loud something is, from 0, silent, to 100, as it is heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct Loudness(u8);
+
+impl TryFrom<u8> for Loudness {
+    type Error = &'static str;
+
+    fn try_from(percent: u8) -> Result<Self, Self::Error> {
+        if percent <= 100 { Ok(Self(percent)) } else { Err("louder than there is") }
+    }
+}
+
+impl From<Loudness> for u8 {
+    fn from(loudness: Loudness) -> u8 {
+        loudness.0
+    }
+}
+
+/// What the app granted [`loudness`](Grant::Loudness) may ask for. An [`Event`] tells what became of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    /// All that plays on this card is to be so loud, in small steps, which a later one replaces. It is
+    /// kept, for all cards of its model. `Refused` if the card is gone or can't be set.
+    Loudness { card: u32, to: Loudness },
+    /// All cards are to be silent, also those that come later, or as loud as they were again. It is
+    /// kept. `Refused` until the root is there.
+    Mute(bool),
+}
+
+/// A card that plays, such as that of the glasses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Output {
+    pub card: u32,
+    /// The kernel's name for it, which its device may have made up; empty if there is none.
+    pub name: String,
+    /// The glasses it is part of, as [`StreamInfo::glasses`].
+    pub glasses: Option<String>,
+    /// Also while it is muted. None if it can't be set: then no app is given its sound.
+    pub loudness: Option<Loudness>,
+    /// Whether it says that it can be silent. If not, what plays there may still be heard, as quiet as it
+    /// can be, while it is muted or at 0.
+    pub can_be_silent: bool,
+}
+
 /// The sound itself reaches an app only through descriptors.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
@@ -76,13 +121,28 @@ pub enum Event {
     /// stream's descriptor. One that is busy as it comes, as another process has it open,
     /// is not announced to the app until it comes again.
     Added(StreamInfo),
-    /// Its card is gone. After lost events, one that is still there is `Added` again.
+    /// Its card is gone, or one that plays can't be set any more. After lost events, one that is still
+    /// there is `Added` again.
     Removed(StreamId),
+    /// A card that plays is there, or is as loud as this now. This and what follows is for the app
+    /// granted [`loudness`](Grant::Loudness) alone.
+    Output(Output),
+    /// The card of this number is gone.
+    OutputGone(u32),
+    /// Whether all is muted, once that is known and at each change. It is if what was kept is damaged.
+    Muted(bool),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_louder_than_100() {
+        assert_eq!([0, 100].map(|percent| Loudness::try_from(percent).map(u8::from)), [Ok(0), Ok(100)]);
+        assert!(Loudness::try_from(101).is_err());
+        assert!(conduits::decode::<Loudness>(&[101]).is_err());
+    }
 
     #[test]
     fn a_node_names_its_stream_and_no_other_does() {

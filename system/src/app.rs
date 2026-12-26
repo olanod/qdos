@@ -25,7 +25,7 @@ use conduits::decode;
 use qdos::{
     CONNECTION_FD, Power, Reply, SystemEnd,
     apps::{self, App, Grant, Name},
-    wifi,
+    sound, wifi,
 };
 use rustix::{
     fs::{Mode, OFlags, openat},
@@ -169,13 +169,17 @@ impl Essential {
 pub struct Requests {
     pub power: mpsc::Sender<Power>,
     pub wifi: mpsc::Sender<AboutWifi>,
+    pub sound: mpsc::Sender<AboutSound>,
 }
 
-/// A request about Wi-Fi, and where its answer goes: dropped, it is `Refused`.
-pub struct AboutWifi {
-    pub request: wifi::Request,
+/// A request, and where its answer goes: dropped, it is `Refused`.
+pub struct About<R> {
+    pub request: R,
     pub answer: oneshot::Sender<Reply>,
 }
+
+pub type AboutWifi = About<wifi::Request>;
+pub type AboutSound = About<sound::Request>;
 
 /// Starts the apps of the image's manifest, each in a cgroup that `cgroup` makes
 /// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
@@ -737,7 +741,7 @@ mod tests {
         let bus = Bus::new(16);
         let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
         let mut events = bus.subscribe();
-        let requests = Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0 };
+        let requests = Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 };
         let cgroup = |_: &str, _| Ok(None);
         let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
         let (stop, stopped) = oneshot::channel();
