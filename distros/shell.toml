@@ -14,7 +14,7 @@ licences = ["support/s4-conduit/AGPL-3.0.txt"]
 
 [app.shell]
 package = "qdos-shell"
-grants = ["display", "gpu", "glasses", "input", "power"]
+grants = ["display", "gpu", "glasses", "input", "power", "wifi"]
 # Linked against musl, not eyra, to load Mesa's Vulkan driver from the board's
 # Alpine libraries.
 musl = true

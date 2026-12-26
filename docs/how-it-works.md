@@ -448,8 +448,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **Menu:** the shell has a menu of its own for what is the system's ([menu.rs](../shell/src/menu.rs)), whatever app
   is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
   opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
-  key and select is for the menu. There the user mutes the microphone, and restarts the device or switches it off,
-  which take a second press. A window has no such menu, as its desktop has all that.
+  key and select is for the menu. There the user joins a Wi-Fi network, mutes the microphone, and restarts the device
+  or switches it off, which take a second press. An app can draw a page that looks the same. So while a password is
+  typed in the menu nothing else shows, and Meta+S tells: it closes the real one, and opens it over a false one. A
+  window has no such menu, as its desktop has all that.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and

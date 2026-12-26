@@ -116,7 +116,7 @@ pub const fn sized(pixels: [u32; 2]) -> Viewport {
 }
 
 /// The size of the panel of the shell's own menu, for what stands on it.
-pub(crate) const MENU: Viewport = sized([600, 480]);
+pub(crate) const MENU: Viewport = sized([600, 900]);
 /// How far its upper left corner is left of the middle of the panel ahead, and above it, in pixels: beside that
 /// panel, and nearer to it than the next one.
 const CORNER: [f32; 2] = [854.0, 494.0];
@@ -144,7 +144,7 @@ pub(crate) const PAD: Viewport = {
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
-/// is behind that, the reticle, and the microphone's marker. About 284,000, 6.8 MB of each display buffer's
+/// is behind that, the reticle, and the microphone's marker. About 290,000, 7.0 MB of each display buffer's
 /// vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)
@@ -930,6 +930,12 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 });
 
 impl<'a> Scene<'a> {
+    /// Leaves nothing of any app in it: the shell's own menu shows alone.
+    pub fn leaves_menu(&mut self) {
+        self.world.clear();
+        self.boxes.clear();
+    }
+
     /// From where in the world the head looks, and which way.
     pub fn look(&self) -> [[f32; 3]; 2] {
         looks(self.orientation, FORWARD)
