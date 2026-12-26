@@ -302,10 +302,11 @@ impl<M> Thing<M> {
     /// [`pulled`] at it. So it is still against the sky, and looks as far away as that: a thing in the world, however
     /// far, turns with the world and looks as near as what one turns.
     ///
-    /// All else is as with any thing. It must not reach further than [`REACH`], though it may look much larger and
-    /// further away: from there both eyes see the same of it. Haze hides less of it the higher up it is, and all of it as
-    /// the world [`fades`]. What is nearer hides it, and it hides what is further off. It has no shade on the
-    /// floor.
+    /// All else is as with any thing: also that a view on its [`screen`](Thing::screen) doesn't show while the world
+    /// goes elsewhere, though the thing stays still. It must not reach further than [`REACH`], though it may look much
+    /// larger and further away: from there both eyes see the same of it. Haze hides less of it the higher up it is, and
+    /// all of it as the world [`fades`]. What is nearer hides it, and it hides what is further off. It has no shade on
+    /// the floor.
     ///
     /// It is in its new place at once, as any thing with another pose: one that is to begin to stand here, or to end,
     /// without a jump needs the pose there at which it shows now. That is its pose in the world, moved by the one from

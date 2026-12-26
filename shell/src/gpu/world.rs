@@ -1106,8 +1106,8 @@ impl Thing {
     }
 
     /// Its shape in high detail and in low, as far as it has them and there is `room`: that takes what it has at the
-    /// least, and the high detail besides only if it looks large from the world's origin, or may be `seen` from
-    /// elsewhere. What there is no room for is refused before any of its corners is placed.
+    /// least, and the high detail besides only if it looks large from the world's origin, or its world may be `seen`
+    /// from elsewhere and it goes with that. What there is no room for is refused before any of its corners is placed.
     fn placed(&self, room: &mut Room, seen: bool) -> Result<[Option<Shape>; 2]> {
         self.model.check(&self.groups.iter().map(|group| &**group).collect::<Vec<_>>())?;
         let Pose { at, turn, scale } = self.pose;
@@ -1131,7 +1131,7 @@ impl Thing {
         }
         let low = (low[2] > 0).then(|| self.in_detail(Detail::Low)).transpose()?;
         let besides = low.as_ref().is_none_or(|low| {
-            let large = seen || size(low.ends) >= SMALL * away(middle(low.ends));
+            let large = seen && !self.in_sky || size(low.ends) >= SMALL * away(middle(low.ends));
             large && high[2] > 0 && high[1] <= room.kept[0] && high[2] <= room.kept[1]
         });
         let shape = besides.then(|| self.in_detail(Detail::High)).transpose()?;
@@ -1343,7 +1343,8 @@ pub(crate) mod tests {
     }
 
     /// A thing that has both details is kept in both if it looks large, by its size as by its distance, or may be
-    /// seen from elsewhere, and there is room for that; else in low. One with a single detail is in that.
+    /// seen from elsewhere, as one in the sky never is, and there is room for that; else in low. One with a
+    /// single detail is in that.
     #[test]
     fn a_thing_that_looks_small_is_in_low_detail() {
         let (high, group) = cube(Material::Satin, Detail::High);
@@ -1351,20 +1352,23 @@ pub(crate) mod tests {
         both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
         // The low one of a single triangle, so that it is told apart.
         let low = Group { corners: group.corners.clone(), triangles: group.triangles[..1].to_vec() };
-        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, kept: usize, seen: bool| {
+        let triangles = |model: &Model, groups: &[&Group], away: f32, size: f32, kept: usize, how: [bool; 2]| {
+            let [seen, in_sky] = how;
             let pose = Pose { at: [0.0, -size, -away], scale: [size; 3], ..Pose::IDENTITY };
             let mut room = Room { left: [2, 100, 12], kept: [100, kept], ..Room::ALL };
-            let shapes = thing(model, groups, pose).placed(&mut room, seen).unwrap();
+            let shapes = Thing { in_sky, ..thing(model, groups, pose) }.placed(&mut room, seen).unwrap();
             (shapes.map(|shape| shape.map_or(0, |shape| shape.triangles.len() / 3)), room.left[2], room.kept[1])
         };
         let groups = [&group, &low];
         for size in [1.0, 2.0] {
-            assert_eq!(triangles(&both, &groups, 5.0 * size, size, 12, false), ([12, 1], 11, 0));
-            assert_eq!(triangles(&both, &groups, 7.0 * size, size, 12, false), ([0, 1], 11, 12));
+            assert_eq!(triangles(&both, &groups, 5.0 * size, size, 12, [false; 2]), ([12, 1], 11, 0));
+            assert_eq!(triangles(&both, &groups, 7.0 * size, size, 12, [false; 2]), ([0, 1], 11, 12));
         }
-        assert_eq!(triangles(&both, &groups, 7.0, 1.0, 12, true), ([12, 1], 11, 0));
-        assert_eq!(triangles(&both, &groups, 5.0, 1.0, 11, true), ([0, 1], 11, 11));
-        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 0, false), ([12, 0], 0, 0));
+        assert_eq!(triangles(&both, &groups, 7.0, 1.0, 12, [true, false]), ([12, 1], 11, 0));
+        assert_eq!(triangles(&both, &groups, 7.0, 1.0, 12, [true; 2]), ([0, 1], 11, 12));
+        assert_eq!(triangles(&both, &groups, 5.0, 1.0, 12, [true; 2]), ([12, 1], 11, 0));
+        assert_eq!(triangles(&both, &groups, 5.0, 1.0, 11, [true, false]), ([0, 1], 11, 11));
+        assert_eq!(triangles(&high, &[&group], 7.0, 1.0, 0, [false; 2]), ([12, 0], 0, 0));
     }
 
     /// The nearest things are in high detail as they are seen now, as long as they look large and there is room beside
@@ -1414,6 +1418,13 @@ pub(crate) mod tests {
         let on_the_way =
             |back| in_high(&things, &Gives::of(&things, None), 0, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
         assert_eq!([25.0, 19.0, 11.0].map(on_the_way), [[false; 2], [false, true], [false, true]]);
+        // One in the sky is as near as it is from the eye, wherever its world is.
+        let near_or_far = |back: f32, ahead: f32| {
+            let in_sky = Weighs { middle: [0.0, 0.0, -ahead], in_sky: true, ..weighs(2, 1000) };
+            let things = [weighs(0, 1000), in_sky];
+            in_high(&things, &Gives::of(&things, None), 0, &[from(0.0, back, 1.0); 2])
+        };
+        assert_eq!([near_or_far(20.0, 2.0), near_or_far(2.0, 20.0)], [[false, true], [true, false]]);
         // What has no other is in high always, and what has only low never.
         let single = [
             Weighs { takes: [Some([9; 2]), None], ..weighs(0, 9) },
