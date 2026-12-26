@@ -18,7 +18,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::Way;
+use panels::{Key, Way};
 use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
@@ -353,6 +353,15 @@ impl Front {
         self.swiped = Some(Swiped { of, went, until: now + HELD });
     }
 
+    /// Goes back in the app that is faced, as an Escape does, if it has anything to go back from: whether it had.
+    pub fn back(&mut self) -> bool {
+        let goes = self.open[self.look.panel].as_ref().is_some_and(|shown| shown.goes_back);
+        if goes {
+            self.typed(Typed::Key { key: Key::Escape, repeat: false });
+        }
+        goes
+    }
+
     /// This was `typed` on the keyboard.
     pub fn typed(&mut self, typed: Typed) {
         self.views.typed(self.look.panel, typed);
@@ -501,7 +510,6 @@ pub(crate) mod tests {
         world::world,
     };
 
-    use panels::Key;
     use qdos_shell::{scene::pixels, voice::Why};
     use speech::{
         FromVoice, Heard, Language, ShellEnd, Stopped, ToVoice, VoiceEnd,
@@ -852,6 +860,9 @@ pub(crate) mod tests {
         front.touch(0, TouchPhase::Ended, at, 1.0);
         rest(&mut front, &woken);
         assert!(ink(&front) > clicked + 4 * 26, "a key for each letter");
+        assert!(front.back(), "it ends the typing");
+        rest(&mut front, &woken);
+        assert!(ink(&front) <= clicked && !front.back());
     }
 
     /// An app at the top is clicked there, and the pointer goes past it where nothing is, as in the world.

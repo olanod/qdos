@@ -26,7 +26,7 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::ModifiersState,
+    keyboard::{Key, ModifiersState, NamedKey},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
@@ -41,8 +41,6 @@ use front::Front;
 use phone::edges;
 #[cfg(target_os = "android")]
 pub use phone::{AndroidApp, run};
-#[cfg(target_os = "android")]
-use winit::keyboard::{Key, NamedKey};
 
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
@@ -227,9 +225,9 @@ impl ApplicationHandler for Shell {
                     self.fail(desktop, e);
                 }
             }
-            #[cfg(target_os = "android")]
             WindowEvent::KeyboardInput { event, .. } if event.logical_key == Key::Named(NamedKey::BrowserBack) => {
-                if event.state == ElementState::Released {
+                if event.state == ElementState::Released && !self.front.back() {
+                    #[cfg(target_os = "android")]
                     phone::leave(desktop);
                 }
             }
