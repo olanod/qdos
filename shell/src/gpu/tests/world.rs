@@ -30,7 +30,7 @@ use crate::{
             tests::{RED, cube, instances},
         },
     },
-    scene::MARKER_UP,
+    scene::{Leans, MARKER_UP},
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -375,6 +375,58 @@ fn a_view_shows_on_a_things_screen() {
         let [_, view] = [1, 2].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
         assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
         assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
+    }
+}
+
+/// In a window a world sways about the screen that shows a view, once as that comes, and as the user leans: thing and
+/// view are as if they stood turned about the middle of that. In glasses, and with the shell's floor, they stay; and
+/// what is in the sky always does, also with a view on it.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_sways_about_a_view() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new));
+    let small = a_view(&model, &groups);
+    let pink = painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]);
+    let nothing = Panels::default();
+    let millis = Duration::from_millis;
+    let scene = |time, leans| Scene { reticle: None, leans, ..Scene::new(time, turned(0.0), FOV, None, &nothing) };
+    let made = |floor, in_sky, turn: f32| {
+        // The middle of the screen is so far before that of the thing, and all is turned about that.
+        let (out, (sin, cos)) = (0.51, turn.sin_cos());
+        let to = |x: f32, z: f32| [x * cos + z * sin, z * cos - x * sin - 2.3 + out];
+        let ([x, z], [aside, behind]) = (to(0.0, -out), to(-1.3, -2.2));
+        let hangs = frame(2, [aside, 0.0, behind], turn);
+        let (sin, cos) = (turn / 2.0).sin_cos();
+        let pose = Pose { at: [x, -1.0, z], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose, in_sky };
+        // Where anything of the world would sway too.
+        let pose = Pose { at: [6.5, 1.0, -20.0], scale: [2.0; 3], ..Pose::IDENTITY };
+        let far = Thing { node: 1, nth: 1, pose, in_sky: true, ..a_cube() };
+        let mut things = Things::new(floor, [thing, far, hangs]);
+        things.small = Some(small.clone());
+        things.pictures = [fills(2, &pink)].into();
+        let world = begun(&card, &gpu, &things);
+        hung(&card, &gpu, &scene(Duration::ZERO, None), &world);
+        world
+    };
+    let right = Some(Leans::To([1.0, 0.0]));
+    let far = -2.7_f32.to_radians();
+    for (floor, in_sky, leans, turn) in
+        [(false, false, None, 0.0), (true, false, right, 0.0), (false, true, right, 0.0), (false, false, right, far)]
+    {
+        let world = made(floor, in_sky, 0.0);
+        let mut places = vec![Place::new(&Pose::IDENTITY); PLACES];
+        let swings = (0..500).filter(|n| {
+            world.places(millis(10 * n), leans, &mut places);
+            world.goes_on()
+        });
+        assert_eq!(swings.count() > 0, turn != 0.0);
+        let is = seen(&card, &gpu, &scene(millis(5000), leans), &world);
+        let of = seen(&card, &gpu, &scene(millis(5000), None), &made(floor, in_sky, turn));
+        assert!(is.iter().filter(|[r, g, b]| r.min(b) > &230 && g < &25).count() > 500);
+        assert!(near_all(&is, &of) && !world.goes_on(), "{floor} {in_sky} {leans:?}");
     }
 }
 

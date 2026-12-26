@@ -230,6 +230,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
   smaller levels keep thin lines calm, also as they are seen aslant.
+- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
+  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
+  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
+  user wants no motion, which an Android phone says by itself (`Settings::sways`). In glasses the eyes see it, and
+  nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its

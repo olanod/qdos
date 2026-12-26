@@ -228,6 +228,12 @@ impl Look {
         scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
     }
 
+    /// How far the point `at` of the window is right of the middle of the world, and up, to half the window's size.
+    pub fn leans(&self, at: [f32; 2]) -> [f32; 2] {
+        let off = |n: usize| (2.0 * (at[n] - self.fit.world[n]) / self.size[n]).clamp(-1.0, 1.0);
+        [off(0), -off(1)]
+    }
+
     /// From where in the world the eye looks, and which way, through the point `at` of the window.
     pub fn past(&self, [x, y]: [f32; 2]) -> [[f32; 3]; 2] {
         let ([middle_x, middle_y], angle) = (self.fit.world, self.angle());
