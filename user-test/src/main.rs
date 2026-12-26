@@ -845,9 +845,9 @@ fn first() -> std::io::Error {
 /// away with the seventh. Prints the system's addresses in its network before it stops, after, and
 /// once the system was sent away, as `addresses …: …`, and its routes before it stops. With WPA3
 /// alone it forgets the system then without a word, and with the second lease somebody else says
-/// goodbye in its name. With `moves` on the kernel command line it sends the system away with the second
-/// lease, and has another network behind it then. Until it does it announces an IPv6 router with each
-/// lease.
+/// goodbye in its name. With `moves` on the kernel command line it sends the system away with the
+/// second lease, and has another network behind it then. Until it does it announces an IPv6 router
+/// with each lease.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
@@ -910,8 +910,8 @@ fn forge_goodbye() -> std::io::Result<()> {
     let socket = socket(AddressFamily::PACKET, SocketType::RAW, None)?;
     let to = Interface(name_to_index(&socket, "wlan3")?);
     let (system, access_point) = ([2, 0, 0, 0, 0, 0], [2, 0, 0, 0, 2, 0]);
-    // What the radio is told of the frame: nothing. Then the frame: its kind, to whom, from whom, of
-    // which access point, and the reason, that we aren't connected.
+    // What the radio is told of the frame: nothing. Then the frame: its kind, to whom, from whom,
+    // of which access point, and the reason, that we aren't connected.
     let radio = [0, 0, 8, 0, 0, 0, 0, 0];
     let frame = [&[0xc0, 0, 0, 0][..], &system, &access_point, &access_point, &[0, 0], &[7, 0]].concat();
     sendto(&socket, &[&radio[..], &frame].concat(), SendFlags::empty(), &to)?;

@@ -48,8 +48,8 @@ const CONNECT: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long the kernel may take to end a connection.
 const DISCONNECT: Duration = Duration::from_secs(2);
-/// How long goodbyes without proof change nothing, once the access point has shown that it still knows
-/// us: anyone can send them, as often as they like.
+/// How long goodbyes without proof change nothing, once the access point has shown that it still
+/// knows us: anyone can send them, as often as they like.
 const KNOWN: Duration = Duration::from_secs(10);
 /// How long the process may take for a frame.
 const REPLY: Duration = Duration::from_secs(5);
@@ -196,11 +196,14 @@ impl Connection<'_> {
         timeout(CONNECT, self.connected()).await.map_err(|_| silent())??;
         let deadline = Instant::now() + HANDSHAKE;
         // Asks the access point whether it still knows us, one at a time.
-        let mut asks = JoinSet::new();
+        let (mut asks, mut asked) = (JoinSet::new(), false);
         loop {
             tokio::select! {
                 change = self.changes.next() => match change? {
-                    Change::Unproven if asks.is_empty() => _ = asks.spawn(self.ask_whether_known()),
+                    Change::Unproven if asks.is_empty() => {
+                        asks.spawn(self.ask_whether_known(asked));
+                        asked = true;
+                    }
                     Change::Unproven => {}
                     change => return Err(self.ended(change)),
                 },
@@ -217,15 +220,19 @@ impl Connection<'_> {
         }
     }
 
-    /// Whether the access point still knows us, after a goodbye without proof. If it does, that is told
-    /// after `KNOWN`.
-    fn ask_whether_known(&self) -> impl Future<Output = bool> + use<> {
+    /// Whether the access point still knows us, after a goodbye without proof. If it does, that is
+    /// told after `KNOWN`. The log says it once, not when it was `asked` before.
+    fn ask_whether_known(&self, asked: bool) -> impl Future<Output = bool> + use<> {
         let (nl80211, interface, ours, theirs) = (self.nl80211.clone(), self.info.name.clone(), self.ours, self.theirs);
         async move {
-            match nl80211.is_known_to(&theirs, &ours).await {
+            let what = match nl80211.is_known_to(&theirs, &ours).await {
                 Ok(false) => return false,
-                Ok(true) => info!("{interface}: a goodbye came without proof, but the access point still knows us"),
-                Err(e) => warn!("{interface}: a goodbye came without proof, and the access point can't be asked: {e}"),
+                Ok(true) => "but the access point still knows us".to_owned(),
+                Err(e) => format!("and the access point can't be asked: {e}"),
+            };
+            match asked {
+                false => info!("{interface}: a goodbye came without proof, {what}"),
+                true => debug!("{interface}: a goodbye came without proof again, {what}"),
             }
             sleep(KNOWN).await;
             true

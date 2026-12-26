@@ -260,8 +260,8 @@ impl Nl80211 {
         self.ask(SET_STATION, 0, &[attr(MAC, to), attr(STA_FLAGS2, &flags)]).await.map(drop)
     }
 
-    /// Whether the access point `to` still knows us, `ours`, which it can prove. The kernel protects
-    /// the question, and drops an answer that isn't.
+    /// Whether the access point `to` still knows us, `ours`, which it can prove. The kernel
+    /// protects the question, and drops an answer that isn't.
     pub async fn is_known_to(&self, to: &Address, ours: &Address) -> io::Result<bool> {
         // The answer comes to the socket that wants it, until that is closed.
         let socket = AsyncFd::with_interest(link::listen(Some(GENERIC), self.connections)?, Interest::READABLE)?;
@@ -313,8 +313,8 @@ pub enum Change {
     Refused(Option<u16>),
     /// It ended, for the standard's reason of this number if the access point ended it.
     Ended(Option<u16>),
-    /// A goodbye came in the access point's name, but without proof: from anyone, or from the access
-    /// point itself, if it has forgotten us.
+    /// A goodbye came in the access point's name, but without proof: from anyone, or from the
+    /// access point itself, if it has forgotten us.
     Unproven,
 }
 
@@ -394,8 +394,8 @@ fn change(bytes: &[u8], index: u32) -> Option<Change> {
     })
 }
 
-/// Whether the message is the answer of the access point `of` to the question with this `number`; or
-/// else why the kernel refuses to ask.
+/// Whether the message is the answer of the access point `of` to the question with this
+/// `number`; or else why the kernel refuses to ask.
 fn knows(bytes: &[u8], index: u32, of: &Address, number: [u8; 2]) -> Option<io::Result<()>> {
     let (kind, body) = messages(bytes).next()?;
     if kind == ERROR {

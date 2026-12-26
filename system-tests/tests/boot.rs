@@ -348,8 +348,8 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// away for a moment, it is back at once with the same addresses, and stays connected; but if there
 /// is another network behind the access point by then, it takes nothing of the old one along. It
 /// doesn't listen before it knows the network, takes the cable first, and doesn't join an access
-/// point with the network's name that lacks its password, but the next one. With WPA3 a goodbye that
-/// somebody else sends in the access point's name changes nothing, and if the access point has
+/// point with the network's name that lacks its password, but the next one. With WPA3 a goodbye
+/// that somebody else sends in the access point's name changes nothing, and if the access point has
 /// forgotten it, it notices that by itself. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
