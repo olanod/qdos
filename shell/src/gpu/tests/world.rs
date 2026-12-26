@@ -1198,7 +1198,8 @@ fn a_world_is_seen_from_elsewhere() {
 }
 
 /// The thing whose screen shows a view is as sharp as the panels, on their plane, before and behind others as in one
-/// frame, but for a pixel or two where these end. As the world gives way it is behind them with the others.
+/// frame, but for a pixel or two where these end; unless it fills the view. As the world gives way it is behind them
+/// with the others.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn the_sharp_one_shows_as_in_one_frame() {
@@ -1245,7 +1246,7 @@ fn the_sharp_one_shows_as_in_one_frame() {
     let [width, height] = [2560, 720];
     let nothing = Panels::default();
     let scene =
-        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, Some([width, height]), &nothing) };
+        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), 0.91, Some([width, height]), &nothing) };
     hung(&card, &gpu, &scene, &world);
     let (dmabuf, frame, shows) = dumb(&card, width, height);
     let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
@@ -1273,10 +1274,20 @@ fn the_sharp_one_shows_as_in_one_frame() {
     };
     let odd: Vec<_> = all().filter(|&(x, y)| far(is(x, y), one(x, y)) && !is_edge(x, y)).collect();
     assert!(odd.len() < 10, "{odd:?}");
+    // One who looks nearer until it fills the view has it as coarse as the others, but for the view on it; and as sharp
+    // again only from farther away than that.
+    let sharp_by = |fov| {
+        let scene = Scene { reticle: None, ..Scene::new(scene.time, turned(0.0), fov, scene.stereo, &nothing) };
+        drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+        all().filter(|&(x, y)| is_sharp(x, y)).count()
+    };
+    let [there, nearer, _, back, again] = [0.91, 0.87, 0.7, 0.87, 0.91].map(sharp_by);
+    assert!(nearer > there && nearer > back + 20_000 && again == there, "{there}, {nearer}, {back}, {again}");
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     // Behind the panels it is missing, until the world gives way.
     let before = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
     world.gives_way(1, Duration::ZERO);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let after = all().filter(|&(x, y)| far(rgb(behind(x / 2, y / 2)), one(x, y))).count();
-    assert!(after + 20_000 < before, "{after}, {before}");
+    assert!(after + 15_000 < before, "{after}, {before}");
 }

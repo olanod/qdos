@@ -229,18 +229,21 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a world shows such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
+  fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
+  GPU too long.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
   smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. Where no view can be read,
-  it does so about a picture on a screen: the one in view that looks largest as the world comes to rest, and that one
-  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
-  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
-  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse, or as a phone is tilted
+  from how it is held, for which its gyroscope is at work only while a screen in the world shows a view or a picture.
+  Where no view can be read, it does so about a picture on a screen: the one in view that looks largest as the world
+  comes to rest, and that one until it is gone or looks small, also as the app gives it another picture. What is in the
+  sky stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if
+  the user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -657,10 +660,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
+(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
+chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
+without a source. That is to be settled before an image goes public (#236). A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
-it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
+Wi-Fi driver opens its own there. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
 shell"). A profile can replace a file of these libraries as it does a module: the
@@ -850,11 +856,14 @@ When a connection ends, it joins the same access point again at once, and keeps 
 if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
 may be another network behind the access point by now, a server is asked whether the lease
 still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and listens again. It also does so if the connection after such a quick return lasts
-less than a minute: an access point that keeps sending us away would keep us from the others.
+is left, and the next access point is tried; after the last one it listens again. A connection after
+such a quick return that lasts less than a minute is given up in the same way, as an access point may
+keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
+start over.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
-names a network, as that would tell where the device is.
+is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
+A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
+network, as that would tell where the device is.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -941,6 +950,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
+  It reads what every access point near it sends, and binds to any USB device that has its
+  ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
 - **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
   owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
   process can read them, and it shows none in its log. They are not encrypted yet, so
