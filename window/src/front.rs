@@ -7,6 +7,9 @@
 //! A finger presses as it is lifted, unless it went on from where it was put down: then what is under it goes
 //! along, as by a swipe. A field that it presses has keys on the screen.
 //!
+//! Two fingers apart, or the wheel where no panel is, pull the world nearer, and together, or the other way, farther
+//! off, if its app is told of that.
+//!
 //! While nothing changes, only the world behind the panels, if there is one, goes on, a few
 //! pictures a second, and none while the window is hidden. The views wake the window as they
 //! change, and [`Front::due`] says whether what is seen of them did.
@@ -30,11 +33,11 @@ use qdos_shell::{
 use rustix::time::ClockId;
 use winit::event::TouchPhase;
 
-use crate::look::Look;
+use crate::{look::Look, pull::Pulling};
 
 /// The colour behind the panels without a world, or until it is made: about its sky's.
 const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
-/// How long after a swipe's last step the ring is still held where it is.
+/// How long after a swipe's last step the ring is still held where it is, or the world after the wheel's.
 const HELD: Duration = Duration::from_millis(150);
 /// How far a swipe goes, or what is pressed is pulled, for what goes across there to go on, in the window's
 /// pixels.
@@ -45,6 +48,10 @@ const SETS_OUT: f32 = 8.0;
 /// How far a finger goes until it is not to press what it was put on, but to move it, in the window's pixels where one
 /// of them is one on the screen.
 const STAYS: f32 = 8.0;
+/// How far a panel's text scrolls by as much of the wheel as has the world twice as near, in lines: two notches.
+const NEARER: f32 = 6.0;
+/// How high a line of a panel's text is, in its pixels.
+const LINE: f32 = VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32;
 /// How long until a view that could not be told where the pointer is, is told again.
 const AGAIN: Duration = Duration::from_millis(50);
 
@@ -69,8 +76,11 @@ pub struct Front {
     pressed: Option<(usize, [f32; 2], f32)>,
     /// The last swipe sideways.
     swiped: Option<Swiped>,
-    /// The first of the fingers on the window, if any is.
+    /// The first of the fingers on the window, if any is; or two that pull the world.
     finger: Option<Finger>,
+    pinch: Option<Pinch>,
+    /// How the world is pulled, if it is.
+    pull: Option<Pulling>,
     /// How far the wheel turned since the views were told, in a panel's pixels.
     turned: f64,
     /// When the last frame was that turned the ring, unless it rests.
@@ -119,6 +129,8 @@ impl Front {
             pressed: None,
             swiped: None,
             finger: None,
+            pinch: None,
+            pull: None,
             turned: 0.0,
             turning: None,
             drawn: None,
@@ -190,6 +202,9 @@ impl Front {
         self.hidden = hidden;
         // Not every system still has it as the window comes back.
         self.drawn.take_if(|_| hidden);
+        if hidden {
+            self.let_go(false);
+        }
         self.views.marker_seen(self.focused && !hidden);
     }
 
@@ -203,6 +218,8 @@ impl Front {
             if self.finger.take().is_some() {
                 self.point(None);
             }
+            self.pinch = None;
+            self.let_go(false);
         }
     }
 
@@ -241,40 +258,103 @@ impl Front {
     }
 
     /// The finger `id` was put `at` there on the window, moved, or was lifted. It is the pointer until then; and
-    /// another does nothing meanwhile. `scale` of its pixels are as large as one is on a common screen.
+    /// another does nothing meanwhile, unless the two can pull the world: then the first presses and moves nothing any
+    /// more. `scale` of its pixels are as large as one is on a common screen.
     pub fn touch(&mut self, id: u64, phase: TouchPhase, at: [f32; 2], scale: f32) {
-        // One that was lifted elsewhere may be told of by nothing but the next.
-        if phase == TouchPhase::Started && self.finger.as_ref().is_none_or(|finger| finger.id == id) {
-            self.finger = Some(Finger { id, last: at, moves: false });
-            self.swiped = None;
-            return self.point(Some(at));
+        if self.pinch.is_some() {
+            return self.pinches(id, phase, at, STAYS * scale);
+        }
+        if phase == TouchPhase::Started {
+            match &self.finger {
+                Some(finger) if finger.id != id => {
+                    if self.views.is_pulled() {
+                        self.pinch = Some(Pinch::new([(finger.id, finger.last), (id, at)]));
+                        self.lifted();
+                    }
+                }
+                // One that was lifted elsewhere may be told of by nothing but the next.
+                _ => {
+                    self.finger = Some(Finger { id, last: at, does: Does::Presses });
+                    self.swiped = None;
+                    self.point(Some(at));
+                }
+            }
+            return;
         }
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else { return };
         let [right, down] = array::from_fn(|side| at[side] - finger.last[side]);
-        finger.moves |= right.hypot(down) >= STAYS * scale;
-        let moves = finger.moves;
-        if moves {
+        if finger.does == Does::Presses && right.hypot(down) >= STAYS * scale {
+            finger.does = Does::Moves;
+        }
+        let does = finger.does;
+        if does != Does::Presses {
             finger.last = at;
+        }
+        if does == Does::Moves {
             self.swipe([right, down]);
             self.point(Some(at));
         }
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            if phase == TouchPhase::Ended && !moves {
+            if phase == TouchPhase::Ended && does == Does::Presses {
                 self.select(Some(Keymap::default()));
                 self.release();
             }
-            self.finger = None;
-            // It may have gone all its way since the views were last told.
-            self.scroll();
-            self.point(None);
+            self.lifted();
         }
     }
 
-    /// What is under the pointer goes as far as the wheel turned, unless that pulls the ring.
+    /// The finger is no pointer any more.
+    fn lifted(&mut self) {
+        // It may have gone all its way since the views were last told.
+        self.scroll();
+        self.finger = None;
+        self.point(None);
+    }
+
+    /// The finger `id`, if it is one of the two that pull the world, was put `at` there, moved, or was lifted: that
+    /// ends it, and the other does nothing by itself. They pull once they went as far as `stays`.
+    fn pinches(&mut self, id: u64, phase: TouchPhase, at: [f32; 2], stays: f32) {
+        let Some(pinch) = &mut self.pinch else { return };
+        let Some(nth) = pinch.fingers.iter().position(|&(finger, _)| finger == id) else { return };
+        pinch.fingers[nth].1 = at;
+        let nearer = pinch.goes(stays);
+        let (other, last) = pinch.fingers[1 - nth];
+        if nearer != 0.0 {
+            self.pull_world([0.0, 0.0, nearer], None);
+        }
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.pinch = None;
+            self.finger = Some(Finger { id: other, last, does: Does::Nothing });
+            self.let_go(phase == TouchPhase::Ended);
+        }
+    }
+
+    /// The user pulled the world so much further, and still does `until` then, or until they let go of it.
+    fn pull_world(&mut self, by: [f32; 3], until: Option<Instant>) {
+        let now = Instant::now();
+        let pull = self.pull.get_or_insert_with(|| Pulling::new(now));
+        pull.goes(by, now);
+        pull.until = until;
+    }
+
+    /// They let go of it, if they pulled it: whether it `goes_on` as fast.
+    fn let_go(&mut self, goes_on: bool) {
+        if let Some(pull) = self.pull.take() {
+            self.views.pulled(pull.ends(goes_on, Instant::now()));
+        }
+    }
+
+    /// What is under the pointer goes as far as the wheel turned: a view, or the world where no panel is. Not while it
+    /// pulls the ring.
     fn scroll(&mut self) {
         let turned = mem::take(&mut self.turned);
-        if let Some((panel, gaze)) = self.pointed().filter(|_| !self.pulls && turned != 0.0) {
+        if self.pulls || turned == 0.0 {
+            return;
+        }
+        if let Some((panel, gaze)) = self.pointed() {
             self.views.scroll(panel, gaze, turned);
+        } else if self.pointer.is_some() && self.finger.is_none() && self.views.is_pulled() {
+            self.pull_world([0.0, 0.0, -turned as f32 / LINE / NEARER], Some(Instant::now() + HELD));
         }
     }
 
@@ -308,7 +388,7 @@ impl Front {
 
     /// The wheel turned by so many lines of a panel's text, down or, if negative, up.
     pub fn wheel(&mut self, lines: f32) {
-        self.turned += f64::from(lines * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32);
+        self.turned += f64::from(lines * LINE);
     }
 
     /// Fingers swiped, for what is under the pointer to move by so many of the window's pixels
@@ -367,6 +447,13 @@ impl Front {
         let told = self.views.gaze(panel, gaze.map(Aim::from));
         self.scroll();
         let now = Instant::now();
+        if self.pull.as_ref().is_some_and(|pull| pull.until.is_some_and(|until| until <= now)) {
+            self.let_go(false);
+        }
+        if let Some(pull) = self.pull.as_mut().and_then(Pulling::news) {
+            self.views.pulled(pull);
+        }
+        let holds = self.pull.as_ref().and_then(|pull| pull.until);
         let seen = self.seen();
         let same = |(one, other): (&Option<Shown>, &Option<Shown>)| match (one, other) {
             (Some(one), Some(other)) => one.is(other),
@@ -380,7 +467,7 @@ impl Front {
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
         let world = self.drawn.as_ref().zip(world).map(|(drawn, again)| drawn.at + again);
-        [changed, self.turns(now), again, world, self.views.marker_due(now)]
+        [changed, self.turns(now), again, world, holds, self.views.marker_due(now)]
             .into_iter()
             .flatten()
             .min()
@@ -390,7 +477,7 @@ impl Front {
     /// When the ring turns on to the panel it is to rest at, unless it is pulled, or let go of
     /// there.
     fn turns(&self, now: Instant) -> Option<Instant> {
-        let pulled = self.pulls || self.finger.as_ref().is_some_and(|finger| finger.moves);
+        let pulled = self.pulls || self.finger.as_ref().is_some_and(|finger| finger.does == Does::Moves);
         (!pulled && (now < self.held || !self.look.rests())).then_some(self.held)
     }
 
@@ -443,11 +530,50 @@ impl Front {
     }
 }
 
-/// A finger, with where it was last that anything went by, and whether it moves what is under it.
+/// A finger, with where it was last that anything went by, and what it does.
 struct Finger {
     id: u64,
     last: [f32; 2],
-    moves: bool,
+    does: Does,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    /// It presses what is under it, if it is lifted there.
+    Presses,
+    /// It moves that.
+    Moves,
+    /// Nothing: it was one of two.
+    Nothing,
+}
+
+/// Two fingers, and where each is.
+struct Pinch {
+    fingers: [(u64, [f32; 2]); 2],
+    /// How far they were from each other when last they pulled, and whether they did.
+    apart: f32,
+    pulls: bool,
+}
+
+impl Pinch {
+    fn new(fingers: [(u64, [f32; 2]); 2]) -> Pinch {
+        let mut pinch = Pinch { fingers, apart: 0.0, pulls: false };
+        pinch.apart = pinch.apart();
+        pinch
+    }
+
+    fn apart(&self) -> f32 {
+        let [[x, y], [right, down]] = self.fingers.map(|(_, at)| at);
+        // On one spot they would be twice as far from each other any number of times.
+        (right - x).hypot(down - y).max(1.0)
+    }
+
+    /// How often they went twice as far from each other since they last pulled, once that is as far as `stays`.
+    fn goes(&mut self, stays: f32) -> f32 {
+        let apart = self.apart();
+        self.pulls |= (apart - self.apart).abs() >= stays;
+        if self.pulls { (apart / mem::replace(&mut self.apart, apart)).log2() } else { 0.0 }
+    }
 }
 
 /// A swipe sideways.
@@ -497,7 +623,7 @@ pub(crate) mod tests {
         CLOSE, Host, Server,
         panel::{Place, stands},
         s4_rui::{self, App, Cx, ListItem, ScrollAxis, Subscriptions, ViewContext, view},
-        world::world,
+        world::{Pull, pulled, world},
     };
 
     use panels::Key;
@@ -1030,6 +1156,154 @@ pub(crate) mod tests {
         front.hidden(true);
         front.hidden(false);
         assert!(front.due(None).is_some(), "it is drawn anew, though nothing changed");
+    }
+
+    /// A list at the side of a world, which `asks` to be told as the user pulls at that; and whom it tells of it, and
+    /// of the row pressed.
+    struct Beside {
+        asks: bool,
+        tells: Sender<Told>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Told {
+        Row(u64),
+        Pull(Pull),
+    }
+
+    impl App for Beside {
+        type Message = Told;
+
+        fn view(&self, _: &ViewContext) -> s4_rui::View<Told> {
+            let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
+            let world = world().unwrap();
+            let world = if self.asks { pulled(world, Told::Pull).unwrap() } else { world };
+            let page = view::column().child(view::list(rows, Told::Row)).child(world);
+            s4_rui::View::new(page.child(stands(Place::Side).unwrap()))
+        }
+
+        fn update(&mut self, heard: Told, _: &mut Cx<Told>) {
+            let _ = self.tells.send(heard);
+        }
+    }
+
+    /// It, once it shows, and what it hears.
+    fn beside(asks: bool) -> (Front, Receiver<()>, Receiver<Told>) {
+        let (wake, woken) = channel();
+        let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
+        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("garden", shell, May { have_world: true, ..May::default() });
+        let (tells, told) = channel();
+        // Until the window is gone.
+        thread::spawn(move || {
+            let mut server = Server::new(view, Beside { asks, tells }).unwrap();
+            while server.turn().is_ok_and(|turn| turn.is_continue()) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let deadline = Instant::now() + SOON;
+        while front.world().is_none() || front.look.shifts()[1] == [0.0; 2] {
+            assert!(Instant::now() < deadline, "it shows");
+            rest(&mut front, &woken);
+        }
+        (front, woken, told)
+    }
+
+    /// What the app hears until a while after the last of it.
+    fn hears(front: &mut Front, told: &Receiver<Told>) -> Vec<Told> {
+        let mut heard = Vec::new();
+        let mut last = Instant::now();
+        while last.elapsed() < QUIET {
+            front.due(None);
+            if let Ok(more) = told.recv_timeout(Duration::from_millis(5)) {
+                heard.push(more);
+                last = Instant::now();
+            }
+        }
+        heard
+    }
+
+    /// How it hears that a pull ended: as far as that, and as fast.
+    fn ended(heard: &[Told]) -> ([f32; 3], [f32; 3]) {
+        let ends = |heard: &&Told| matches!(heard, Told::Pull(Pull { speed: Some(_), .. }));
+        assert_eq!(heard.iter().filter(ends).count(), 1, "{heard:?}");
+        assert!(heard.iter().all(|heard| matches!(heard, Told::Pull(_))), "nothing is pressed: {heard:?}");
+        let Some(&Told::Pull(Pull { by, speed: Some(speed) })) = heard.last() else { panic!("{heard:?}") };
+        (by, speed)
+    }
+
+    const IN_WORLD: [f32; 2] = [200.0, 300.0];
+    const ON_LIST: [f32; 2] = [1000.0, 300.0];
+
+    /// The wheel pulls the world nearer or farther off where no panel is, and nothing but that, until it is quiet; and
+    /// over a list it scrolls that.
+    #[test]
+    fn the_wheel_pulls_the_world() {
+        for asks in [true, false] {
+            let (mut front, _woken, told) = beside(asks);
+            front.point(Some(IN_WORLD));
+            for (lines, nearer) in [(-6.0, 1.0), (3.0, -0.5)] {
+                front.wheel(lines / 2.0);
+                front.due(None);
+                front.wheel(lines / 2.0);
+                let heard = hears(&mut front, &told);
+                if asks {
+                    assert_eq!(ended(&heard), ([0.0, 0.0, nearer], [0.0; 3]));
+                } else {
+                    assert_eq!(heard, []);
+                }
+            }
+            front.point(Some(ON_LIST));
+            front.wheel(3.0);
+            assert_eq!(hears(&mut front, &told), []);
+        }
+    }
+
+    /// Two fingers pull the world, wherever they are, and press nothing and scroll nothing from then on, nor does the
+    /// one that is left. Where the app doesn't ask for it, the first presses.
+    #[test]
+    fn two_fingers_pull_the_world() {
+        use TouchPhase::*;
+        let [x, y] = ON_LIST;
+        let (mut front, _woken, told) = beside(false);
+        front.touch(1, Started, [x, y], 1.0);
+        front.touch(2, Started, [x, y + 100.0], 1.0);
+        front.touch(2, Moved, [x, y + 200.0], 1.0);
+        front.touch(2, Ended, [x, y + 200.0], 1.0);
+        assert_eq!(hears(&mut front, &told), []);
+        front.touch(1, Ended, [x, y], 1.0);
+        assert!(matches!(hears(&mut front, &told)[..], [Told::Row(_)]));
+
+        let (mut front, _woken, told) = beside(true);
+        for (last, is_held, goes_on) in [(Ended, false, true), (Ended, true, false), (Cancelled, false, false)] {
+            front.touch(1, Started, [x, y], 1.0);
+            front.touch(2, Started, [x, y + 100.0], 1.0);
+            front.touch(3, Started, [x, y + 500.0], 1.0);
+            front.touch(2, Moved, [x, y + 105.0], 1.0);
+            assert!(front.pull.is_none(), "not yet");
+            for down in [150.0, 200.0] {
+                front.touch(2, Moved, [x, y + down], 1.0);
+                front.due(None);
+            }
+            if is_held {
+                thread::sleep(Duration::from_millis(120));
+            }
+            front.touch(2, last, [x, y + 200.0], 1.0);
+            front.touch(1, Moved, [x, y + 100.0], 1.0);
+            front.touch(1, Ended, [x, y + 100.0], 1.0);
+            let (by, speed) = ended(&hears(&mut front, &told));
+            assert!(by[..2] == [0.0; 2] && (by[2] - 1.0).abs() < 1e-3, "{by:?}");
+            assert_eq!((speed[2] > 0.0, speed[2] == 0.0), (goes_on, !goes_on), "{speed:?}");
+        }
+        // Two that only tap do nothing, and one alone presses again.
+        front.touch(1, Started, [x, y], 1.0);
+        front.touch(2, Started, [x, y + 100.0], 1.0);
+        front.touch(1, Ended, [x, y], 1.0);
+        front.touch(2, Ended, [x, y + 100.0], 1.0);
+        assert_eq!(hears(&mut front, &told), []);
+        front.touch(1, Started, [x, y], 1.0);
+        front.touch(1, Ended, [x, y], 1.0);
+        assert!(matches!(hears(&mut front, &told)[..], [Told::Row(_)]));
     }
 
     /// An app that says the same all along, with a world or without, as it was told last.

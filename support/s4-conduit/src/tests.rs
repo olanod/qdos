@@ -2,7 +2,7 @@ use std::{
     iter,
     ops::ControlFlow,
     os::fd::OwnedFd,
-    sync::mpsc::{Receiver, channel},
+    sync::mpsc::{Receiver, Sender, channel},
     thread,
     time::Duration,
 };
@@ -25,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 use super::*;
 use crate::{
     panel::{Place, stands},
-    world::{Body, Plays, Seen, WAY, ahead, arrives, fades, goes, thing, without_floor},
+    world::{Body, Plays, Pull, Seen, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
 };
 
 mod blobs;
@@ -653,7 +653,7 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
             turn(&mut server);
             until(&mut client, |client| node(client, "text", &format!("outside: {outside}")).is_some());
             assert_eq!(client.world().is_some(), may && outside);
-            if let Some(world::World { floor, seen, things, ahead: bodies }) = client.world() {
+            if let Some(world::World { floor, seen, things, ahead: bodies, .. }) = client.world() {
                 let way = vec![(Some(Garden::SEEN), Duration::from_secs(5))];
                 assert!(!floor && seen == Some(Seen { way, fades: true }));
                 let [tree, nowhere] = &things[..] else { panic!("{things:?}") };
@@ -718,7 +718,8 @@ impl App for Goes {
 fn a_world_goes_by_a_way() {
     let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
     let long = vec![(Garden::POSE, Duration::from_secs(1)); WAY + 5];
-    let way = [(Garden::SEEN, Duration::ZERO), (nowhere, Duration::from_secs(1)), (Garden::POSE, Duration::MAX)];
+    let way = [(1, Garden::SEEN), (0, Garden::SEEN), (1000, nowhere), (u64::MAX, Garden::POSE)];
+    let way = way.map(|(millis, pose)| (pose, Duration::from_millis(millis)));
     let seen = |way: &[(Pose, Duration)]| {
         let (shell, view) = pair();
         let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
@@ -727,7 +728,8 @@ fn a_world_goes_by_a_way() {
         client.world().unwrap().seen.unwrap()
     };
     let [short, second, most] = [300, 1000, 5000].map(Duration::from_millis);
-    let is = vec![(Some(Garden::SEEN), short), (None, second), (Some(Garden::POSE), most)];
+    let [seen_from, stands] = [Garden::SEEN, Garden::POSE].map(Some);
+    let is = vec![(seen_from, short), (seen_from, Duration::ZERO), (None, second), (stands, most)];
     assert_eq!(seen(&way), Seen { way: is, fades: false });
     assert_eq!(seen(&long).way.len(), WAY + 1);
     assert!(seen(&[]).way.is_empty());
@@ -773,7 +775,46 @@ fn an_app_hears_that_its_world_is_there() {
     }
 }
 
-/// Deeper in the view it says nothing.
+/// Whose world is pulled at: whom it tells how, and whether it asks.
+struct Pulled(Sender<Pull>, bool);
+
+impl App for Pulled {
+    type Message = Pull;
+
+    fn view(&self, _context: &ViewContext) -> View<Pull> {
+        let world = without_floor().unwrap();
+        let world = if self.1 { pulled(world, |pull| pull).unwrap() } else { world };
+        View::new(view::column().child(world))
+    }
+
+    fn update(&mut self, pull: Pull, _cx: &mut Cx<Pull>) {
+        self.0.send(pull).unwrap();
+    }
+}
+
+/// An app hears how its world is pulled at, only if it asks for that, and the next only once it took the last.
+#[test]
+fn an_app_hears_that_its_world_is_pulled() {
+    let goes_on = Pull { by: [0.5, -0.25, 1.0], speed: None };
+    let ends = Pull { speed: Some([0.0, 2.0, -3.5]), ..goes_on };
+    for asks in [true, false] {
+        let ((shell, view), (tell, told)) = (pair(), channel());
+        let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+        assert!(client.pulled(goes_on).unwrap(), "it has no world yet");
+        let mut server = Server::new(view, Pulled(tell, asks)).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.world().is_some_and(|world| world.pulled == asks));
+        assert_eq!([goes_on, ends].map(|pull| client.pulled(pull).unwrap()), [true, !asks]);
+        if asks {
+            turn(&mut server);
+            until(&mut client, |client| client.acknowledged() == 1);
+            assert!(client.pulled(ends).unwrap());
+            turn(&mut server);
+        }
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), if asks { vec![goes_on, ends] } else { vec![] });
+    }
+}
+
 #[test]
 fn a_world_is_only_in_the_root() {
     let node = |kind, children| WidgetInstance { children, ..WidgetInstance::leaf(1, kind) };
@@ -781,7 +822,7 @@ fn a_world_is_only_in_the_root() {
     let world = || node(world::kinds().next().unwrap(), Vec::new());
     assert_eq!(
         world::of(&column(world())),
-        Some(world::World { floor: true, seen: None, things: vec![], ahead: vec![] })
+        Some(world::World { floor: true, seen: None, pulled: false, things: vec![], ahead: vec![] })
     );
     assert!(world::of(&column(column(world()))).is_none() && world::of(&world()).is_none());
 }

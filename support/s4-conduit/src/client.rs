@@ -47,6 +47,8 @@ pub struct Client {
     blobs: Blobs,
     /// The answers the socket had no room for yet.
     answers: VecDeque<Frame>,
+    /// The sequence of the last event that told how the user pulls at the app's world.
+    pull: u64,
 }
 
 /// What the shell drew from: the app's document, at a revision. An event names a
@@ -123,6 +125,7 @@ impl Client {
             flows: Vec::new(),
             blobs: Blobs::default(),
             answers: VecDeque::new(),
+            pull: 0,
         };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
@@ -389,6 +392,19 @@ impl Client {
         let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
         let Some(event) = world::arrived(&document.root, at) else { return Ok(true) };
         Ok(self.try_send(event, drawn)?.is_some())
+    }
+
+    /// Tells the app how the user pulls at its world, if it asks for that. False if it has yet to take the last, or
+    /// there was no room: the shell then tells it again, or what it is by then.
+    pub fn pulled(&mut self, pull: world::Pull) -> Result<bool, Error> {
+        if self.acknowledged() < self.pull {
+            return Ok(false);
+        }
+        let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
+        let Some(event) = world::pulls(&document.root, pull) else { return Ok(true) };
+        let sent = self.try_send(event, drawn)?;
+        self.pull = sent.unwrap_or(self.pull);
+        Ok(sent.is_some())
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
