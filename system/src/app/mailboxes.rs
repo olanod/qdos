@@ -1,7 +1,8 @@
 //! The conduits between the apps a distro names, under the rules in
 //! `qdos::apps` ("Conduits"): which apps are connected, and the ends of
 //! new conduits that wait to go out to each. The daemon only makes each socket pair
-//! and hands out its two ends; it never reads or writes one.
+//! and hands out its two ends; it never reads or writes one. Of the ends of an app
+//! granted `microphone` its connection keeps copies, to see the conduits end.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -262,7 +263,9 @@ pub mod tests {
     }
 
     /// Once its ends are out, the system holds no copy of a conduit: it lasts past
-    /// the mailboxes, and closing one end closes it.
+    /// the mailboxes, and closing one end closes it. The one exception is the app's
+    /// connection, if that is granted `microphone`
+    /// (`an_app_with_the_microphone_ends_with_its_conduit`).
     #[test]
     fn the_system_keeps_no_copy_of_a_conduit() {
         let mailboxes = Mailboxes::new(&[app("a", &["b"]), app("b", &[])]);

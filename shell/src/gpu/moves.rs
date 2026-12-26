@@ -198,6 +198,11 @@ impl Place {
         places
     }
 
+    /// What has this place here.
+    pub fn takes(&self, place: &Place) -> Place {
+        Place { origin: self.at(place.origin), axes: place.axes.map(|axis| self.along(axis)) }
+    }
+
     /// The place of what has this pose here.
     pub fn of(&self, pose: &Pose) -> Place {
         let ([x, y, z, w], mut axes) = (pose.turn, [[0.0; 3]; 3]);

@@ -31,7 +31,7 @@ use spatial::Matrix;
 
 use crate::{
     Result, clock, failed,
-    scene::{self, CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
+    scene::{self, CUBE, Eye, Instance, Kind, MAX_BOXES, MAX_VERTICES, PANELS, Point, Run, Scene, Vertex},
 };
 
 mod moves;
@@ -39,12 +39,13 @@ mod picture;
 mod screen;
 mod sharp;
 mod sight;
+mod sway;
 pub mod window;
 mod world;
 
 pub use picture::Picture;
 pub use screen::Looked;
-pub(crate) use screen::{Glass, MOST, Small};
+pub(crate) use screen::{Fills, Glass, MOST, Small};
 pub use sharp::in_order;
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
@@ -134,6 +135,8 @@ pub struct Gpu {
     pictured: Pipeline,
     on_screen: Pipeline,
     atlas: ManuallyDrop<Images>,
+    /// Of the set of the atlas, and of that of each picture.
+    texture_layout: vk::DescriptorSetLayout,
     reader: Reader,
     commands: vk::CommandPool,
     /// As the driver names it.
@@ -390,6 +393,7 @@ impl Gpu {
                 pictured,
                 on_screen,
                 atlas,
+                texture_layout,
                 reader,
                 commands,
                 name,
@@ -583,8 +587,8 @@ impl Gpu {
         Ok(())
     }
 
-    /// Has the pictures of `scene` read that are not, and records in `commands` that a part of what is
-    /// not copied yet is: of the `world`, then of what was read, first of what was read first. The frame
+    /// Has the pictures of `scene` and of the `world` read that are not, and records in `commands` that a part of what
+    /// is not copied yet is: of the `world`, then of what was read, first of what was read first. The frame
     /// uses them from now on.
     ///
     /// # Safety
@@ -598,9 +602,12 @@ impl Gpu {
             unsafe { world.copy(commands, &mut most) };
             used.world = Some(world.clone());
         }
+        // Those on things have their turn as one more panel's.
+        let on_things = world.map(|world| world.pictures()).unwrap_or_default();
+        let all = scene.pictures().chain(on_things.iter().map(|on| (PANELS, &on.picture)));
         // Once each, in however many places.
         let mut seen = HashSet::new();
-        let mut pictures: Vec<_> = scene.pictures().filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
+        let mut pictures: Vec<_> = all.filter(|(_, picture)| seen.insert(Arc::as_ptr(picture))).collect();
         pictures.sort_by_cached_key(|(_, picture)| picture.since());
         for (panel, picture) in pictures {
             self.reader.read(panel, picture);
@@ -641,7 +648,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &once).map_err(failed("recording a frame"))?;
             self.bring(commands, scene, world, &mut target.used);
             let world = world.filter(|world| world.is_there());
-            let screen = world.and_then(|world| world.places(scene.time, target.places));
+            let screen = world.and_then(|world| world.places(scene.time, scene.leans, target.places));
             let begin = |canvas: &Canvas, background| {
                 // The background, and the depth of nothing: 0, as far as can be.
                 let clear = [

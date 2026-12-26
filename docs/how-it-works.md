@@ -134,7 +134,8 @@ The system process is the apps' supervisor. An app that ends, breaks the protoco
 and is killed, or does not start is started again as the companion is: after 1 s,
 doubled after each run shorter than 60 s, up to 32 s. An app that exits with
 `qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
-again after 1 s, however often it asks. Each start is afresh: a new process in a
+again after 1 s, however often it asks. So is one that has the microphone and is
+killed as a conduit of its own ended. Each start is afresh: a new process in a
 new cgroup, with a new connection, over which it gets the state again after its
 Hello, and its devices; the last run's cgroup was killed whole and is removed
 first, or the start fails, and its devices were revoked. All its runs write
@@ -221,10 +222,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows a view.
+  a world shows such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
   it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+- **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
+  the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
+  It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
+  smaller levels keep thin lines calm, also as they are seen aslant.
+- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
+  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
+  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
+  user wants no motion, which an Android phone says by itself (`Settings::sways`). In glasses the eyes see it, and
+  nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -233,7 +244,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
-  An app that asks for it is told once the world is there.
+  An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
+  the world: its place and its size are from the eye.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
@@ -434,12 +446,18 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
-  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). If the
-  process that hears ends, no field listens to the next one until the user picks it anew, and a mute holds. No
-  app is told that the user speaks, and nothing said is logged. In a window the same process
-  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
-  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
+  user. If the process doesn't say so within 2 s of being asked to close it, it hangs: the shell lets go of
+  it, and the marker says that it is being stopped. The system does that, or in a window the window: an app
+  that has the microphone is killed as soon as a conduit of its own ends, so also if the shell crashes
+  ([connection.rs](../system/src/app/connection.rs)). Two can't be caught: one that says it closed the
+  microphone, keeps it open and tells no more how loud it is, and one that is stuck in the kernel, which no
+  signal ends. Where the marker can't be seen, with the display gone,
+  or the window hidden or not in front, nothing listens; the field does again once it can
+  ([voice.rs](../shell/src/voice.rs)). If the process that hears ends, no field listens
+  to the next one until the user picks it anew, and a mute holds. No app is told that the user speaks, and
+  nothing said is logged. In a window the same process hears, if the window's `Settings` name it. It is
+  started with `desktop` then, and takes the microphone that the user chose for their desktop from its
+  sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
@@ -782,17 +800,30 @@ An update bundle is one file, read from the start of a disk:
 ## The network
 
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
-the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
-switch needs no restart. From half the lease on it asks for the lease again. If none is
-given by its end, or its server refuses, the address goes, and with it the routes, and it
-starts over. An interface that has an address already, as in a container, is left as it is.
+the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
+half the lease on it asks for the lease again. If none is given by its end, or its server
+refuses, the address goes, and with it the routes, and it starts over. An interface that
+has an address already, as in a container, is left as it is.
+
+Without a cable the system waits for one. If it is pulled, the address goes at once. When
+one is plugged in, the system asks for a new lease, as it may lead to another network.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
-the link state given is that of before the system brought the interface up. The name
-servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
-programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
-`getent`, which no image has.
+there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
+`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
+names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
+has.
+
+**The clock** starts at the date of the commit the image was built from, unless the board's
+own clock says a later one. Once an interface is connected the system asks
+`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
+apps get `ClockSet` the first time, for what needs the right time, such as a certificate's
+check. They aren't told of later corrections, which can go backwards. It may never come, as
+without a network, even if the clock is right, so no app should wait for it for ever.
+
+An answer from before the image's date is refused. Any later one is believed, so who
+controls the network can still set the clock ahead. The board's own clock then keeps that
+time through a restart, until an honest answer.
 
 ## The companion
 
@@ -841,10 +872,11 @@ programs cannot look names up through the standard library: eyra's `getaddrinfo`
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
-  shell) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
-  `expect` and `panic`; what input devices send, by `rusty-input`, which denies
-  the same and whose ioctls are its only `unsafe`. `just test` runs clippy on
-  them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
+  shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
+  and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
+  `rusty-input`, which denies the same and whose ioctls are its only `unsafe`. `just test`
+  runs clippy on them, and on S4's `s4-protocol`, whose lints Cargo caps as a git
+  dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities, no

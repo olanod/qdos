@@ -42,8 +42,9 @@ use rustix::{
 pub use player::Player;
 use wire::{HEADER, Header, Values};
 
-/// How long the server has to open the stream.
-const OPENS: Duration = Duration::from_secs(3);
+/// How long the server has to open a stream that records. Who shows the user that a microphone may be open
+/// waits no longer than 2 s for it to close, also while it opens.
+const OPENS: Duration = Duration::from_millis(1500);
 /// How much sound comes or goes at a time, at most: each time wakes who reads or writes it.
 const AT_ONCE: Duration = Duration::from_millis(50);
 /// How much the server is asked to keep if it is not read. One that would keep more is not relied
@@ -88,12 +89,12 @@ impl AsFd for Recorder {
 impl Recorder {
     /// Starts to record `rate` samples a second, for a program with this `name`, by which the
     /// desktop shows the user who records. The server is the user's own in `$XDG_RUNTIME_DIR`, or
-    /// the one that `$PULSE_SERVER` names, which has to be a socket of this machine. It has 3 s
+    /// the one that `$PULSE_SERVER` names, which has to be a socket of this machine. It has 1.5 s
     /// to open the stream, for which this waits.
     ///
     /// Fails as [`ErrorKind::NotFound`] or [`ErrorKind::ConnectionRefused`] if there is no server,
     /// the first also if it has no microphone, as [`ErrorKind::PermissionDenied`] if it does not
-    /// let this program in, and as [`ErrorKind::TimedOut`] after the 3 s.
+    /// let this program in, and as [`ErrorKind::TimedOut`] after the 1.5 s.
     pub fn start(name: &str, rate: u32) -> Result<Self> {
         Self::start_at(&of_user()?, name, rate)
     }
