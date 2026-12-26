@@ -45,6 +45,7 @@ mod world;
 pub use picture::Picture;
 pub use screen::Looked;
 pub(crate) use screen::{Glass, MOST, Small};
+pub use sharp::in_order;
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
 pub use world::{Backdrop, Thing, Things, World};

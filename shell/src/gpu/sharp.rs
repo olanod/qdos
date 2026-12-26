@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use ash::vk;
+use models::{Corner, Group};
 use spatial::Matrix;
 
 use super::{moves::Place, world::Ends};
@@ -28,22 +29,10 @@ impl Piece {
         Piece { part, ends: NONE, blocks: Vec::new() }
     }
 
-    /// Adds these triangles, whose corners are `at` their places, and whose indices are those from `first` on. It
-    /// puts them in the order of the blocks: along a curve through all of the box about them that seldom leaps.
-    pub fn add(&mut self, triangles: &mut [[u16; 3]], first: u32, at: impl Fn(u16) -> [f32; 3]) {
-        let ends_of = |triangles: &[[u16; 3]]| triangles.iter().flatten().map(|&corner| at(corner)).fold(NONE, with);
-        let all = ends_of(triangles);
-        triangles.sort_by_cached_key(|corners| {
-            let corners = corners.map(&at);
-            // Of three numbers of ten bits, how far along each side it is, those of the same weight side by side.
-            let along = [0, 1, 2].map(|n| {
-                let ([low, high], sum) = (all[n], corners[0][n] + corners[1][n] + corners[2][n]);
-                (1023.0 * (sum / 3.0 - low) / (high - low)) as u32
-            });
-            (0..30).map(|bit| (along[bit % 3] >> (bit / 3) & 1) << bit).sum::<u32>()
-        });
+    /// Adds the triangles of this group, whose indices are those from `first` on.
+    pub fn add(&mut self, Group { corners, triangles }: &Group, first: u32) {
         for (block, first) in triangles.chunks(Piece::MOST).zip((first..).step_by(3 * Piece::MOST)) {
-            let ends = ends_of(block);
+            let ends = ends_of(corners, block);
             self.ends = [0, 1].map(|end| ends.map(|along| along[end])).into_iter().fold(self.ends, with);
             self.blocks.push((first..first + 3 * block.len() as u32, ends));
         }
@@ -71,6 +60,28 @@ impl Piece {
         }
         all
     }
+}
+
+/// Puts the triangles of a group in such an order that those of a block are close together: along a curve through all of
+/// the box about them that seldom leaps. This is slow, so it is for a file that came, and not for each world.
+pub fn in_order(Group { corners, triangles }: &mut Group) {
+    let all = ends_of(corners, triangles);
+    triangles.sort_by_cached_key(|triangle| {
+        let at = triangle.map(|corner| corners[usize::from(corner)].at);
+        // Of three numbers of ten bits, how far along each side it is, those of the same weight side by side.
+        let along = [0, 1, 2].map(|n| {
+            let ([low, high], sum) = (all[n], at[0][n] + at[1][n] + at[2][n]);
+            let along = (1023.0 * (sum / 3.0 - low) / (high - low)) as u32;
+            let apart = [(16, 0x030000ff), (8, 0x0300f00f), (4, 0x030c30c3), (2, 0x09249249)];
+            apart.into_iter().fold(along, |along, (by, mask)| (along | along << by) & mask)
+        });
+        along[0] | along[1] << 1 | along[2] << 2
+    });
+}
+
+/// The ends of these triangles between these corners.
+fn ends_of(corners: &[Corner], triangles: &[[u16; 3]]) -> Ends {
+    triangles.iter().flatten().map(|&corner| corners[usize::from(corner)].at).fold(NONE, with)
 }
 
 const NONE: Ends = [[f32::MAX, f32::MIN]; 3];
@@ -154,11 +165,15 @@ mod tests {
         Place::new(&Pose { at, ..Pose::IDENTITY })
     }
 
+    fn group(at: &[[f32; 3]], triangles: Vec<[u16; 3]>) -> Group {
+        let corners = at.iter().map(|&at| Corner { at, normal: [0.0, 1.0, 0.0], color: [0; 3], open: 255 });
+        Group { corners: corners.collect(), triangles }
+    }
+
     /// A triangle as large as its box, which is so far to each side.
     fn piece(half: f32) -> Piece {
         let mut piece = Piece::new(0);
-        let corners = [[-half; 3], [half; 3], [half, -half, half]];
-        piece.add(&mut [[0, 1, 2]], 0, |n| corners[usize::from(n)]);
+        piece.add(&group(&[[-half; 3], [half; 3], [half, -half, half]], vec![[0, 1, 2]]), 0);
         piece
     }
 
@@ -189,26 +204,28 @@ mod tests {
         assert!(of(0.5, [9.0, 0.0, -4.0]).is_none() && of(0.5, [0.0, 0.0, 4.0]).is_none());
     }
 
-    /// Each triangle is in one block, with all its corners, and those of one are mostly close together, in whatever
-    /// order they came.
+    /// Each triangle is in one block, with all its corners, and those of one are mostly close together once they are in
+    /// order.
     #[test]
     fn blocks_have_all_triangles() {
-        let corner = |n: u16| [f32::from(n * 37 % 1000), 0.0, f32::from(n % 3)];
-        let mut triangles: Vec<_> = (0..1000).map(|n| [n; 3]).collect();
+        let corners: Vec<_> = (0..1000).map(|n| [(n * 37 % 1000) as f32, 0.0, (n % 3) as f32]).collect();
+        let mut group = group(&corners, (0..1000).map(|n| [n; 3]).collect());
+        in_order(&mut group);
         let mut piece = Piece::new(0);
-        piece.add(&mut triangles, 6, corner);
+        piece.add(&group, 6);
         let mut end = 6;
         for (Range { start, end: to }, ends) in &piece.blocks {
             assert_eq!(*start, std::mem::replace(&mut end, *to));
-            let of = &triangles[(*start as usize - 6) / 3..(*to as usize - 6) / 3];
+            let of = &group.triangles[(*start as usize - 6) / 3..(*to as usize - 6) / 3];
             assert!(of.len() <= Piece::MOST);
-            assert!(of.iter().flatten().all(|&n| (0..3).all(|k| (ends[k][0]..=ends[k][1]).contains(&corner(n)[k]))));
+            let mut at = of.iter().flatten().map(|&n| corners[usize::from(n)]);
+            assert!(at.all(|at| (0..3).all(|k| (ends[k][0]..=ends[k][1]).contains(&at[k]))));
         }
         assert_eq!(end, 3006);
         // Of all 1000 across, a block has 100 to 200 mostly, some more where the curve leaps.
         let across = piece.blocks.iter().map(|(_, ends)| ends[0][1] - ends[0][0]).sum::<f32>();
         assert!(across / (piece.blocks.len() as f32) < 250.0, "{across}");
-        triangles.sort();
-        assert!(triangles.iter().zip(0..).all(|(triangle, n)| *triangle == [n; 3]));
+        group.triangles.sort();
+        assert!(group.triangles.iter().zip(0..).all(|(triangle, n)| *triangle == [n; 3]));
     }
 }

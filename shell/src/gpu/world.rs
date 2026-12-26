@@ -461,7 +461,8 @@ pub struct Thing {
     pub nth: usize,
     /// As `Model::read` accepted it: only then has each part its parent before it, so that the way up ends.
     pub model: Arc<Model>,
-    /// Those that the model names, in its order, as `Group::read` gave them.
+    /// Those that the model names, in its order, as `Group::read` gave them, with their triangles
+    /// [`in_order`](super::in_order), or what is cut out of the sharp thing takes longer.
     pub groups: Vec<Arc<Group>>,
     /// Where it stands in its world, with y up and what is ahead towards -z.
     pub pose: Pose,
@@ -1275,14 +1276,14 @@ impl Thing {
         groups.sort_by_key(|(placed, _)| placed.part);
         for (placed, group) in groups {
             let (first, from) = (corners.len() as u16, triangles.len() as u32);
-            let (mut own, part) = (group.triangles.clone(), usize::from(placed.part));
+            let part = usize::from(placed.part);
             if pieces.last().is_none_or(|piece| piece.part != part) {
                 pieces.push(Piece::new(part));
             }
             if let Some(piece) = pieces.last_mut() {
-                piece.add(&mut own, from, |corner| group.corners[usize::from(corner)].at);
+                piece.add(group, from);
             }
-            triangles.extend(own.iter().flatten().map(|corner| first + corner));
+            triangles.extend(group.triangles.iter().flatten().map(|corner| first + corner));
             let to = triangles.len() as u32;
             let part = placed.part.into();
             match parts.last_mut() {
