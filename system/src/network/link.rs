@@ -17,7 +17,7 @@ const NLM_F_CREATE: u16 = 0x400;
 const NLM_F_EXCL: u16 = 0x200;
 
 // Interface flags
-const IFF_UP: u32 = 1;
+pub const IFF_UP: u32 = 1;
 
 // Address families
 const AF_INET: u8 = 2;

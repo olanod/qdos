@@ -100,11 +100,29 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
 /// RFC 2131 has it when the one that gave it stays silent, which needs no address of it.
 /// Only that one can refuse it.
 pub async fn renew_lease(lease: &Lease, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
+    ask_again(lease.client_ip, &[], lease.server_id, mac, ifindex).await
+}
+
+/// Asks for `lease` as a host does that has just started, and may be in another network by now
+/// (INIT-REBOOT in RFC 2131): whichever server is there can refuse it.
+pub async fn check_lease(lease: &Lease, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
+    ask_again(Ipv4Addr::UNSPECIFIED, &[(OPT_REQUESTED_IP, lease.client_ip)], None, mac, ifindex).await
+}
+
+/// Has a server grant a lease that we have, by a REQUEST from `client_ip` with the options `addrs`.
+/// Only `server` can refuse it, or any if there is none.
+async fn ask_again(
+    client_ip: Ipv4Addr,
+    addrs: &[(u8, Ipv4Addr)],
+    server: Option<Ipv4Addr>,
+    mac: &[u8; 6],
+    ifindex: u32,
+) -> io::Result<Lease> {
     let fd = AsyncFd::new(packet::bind(SocketType::DGRAM, IPV4, ifindex)?)?;
     let xid = u32::from_ne_bytes(random()?);
-    let request = wrap_udp(lease.client_ip, &build_dhcp(xid, mac, DHCPREQUEST, lease.client_ip, &[]));
+    let request = wrap_udp(client_ip, &build_dhcp(xid, mac, DHCPREQUEST, client_ip, addrs));
     let asked = Instant::now();
-    let ack = exchange(&fd, &request, &packet::address(IPV4, ifindex, &[0xff; 6]), xid, mac, DHCPACK, lease.server_id).await?;
+    let ack = exchange(&fd, &request, &packet::address(IPV4, ifindex, &[0xff; 6]), xid, mac, DHCPACK, server).await?;
     granted_lease(&ack, asked)
 }
 
@@ -116,23 +134,43 @@ where
     R: Future<Output = io::Result<Lease>>,
 {
     let Some(ends) = lease.ends else { return pending().await };
-    let given = |lease: &Lease| (lease.client_ip, lease.subnet_mask, lease.gateway);
     let renewed = async {
         loop {
             sleep(((ends - Instant::now()) / 2).max(Duration::from_secs(1))).await;
-            match renew().await {
-                Ok(new) if given(&new) == given(lease) => return Ok(new),
-                Ok(new) => {
-                    let (ip, mask, gw) = given(&new);
-                    let now = format!("the server now gives {ip}, mask {mask}, gw={gw:?}");
-                    return Err(io::Error::other(now));
-                }
-                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
-                Err(e) => debug!("DHCP: {} not renewed yet: {e}", lease.client_ip),
+            if let Some(answer) = answer(lease, renew().await) {
+                return answer;
             }
         }
     };
     timeout_at(ends, renewed).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "the lease ended")))
+}
+
+/// Waits for the answer to `asked`, whether `lease` still counts, now that the link was gone for a
+/// moment. None if no server gives one before the lease ends: then it does until then. Fails as
+/// [`hold`] does.
+pub async fn confirm(lease: &Lease, asked: impl Future<Output = io::Result<Lease>>) -> io::Result<Option<Lease>> {
+    let asked = match lease.ends {
+        Some(ends) => timeout_at(ends, asked).await.unwrap_or_else(|elapsed| Err(elapsed.into())),
+        None => asked.await,
+    };
+    answer(lease, asked).transpose()
+}
+
+/// What came of asking for `lease` again: none if no server answered.
+fn answer(lease: &Lease, asked: io::Result<Lease>) -> Option<io::Result<Lease>> {
+    let given = |lease: &Lease| (lease.client_ip, lease.subnet_mask, lease.gateway);
+    match asked {
+        Ok(new) if given(&new) == given(lease) => Some(Ok(new)),
+        Ok(new) => {
+            let (ip, mask, gw) = given(&new);
+            Some(Err(io::Error::other(format!("the server now gives {ip}, mask {mask}, gw={gw:?}"))))
+        }
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Some(Err(e)),
+        Err(e) => {
+            debug!("DHCP: {} not renewed yet: {e}", lease.client_ip);
+            None
+        }
+    }
 }
 
 /// A BOOTREQUEST with message type `msg_type`, `client_ip` if we have one, the given
@@ -411,6 +449,9 @@ mod tests {
         let server = (OPT_SERVER_ID, Ipv4Addr::new(10, 0, 0, 1));
         let request = build_dhcp(XID, &MAC, DHCPREQUEST, unset, &[requested, server]);
         assert_eq!(request, header(3, [0; 4], &[50, 4, 10, 0, 0, 50, 54, 4, 10, 0, 0, 1]));
+        // To check it, no server is named, for any to answer.
+        let request = build_dhcp(XID, &MAC, DHCPREQUEST, unset, &[requested]);
+        assert_eq!(request, header(3, [0; 4], &[50, 4, 10, 0, 0, 50]));
         // To renew: the address in the header, and no option for it nor for the server.
         assert_eq!(build_dhcp(XID, &MAC, DHCPREQUEST, requested.1, &[]), header(3, [10, 0, 0, 50], &[]));
     }
@@ -562,8 +603,19 @@ mod tests {
         let ends = Some(Instant::now() + Duration::from_secs(80));
         let other = |_| Ok([10, 0, 0, 51]);
         let now = "the server now gives 10.0.0.51, mask 255.255.255.0, gw=None";
-        assert_eq!(hold(&Lease { ends, ..held }, ask(other)).await.unwrap_err().to_string(), now);
+        assert_eq!(hold(&Lease { ends, ..held.clone() }, ask(other)).await.unwrap_err().to_string(), now);
         assert_eq!(asked.take(), [180, 220]);
+
+        // To confirm it takes one answer, and no longer than it lasts.
+        let ends = Some(Instant::now() + Duration::from_secs(10));
+        let held = Lease { ends, ..held };
+        assert!(confirm(&held, ask(refused)()).await.is_err());
+        assert_eq!(confirm(&held, ask(other)()).await.unwrap_err().to_string(), now);
+        assert_eq!(confirm(&held, ask(silent)()).await.unwrap(), None);
+        let renewed = confirm(&held, ask(|_| Ok([10, 0, 0, 50]))()).await.unwrap();
+        assert_eq!(renewed.unwrap().ends, Some(started + Duration::from_secs(300)));
+        assert_eq!(confirm(&held, pending()).await.unwrap(), None);
+        assert_eq!(started.elapsed().as_secs(), 230);
     }
 
     /// Only an unfragmented UDP datagram from the server's port to the client's,

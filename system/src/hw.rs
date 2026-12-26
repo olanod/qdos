@@ -441,11 +441,11 @@ impl Devices {
                         changes.clear();
                         for name in self.ifaces.keys() {
                             let info = read_iface(name).await;
-                            changes.push((info.index, info.link_state));
+                            changes.push((info.index, info.link_state, true));
                         }
                     }
-                    for (index, state) in changes {
-                        self.link_changed(index, state).await;
+                    for (index, state, up) in changes {
+                        self.link_changed(index, state, up).await;
                     }
                 },
                 received = recv(&self.uevents, &mut buf, parse_uevent) => {
@@ -850,14 +850,17 @@ impl Devices {
         }
     }
 
-    /// The interface `index`, if it is known, is in `state` now. Told only if it got its link, or
-    /// lost it.
-    async fn link_changed(&mut self, index: u32, state: LinkState) {
+    /// The interface `index`, if it is known, is in `state` now, and `up` or not. Told if it got its
+    /// link or lost it, and if it is down.
+    async fn link_changed(&mut self, index: u32, state: LinkState, up: bool) {
         let Some(info) = self.ifaces.values_mut().find(|info| info.index == index) else { return };
         let had_link = has_link(info);
         info.link_state = state;
         if has_link(info) != had_link {
             let _ = self.net.send(Iface::Changed(info.clone())).await;
+        }
+        if !up {
+            let _ = self.net.send(Iface::TakenDown(info.name.clone())).await;
         }
     }
 
@@ -990,7 +993,7 @@ mod tests {
             }
             let (links, lost) = recv(&socket, &mut buf, link::parse).await.unwrap();
             assert_eq!(lost, overrun);
-            assert!(links.iter().any(|&(index, _)| index == 1));
+            assert!(links.iter().any(|&(index, ..)| index == 1));
         }
     }
 

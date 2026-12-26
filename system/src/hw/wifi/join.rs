@@ -67,21 +67,21 @@ pub async fn join(info: InterfaceInfo, name: Name, to: AccessPoint) -> Ended {
 async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Option<Instant>) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
-    // The connection before took it down, and a socket of an interface that is down fails.
+    // It was taken down after another network, and a socket of an interface that is down fails.
     set_link_up(info.index).await?;
     // Both before we connect, so that nothing is missed.
     let changes = nl80211.changes()?;
     let frames = AsyncFd::new(packet::bind(SocketType::RAW, EAPOL, info.index)?)?;
     link::set_dormant(info.index).await?;
+    // The kernel may take a moment to notice that the link of the connection before is gone, and
+    // would take the new one for that.
+    wait_for_link(info, false).await?;
     let key = network_key(name.clone()).await?;
     let process = Confined::start(&format!("wifi-join-{}", info.name), ID, &[JOIN])?;
     let mut connection = Connection { info, ours, theirs, nl80211, changes, frames, process, since, connected: false };
     let ended = connection.run(&name, to, key).await;
     connection.end().await;
     connection.process.end().await;
-    if let Err(e) = link::set_down(info.index).await {
-        warn!("{}: not taken down after the connection: {e}", info.name);
-    }
     ended
 }
 
@@ -208,27 +208,31 @@ impl Connection<'_> {
         }
         if keys.pair.is_some() && self.since.is_none() {
             self.nl80211.open(&self.theirs).await?;
-            self.use_link().await?;
+            // Which has the interface configured.
+            wait_for_link(self.info, true).await?;
             *self.since = Some(Instant::now());
             info!("{}: joined a known network", self.info.name);
         }
         Ok(())
     }
+}
 
-    /// Has the link count as one, which has the interface configured.
-    async fn use_link(&self) -> io::Result<()> {
-        let state = format!("/sys/class/net/{}/operstate", self.info.name);
-        let used = async {
-            loop {
-                link::set_operational(self.info.index).await?;
-                if read_sysfs(&state).await == "up" {
-                    return Ok(());
-                }
-                sleep(Duration::from_millis(50)).await;
+/// Has the link count as one, or waits until the one there was is gone.
+async fn wait_for_link(info: &InterfaceInfo, wanted: bool) -> io::Result<()> {
+    let state = format!("/sys/class/net/{}/operstate", info.name);
+    let changed = async {
+        loop {
+            if wanted {
+                link::set_operational(info.index).await?;
             }
-        };
-        timeout(LINK, used).await.unwrap_or_else(|_| Err(io::Error::other("the kernel sees no link")))
-    }
+            if (read_sysfs(&state).await == "up") == wanted {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let late = if wanted { "the kernel sees no link" } else { "the kernel still sees the link before" };
+    timeout(LINK, changed).await.unwrap_or_else(|_| Err(io::Error::other(late)))
 }
 
 /// The next frame of the handshake that `theirs` sent to `ours`, without its Ethernet header.

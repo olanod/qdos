@@ -77,6 +77,7 @@ const PSK: u32 = 0x000f_ac02;
 const AUTHORIZED: u32 = 1 << 1;
 
 /// An access point as a scan heard it, as far as the kernel tells.
+#[derive(Clone)]
 pub struct AccessPoint {
     pub address: Address,
     /// In MHz.

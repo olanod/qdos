@@ -50,7 +50,7 @@ pub const NETWORK_GROUP: u32 = 998;
 /// microphone that is killed as a conduit of its own ended.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
-const STABLE: Duration = Duration::from_secs(60);
+pub const STABLE: Duration = Duration::from_secs(60);
 
 /// The wait before each start again, `WAIT` at first.
 pub struct Backoff(Duration);
