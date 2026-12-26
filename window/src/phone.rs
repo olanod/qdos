@@ -3,8 +3,7 @@
 use std::{
     process,
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
         mpsc::{TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -13,12 +12,12 @@ use std::{
 use jni::{Env, JavaVM, errors::Result as Java, objects::JString, refs::Cast};
 use qdos_shell::views::Clipboard;
 use rustix::process::{Signal, getpid, kill_process};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 pub use winit::platform::android::activity::AndroidApp;
 use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
 use winit::platform::android::{ActiveEventLoopExtAndroid, EventLoopBuilderExtAndroid};
 
-use crate::{App, Settings, show};
+use crate::{App, MOVES, Settings, Wake, show};
 
 jni::bind_java_type! { Context => "android.content.Context" }
 jni::bind_java_type! {
@@ -89,9 +88,6 @@ const SOON: Duration = Duration::from_millis(100);
 /// A toast's own word for that it shows for long, and how long that is.
 const LONG: (i32, Duration) = (1, Duration::from_millis(3500));
 
-/// What wakes the window's loop, once it is.
-static WINDOW: OnceLock<EventLoopProxy<()>> = OnceLock::new();
-
 /// Runs `apps`, each with the name that is shown of it, and shows their views on the phone, until all
 /// have ended, and with them the program. Should nothing show, as without a GPU for it, or an app have
 /// crashed, the phone says so first. `phone` is what the `android_main` of the program is given. The phone
@@ -106,10 +102,7 @@ pub fn run(
 ) -> ! {
     let title = settings.title.clone();
     let events = EventLoop::with_user_event().with_android_app(phone.clone()).build();
-    let shown = events.map_err(Into::into).and_then(|events| {
-        WINDOW.get_or_init(|| events.create_proxy());
-        show(events, Copied::default(), settings, apps)
-    });
+    let shown = events.map_err(Into::into).and_then(|events| show(events, Copied::default(), settings, apps));
     if let Err(error) = shown {
         eprintln!("{error}");
         let why = "It had to stop. If it never opened, this phone can’t show it: it needs a graphics driver with \
@@ -132,20 +125,16 @@ pub fn edges() -> [f32; 4] {
     EDGES.lock().map_or([0.0; 4], |edges| *edges)
 }
 
-/// Whether the user has the phone show motion.
-static MOVES: AtomicBool = AtomicBool::new(true);
-
-pub fn moves() -> bool {
-    MOVES.load(Ordering::Relaxed)
-}
-
-/// Has [`edges`] and [`moves`] be as they are now, soon, and the window look at them. Only the thread that is for what
+/// Has [`edges`] and [`MOVES`] be as they are now, soon, and the window look at them. Only the thread that is for what
 /// the phone shows knows them.
-pub fn measure(desktop: &ActiveEventLoop) {
+pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
         let measured = call(&phone, |env, activity| {
-            MOVES.store(Animator::are_animators_enabled(env)?, Ordering::Relaxed);
+            let moves = Animator::are_animators_enabled(env)?;
+            if let Ok(mut now) = MOVES.lock() {
+                *now = Some(moves);
+            }
             let covered = activity.get_window(env)?.get_decor_view(env)?.get_root_window_insets(env)?;
             // It is on no screen yet.
             if covered.is_null() {
@@ -164,9 +153,7 @@ pub fn measure(desktop: &ActiveEventLoop) {
                 if let Ok(mut edges) = EDGES.lock() {
                     *edges = now;
                 }
-                if let Some(window) = WINDOW.get() {
-                    let _ = window.send_event(());
-                }
+                wake();
             }
             Err(error) => eprintln!("the phone: {error}"),
         }
