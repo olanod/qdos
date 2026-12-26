@@ -727,6 +727,8 @@ pub struct Shown {
     pub place: Option<panel::Place>,
     /// Whether the line of a splitter there goes with the look.
     pub holds_line: bool,
+    /// Whether an Escape there does anything ([`panels::Layout::goes_back`]).
+    pub goes_back: bool,
 }
 
 impl Shown {
