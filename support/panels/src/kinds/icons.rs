@@ -76,6 +76,13 @@ pub(super) fn named(name: &str) -> Option<Icon> {
         "bell" => Icon::Bell,
         "star" => Icon::Star,
         "moon" => Icon::Moon,
+        "wifi" => Icon::Wifi,
+        "wifi-off" => Icon::WifiOff,
+        "sound" => Icon::Sound,
+        "sound-off" => Icon::SoundOff,
+        "microphone" => Icon::Microphone,
+        "microphone-off" => Icon::MicrophoneOff,
+        "power" => Icon::Power,
         _ => return None,
     })
 }
