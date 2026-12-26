@@ -5,7 +5,7 @@ use qdos::{
 };
 
 use crate::{
-    app::{AboutWifi, Essential, Readiness},
+    app::{AboutSound, AboutWifi, Essential, Readiness},
     bus::Bus,
     network::{Iface, RESOLV_CONF, has_link, read_iface},
 };
@@ -130,6 +130,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     let devices = Devices {
         mcu,
         displays: display::Displays::new(bus.clone(), "/sys/class/drm", display::modesets),
+        sound: sound::Sound::new(bus.clone()),
         bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
@@ -404,6 +405,7 @@ pub struct Devices {
     net: mpsc::Sender<Iface>,
     /// If the image can read what access points send.
     wifi: Option<wifi::Wifi>,
+    sound: sound::Sound,
     uevents: AsyncFd<OwnedFd>,
     /// The kernel's messages on interfaces: a link that comes or goes gives no uevent.
     links: AsyncFd<OwnedFd>,
@@ -413,7 +415,12 @@ impl Devices {
     /// Looks at what exists, then handles uevents and changes of links. A trial commits
     /// once healthy and once `essential` has every essential app ready. Returns only if
     /// receiving fails, or a trial did not commit in time, or an essential app failed in it.
-    pub async fn run(mut self, mut essential: watch::Receiver<Essential>, mut about_wifi: mpsc::Receiver<AboutWifi>) -> io::Result<()> {
+    pub async fn run(
+        mut self,
+        mut essential: watch::Receiver<Essential>,
+        mut about_wifi: mpsc::Receiver<AboutWifi>,
+        mut about_sound: mpsc::Receiver<AboutSound>,
+    ) -> io::Result<()> {
         self.scan().await;
         // Each future of the loop has one of its own.
         let (mut buf, mut link_buf) = (vec![0u8; 8192], vec![0u8; 8192]);
@@ -464,7 +471,7 @@ impl Devices {
                         // candidates tried at once. Interfaces and displays are not (#11).
                         input::forget_all(&self.bus);
                         glasses::forget_all(&self.bus);
-                        sound::forget_all(&self.bus);
+                        self.sound.forget_all();
                         let root = &self.root;
                         self.disks.retain(|name| root.as_ref() == Some(name));
                         self.retries = Retries::default();
@@ -478,6 +485,8 @@ impl Devices {
                     Some(wifi) => wifi.ask(asked),
                     None => _ = asked.answer.send(Reply::Wifi(Failure::NoRadio)),
                 },
+                Some(asked) = about_sound.recv() => self.sound.ask(asked),
+                Some(news) = self.sound.news() => self.sound.handle(news),
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
                 () = sleep_until(self.retries.next()) => {
                     for name in self.retries.take_due(Instant::now()) {
@@ -546,7 +555,7 @@ impl Devices {
             glasses::add(&self.bus, &name);
         }
         for name in class_entries("sound").await {
-            sound::add(&self.bus, &name);
+            self.sound.add(&name);
         }
     }
 
@@ -564,8 +573,8 @@ impl Devices {
             },
             // A stream's, `snd/pcmC0D0c`, or another of a sound card's nodes.
             Some("sound") => match (event.action, event.devname.as_deref().and_then(|name| name.strip_prefix("snd/"))) {
-                (Action::Add, Some(name)) => sound::add(&self.bus, name),
-                (Action::Remove, Some(name)) => sound::remove(&self.bus, name),
+                (Action::Add, Some(name)) => self.sound.add(name),
+                (Action::Remove, Some(name)) => self.sound.remove(name),
                 _ => {}
             },
             Some("tty") => match (event.action, event.devname.as_deref()) {
@@ -906,6 +915,7 @@ impl Devices {
                 if let Some(wifi) = &self.wifi {
                     wifi.root_mounted();
                 }
+                self.sound.root_mounted();
                 if let Some(slot) = self.slot {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
                     if let Some(trust) = self.trust.take() {

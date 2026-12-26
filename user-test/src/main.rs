@@ -205,7 +205,7 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden | Test::OnlyWpa2) | None => {}
+        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden | Test::OnlyWpa2 | Test::Loudness | Test::Unmute) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
@@ -213,6 +213,8 @@ fn talk(sys: &System) {
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
         Some(Test::Wifi | Test::Hidden | Test::OnlyWpa2) => AtReady::Choose,
+        Some(Test::Loudness) => AtReady::SetLoudness,
+        Some(Test::Unmute) => AtReady::Unmute,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
@@ -379,7 +381,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
     };
     let ready = matches!(update, Update::Event(Event::System(system::Event::Ready)));
     if ready
-        && matches!(at_ready, AtReady::Say | AtReady::Choose)
+        && matches!(at_ready, AtReady::Say | AtReady::Choose | AtReady::SetLoudness | AtReady::Unmute)
         && let Err(e) = sys.ready()
     {
         eprintln!("got: error: {e}");
@@ -391,6 +393,24 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
         given.chosen += usize::from(given.chosen > 0 || heard);
         for request in choose(given.chosen) {
             if let Err(e) = sys.request(Request::Wifi(request)) {
+                eprintln!("got: error: {e}");
+            }
+        }
+    }
+    if let Update::Event(Event::Sound(event)) = &update {
+        let to_60 = |card| sound::Request::Loudness { card, to: 60.try_into().unwrap() };
+        let requests = match (at_ready, event) {
+            (AtReady::SetLoudness, sound::Event::Output(output)) if output.loudness == 60.try_into().ok() => {
+                // Once it is that loud.
+                thread::sleep(Duration::from_secs(2));
+                vec![sound::Request::Mute(true)]
+            }
+            (AtReady::SetLoudness, sound::Event::Output(output)) => vec![to_60(99), to_60(output.card)],
+            (AtReady::Unmute, sound::Event::Output(_)) => vec![sound::Request::Mute(false)],
+            _ => vec![],
+        };
+        for request in requests {
+            if let Err(e) = sys.request(Request::Sound(request)) {
                 eprintln!("got: error: {e}");
             }
         }
@@ -553,6 +573,12 @@ fn line(update: &Update) -> String {
         Event::Glasses(glasses::Event::Removed { name }) => format!("glasses {name} removed"),
         Event::Sound(sound::Event::Added(info)) => heard(info),
         Event::Sound(sound::Event::Removed(id)) => format!("sound {id} removed"),
+        Event::Sound(sound::Event::Output(sound::Output { card, name, loudness, can_be_silent, .. })) => {
+            let silent = if *can_be_silent { ", can be silent" } else { "" };
+            format!("output {card}, {name:?}, of loudness {:?}{silent}", loudness.map(u8::from))
+        }
+        Event::Sound(sound::Event::OutputGone(card)) => format!("output {card} gone"),
+        Event::Sound(sound::Event::Muted(muted)) => format!("muted {muted}"),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
@@ -686,6 +712,10 @@ enum Test {
     Hidden,
     /// Joins one that had WPA3 before, and has only WPA2 now.
     OnlyWpa2,
+    /// Makes a card louder, and one that isn't there, and mutes all.
+    Loudness,
+    /// Mutes no more once a card is there.
+    Unmute,
 }
 
 impl Test {
@@ -711,6 +741,8 @@ impl Test {
             "wifi" => Test::Wifi,
             "hidden" => Test::Hidden,
             "only-wpa2" => Test::OnlyWpa2,
+            "loudness" => Test::Loudness,
+            "unmute" => Test::Unmute,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -824,6 +856,10 @@ enum AtReady {
     Hang,
     /// Says it, and then asks for what [`choose`] says.
     Choose,
+    /// Says it, and does what [`Test::Loudness`] says once a card is there.
+    SetLoudness,
+    /// Says it, and does what [`Test::Unmute`] says.
+    Unmute,
 }
 
 /// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,

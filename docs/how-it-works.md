@@ -65,8 +65,8 @@ ends ("Health and the watchdog").
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
   a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
-  ("Wi-Fi"). The events of the
-  system, storage, the network and the apps reach every app. Each grant but `power`,
+  ("Wi-Fi"); `loudness`, to set how loud each sound card is and to mute them all, described below.
+  The events of the system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
@@ -77,13 +77,22 @@ ends ("Health and the watchdog").
   those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
   names the glasses it is part of: an app that wants one stream takes theirs first. A
   stream that another process has open as it comes is not announced, and the log says
-  so. No app gets a card's controls, which reach all its streams: volume and switches
-  are the system's, which leaves them as the card has them for now. A sound stream is
+  so. No app gets a card's controls, which reach all its streams ("Loudness"). A sound stream is
   not taken back: the kernel ends its copies only with the card, and opens most, USB's
   among them, only once at a time. So the system keeps the one open file as long as the
   stream is there, and a holder that passes a copy on trusts the other app with it for
   good: if the holder then starts again, the stream is busy, and comes to it only once
   its card comes anew.
+- **Loudness:** the system sets the volume of each card that plays, so it holds for whatever app plays
+  there. The app granted `loudness`, the shell, says how loud, from 0 to 100, or mutes all, and is told of
+  each card and each change, also one made at the device itself. The volume goes there in small steps, and
+  by the scale that the device tells. What the user set is kept in `/qdos/sound`, by the card's model, and
+  whether all is muted; if that is damaged, all is. A card's streams that play are announced only once it
+  was muted and what was kept is known; then it gets as loud as it was last, or 30 if it was never set. A
+  card that has no switch may still be heard, very quietly, while it is muted: the shell is told so. One
+  without a volume that is known to be of what plays, such as most HDMI ones, can't be made quieter, so no
+  app gets its sound (#316). One that fails later is muted again and again until it is unplugged, as an
+  app that plays there goes on.
 - `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
   directory that comes with the event of the root: before that the app cannot know what it
   kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's

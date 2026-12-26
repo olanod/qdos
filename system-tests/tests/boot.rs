@@ -478,6 +478,62 @@ fn wifi_joins_a_hidden_network() {
     }
 }
 
+/// A USB sound card, which QEMU plays to nowhere, is quiet at first and then as loud as the app says, also
+/// after a boot. Muted it gets silent, and stays so when it is plugged in again and after a boot. The app
+/// gets its sound only once it is silent.
+#[test]
+#[ignore = "boots a VM with a USB sound card; run with `just smoke_wifi`"]
+fn sound_is_as_loud_as_it_was_set() {
+    let test = "sound_is_as_loud_as_it_was_set";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let card = "usb-audio,id=card,audiodev=nowhere,bus=xhci.0";
+    let extra = ["-audiodev", "none,id=nowhere", "-device", card];
+    let boot = |boot, words| {
+        let words = format!("QDOS_LOG=debug {words}");
+        boot_two_apps_on(&format!("{test}_{boot}"), &words, &extra, disk.clone(), false)
+    };
+    // How loud it was at the end of each change, as the system says.
+    let was_at = |log: &str| {
+        let lines = log.lines().filter_map(|line| line.split_once("Sound card 0 is at ")?.1.split_once(" of 100"));
+        lines.map(|(percent, _)| percent.parse().unwrap()).collect::<Vec<u8>>()
+    };
+    // Longer than it takes to get loud.
+    let listen = |vm: &mut Vm| vm.wait_until(Duration::from_secs(2), |_| false);
+    let output = |loudness| format!("granted: got: output 0, \"QEMU USB Audio\", of loudness Some({loudness}), can be silent");
+    let (first, set, muted) = (output(30), output(60), "granted: got: muted true");
+    let (set_by, stream) = ("Sound card 0 is set by [", "granted: got: sound pcmC0D0p added");
+    let gone = "granted: got: output 0 gone";
+
+    let mut vm = boot(0, "qd.user-test=granted:loudness");
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| was_at(log).ends_with(&[60, 0]));
+        vm.monitor("device_del card");
+        vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(gone));
+        vm.monitor(&format!("device_add {card}"));
+        vm.wait_until(HOTPLUG_TIMEOUT, |log| after(log, gone, stream));
+        listen(&mut vm);
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &[set_by, &first, stream, &set, muted, gone, set_by, &set, stream, POWER_OFF]);
+    vm.check(&["Refused"], &[]);
+    let was = was_at(&vm.log());
+    assert!(was.ends_with(&[60, 0]), "{was:?}");
+
+    for (n, words, is_at) in [(1, "", &[][..]), (2, "qd.user-test=granted:unmute", &[60])] {
+        let mut vm = boot(n, words);
+        if vm.booted() {
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(stream));
+            listen(&mut vm);
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &[set_by, &set, stream, POWER_OFF]);
+        vm.check(&[muted], &[]);
+        assert_eq!(was_at(&vm.log()), is_at, "in boot {n}");
+    }
+}
+
 /// Of access points with one name the system tries those with WPA3 first. Once one let it in, it tries
 /// none of that name that has only WPA2, nor when an app has it join the network and gives the password,
 /// until that has it forget the network. Then it joins it by WPA2, and by itself after a restart.
