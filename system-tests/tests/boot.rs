@@ -414,17 +414,21 @@ const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, then its second start of the stand-in, which does the same and ends with
-/// the daemon's line `again`, and the supervisor's reap of the first run's child
-/// before the system stops on ctrl-alt-del, in the wait before a third start, and
-/// nothing left at the stop.
+/// the daemon's line `again`, and the supervisor's reap of both runs' children before the
+/// system stops on ctrl-alt-del, and nothing left at the stop, unless that came so late,
+/// 2 s after, that it met a third run.
 /// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
-/// an OOM kill takes the child with the stand-in. Of the stand-in only the child's
-/// pid, printed before its end: what it prints after races its kill.
+/// an OOM kill takes the child with the stand-in, and one that is killed takes a while to
+/// be gone. Of the stand-in only the child's pid, printed before its end: what it prints
+/// after races its kill.
 fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let started_again = " INFO app: Started app test (pid ";
-    // Reaped by the supervisor, its parent once the stand-in is gone.
-    let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
+    // Reaped by the supervisor, their parent once the stand-in is gone.
+    let reaped = |log: &str| {
+        let children = Vec::from_iter(children_reaped(log));
+        children.len() >= 2 && children.iter().all(|line| log.contains(line))
+    };
     let mut before_stop = String::new();
     if vm.booted() {
         let ended_again = |log: &str| ended.last().is_some_and(|last| after(log, last, again));
@@ -435,17 +439,17 @@ fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again], &stopped].concat());
     let log = vm.log();
-    let child = child_reaped(&log);
-    assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
-    // Each run's child died with its run, before the stop, so none can be counted here.
-    assert!(!log.contains("reaped what was left"), "a process was left at the stop");
+    let children = Vec::from_iter(children_reaped(&log));
+    assert!(reaped(&before_stop), "the stand-in's children ({children:?}) were not killed before the stop");
+    let third = log.matches(started_again).count() > 2;
+    assert!(third || !log.contains("reaped what was left"), "a process was left at the stop");
     assert!(!log.contains("last cgroup cannot be removed"), "a start found its last cgroup in use");
 }
 
-/// The supervisor's line for the stand-in's child, from the pid it printed.
-fn child_reaped(log: &str) -> Option<String> {
-    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse().ok())?;
-    Some(format!("supervisor: reaped child {pid} ("))
+/// The supervisor's line for the child of each run of the stand-in, from the pid that run printed.
+fn children_reaped(log: &str) -> impl Iterator<Item = String> {
+    let pids = log.lines().filter_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse::<u32>().ok());
+    pids.map(|pid| format!("supervisor: reaped child {pid} ("))
 }
 
 /// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
