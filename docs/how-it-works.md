@@ -862,6 +862,11 @@ of their own then. All this needs a driver that leaves the exchange to us and ta
 access point with the newer way to use the password (hash to element): how long the older one takes
 tells of the password.
 
+An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
+and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
+Query). If five questions in a second get no answer, the connection has ended. If it does know us, such
+goodbyes change nothing for 10 s.
+
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
 dormant. A key is installed once: an access point that repeats a frame is answered, but the
