@@ -6101,7 +6101,6 @@ pub(crate) mod tests {
             has_radio(&two.views, false);
             two.views.typed(0, Typed::Menu);
             shows_menu(&mut two, true);
-            settle(&mut two, wifi::Failure::NotHeard);
             for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
                 two.keys(0, keys);
                 settle(&mut two, wifi::Failure::NotHeard);

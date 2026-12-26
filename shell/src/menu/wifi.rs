@@ -147,20 +147,21 @@ fn titled(back: &'static str, title: impl Into<String>, page: NodeBuilder<super:
 }
 
 /// What to show for the `name`, which can be any bytes, and which whoever is in reach chose: with a sign in place of
-/// what goes unseen, or turns the text around it, so that it doesn't look like another name.
+/// what goes unseen, turns the text around it or looks just like another, so that it doesn't look like another name.
 fn shown(name: &Name) -> String {
     let name = String::from_utf8_lossy(name.as_ref());
     let inner = name.trim_matches(' ');
     let from = name.find(inner).unwrap_or_default();
     let is_inner = |at| (from..from + inner.len()).contains(&at);
-    let is_seen = |at, c| if c == ' ' { is_inner(at) } else { !is_unseen(c) };
+    let is_seen = |at, c| if c == ' ' { is_inner(at) } else { !is_false(c) };
     name.char_indices().map(|(at, c)| if is_seen(at, c) { c } else { '\u{fffd}' }).collect()
 }
 
-/// Whether nothing shows of it. For all else that `panels` has no glyph of it draws a box.
-fn is_unseen(c: char) -> bool {
+/// Whether nothing shows of it, or `panels` draws another just like it. What it has no glyph of is a box there.
+fn is_false(c: char) -> bool {
     let formats = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
-    formats || c.is_control() || c.is_whitespace()
+    let alike = matches!(c, '\u{2010}'..='\u{2012}' | '\u{2015}' | '\u{2024}' | '\u{2027}');
+    formats || alike || c.is_control() || c.is_whitespace()
 }
 
 /// Why it was not done: refused, if by none of these.
@@ -529,14 +530,14 @@ impl Wifi {
 
 #[cfg(test)]
 mod tests {
-    use std::{slice, sync::mpsc::Receiver};
+    use std::{collections::HashMap, slice, sync::mpsc::Receiver};
 
     use panels::{Part, Target};
     use qdos::network::{InterfaceInfo, LinkState};
 
     use super::{
         super::{
-            Page as Menu, TWICE, Told,
+            Page as Menu, Told,
             tests::{page as menu, shown as fits, told as says_to},
         },
         *,
@@ -553,7 +554,7 @@ mod tests {
 
     /// Has the user say it, once the page is there for long enough.
     fn told(page: &mut Menu, message: Message) {
-        page.came -= TWICE;
+        page.came = None;
         says_to(page, says(message));
     }
 
@@ -691,7 +692,7 @@ mod tests {
     }
 
     /// What brings a page is not pressed on it, too, by its second press: Forget stands where the network did. Going
-    /// back is, and what is typed counts at once.
+    /// back is, and what is typed counts at once. What opens the menu stands elsewhere, so there all counts at once.
     #[test]
     fn a_second_press_is_not_for_the_page_that_comes() {
         let (mut page, asks) = listed(vec![network("Upstairs", Security::Wpa2, true)]);
@@ -707,6 +708,14 @@ mod tests {
         told(&mut page, Message::Another);
         says_to(&mut page, says(Message::Name("Garden House".into())));
         assert!(matches!(&page.wifi.at, Some(Page::Joins(form)) if form.name == "Garden House"));
+        for open in [false, true] {
+            page.menu.opens(open);
+            says_to(&mut page, super::super::Message::Look);
+        }
+        for press in [Message::Networks, Message::Another] {
+            says_to(&mut page, says(press));
+            assert!(matches!(page.wifi.at, Some(Page::Networks)));
+        }
     }
 
     /// The network that is joined is the one that the reply is about, before the list comes anew, and until the radio
@@ -803,6 +812,25 @@ mod tests {
         }
     }
 
+    /// Of all characters, each that shows as itself has a glyph of its own, but for those that are boxes.
+    #[test]
+    fn no_character_shows_as_another() {
+        let glyph = |c: char| {
+            let quad = panels::quads(c.encode_utf8(&mut [0; 4]), 1.0, [0.0; 2], [0; 4]).next()?;
+            Some(quad.uv.as_flattened().iter().map(|at| at.to_bits()).collect::<Vec<_>>())
+        };
+        let of_box = glyph('\u{fffd}');
+        let mut glyphs = HashMap::from([(None, ' ')]);
+        for c in ('!'..=char::MAX).filter(|&c| !is_false(c)) {
+            let of = glyph(c);
+            if of != of_box
+                && let Some(other) = glyphs.insert(of, c)
+            {
+                panic!("{c:?} looks like {other:?}");
+            }
+        }
+    }
+
     /// A name shows without what could pass it off as another, whatever its bytes are.
     #[test]
     fn a_name_shows_what_it_is() {
@@ -811,6 +839,7 @@ mod tests {
             ("Gar\u{202e}den\n".as_bytes(), "Gar\u{fffd}den\u{fffd}"),
             ("Jardín 2".as_bytes(), "Jardín 2"),
             ("Gar\u{ad}den\u{a0}2".as_bytes(), "Gar\u{fffd}den\u{fffd}2"),
+            ("Router\u{2010}1234 1–2".as_bytes(), "Router\u{fffd}1234 1–2"),
             (b" Garden  2 ", "\u{fffd}Garden  2\u{fffd}"),
             (b"  ", "\u{fffd}\u{fffd}"),
         ] {
