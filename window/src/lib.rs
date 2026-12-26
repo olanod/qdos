@@ -11,6 +11,7 @@ mod keys;
 mod look;
 #[cfg(target_os = "android")]
 mod phone;
+mod pull;
 mod requests;
 mod size;
 
@@ -323,7 +324,8 @@ impl Shell {
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => front.press(),
                 (MouseButton::Right, ElementState::Pressed) => front.grab(),
-                (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
+                (MouseButton::Left, ElementState::Released) => front.release(),
+                (MouseButton::Right, ElementState::Released) => front.ungrab(),
                 _ => {}
             },
             WindowEvent::Touch(Touch { id, phase, location, .. }) => front.touch(id, phase, location.into(), scale),
