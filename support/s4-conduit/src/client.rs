@@ -47,19 +47,34 @@ pub struct Client {
     blobs: Blobs,
     /// The answers the socket had no room for yet.
     answers: VecDeque<Frame>,
-    /// How the app was told last that the user pulls at its world.
-    pull: Option<Pulled>,
+    /// What the app was told last of how the user pulls at its world, and that this is there.
+    pull: Option<Told>,
+    arrival: Option<Told>,
 }
 
-/// A pull as the app was told of it.
-struct Pulled {
-    pull: Pull,
+/// What the app was told by an event that it is not to miss.
+struct Told {
+    event: UiEvent,
     sequence: u64,
-    node: NodeId,
     drawn: Drawing,
-    /// Once it is acknowledged, whether the app took it: S4 drops it if the world's node, or how many children one
-    /// above it has, is another by then.
+    /// Once it is acknowledged, whether the app took it: S4 drops it if the node it is at, or how many children one
+    /// above that has, is another by then.
     taken: Option<bool>,
+}
+
+impl Told {
+    /// Whether the app has yet to answer it.
+    fn is_open(told: &Option<Told>) -> bool {
+        told.as_ref().is_some_and(|told| told.taken.is_none())
+    }
+
+    /// Whether `event` says the same, though maybe at another node: a world has another once a card comes before it.
+    fn says(&self, event: &UiEvent) -> bool {
+        let (UiEvent::Action { value: was, .. }, UiEvent::Action { value, .. }) = (&self.event, event) else {
+            return false;
+        };
+        was == value
+    }
 }
 
 /// What the shell drew from: the app's document, at a revision. An event names a
@@ -137,6 +152,7 @@ impl Client {
             blobs: Blobs::default(),
             answers: VecDeque::new(),
             pull: None,
+            arrival: None,
         };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
@@ -176,15 +192,17 @@ impl Client {
     fn receive(&mut self) -> Result<Option<Received>, Error> {
         self.answer()?;
         for _ in 0..MESSAGES {
-            // As the app saw it: its answer may itself change what the pull was for.
-            let was_stale = self.is_pull_stale();
+            // As the app saw it: its answer may itself change what the event was at.
+            let [pull, arrival] = [&self.pull, &self.arrival].map(|told| self.is_stale(told));
             let Some((message, observed)) = self.link.try_recv()? else { return Ok(None) };
             let acknowledged = self.acknowledged();
-            if let Some(pull) = self.pull.as_mut()
-                && pull.taken.is_none()
-                && acknowledged >= pull.sequence
-            {
-                pull.taken = Some(!was_stale);
+            for (told, was_stale) in [(&mut self.pull, pull), (&mut self.arrival, arrival)] {
+                if let Some(told) = told
+                    && told.taken.is_none()
+                    && acknowledged >= told.sequence
+                {
+                    told.taken = Some(!was_stale);
+                }
             }
             if let Some(received) = self.reduce(message, observed)? {
                 return Ok(Some(received));
@@ -250,7 +268,11 @@ impl Client {
     /// drops its chunks from now, and the others take the volume's boxes again.
     fn changed(&mut self) -> Received {
         let documents = self.link.state.documents();
-        self.pull.take_if(|_| !documents.document().is_some_and(|document| world::is_pulled(&document.root)));
+        let root = documents.document().map(|document| &document.root);
+        self.pull.take_if(|_| !root.is_some_and(|root| world::is_pulled(root)));
+        // Once it goes elsewhere, it is news that it is there again.
+        let arrives = root.and_then(|root| world::arrives_at(root));
+        self.arrival.take_if(|told| !arrives.as_ref().is_some_and(|(_, event)| told.says(event)));
         if let Some(document) = documents.document().filter(|_| !self.flows.is_empty()) {
             let shown = volumes(&document.root);
             for flow in &mut self.flows {
@@ -407,42 +429,53 @@ impl Client {
         self.documents().document().and_then(|document| world::of(&document.root))
     }
 
-    /// Tells the app that its world is seen from there now, if it asks for that and has it go nowhere else since. False
-    /// if there was no room: the shell then tells it again.
+    /// Tells the app that its world is seen from there now, if it asks for that and has it go nowhere else since.
+    /// Whether it took that: until then the shell tells it again after each of its answers.
     pub fn arrived(&mut self, at: models::Pose) -> Result<bool, Error> {
-        let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
-        let Some(event) = world::arrived(&document.root, at) else { return Ok(true) };
-        Ok(self.try_send(event, drawn)?.is_some())
+        let event = self.documents().document().and_then(|document| world::arrives_at(&document.root));
+        let event = event.filter(|&(to, _)| to == at).map(|(_, event)| event);
+        self.tells(event, |client| &mut client.arrival)
     }
 
     /// Tells the app how the user pulls at its world, if it asks for that and has answered the last. Whether it took
     /// this one: until then the shell tells it again after each of its answers, or what it is by then.
     pub fn pulled(&mut self, pull: Pull) -> Result<bool, Error> {
-        let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
-        let Some((node, event)) = world::pulls(&document.root, pull) else { return Ok(true) };
-        if self.is_pull_open() {
+        let event = self.documents().document().and_then(|document| world::pulls(&document.root, pull));
+        self.tells(event, |client| &mut client.pull)
+    }
+
+    /// Tells the app by this `event`, if there is one, unless it has yet to answer the last of these, which is kept
+    /// where `told` says. Whether nothing is left to tell.
+    fn tells(&mut self, event: Option<UiEvent>, told: fn(&mut Client) -> &mut Option<Told>) -> Result<bool, Error> {
+        let (Some(event), Some(drawn)) = (event, self.drawing()) else { return Ok(true) };
+        if Told::is_open(told(self)) {
             return Ok(false);
         }
-        if self.pull.take().is_some_and(|last| last.taken == Some(true) && last.pull == pull) {
+        if told(self).take().is_some_and(|last| last.taken == Some(true) && last.says(&event)) {
             return Ok(true);
         }
-        let sent = self.try_send(event, drawn)?;
-        self.pull = sent.map(|sequence| Pulled { pull, sequence, node, drawn, taken: None });
+        let sent = self.try_send(event.clone(), drawn)?;
+        *told(self) = sent.map(|sequence| Told { event, sequence, drawn, taken: None });
         Ok(false)
     }
 
-    /// Whether S4 drops the last pull if it comes to the app with the document that the shell has now.
-    fn is_pull_stale(&self) -> bool {
+    /// Whether S4 drops what the app was told if it comes to that with the document that the shell has now.
+    fn is_stale(&self, told: &Option<Told>) -> bool {
         let documents = self.documents();
-        self.pull.as_ref().is_some_and(|Pulled { node, drawn, .. }| {
+        told.as_ref().is_some_and(|Told { event, drawn, .. }| {
             documents.document().is_none_or(|document| document.document != drawn.document)
-                || documents.is_stale(*node, drawn.revision)
+                || target(event).is_some_and(|node| documents.is_stale(node, drawn.revision))
         })
     }
 
     /// Whether the app has yet to answer the last pull that it was told of.
     pub fn is_pull_open(&self) -> bool {
-        self.pull.as_ref().is_some_and(|pull| pull.taken.is_none())
+        Told::is_open(&self.pull)
+    }
+
+    /// Whether it has yet to answer that its world is there.
+    pub fn is_arrival_open(&self) -> bool {
+        Told::is_open(&self.arrival)
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
