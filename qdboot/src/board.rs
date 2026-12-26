@@ -32,6 +32,10 @@ pub struct Board {
     /// The firmware the image carries for the companion MCU, which the daemon has
     /// it flashed with. Without it the MCU is never flashed.
     pub companion_firmware: Option<CompanionFirmware>,
+    /// It has Wi-Fi: the image gets the process that reads what access points send, and
+    /// without it the daemon leaves the wireless interfaces alone.
+    #[serde(default)]
+    pub wifi: bool,
     pub arch: Name,
     /// The Alpine release branch `packages` come from.
     pub alpine: Option<Branch>,

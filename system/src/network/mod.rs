@@ -24,7 +24,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 mod dhcp;
-mod link;
+pub mod link;
 
 /// What the device side reports about a network interface.
 pub enum Iface {

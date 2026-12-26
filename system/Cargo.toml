@@ -28,6 +28,8 @@ postcard = { version = "1", default-features = false, features = ["alloc"], opti
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 companion = { path = "../companion", optional = true }
+# What reads what access points send.
+wifi = { path = "../wifi", optional = true }
 conduits = { path = "../support/conduits", features = ["tokio"] }
 # The MCU firmware's identity, and the checks of what it is flashed with.
 esprom = { path = "../support/esprom", optional = true }
@@ -47,4 +49,4 @@ link = { path = "../support/link" }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion","dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:sntp", "dep:tty"]
+distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:sntp", "dep:tty", "dep:wifi"]

@@ -43,6 +43,7 @@ use rustix::{
     net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, listen, recv, send, socket,
     },
+    thread::{UnshareFlags, move_into_link_name_space, unshare_unsafe},
 };
 use rusty_drm::{Format, ModeInfo};
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, KeyState, codes};
@@ -139,7 +140,7 @@ fn main() {
     // Last: once in one, it is root of a namespace of its own.
     // SAFETY: the process has one thread, and a new user namespace changes only
     // its credentials.
-    match unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWUSER) } {
+    match unsafe { unshare_unsafe(UnshareFlags::NEWUSER) } {
         Ok(()) => eprintln!("unshare user namespace: created"),
         Err(e) => eprintln!("unshare user namespace: {}", std::io::Error::from(e)),
     }
@@ -743,8 +744,9 @@ enum AtReady {
     Hang,
 }
 
-/// Has `hostapd` open an access point on `wlan1` once that is there, then becomes the
-/// system: only what starts before that has the rights for it. Returns why it failed.
+/// Has `hostapd` open an access point on `wlan1` once that is there, out of the system's
+/// sight, then becomes the system: only what starts before that has the rights for it.
+/// Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
@@ -752,16 +754,50 @@ fn first() -> std::io::Error {
     }
     // SAFETY: the process has one thread.
     match unsafe { fork() } {
-        0 => {
-            // `/sys` is mounted, and the radios' driver loaded, by the system.
-            while !fs::exists("/sys/class/net/wlan1").unwrap_or(false) {
-                thread::sleep(Duration::from_millis(100));
-            }
-            Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec()
-        }
+        0 => match move_radio().and_then(|()| know_network()) {
+            Ok(()) => Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec(),
+            Err(e) => e,
+        },
         -1 => std::io::Error::last_os_error(),
         _ => Command::new("/init").args(std::env::args_os().skip(1)).exec(),
     }
+}
+
+/// Gets a network namespace of its own, and moves the radio of `wlan1` there.
+fn move_radio() -> std::io::Result<()> {
+    // `/sys` and `/proc` are mounted, and the radios' driver loaded, by the system.
+    let radio = loop {
+        match fs::read_to_string("/sys/class/net/wlan1/phy80211/name") {
+            Ok(radio) => break radio,
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let old = fs::File::open("/proc/self/ns/net")?;
+    // SAFETY: the process has one thread.
+    unsafe { unshare_unsafe(UnshareFlags::NEWNET)? };
+    let mut iw = Command::new("/usr/sbin/iw");
+    iw.args(["phy", radio.trim(), "set", "netns", &std::process::id().to_string()]);
+    // SAFETY: a system call alone.
+    unsafe { iw.pre_exec(move || Ok(move_into_link_name_space(old.as_fd(), None)?)) };
+    let moved = iw.status()?;
+    if moved.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {moved}"))) }
+}
+
+/// Has the system know the network from its next boot on: writes its record of them, with
+/// this one name, if it has none.
+fn know_network() -> std::io::Result<()> {
+    let dev = |path| fs::metadata(path).map(|m| m.dev()).ok();
+    while dev("/qdos") == dev("/") {
+        thread::sleep(Duration::from_millis(100));
+    }
+    if fs::exists("/qdos/wifi")? {
+        return Ok(());
+    }
+    // The system looks for the record as it mounts `/qdos`, and is to find none in this boot.
+    thread::sleep(Duration::from_secs(1));
+    fs::create_dir("/qdos/wifi")?;
+    // The record's format, how many names there are, and the length of each before it.
+    fs::write("/qdos/wifi/known", b"\x01\x01\x09qdos-test")
 }
 
 unsafe extern "C" {

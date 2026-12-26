@@ -37,6 +37,8 @@ members = [
   "support/udisks",
   "companion",
   "companion/bin",
+  "wifi",
+  "wifi/bin",
   "firmware/app",
   "user-test",
   "voice",

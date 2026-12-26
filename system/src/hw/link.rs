@@ -1,7 +1,9 @@
 //! Links that come and go, as a cable is plugged in or pulled: the kernel sends no uevent for
 //! them, but tells every change of an interface over netlink.
 
-use rustix::net::{self, AddressFamily, SocketFlags, SocketType, netlink::SocketAddrNetlink};
+use rustix::net::{
+    self, AddressFamily, Protocol, SocketFlags, SocketType, netlink::SocketAddrNetlink,
+};
 use std::{io, os::fd::OwnedFd};
 
 const RTM_NEWLINK: u16 = 16;
@@ -9,14 +11,17 @@ const RTM_NEWLINK: u16 = 16;
 /// The interface is up and has a link, as far as its driver can tell.
 const IFF_RUNNING: u32 = 0x40;
 
-/// The group that is told of every change of an interface, `RTMGRP_LINK`.
-const LINK_GROUP: u32 = 1;
+/// The group that is told of every change of an interface, `RTNLGRP_LINK`.
+pub const GROUP: u32 = 1;
 
-/// A socket that receives every change of an interface, for [`parse`] to read.
-pub fn listen() -> io::Result<OwnedFd> {
+/// A socket that receives what the kernel tells `group` of `protocol`, or of links and routes.
+pub fn listen(protocol: Option<Protocol>, group: u32) -> io::Result<OwnedFd> {
+    // They are asked for by a bit each, of which there are 32.
+    let groups = group.checked_sub(1).and_then(|n| 1u32.checked_shl(n));
+    let groups = groups.ok_or_else(|| io::Error::other(format!("netlink's group {group} is not in 1..=32")))?;
     let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
-    let socket = net::socket_with(AddressFamily::NETLINK, SocketType::RAW, flags, None)?;
-    net::bind(&socket, &SocketAddrNetlink::new(0, LINK_GROUP))?;
+    let socket = net::socket_with(AddressFamily::NETLINK, SocketType::RAW, flags, protocol)?;
+    net::bind(&socket, &SocketAddrNetlink::new(0, groups))?;
     Ok(socket)
 }
 

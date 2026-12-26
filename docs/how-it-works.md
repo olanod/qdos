@@ -10,6 +10,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   **system process**: devices, the root, network, updates and the processes below.
 - **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
+- **The Wi-Fi process** (`/wifi`, uid 997) reads what access points send. It is there only
+  while there is something to read ("The network").
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
   distro declares. Each gets one end of a conduit to the system process (`conduits`):
   a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
@@ -49,7 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above;
+  which are `Refused` without it; `network`, described above, with which an app can also ask the
+  kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
@@ -816,6 +819,24 @@ An answer from before the image's date is refused. Any later one is believed, so
 controls the network can still set the clock ahead. The board's own clock then keeps that
 time through a restart, until an honest answer.
 
+### Wi-Fi
+
+The system hears networks, and joins none yet. The names of those that we know are in
+`/qdos/wifi/known`; while there are none, no radio listens. Then each wireless interface
+listens on every channel that the rules for the radio leave open, until a known network is
+heard, with a wait between two looks of 1 s and up to 32 s. Only one with a WPA2 password
+counts, as nothing would prove that an open one is ours. A radio that listens sends nothing,
+so nobody learns that we are there. The log counts the networks and never names one, as that
+would tell where the device is.
+
+Anyone in reach can make up what an access point sends. So the system process doesn't look at
+it. It takes the strength from the kernel's message and hands the rest, one access point after
+the other, to a process that reads the name and how the network is secured (`wifi/`). That one
+is started for each look and killed after it. It has one socket to the system process, no
+capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
+or takes over 5 s for all, the look has failed, and the next one starts another. A look reads
+the 512 strongest access points, each up to 8 KiB, and logs how many it left out.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -861,7 +882,7 @@ time through a restart, until an honest answer.
   device back.
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
-- **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
+- **Untrusted input** (the MCU's link and ROM, what access points send, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
   shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
   and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
@@ -870,7 +891,7 @@ time through a restart, until an honest answer.
   dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities, no
-  network but by the grant `network`, and its own cgroup with its own limits, which every
-  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+- **Privileges:** each app, the companion and the Wi-Fi process has its own uid, no
+  capabilities, no network but by the grant `network`, and its own cgroup with its own
+  limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
   SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

@@ -18,6 +18,13 @@ size = 694735
 sha256 = "7e29b53d79834a3057caffa47d7083a6d3b7babd77a2229840e47adf9f587eb7"
 
 [[package]]
+name = "iw"
+version = "6.17-r0"
+repo = "main"
+size = 102979
+sha256 = "fa011d7ca3e49b6262a4fda3790cb5fa0c9ff6e3078e7c592798fb049f2c8769"
+
+[[package]]
 name = "libnl3"
 version = "3.11.0-r0"
 repo = "main"
