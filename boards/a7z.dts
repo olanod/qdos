@@ -116,6 +116,24 @@
 	};
 };
 
+/*
+ * The A76 cores stop at 1404 MHz: with nothing to stop them, the board went
+ * dark at up to 2002 MHz as it heard speech and drew a world, fed by a PC's
+ * USB port (github.com/olanod/qdos/issues/230). To lift this, measure what
+ * the board takes at each point, both clusters and the GPU at work and the
+ * glasses on J4, on the weakest supply it is to run on, a battery. A new
+ * release of DockSeed's may bring other points above 1404 MHz: they go too.
+ */
+&cluster1_opp {
+	/delete-node/ opp-1508000000;
+	/delete-node/ opp-1612000000;
+	/delete-node/ opp-1716000000;
+	/delete-node/ opp-1794000000;
+	/delete-node/ opp-1898000000;
+	/delete-node/ opp-1950000000;
+	/delete-node/ opp-2002000000;
+};
+
 &combophy0 {
 	orientation-switch;
 	mode-switch;

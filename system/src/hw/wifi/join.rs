@@ -314,6 +314,10 @@ impl Connection<'_> {
             return Err(match change {
                 Change::Connected(to) if to == self.theirs => return Ok(()),
                 Change::Connected(_) => io::Error::other("it was connected to another access point"),
+                // "Unspecified": the A7Z's chip seems to say it too if no answer came.
+                Change::Refused(Some(1)) => {
+                    io::Error::other("the access point does not answer, or refuses us without a reason (status 1)")
+                }
                 Change::Refused(Some(status)) => io::Error::other(format!("the access point refused it (status {status})")),
                 Change::Refused(None) => silent(),
                 // One before this one.
