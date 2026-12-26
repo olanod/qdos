@@ -876,9 +876,9 @@ This gives away more than an open name does. Whoever puts up an access point wit
 one, reads the names of all the hidden networks that we know, after each look: about every half minute
 once the waits have grown. The radio's address in it is always the same, so the device can be followed.
 And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
-something to test passwords on, for as long as they like, also if the real network has WPA3. So a
-hidden network needs a long password. Hiding protects nothing: whoever joins a network sends its name
-for all to read.
+something to test passwords on, for as long as they like, unless we joined the real network by WPA3
+before. So a hidden network needs a long password. Hiding protects nothing: whoever joins a network
+sends its name for all to read.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -896,6 +896,14 @@ the handshake's key, new each time. The access point's orders, such as to leave,
 of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
 access point with the newer way to use the password (hash to element): how long the older one takes
 tells of the password.
+
+**Once joined by WPA3, a network isn't joined by WPA2 any more,** as anyone could pretend to be it with
+only WPA2. That is kept with its password, and holds for every access point of that name and every radio
+of ours, also one that can't do WPA3. If the network is heard with only WPA2, its access point may have
+been changed, so an app that asks to join it is told, also one that gives the password anew: somebody
+who pretends to be the network can have the user asked for it. Only to forget the network lifts this. If
+that WPA3 let us in can't be written down, the network is not protected until it does so again. Of a
+name that is heard with both, access points with WPA3 are tried first.
 
 An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
 and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
