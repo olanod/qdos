@@ -800,14 +800,23 @@ enum AtReady {
 /// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
-/// the kernel command line, or that of the system. Returns why it failed.
+/// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
+/// alone or `both`. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
+    // It is busy, and so asks for a token.
+    let wpa3 = "ieee80211w=2\nsae_pwe=1\nsae_anti_clogging_threshold=0\n";
+    match std::env::var("wpa").as_deref() {
+        Ok("3") => access_point = access_point.replace("WPA-PSK", "SAE") + wpa3,
+        Ok("both") => access_point = access_point.replace("WPA-PSK", "WPA-PSK SAE") + "ieee80211w=1\nsae_pwe=2\n",
+        _ => {}
+    }
+    println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
+    let impostor = access_point.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
-    let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
         .and_then(|()| {

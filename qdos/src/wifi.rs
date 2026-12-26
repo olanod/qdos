@@ -52,6 +52,7 @@ pub enum Failure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub name: Name,
+    /// `Wpa2` if it isn't heard, though it may have WPA3.
     pub security: Security,
     /// Of its strongest access point, from 1, hardly there, to 4. None if it isn't heard.
     pub strength: Option<u8>,
@@ -68,8 +69,10 @@ pub enum Security {
     Open,
     /// By a password, as WPA2 has it, with AES-CCMP for every frame. Perhaps by WPA3 as well.
     Wpa2,
-    /// In a way that we don't know: by WPA3 alone, by accounts, or by the broken WEP and
-    /// TKIP.
+    /// By a password, as WPA3 has it, alone.
+    Wpa3,
+    /// In a way that we don't know: by accounts, by the broken WEP and TKIP, or by WPA3 with only
+    /// its older way to use the password.
     Other,
 }
 

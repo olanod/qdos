@@ -146,7 +146,7 @@ struct Radio {
     /// Held while the radio listens, or lets itself in: it can't do both at once.
     air: Arc<Mutex<()>>,
     /// The network that we are in.
-    joined: watch::Sender<Option<Name>>,
+    joined: watch::Sender<Option<Network>>,
 }
 
 /// Keeps an interface in a network that we know.
@@ -221,7 +221,7 @@ impl Attendant {
                     let (joinable, other): (Vec<_>, Vec<_>) = heard
                         .into_iter()
                         .filter(|heard| heard.network.name == chosen.name)
-                        .partition(|heard| heard.network.security == Security::Wpa2);
+                        .partition(|heard| has_password(heard.network.security));
                     match joinable.is_empty() {
                         true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
                         false => (lasted, choice) = self.join_one(joinable, Some(chosen)).await,
@@ -266,11 +266,14 @@ impl Attendant {
         for Heard { network, access_point } in heard {
             let (mut lasted, mut again) = (Duration::ZERO, false);
             let next = loop {
-                let (Ended { after, why }, next) = self.join(&network.name, &access_point, &mut choice).await;
+                let (Ended { after, why }, next) = self.join(&network, &access_point, &mut choice).await;
                 if after.is_zero() {
                     warn!("{}: a known network is not joined: {why}", self.info.name);
                     if is_of_password(&why) {
                         failure = Failure::WrongPassword;
+                    } else if why.kind() == ErrorKind::Unsupported {
+                        // The driver doesn't leave WPA3's exchange to us.
+                        failure = Failure::Unsupported;
                     }
                     break next;
                 }
@@ -306,28 +309,28 @@ impl Attendant {
     }
 
     /// One connection, until it ends or a request ends it. Answers `choice` once we are in.
-    async fn join(&mut self, name: &Name, to: &AccessPoint, choice: &mut Option<Choice>) -> (Ended, Next) {
+    async fn join(&mut self, network: &Network, to: &AccessPoint, choice: &mut Option<Choice>) -> (Ended, Next) {
         let (told, mut entered) = mpsc::channel(1);
         let (leave, left) = oneshot::channel();
         let mut leave = Some(leave);
         let password = choice.as_ref().and_then(|choice| choice.password.clone());
         let entrance = Entrance { told, air: self.radio.air.clone().lock_owned().await };
         // A task of its own, as above.
-        let mut joined = tokio::spawn(join(self.info.clone(), name.clone(), password, to.clone(), entrance, left));
+        let mut joined = tokio::spawn(join(self.info.clone(), network.clone(), password, to.clone(), entrance, left));
         let mut next = Next::default();
         let ended = loop {
             tokio::select! {
                 // First that we got in, then that we are out.
                 biased;
                 Some(()) = entered.recv() => {
-                    self.radio.joined.send_replace(Some(name.clone()));
+                    self.radio.joined.send_replace(Some(network.clone()));
                     if let Some(choice) = choice.take() {
                         choice.keep().await;
                     }
                 }
                 ended = &mut joined => break ended,
                 Some(asked) = self.asked.recv() => {
-                    self.handle(asked, Some(name), &mut next).await;
+                    self.handle(asked, Some(&network.name), &mut next).await;
                     if next.is_some() {
                         // Not kept either, should we get in at this moment.
                         *choice = None;
@@ -459,22 +462,25 @@ async fn list(info: InterfaceInfo, radio: Radio, answer: oneshot::Sender<Reply>)
 
 /// Each network of those `heard`, the strongest first, then the others that are `known`; but before
 /// all the one that we have `joined`.
-fn listed(heard: Vec<Heard>, known: &[Name], joined: Option<&Name>) -> Vec<Listed> {
+fn listed(heard: Vec<Heard>, known: &[Name], joined: Option<&Network>) -> Vec<Listed> {
     let mut seen = HashSet::new();
     let heard = heard.into_iter().filter(|heard| seen.insert(heard.network.clone())).take(LISTED);
     let heard = heard.map(|heard| (Some(strength(heard.access_point.signal)), heard.network));
     let mut all: Vec<_> = heard.collect();
+    if let Some(joined) = joined.filter(|joined| all.iter().all(|(_, heard)| heard != *joined)) {
+        all.push((None, joined.clone()));
+    }
+    let is_known = |network: &Network| has_password(network.security) && known.contains(&network.name);
     for name in known {
-        let network = Network { name: name.clone(), security: Security::Wpa2 };
-        if all.iter().all(|(_, other)| *other != network) {
-            all.push((None, network));
+        if !all.iter().any(|(_, heard)| heard.name == *name && is_known(heard)) {
+            // Perhaps it has WPA3, but only itself would tell.
+            all.push((None, Network { name: name.clone(), security: Security::Wpa2 }));
         }
     }
-    let ours = |network: &Network, name: &Name| network.security == Security::Wpa2 && network.name == *name;
     let listed = all.into_iter().map(|(strength, network)| Listed {
         strength,
-        known: known.iter().any(|name| ours(&network, name)),
-        joined: joined.is_some_and(|name| ours(&network, name)),
+        known: is_known(&network),
+        joined: joined == Some(&network),
         name: network.name,
         security: network.security,
     });
@@ -519,8 +525,13 @@ impl Heard {
     /// Whether it is of a network that we know. Never if it needs no password, as nothing
     /// would then show that it isn't.
     fn is_one_of(&self, known: &[Name]) -> bool {
-        self.network.security == Security::Wpa2 && known.contains(&self.network.name)
+        has_password(self.network.security) && known.contains(&self.network.name)
     }
+}
+
+/// Whether it is secured by a password, in a way that we can join by.
+fn has_password(security: Security) -> bool {
+    matches!(security, Security::Wpa2 | Security::Wpa3)
 }
 
 /// Listens once on every channel, and has a process read what the kernel has heard then, and
@@ -718,20 +729,25 @@ mod tests {
             heard("near", Security::Open, -4000),
             // Has the name of ours, but not its security.
             heard("ours", Security::Open, -5000),
-            heard("ours", Security::Wpa2, -6500),
+            heard("ours", Security::Wpa3, -6500),
+            heard("ours", Security::Wpa2, -6800),
             heard("near", Security::Open, -7000),
             heard("far", Security::Other, -9000),
         ];
         let entry = |of, security, strength, known, joined| Listed { name: name(of), security, strength, known, joined };
-        assert_eq!(listed(all, &[name("away"), name("ours")], Some(&name("ours"))), [
-            entry("ours", Security::Wpa2, Some(3), true, true),
+        let joined = Network { name: name("ours"), security: Security::Wpa3 };
+        assert_eq!(listed(all, &[name("away"), name("ours")], Some(&joined)), [
+            entry("ours", Security::Wpa3, Some(3), true, true),
             entry("near", Security::Open, Some(4), false, false),
             entry("ours", Security::Open, Some(4), false, false),
+            entry("ours", Security::Wpa2, Some(3), true, false),
             entry("far", Security::Other, Some(1), false, false),
             entry("away", Security::Wpa2, None, true, false),
         ]);
         let many = (0..100).map(|n| heard(&n.to_string(), Security::Wpa2, 0)).collect();
         assert_eq!(listed(many, &[name("99")], None).len(), LISTED + 1);
+        // Ours isn't heard just now.
+        assert_eq!(listed(vec![], &[name("ours")], Some(&joined)), [entry("ours", Security::Wpa3, None, true, true)]);
     }
 
     #[tokio::test]
@@ -771,6 +787,7 @@ mod tests {
             Heard { network: Network { name: name(named), security }, access_point: heard(vec![], 0) }.is_one_of(&known)
         };
         assert!(is_known(b"two", Security::Wpa2));
+        assert!(is_known(b"two", Security::Wpa3));
         assert!(!is_known(b"two", Security::Open));
         assert!(!is_known(b"two", Security::Other));
         assert!(!is_known(b"three", Security::Wpa2));
