@@ -98,6 +98,8 @@ pub struct Front {
     focused: bool,
     /// Whether a world may sway, as far as the user wants motion.
     pub sways: bool,
+    /// How far they lean as they tilt a phone, right and up, of 1.
+    pub tilted: [f32; 2],
 }
 
 /// What the window shows: since when, from where, what is seen on each panel, whether that
@@ -148,6 +150,7 @@ impl Front {
             hidden: false,
             focused: false,
             sways: true,
+            tilted: [0.0; 2],
         }
     }
 
@@ -168,11 +171,22 @@ impl Front {
         if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
             return Some(Leans::Holds);
         }
-        (self.sways && world.may_sway()).then(|| self.lean())
+        self.may_sway(world).then(|| self.lean())
     }
 
+    fn may_sway(&self, world: &Things) -> bool {
+        self.sways && world.may_sway()
+    }
+
+    /// Whether it matters how they lean: with the window in front.
+    #[cfg(target_os = "android")]
+    pub fn may_lean(&self) -> bool {
+        self.focused && !self.hidden && self.world().is_some_and(|world| self.may_sway(&world))
+    }
+
+    /// To where the mouse is, or as they tilt the phone.
     fn lean(&self) -> Leans {
-        Leans::To(self.mouse.map_or([0.0; 2], |at| self.look.leans(at)))
+        Leans::To(self.mouse.map_or(self.tilted, |at| self.look.leans(at)))
     }
 
     /// Says where the world that shows rests by now, if it does.
@@ -1296,6 +1310,9 @@ pub(crate) mod tests {
             front.point(at);
             assert_eq!(front.lean(), Leans::To(to), "{at:?}");
         }
+        front.point(None);
+        front.tilted = [0.5, -0.5];
+        assert_eq!(front.lean(), Leans::To([0.5, -0.5]), "there is no mouse");
         // Also if nothing in the world is to be looked into, or not any more.
         let world = Things::default();
         for (phase, leans) in [(TouchPhase::Started, Some(Leans::Holds)), (TouchPhase::Ended, None)] {

@@ -270,40 +270,83 @@ dtb tree board="a7z":
     ^cpp -nostdinc -I $dts -I $prefixes -undef -D__DTS__ -x assembler-with-cpp -o target/{{ board }}.dts.pre boards/{{ board }}.dts; \
     ^dtc -q -b 0 -p 32768 -i $dts -i $prefixes -o boards/{{ board }}.dtb target/{{ board }}.dts.pre
 
-# DockSeed's own build.sh, in target/a7z/dp-module, a checkout of the commit of the
-# release boards/a7z.toml pins, runs their stages in their build container (podman or
-# docker): fetch and verify kernel.org's tarball, unpack it afresh with their
-# patches, configure as their release. Then our two patches, and their two modules,
-# with their release name and path maps. Without the kernel built, modpost cannot see
-# the symbols a module takes from it and other modules: they are warnings, and the
-# module names no dependencies, which the kernel's modules.dep gives. The risk: a
-# symbol the kernel lacks too would show only when the module loads.
-# Build the display's modules boards/a7z.toml takes in place of the release's: target/a7z/{sun60i_dp,sun8i-mixer}.ko.
-display_modules:
-    let repo = ("target/a7z/dp-module" | path expand); \
-    let commit = "c4c04908f9eba50aaf8e47ec8c61cf996f976d5f"; \
-    let revision = "r1"; \
+# DockSeed's release of the kernel that boards/a7z.toml pins: its commit, its revision, and
+# where our checkout of it is.
+a7z_commit := "c4c04908f9eba50aaf8e47ec8c61cf996f976d5f"
+a7z_revision := "r1"
+a7z_kernel := "target/a7z/dp-module"
+
+# DockSeed's own build.sh runs their stages in their build container (podman or docker):
+# fetch and verify kernel.org's tarball, unpack it afresh with their patches, configure as
+# their release.
+_a7z_kernel:
+    let repo = ("{{ a7z_kernel }}" | path expand); \
     if not ($repo | path exists) { git clone -q https://github.com/DockSeed/a7s-linux-mainline $repo }; \
     if (git -C $repo status --porcelain --untracked-files=no | is-not-empty) { \
         error make { msg: $"($repo) has changes to DockSeed's files: undo them, or remove the checkout" } \
     }; \
-    git -C $repo fetch -q origin $commit; \
-    git -C $repo checkout -q --detach $commit; \
+    git -C $repo fetch -q origin {{ a7z_commit }}; \
+    git -C $repo checkout -q --detach {{ a7z_commit }}; \
     hide-env -i A7S_WORK A7S_OUT A7S_CONFIG_FRAGMENT A7S_KERNEL_MIRROR A7S_LOCALVERSION A7S_W1 SOURCE_DATE_EPOCH; \
-    $env.A7S_KERNEL_REVISION = $revision; \
-    ^$"($repo)/build.sh" fetch verify prepare config; \
+    $env.A7S_KERNEL_REVISION = "{{ a7z_revision }}"; \
+    ^$"($repo)/build.sh" fetch verify prepare config
+
+# `make` in that tree, with the release's name and path maps.
+_a7z_make +args:
+    let maps = "-fdebug-prefix-map=/work/src= -fdebug-prefix-map=/work/obj=."; \
+    ^{{ a7z_kernel }}/build.sh shell make -C /work/src O=/work/obj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+        LOCALVERSION=-a7s-{{ a7z_revision }} $"KCFLAGS=($maps)" $"KAFLAGS=($maps)" $"-j(sys cpu | length)" {{ args }}
+
+# With our two patches, and with the release's name. Without the kernel built, modpost
+# cannot see the symbols a module takes from it and other modules: they are warnings, and
+# the module names no dependencies, which the kernel's modules.dep gives. The risk: a
+# symbol the kernel lacks too would show only when the module loads.
+# Build the display's modules boards/a7z.toml takes in place of the release's: target/a7z/{sun60i_dp,sun8i-mixer}.ko.
+display_modules: _a7z_kernel
     for patch in [a7z-dp-pixel-clock.patch a7z-asu-scaler.patch] { \
-        cp $"boards/($patch)" $"($repo)/work/"; \
-        ^$"($repo)/build.sh" shell patch -d /work/src -p1 --fuzz=0 --batch --forward -i $"/work/($patch)" \
+        cp $"boards/($patch)" {{ a7z_kernel }}/work/; \
+        ^{{ a7z_kernel }}/build.sh shell patch -d /work/src -p1 --fuzz=0 --batch --forward -i $"/work/($patch)" \
     }; \
     let modules = [sun60i_dp.ko sun8i-mixer.ko]; \
-    let maps = "-fdebug-prefix-map=/work/src= -fdebug-prefix-map=/work/obj=."; \
-    ^$"($repo)/build.sh" shell make -C /work/src O=/work/obj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-        $"LOCALVERSION=-a7s-($revision)" $"KCFLAGS=($maps)" $"KAFLAGS=($maps)" KBUILD_MODPOST_WARN=1 $"-j(sys cpu | length)" \
-        ...($modules | each { $"drivers/gpu/drm/sun4i/($in)" }); \
+    just _a7z_make KBUILD_MODPOST_WARN=1 ...($modules | each { $"drivers/gpu/drm/sun4i/($in)" }); \
     for module in $modules { \
-        cp $"($repo)/work/obj/drivers/gpu/drm/sun4i/($module)" target/a7z/; \
+        cp $"{{ a7z_kernel }}/work/obj/drivers/gpu/drm/sun4i/($module)" target/a7z/; \
         print $"target/a7z/($module): SHA-256 (open --raw $"target/a7z/($module)" | hash sha256)" \
+    }
+
+# The driver is the vendor's, as Radxa ships it, with the patches that DockSeed keeps for it
+# beside their other kernel, applied by their own script, and with Radxa's later one for
+# Linux 7.3 (all at the commits below). It is built against the symbols of the release's own
+# kernel and modules, which its headers hold: so each module names what it needs, and a
+# symbol that is missing stops the build.
+# With CONFIG_RADAR_OR_IR_DETECT, which the vendor leaves off, the driver tells the chip on
+# which channels it must only listen, and which are shared with radar. A scan that names no
+# network, as ours, is then to listen on all.
+# Build the Wi-Fi chip's modules, which the kernel hasn't: target/a7z/{aic_load_fw,aic8800_fdrv}.ko.
+wifi_modules: _a7z_kernel
+    let work = "{{ a7z_kernel }}/work"; \
+    let fetch = {|dir, url, commits| \
+        rm -rf $dir; git init -q $dir; git -C $dir fetch -q --depth 1 $url ...$commits; git -C $dir checkout -q $commits.0 \
+    }; \
+    let radxa = [b6e136a9fe30a4babf0dde5ba9d02313e1c99c30 5a7b23b5e0b4f984718dedfa92bb4d85fa94be73]; \
+    do $fetch $"($work)/aic8800" https://github.com/radxa-pkg/aic8800 $radxa; \
+    do $fetch $"($work)/a7s-linux-lts" https://github.com/DockSeed/a7s-linux-lts [10a98f688f2d30723f40ce758c8195fd957e65af]; \
+    ^{{ a7z_kernel }}/build.sh shell bash -euc "ROOT_DIR=/work/a7s-linux-lts; for lib in common series aic8800; do . $ROOT_DIR/scripts/lib/$lib.sh; done; \
+        aic8800_prepare_tree /work/aic8800 $ROOT_DIR/out-of-tree/aic8800/patches"; \
+    git -C $"($work)/aic8800" show $"($radxa.1):debian/patches/fix-linux-7.3-usb-firmware-init-fs.patch" \
+        | save -f $"($work)/aic8800/7.3.patch"; \
+    ^{{ a7z_kernel }}/build.sh shell patch -d /work/aic8800 -p1 --fuzz=0 --batch --forward -i 7.3.patch; \
+    let headers = (http get --raw "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1-headers.tar.gz"); \
+    if ($headers | hash sha256) != "dd9f2a9a92e1188db82851d76d0faa5f4afbfcdd6dadef2ae70ade4e1240deda" { error make { msg: "other headers than the release's" } }; \
+    $headers | tar -xzO --wildcards "*/Module.symvers" | save -f $"($work)/obj/Module.symvers"; \
+    let driver = "aic8800/src/USB/driver_fw/drivers/aic8800"; \
+    just _a7z_make modules_prepare; \
+    just _a7z_make $"M=/work/($driver)" CONFIG_RADAR_OR_IR_DETECT=y modules; \
+    for module in [aic_load_fw aic8800_fdrv] { \
+        ^{{ a7z_kernel }}/build.sh shell aarch64-linux-gnu-strip --strip-debug $"/work/($driver)/($module)/($module).ko"; \
+        let built = $"target/a7z/($module).ko"; \
+        cp $"($work)/($driver)/($module)/($module).ko" $built; \
+        print $"($built): SHA-256 (open --raw $built | hash sha256)" \
     }
 
 # In a container (podman or docker), which holds all it needs: Mesa's build tools are

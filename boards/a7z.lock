@@ -10,6 +10,13 @@ component = "main"
 arch = "arm64"
 
 [[package]]
+name = "wireless-regdb"
+version = "2025.10.07-r0"
+repo = "main"
+size = 8593
+sha256 = "0cb5f7996091b1f40b99719489900ea6bfe9c3af7238ce7e5bb8102622246317"
+
+[[package]]
 name = "mesa-vulkan-imagination"
 version = "26.3.2-r0"
 repo = "main"
