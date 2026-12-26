@@ -134,7 +134,8 @@ The system process is the apps' supervisor. An app that ends, breaks the protoco
 and is killed, or does not start is started again as the companion is: after 1 s,
 doubled after each run shorter than 60 s, up to 32 s. An app that exits with
 `qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
-again after 1 s, however often it asks. Each start is afresh: a new process in a
+again after 1 s, however often it asks. So is one that has the microphone and is
+killed as a conduit of its own ended. Each start is afresh: a new process in a
 new cgroup, with a new connection, over which it gets the state again after its
 Hello, and its devices; the last run's cgroup was killed whole and is removed
 first, or the start fails, and its devices were revoked. All its runs write
