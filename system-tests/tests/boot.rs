@@ -379,7 +379,11 @@ fn a_known_network_is_joined() {
         if vm.booted() {
             // A look takes 4 s, and two are needed if the first begins before the access point opens.
             // One that lacks the password takes 5 s.
-            vm.wait_until(Duration::from_secs(45), |log| wanted.iter().all(|line| log.contains(line)));
+            // The impostor refuses us, and with another password the right one does so too.
+            let both_refuse = |log: &str| log.matches(refused[0]).count() >= 2;
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && (boot != 2 || both_refuse(log));
+            vm.wait_until(Duration::from_secs(45), done);
+            assert!(boot != 2 || both_refuse(&vm.log()), "not both access points were tried");
             if boot == 1 {
                 let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
                 vm.wait_until(Duration::from_secs(40), stopped);

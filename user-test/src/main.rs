@@ -748,10 +748,10 @@ enum AtReady {
     Hang,
 }
 
-/// Opens an access point on the radio of `wlan1` once that is there, out of the system's
-/// sight, and before it an impostor, with its name and another password, then becomes the system: only what starts before that has the rights for it.
-/// The access point has the password `password` on the kernel command line, or that of the
-/// system. Returns why it failed.
+/// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
+/// and before it an impostor, with its name and another password, then becomes the system: only
+/// what starts before that has the rights for it. The access point has the password `password` on
+/// the kernel command line, or that of the system. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
