@@ -225,10 +225,14 @@ impl ApplicationHandler for Shell {
     /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
     /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        phone::end_if_gone(desktop);
         self.speech.reap();
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
+                // Its dialog says so then: nobody closes a window there.
+                Err(_) if cfg!(target_os = "android") => return desktop.exit(),
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
