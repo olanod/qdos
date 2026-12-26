@@ -229,7 +229,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a world shows such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
+  fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
+  GPU too long.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
@@ -422,16 +424,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
+  which takes the press, and what is in the scroll fades out before that. A scroll across
+  has them at its sides, ← and → go along it, and it glides. Cards
   side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
   dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
-  after the user last looked at its scroll or near it, unless they go by the keys there, and
-  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
-  from elsewhere. The select at one that is not there yet presses nothing
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
+  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
+  near it, unless they go by the keys there, and starts to come back as soon as they look
+  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
+  that is not there yet presses nothing, nor does one more at the place of a pill that
+  brought its scroll to the end, unless the user looked elsewhere on that panel since
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
@@ -653,10 +659,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
+(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
+chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
+without a source. That is to be settled before an image goes public (#236). A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
-it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
+Wi-Fi driver opens its own there. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
 shell"). A profile can replace a file of these libraries as it does a module: the
@@ -849,8 +858,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and listens again. It also does so if the connection after such a quick return lasts
 less than a minute: an access point that keeps sending us away would keep us from the others.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
-names a network, as that would tell where the device is.
+is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
+A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
+network, as that would tell where the device is.
 
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
@@ -937,6 +947,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
+  It reads what every access point near it sends, and binds to any USB device that has its
+  ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
 - **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
   owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
   process can read them, and it shows none in its log. They are not encrypted yet, so
