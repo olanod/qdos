@@ -1354,3 +1354,31 @@ fn pictures_are_sharp_without_a_view() {
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     assert!(in_apart().all(|(x, y)| shows(x, y)[3] == 0));
 }
+
+/// Of two pictures that look equally large and have no room together one is sharp, and stays so as the head trembles.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn of_two_alike_one_stays_sharp() {
+    let (card, gpu) = open();
+    let mut things = Things::new(false, [frame(0, [-0.65, 0.0, -3.1], 0.0), frame(1, [0.65, 0.0, -3.1], 0.0)]);
+    let colours = [[1.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
+    things.pictures = (0..).zip(colours).map(|(n, colour)| fills(n, &painted([90, 60], move |_| colour))).collect();
+    let world = begun(&card, &gpu, &things);
+    let nothing = Panels::default();
+    let by = |turn| Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(turn), 0.95, Some(APART), &nothing) };
+    hung(&card, &gpu, &by(0.0), &world);
+    let (mut target, [shows, _], _) = as_in_one(&card, &gpu, &by(0.004), &world, "alike");
+    let mut are_sharp = |turn| {
+        drawn(gpu.draw(&mut target, &by(turn), Some(&world)).unwrap());
+        let many = |colour: [f32; 4]| {
+            let is = |[r, g, b, a]: [u8; 4]| a == 255 && near([r, g, b], rgb(colour.map(|c| 255 * c as u8)));
+            in_apart().filter(|&(x, y)| is(shows(x, y))).count() > 5000
+        };
+        colours.map(many)
+    };
+    let first = are_sharp(0.004);
+    assert_ne!(first[0], first[1]);
+    for turn in [-0.004, 0.004, -0.004] {
+        assert_eq!(are_sharp(turn), first, "{turn}");
+    }
+}

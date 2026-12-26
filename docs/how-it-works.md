@@ -231,8 +231,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
   it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
   fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
-  GPU too long. Where none is sharp for its view, those with pictures are, from the largest on, as long as they take up
-  no more than a third of it together.
+  GPU too long. Where none is sharp for its view, those with pictures are: first those that are so already, then from
+  the largest on, as long as they take up no more than a third of it together.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
