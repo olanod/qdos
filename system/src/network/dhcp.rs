@@ -1,22 +1,19 @@
 use std::future::pending;
-use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use etherparse::{IpNumber, Ipv4Slice, PacketBuilder, UdpSlice};
-use rustix::net::addr::SocketAddrStorage;
-use rustix::net::{
-    self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType,
-};
+use rustix::net::{self, RecvFlags, SendFlags, SocketAddrAny, SocketType};
 use tokio::io::{self, Interest, unix::AsyncFd};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tracing::{debug, trace};
 
+use super::packet;
 use crate::random;
 
-// ETH_P_IP (0x0800) in network byte order — used for AF_PACKET socket protocol
-const ETH_P_IP_BE: u16 = 0x0800u16.to_be();
+/// The kind of the packets that we send and receive, with their IP header.
+const IPV4: u16 = 0x0800;
 
 const SERVER_PORT: u16 = 67;
 const CLIENT_PORT: u16 = 68;
@@ -76,8 +73,8 @@ struct Reply {
 
 /// Run a full DHCP handshake on the given interface, returns a lease.
 pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
-    let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
-    let dest = sockaddr_ll_broadcast(ifindex);
+    let fd = AsyncFd::new(packet::bind(SocketType::DGRAM, IPV4, ifindex)?)?;
+    let dest = packet::address(IPV4, ifindex, &[0xff; 6]);
     let xid = u32::from_ne_bytes(random()?);
 
     // DISCOVER → OFFER
@@ -103,11 +100,11 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
 /// RFC 2131 has it when the one that gave it stays silent, which needs no address of it.
 /// Only that one can refuse it.
 pub async fn renew_lease(lease: &Lease, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
-    let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
+    let fd = AsyncFd::new(packet::bind(SocketType::DGRAM, IPV4, ifindex)?)?;
     let xid = u32::from_ne_bytes(random()?);
     let request = wrap_udp(lease.client_ip, &build_dhcp(xid, mac, DHCPREQUEST, lease.client_ip, &[]));
     let asked = Instant::now();
-    let ack = exchange(&fd, &request, &sockaddr_ll_broadcast(ifindex), xid, mac, DHCPACK, lease.server_id).await?;
+    let ack = exchange(&fd, &request, &packet::address(IPV4, ifindex, &[0xff; 6]), xid, mac, DHCPACK, lease.server_id).await?;
     granted_lease(&ack, asked)
 }
 
@@ -283,46 +280,6 @@ fn unwrap_udp(data: &[u8]) -> Option<&[u8]> {
         .then(|| udp.payload())
 }
 
-// --- AF_PACKET socket plumbing ---
-
-/// Create an AF_PACKET SOCK_DGRAM socket bound to the given interface.
-/// SOCK_DGRAM means the kernel handles ethernet framing — we send/receive IP packets.
-fn bind_packet_socket(ifindex: u32) -> io::Result<OwnedFd> {
-    let protocol = net::Protocol::from_raw(core::num::NonZeroU32::new(ETH_P_IP_BE as u32).unwrap());
-    let fd = net::socket_with(
-        AddressFamily::PACKET,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        Some(protocol),
-    )?;
-    net::bind(&fd, &sockaddr_ll(ifindex, &[0; 6]))?;
-    Ok(fd)
-}
-
-fn sockaddr_ll_broadcast(ifindex: u32) -> SocketAddrAny {
-    sockaddr_ll(ifindex, &[0xff; 6])
-}
-
-/// Construct a sockaddr_ll as a SocketAddrAny.
-///
-/// sockaddr_ll layout (20 bytes):
-///   family(2) protocol(2) ifindex(4) hatype(2) pkttype(1) halen(1) addr(8)
-fn sockaddr_ll(ifindex: u32, dest_mac: &[u8; 6]) -> SocketAddrAny {
-    let mut buf = [0u8; 20];
-    buf[0..2].copy_from_slice(&17u16.to_ne_bytes()); // AF_PACKET
-    buf[2..4].copy_from_slice(&ETH_P_IP_BE.to_ne_bytes());
-    buf[4..8].copy_from_slice(&(ifindex as i32).to_ne_bytes());
-    buf[8..10].copy_from_slice(&1u16.to_ne_bytes()); // ARPHRD_ETHER
-    buf[11] = 6; // sll_halen
-    buf[12..18].copy_from_slice(dest_mac);
-
-    let mut storage = MaybeUninit::<SocketAddrStorage>::uninit();
-    unsafe {
-        core::ptr::copy_nonoverlapping(buf.as_ptr(), storage.as_mut_ptr().cast::<u8>(), buf.len());
-        SocketAddrAny::new(storage, buf.len() as u32)
-    }
-}
-
 // --- exchange loop ---
 
 /// Send a packet and wait for a matching DHCP response, as `receive` does (exponential
@@ -389,6 +346,7 @@ async fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::net::{AddressFamily, SocketFlags};
     use std::cell::RefCell;
 
     const MAC: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
@@ -712,17 +670,6 @@ mod tests {
         }
         assert!(reached > ITERATIONS / 3, "{reached} reached the parser");
         assert!(parsed > ITERATIONS / 20, "{parsed} parsed");
-    }
-
-    /// family, protocol, ifindex, hatype, pkttype, halen and the address.
-    #[test]
-    fn a_sockaddr_ll_is_laid_out_as_the_kernel_reads_it() {
-        let addr = sockaddr_ll(42, &MAC);
-        assert_eq!((addr.address_family(), addr.addr_len()), (AddressFamily::PACKET, 20));
-        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), 20) };
-        let (family, ifindex, ether) = (17u16.to_ne_bytes(), 42i32.to_ne_bytes(), 1u16.to_ne_bytes());
-        let expected = [&family[..], &ETH_P_IP_BE.to_ne_bytes(), &ifindex, &ether, &[0, 6], &MAC].concat();
-        assert_eq!(bytes[..18], expected);
     }
 
     #[test]

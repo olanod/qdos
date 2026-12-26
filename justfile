@@ -71,7 +71,7 @@ window app="qdos-demo":
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-stress --exclude qdos-companion --exclude qdos-voice --exclude qdos-speaker --exclude qdos --exclude conduits
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-stress --exclude qdos-companion --exclude qdos-wifi --exclude qdos-voice --exclude qdos-speaker --exclude qdos --exclude conduits
     cargo test -p qdos -p conduits --all-features
     cargo clippy -p qdos -- -D warnings
     cargo clippy -p qdos --all-features -- -D warnings
@@ -90,6 +90,7 @@ test:
         error make { msg: "qdos-system depends on S4" } \
     }
     cargo clippy -p link -- -D warnings
+    cargo clippy -p wpa2 -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
     cargo clippy -p udisks -- -D warnings
@@ -119,6 +120,8 @@ test:
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
+    cargo clippy -p wifi -- -D warnings
+    cargo clippy -p qdos-wifi -- -D warnings
     cargo clippy -p bench -- -D warnings
     cargo clippy -p app --all-targets -- -D warnings
 
@@ -233,7 +236,7 @@ install board="qemu-x86" profile="release" $distro="dev": (binaries board profil
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro ({{ distro_file }}) --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, except those with a `program`, and the board's companion process and MCU firmware, each if named.
+# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, except those with a `program`, and the board's companion process and MCU firmware, each if named, and the process for Wi-Fi if it has that.
 binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
     let apps = ((open ({{ distro_file }})).app? | default {} | values); \
@@ -247,6 +250,7 @@ binaries board="qemu-x86" profile="release" $distro="dev":
         else { just build $cfg.rust_target "" {{ profile }} $app.package } \
     }; \
     if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
+    if ($cfg.wifi? | default false) { just build $cfg.rust_target "" {{ profile }} qdos-wifi }; \
     if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 
 # Pin the packages of `board` to what the signed index offers now.
@@ -356,10 +360,10 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
 # Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
-smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip an_access_point_opens")
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip a_known_network_is_joined")
 
-# Boot an x86 VM with two simulated radios, one of them an access point.
-smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "an_access_point_opens")
+# Boot an x86 VM with two simulated radios, one of them an access point, whose network the other joins.
+smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "a_known_network_is_joined")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
 smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")

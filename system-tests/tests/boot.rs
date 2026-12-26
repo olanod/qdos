@@ -302,7 +302,7 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
 }
 
 /// A machine that starts without a cable waits for one, and gets an address as soon as it is
-/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// plugged in. If it is pulled, the addresses and the routes go, and the apps are told;
 /// plugged in again, all is back.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -315,13 +315,16 @@ fn a_cable_is_pulled_and_plugged_in() {
         "eth0 has lost its link",
         "Configured eth0 via DHCP: 10.0.2.15/24",
     ];
+    // An app that starts after the first plugging in isn't told of it.
     let told = [
-        "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
         "granted: got: interface eth0 link Down",
+        "granted: read: network: IPv6 addresses: []",
         "granted: read: network: host: Network unreachable (os error 101)",
         "granted: got: disconnected eth0",
         "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
     ];
     vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
@@ -329,27 +332,93 @@ fn a_cable_is_pulled_and_plugged_in() {
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(told[1]));
         vm.monitor("set_link net0 off");
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[4]));
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[5]));
         vm.monitor("set_link net0 on");
-        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[6]).count() == 2);
+        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[1]).count() == 2);
         vm.end("ctrl-alt-delete");
     }
     vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
     vm.check(&[], &told);
 }
 
-/// Of two simulated radios one is an access point, which the later tests of Wi-Fi join.
+/// Of two simulated radios one is an access point, out of the system's sight. Once the system
+/// knows its network it joins that with the other, gets an address, and stays in it as the access
+/// point changes the key of its frames to all. Once the access point is stopped it is out of the
+/// network, has no address of it any more, and joins it again as that is back. It doesn't
+/// listen before, and doesn't join an access point with the network's name that lacks its
+/// password, but the next one. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
-fn an_access_point_opens() {
-    let mut vm = boot_two_apps("an_access_point_opens", "rdinit=/apps/granted", &[]);
-    let (opens, told) = ("wlan1: AP-ENABLED", "granted: got: interface wlan0");
-    if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens) && log.contains(told));
-        vm.end("ctrl-alt-delete");
+fn a_known_network_is_joined() {
+    let test = "a_known_network_is_joined";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let both = ["wlan2: AP-ENABLED", "granted: got: interface wlan0"];
+    let heard = ["wlan0: listens for 1 known network(s)", "wlan0: 1 network(s) heard, a known one among them, at -"];
+    let joined = [
+        "wlan0: joined a known network",
+        "Configured wlan0 via DHCP: 10.9.0.2/24",
+        "granted: got: connected wlan0",
+    ];
+    // The access point stops after five leases, and comes back.
+    let lost = ["wlan0: out of the network after ", "granted: got: disconnected wlan0"];
+    let refused = ["wlan0: a known network is not joined: ", ", as with a wrong password"];
+    // It gets the lease again after 6 s, and has lost it after 12 s if the answers to all don't
+    // come through.
+    let (new_key, lease) = ("WPA: group key handshake completed", "udhcpd: sending ACK to 10.9.0.2");
+    // In the first boot the system gets to know the network, for the next ones.
+    for (boot, password, wanted) in [
+        (0, "", vec![]),
+        (1, "", [&heard[..], &refused, &joined].concat()),
+        (2, "password=another-one", [&heard[..], &refused].concat()),
+    ] {
+        let words = format!("rdinit=/apps/granted {password}");
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
+        let wanted = [&both, &wanted[..]].concat();
+        if vm.booted() {
+            // A look takes 4 s, and two are needed if the first begins before the access point opens.
+            // One that lacks the password takes 5 s.
+            // The impostor refuses us, and with another password the right one does so too.
+            let both_refuse = |log: &str| log.matches(refused[0]).count() >= 2;
+            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && (boot != 2 || both_refuse(log));
+            vm.wait_until(Duration::from_secs(45), done);
+            assert!(boot != 2 || both_refuse(&vm.log()), "not both access points were tried");
+            if boot == 1 {
+                let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
+                vm.wait_until(Duration::from_secs(40), stopped);
+                let log = vm.log();
+                assert!(stopped(&log), "the access point's end is not noticed");
+                let count = |what| log.matches(what).count();
+                let has = |line: &str| log.lines().any(|l| l.contains(line));
+                assert!(has("addresses in the network: 10.9.0.2 20010db8"), "it didn't have both addresses");
+                assert!(has("addresses after it: ."), "an address outlives the network");
+                assert!(count(new_key) >= 5 && count(lease) >= 5, "no new keys, or no new leases");
+                let again = |log: &str| joined.iter().all(|line| log.matches(line).count() == 2);
+                vm.wait_until(Duration::from_secs(60), again);
+                assert!(again(&vm.log()), "the network is not joined again");
+            }
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&wanted, &[]);
+        let log = vm.log();
+        assert_eq!(log.contains("listens for"), boot > 0);
+        assert_eq!(log.matches(joined[0]).count(), if boot == 1 { 2 } else { 0 });
+        assert!(lost.iter().all(|line| log.matches(line).count() == usize::from(boot == 1)));
+        // The first bytes of the network's key.
+        for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
+            let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
+            let shown = [
+                String::from_utf8_lossy(secret).into_owned(),
+                secret.iter().map(hex).collect(),
+                secret.iter().map(hex).collect::<Vec<_>>().join(" "),
+                secret.iter().map(hex).collect::<Vec<_>>().join(", "),
+                secret.iter().map(list).collect::<Vec<_>>().join(", "),
+            ];
+            assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+        }
     }
-    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-    vm.check(&[opens], &[told]);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];

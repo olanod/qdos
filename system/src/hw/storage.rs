@@ -211,10 +211,13 @@ pub(crate) fn open_private(dir: &Path, name: &str) -> io::Result<Option<File>> {
 }
 
 /// As [`open_private`], read: up to `limit` bytes of it and one more, so a longer
-/// file shows as such.
-pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+/// file shows as such. The bytes are in one piece of memory from the start: a caller can wipe
+/// them, as no copy of them is left behind.
+pub(crate) fn read_private(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let Some(file) = open_private(dir, name)? else { return Ok(None) };
-    let mut bytes = vec![];
+    let limit = limit as u64;
+    // With room to spare it doesn't grow.
+    let mut bytes = Vec::with_capacity(file.metadata()?.len().min(limit) as usize + 64);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
@@ -222,13 +225,14 @@ pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Opt
 /// The first byte of a record's file, before its postcard.
 const FORMAT: u8 = 1;
 /// Far above a record's size, which is bounded: a longer file does not decode.
-const RECORD_MAX: u64 = 64 << 10;
+pub(crate) const RECORD_MAX: usize = 64 << 10;
 
-/// A record as its file holds it: [`FORMAT`], then postcard.
+/// A record as its file holds it: [`FORMAT`], then postcard. In one piece of memory from the
+/// start, as [`read_private`]'s, if it is one that can be read again.
 pub(crate) fn encode<T: Serialize>(record: &T) -> Vec<u8> {
-    let mut bytes = vec![FORMAT];
-    bytes.extend(postcard::to_allocvec(record).expect("a record serialises"));
-    bytes
+    let mut bytes = Vec::with_capacity(RECORD_MAX);
+    bytes.push(FORMAT);
+    postcard::to_extend(record, bytes).expect("a record serialises")
 }
 
 /// The record in a file's bytes, or `None` if they are not one.
