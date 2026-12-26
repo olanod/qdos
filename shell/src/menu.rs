@@ -1,6 +1,7 @@
 //! The shell's own menu for what is the system's, whatever app is open: a sign that is always there, and under
-//! it, once open, the Wi-Fi networks, whether the microphone may listen, and restart and switch off. It is an app
-//! of the shell's, on a thread, and its view one as any, beside the panel ahead ([`views`](crate::views)).
+//! it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, and restart and switch
+//! off. It is an app of the shell's, on a thread, and its view one as any, beside the panel ahead
+//! ([`views`](crate::views)).
 //!
 //! What it asks of the system goes by the shell, which has the grants.
 
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use qdos::{Power, Reply, Request, network};
+use qdos::{Event, Power, Reply, Request};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -32,15 +33,17 @@ use s4_conduit::{
     woken,
 };
 
-use crate::{Result, voice::Voice};
+use crate::{Result, views::Turn, voice::Voice};
+use sound::Sound;
 use wifi::Wifi;
 
+mod sound;
 mod wifi;
 
 type Built = std::result::Result<Node<Message>, BuildError>;
 
-/// How wide what is on a page is, in `ch`.
-const WIDE: f64 = 32.0;
+/// How wide what is on a page is, in `ch`: as a slider is.
+const WIDE: f64 = 33.5;
 /// The sign while it is open.
 const CLOSES: &str = "closes";
 
@@ -67,9 +70,11 @@ pub(crate) struct Menu {
 pub(crate) enum Told {
     /// The reply to that request of the menu's.
     Reply(Request, Reply),
-    Network(network::Event),
+    Event(Event),
     /// Events were lost: what is so comes anew.
     Lagged,
+    /// Not the system but the user, by a keyboard's key for the sound.
+    Turn(Turn),
 }
 
 impl Menu {
@@ -80,9 +85,9 @@ impl Menu {
         let [open, closed, alone] = [false; 3].map(AtomicBool::new);
         let menu = Arc::new(Menu { open, closed, alone, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-        let wifi = Wifi::new(asks.clone());
+        let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
-        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, wifi, power };
+        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, wifi, sound, power };
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -151,6 +156,7 @@ struct Page {
     open: bool,
     came: Option<Instant>,
     wifi: Wifi,
+    sound: Sound,
     power: Asks,
 }
 
@@ -168,9 +174,31 @@ enum Message {
     Look,
     Opens(bool),
     Wifi(wifi::Message),
+    Sound(sound::Message),
     Listens(bool),
     Press(Power),
     Forget,
+}
+
+fn muted(text: impl Into<String>) -> Node<Message> {
+    view::text(text).variant(TextVariant::Muted)
+}
+
+/// What to show for a `name` that a device chose, or whoever is in reach: with a sign in place of what goes unseen,
+/// turns the text around it or looks just like another, so that it doesn't look like another name.
+fn visible(name: &str) -> String {
+    let inner = name.trim_matches(' ');
+    let from = name.find(inner).unwrap_or_default();
+    let is_inner = |at| (from..from + inner.len()).contains(&at);
+    let is_seen = |at, c| if c == ' ' { is_inner(at) } else { !is_false(c) };
+    name.char_indices().map(|(at, c)| if is_seen(at, c) { c } else { '\u{fffd}' }).collect()
+}
+
+/// Whether nothing shows of it, or `panels` draws another just like it. What it has no glyph of is a box there.
+fn is_false(c: char) -> bool {
+    let formats = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+    let alike = matches!(c, '\u{2010}'..='\u{2012}' | '\u{2015}' | '\u{2024}' | '\u{2027}');
+    formats || alike || c.is_control() || c.is_whitespace()
 }
 
 impl Page {
@@ -187,6 +215,9 @@ impl Page {
             None => view::text("").icon(Icon::Settings).variant(TextVariant::Muted),
         };
         signs = signs.child(sign);
+        if self.sound.is_muted() {
+            signs = signs.child(view::text("").icon(Icon::SoundOff));
+        }
         if self.listens() == Some(false) {
             signs = signs.child(view::text("").icon(Icon::MicrophoneOff));
         }
@@ -203,6 +234,9 @@ impl Page {
         if let Some(wifi) = self.wifi.row() {
             parts = parts.child(wifi?).child(view::separator());
         }
+        if let Some(sound) = self.sound.part() {
+            parts = parts.child(sound).child(view::separator());
+        }
         if let Some(listens) = self.listens() {
             let switch = view::switch("", listens, Message::Listens);
             let microphone = view::text("Microphone").icon(Icon::Microphone).grow(1.0);
@@ -210,13 +244,14 @@ impl Page {
                 parts.row(|row| row.align(CrossAlign::Center).child(microphone).child(switch)).child(view::separator());
         }
         // Each as wide whatever it says, so that none goes from where the user looks.
+        let wide = (WIDE - 1.0) / 2.0;
         let button = |power, icon, [asks, does]: [&str; 2]| {
             let (says, variant) = match self.power {
                 Asks::Once(pressed, _) if pressed == power => ("Press again", ButtonVariant::Danger),
                 Asks::Twice(pressed) if pressed == power => (does, ButtonVariant::Secondary),
                 _ => (asks, ButtonVariant::Secondary),
             };
-            view::button(says, Message::Press(power)).icon(icon).variant(variant).build().width_units(15.5)
+            view::button(says, Message::Press(power)).icon(icon).variant(variant).build().width_units(wide)
         };
         let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Restarting"]);
         let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Switching off"]);
@@ -233,10 +268,11 @@ impl Page {
         Ok(page.child(self.wifi.page().unwrap_or_else(|| self.parts())?).build())
     }
 
-    /// Does what the user says of the microphone or the power, or whether it is open.
+    /// Does what the user says of the sound, the microphone or the power, or whether it is open.
     fn does(&mut self, message: Message) {
         match message {
             Message::Opens(open) => self.menu.opens(open),
+            Message::Sound(message) => self.sound.update(message),
             Message::Listens(listens) => self.voice.mute(!listens),
             Message::Press(power) => match self.power {
                 Asks::Once(pressed, at) if pressed == power => {
@@ -255,10 +291,15 @@ impl Page {
     fn told(&mut self, said: Told) -> bool {
         match said {
             Told::Reply(Request::Wifi(asked), reply) => return self.wifi.told(asked, reply),
-            Told::Reply(_, Reply::Refused) => self.power = Asks::Refused,
-            Told::Reply(..) => {}
-            Told::Network(event) => self.wifi.hears(event),
-            Told::Lagged => self.wifi.begins_anew(),
+            Told::Reply(Request::Power(_), Reply::Refused) => self.power = Asks::Refused,
+            Told::Event(Event::Network(event)) => self.wifi.hears(event),
+            Told::Event(Event::Sound(event)) => self.sound.hears(event),
+            Told::Reply(..) | Told::Event(_) => {}
+            Told::Lagged => {
+                self.wifi.begins_anew();
+                self.sound.begins_anew();
+            }
+            Told::Turn(turn) => self.sound.turns(turn),
         }
         false
     }
@@ -278,6 +319,7 @@ impl App for Page {
             self.wifi.closes();
         }
         let was_open = self.open;
+        let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -288,9 +330,12 @@ impl App for Page {
                 turns && open
             }
             // What came right behind the Escape that closed it.
-            Message::Wifi(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => return,
+            Message::Wifi(_) | Message::Sound(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => {
+                return;
+            }
             // What was pressed twice was not chosen on the page that came by the first.
-            Message::Wifi(message) if message.is_press() && self.came.is_some_and(|at| at.elapsed() < TWICE) => return,
+            Message::Sound(_) | Message::Listens(_) if just_came => return,
+            Message::Wifi(message) if message.is_press() && just_came => return,
             Message::Wifi(message) => self.wifi.update(message),
             message => return self.does(message),
         };
@@ -314,6 +359,8 @@ impl App for Page {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use panels::{Kept, Layout, Rect, Target};
     use s4_conduit::s4_protocol::{Document, Route};
 
@@ -325,8 +372,8 @@ mod tests {
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
         let [open, closed, alone] = [true, false, false].map(AtomicBool::new);
         let menu = Arc::new(Menu { open, closed, alone, says, wake });
-        let wifi = Wifi::new(asks.clone());
-        (Page { menu, said, voice, asks, open: true, came: None, wifi, power: Asks::Nothing }, asked)
+        let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
+        (Page { menu, said, voice, asks, open: true, came: None, wifi, sound, power: Asks::Nothing }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {
@@ -340,6 +387,25 @@ mod tests {
         let view = Layout::new(&document, MENU).clear().draw(&mut Kept::default());
         assert!(!view.cut());
         view.targets().to_vec()
+    }
+
+    /// Of all characters, each that shows as itself has a glyph of its own, but for those that are boxes.
+    #[test]
+    fn no_character_shows_as_another() {
+        let glyph = |c: char| {
+            let quad = panels::quads(c.encode_utf8(&mut [0; 4]), 1.0, [0.0; 2], [0; 4]).next()?;
+            Some(quad.uv.as_flattened().iter().map(|at| at.to_bits()).collect::<Vec<_>>())
+        };
+        let of_box = glyph('\u{fffd}');
+        let mut glyphs = HashMap::from([(None, ' ')]);
+        for c in ('!'..=char::MAX).filter(|&c| !is_false(c)) {
+            let of = glyph(c);
+            if of != of_box
+                && let Some(other) = glyphs.insert(of, c)
+            {
+                panic!("{c:?} looks like {other:?}");
+            }
+        }
     }
 
     /// Restart and switch off each take a second press of the same, not at once, and once: the first alone is

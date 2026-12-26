@@ -59,7 +59,7 @@ licences = ["support/s4-conduit/AGPL-3.0.txt"]
 
 [app.shell]
 package = "qdos-shell"
-grants = ["display", "gpu", "glasses", "input", "power", "wifi"]
+grants = ["display", "gpu", "glasses", "input", "power", "wifi", "loudness"]
 # As in shell.toml.
 musl = true
 optional = true

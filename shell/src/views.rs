@@ -121,7 +121,7 @@ use std::{
 
 use models::Pose;
 use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, Target, View, Way};
-use qdos::{Reply, Request, network};
+use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -310,6 +310,22 @@ pub enum Typed {
     Speak(Language),
     /// What opens the shell's own menu, or closes it.
     Menu,
+    /// What is for the sound, whatever the other keys are for.
+    Sound(Turn),
+}
+
+/// What a key for the sound does with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// By a press, or a `repeat` of it, which goes less far.
+    Louder {
+        repeat: bool,
+    },
+    Quieter {
+        repeat: bool,
+    },
+    /// Mutes it, or has it heard again.
+    Mutes,
 }
 
 impl Typed {
@@ -771,10 +787,11 @@ impl Views {
         }
     }
 
-    /// Tells the menu what the system tells of the network: nothing is so any more if that is `None`, and comes anew.
-    pub fn network(&self, event: Option<network::Event>) {
+    /// Tells the menu what the system tells, which takes what is about the network and the sound: nothing is so any
+    /// more if that is `None`, and comes anew.
+    pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
-            own.menu.says(event.map_or(Told::Lagged, Told::Network));
+            own.menu.says(event.map_or(Told::Lagged, Told::Event));
         }
     }
 
@@ -855,6 +872,7 @@ impl Views {
                 Some(own) => own.menu.opens(false),
                 None => self.opens_menu(),
             },
+            Typed::Sound(turn) => self.menu.iter().for_each(|own| own.menu.says(Told::Turn(turn))),
         }
     }
 
@@ -2163,7 +2181,7 @@ impl Viewer {
                 Typed::Speak(language) => self.speak(language, now),
                 // Done ends the typing as Escape does, but keeps the words that show.
                 Typed::Key { key: Key::Escape, .. } => self.keep_heard(now),
-                Typed::Key { .. } | Typed::Menu => {}
+                Typed::Key { .. } | Typed::Menu | Typed::Sound(_) => {}
             }
         }
         self.does(client, now, false, |Laid { layout, view, .. }, kept| {
@@ -2657,7 +2675,7 @@ pub(crate) mod tests {
     use glasses::Quat;
     use models::{Detail, Material};
     use panels::DIP;
-    use qdos::wifi;
+    use qdos::{sound, wifi};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -6011,13 +6029,33 @@ pub(crate) mod tests {
 
     /// Tells `views` of a radio, connected or not.
     fn has_radio(views: &Views, connected: bool) {
-        use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
+        use qdos::network::{Event, InterfaceInfo, InterfaceKind, LinkState};
+        let hears = |event| views.hears(Some(qdos::Event::Network(event)));
         let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
         let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
-        views.network(Some(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 })));
+        hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }));
         if connected {
-            views.network(Some(Event::Connected { interface }));
+            hears(Event::Connected { interface });
         }
+    }
+
+    /// The same, with a radio, the glasses' sound card and one that can't be set, or all muted and a third there.
+    pub(crate) fn sound_menu(open: bool, muted: bool, keys: &[Key]) -> Shown {
+        use sound::Event::{Muted, Output};
+        let (mut two, _) = with_menu();
+        has_radio(&two.views, true);
+        let glasses = Some("1-1".into());
+        let cards =
+            [(2, "USB Audio", None, Some(30)), (0, "HDMI", None, None), (4, "Glasses Audio", glasses, Some(45))];
+        let cards = cards.map(|(card, name, glasses, percent)| {
+            let loudness = percent.map(|percent: u8| percent.try_into().unwrap());
+            let can_be_silent = glasses.is_some();
+            Output(sound::Output { card, name: name.into(), glasses, loudness, can_be_silent })
+        });
+        for event in cards.into_iter().skip(usize::from(!muted)).chain([Muted(muted)]) {
+            two.views.hears(Some(Event::Sound(event)));
+        }
+        menu_of(&mut two, open, Some(true), keys, wifi::Failure::NoRadio)
     }
 
     /// Does the system's part for the menu's Wi-Fi: some networks are heard, one of them joined, and none is joined
@@ -6088,6 +6126,45 @@ pub(crate) mod tests {
         }
         for shows in [open, open, closed] {
             assert_eq!(press(&[Key::Escape]), (vec![], shows));
+        }
+    }
+
+    /// Each press on a card's + goes a step from what the system told last.
+    #[test]
+    fn a_card_gets_louder_with_each_press() {
+        let (mut two, _) = with_menu();
+        let output = |percent: u8| {
+            let (name, loudness) = ("USB Audio".into(), percent.try_into().ok());
+            Some(Event::Sound(sound::Event::Output(sound::Output {
+                card: 2,
+                name,
+                glasses: None,
+                loudness,
+                can_be_silent: true,
+            })))
+        };
+        let waits = |two: &mut Two| {
+            let since = Instant::now();
+            two.until(|_, _| since.elapsed() > 2 * HELD);
+        };
+        two.views.hears(Some(Event::Sound(sound::Event::Muted(false))));
+        two.views.hears(output(45));
+        two.views.typed(0, Typed::Menu);
+        shows_menu(&mut two, true);
+        two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
+        for percent in [50, 55, 60] {
+            two.keys(0, &[Key::Enter]);
+            waits(&mut two);
+            let mut asked = Vec::new();
+            let asks = two.views.asks(|request| {
+                asked.push(request);
+                Ok::<_, ()>(1)
+            });
+            asks.unwrap();
+            let [Request::Sound(sound::Request::Loudness { card: 2, to })] = asked[..] else { panic!("{asked:?}") };
+            assert_eq!(u8::from(to), percent);
+            two.views.hears(output(percent));
+            waits(&mut two);
         }
     }
 
