@@ -819,8 +819,8 @@ time through a restart, until an honest answer.
 The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
 there are none, no radio listens. Then each wireless interface listens on every channel that the
 rules for the radio leave open, until a known network is heard, with a wait between two looks of
-1 s and up to 32 s. It tries the strongest three access points of known networks, and is configured as
-an Ethernet interface is once one let it in. When that connection ends, the interface is taken
+1 s and up to 32 s. It tries the strongest three access points of each known network, and is
+configured as an Ethernet interface is once one let it in. When that connection ends, the interface is taken
 down, so that no address of the network is left, and listens again. Only networks with a WPA2
 password count, as nothing would prove that an open one is ours. A radio that listens sends
 nothing, so nobody learns that we are there. The log never names a network, as that would tell

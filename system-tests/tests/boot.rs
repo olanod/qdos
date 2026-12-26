@@ -341,9 +341,9 @@ fn a_cable_is_pulled_and_plugged_in() {
 /// Of two simulated radios one is an access point, out of the system's sight. Once the system
 /// knows its network it joins that with the other, gets an address, and stays in it as the access
 /// point changes the key of its frames to all. Once the access point is stopped it is out of the
-/// network, has no address of it any more, and joins it again as that is back. It doesn't listen before, and doesn't join
-/// an access point with the network's name that lacks its password. Its log never has the
-/// password, or the key made of it.
+/// network, has no address of it any more, and joins it again as that is back. It doesn't
+/// listen before, and doesn't join an access point with the network's name that lacks its
+/// password, but the next one. Its log never has the password, or the key made of it.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn a_known_network_is_joined() {
@@ -351,7 +351,7 @@ fn a_known_network_is_joined() {
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
-    let both = ["wlan1: AP-ENABLED", "granted: got: interface wlan0"];
+    let both = ["wlan2: AP-ENABLED", "granted: got: interface wlan0"];
     let heard = ["wlan0: listens for 1 known network(s)", "wlan0: 1 network(s) heard, a known one among them, at -"];
     let joined = [
         "wlan0: joined a known network",
@@ -367,7 +367,7 @@ fn a_known_network_is_joined() {
     // In the first boot the system gets to know the network, for the next ones.
     for (boot, password, wanted) in [
         (0, "", vec![]),
-        (1, "", [&heard[..], &joined].concat()),
+        (1, "", [&heard[..], &refused, &joined].concat()),
         (2, "password=another-one", [&heard[..], &refused].concat()),
     ] {
         let words = format!("rdinit=/apps/granted {password}");
@@ -375,7 +375,8 @@ fn a_known_network_is_joined() {
         let wanted = [&both, &wanted[..]].concat();
         if vm.booted() {
             // A look takes 4 s, and two are needed if the first begins before the access point opens.
-            vm.wait_until(Duration::from_secs(30), |log| wanted.iter().all(|line| log.contains(line)));
+            // One that lacks the password takes 5 s.
+            vm.wait_until(Duration::from_secs(45), |log| wanted.iter().all(|line| log.contains(line)));
             if boot == 1 {
                 let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
                 vm.wait_until(Duration::from_secs(40), stopped);

@@ -55,7 +55,7 @@ const READ: Duration = Duration::from_secs(5);
 /// How many entries of a scan are read, the strongest: the kernel keeps up to 1000.
 const ENTRIES_MAX: usize = 512;
 
-/// How many access points of the networks that we know are tried after one look, the strongest:
+/// How many access points of each network that we know are tried after one look, the strongest:
 /// anyone can take the name, and each takes up to 20 s to fail.
 const TRIES: usize = 3;
 
@@ -127,10 +127,21 @@ async fn attend(info: InterfaceInfo, mut known: watch::Receiver<Vec<Name>>) {
     }
 }
 
+/// Leaves the first `TRIES` of each network.
+fn keep_first(known: &mut Vec<Heard>) {
+    let mut tries = HashMap::new();
+    known.retain(|heard| {
+        let tries = tries.entry(heard.network.clone()).or_insert(0);
+        *tries += 1;
+        *tries <= TRIES
+    });
+}
+
 /// Joins the first of the networks that can be, and returns once we are out of it, with how long
 /// we were in it.
-async fn join_one(info: &InterfaceInfo, known: Vec<Heard>) -> Duration {
-    for Heard { network, access_point } in known.into_iter().take(TRIES) {
+async fn join_one(info: &InterfaceInfo, mut known: Vec<Heard>) -> Duration {
+    keep_first(&mut known);
+    for Heard { network, access_point } in known {
         // A task of its own, as above.
         let joined = tokio::spawn(join(info.clone(), network.name, access_point)).await;
         let Ended { after, why } = joined.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) });
@@ -312,6 +323,19 @@ mod tests {
         assert!(!is_known(b"two", Security::Open));
         assert!(!is_known(b"two", Security::Other));
         assert!(!is_known(b"three", Security::Wpa2));
+    }
+
+    /// Many of one name leave the others their chance.
+    #[test]
+    fn a_few_access_points_of_each_network_are_tried() {
+        let of = |name: &[u8], signal| {
+            let name = Name::try_from(name.to_vec()).unwrap();
+            Heard { network: Network { name, security: Security::Wpa2 }, access_point: heard(vec![], signal) }
+        };
+        let mut known: Vec<_> = (0..5).map(|n| of(b"one", -n)).chain([of(b"two", -5), of(b"one", -6)]).collect();
+        keep_first(&mut known);
+        let signals: Vec<_> = known.iter().map(|heard| heard.access_point.signal).collect();
+        assert_eq!(signals, [0, -1, -2, -5]);
     }
 
     #[test]

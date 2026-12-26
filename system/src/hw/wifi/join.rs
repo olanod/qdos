@@ -67,11 +67,11 @@ pub async fn join(info: InterfaceInfo, name: Name, to: AccessPoint) -> Ended {
 async fn stay(info: &InterfaceInfo, name: Name, to: AccessPoint, since: &mut Option<Instant>) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
+    // The connection before took it down, and a socket of an interface that is down fails.
+    set_link_up(info.index).await?;
     // Both before we connect, so that nothing is missed.
     let changes = nl80211.changes()?;
     let frames = AsyncFd::new(packet::bind(SocketType::RAW, EAPOL, info.index)?)?;
-    // The connection before took it down.
-    set_link_up(info.index).await?;
     link::set_dormant(info.index).await?;
     let key = network_key(name.clone()).await?;
     let process = Confined::start(&format!("wifi-join-{}", info.name), ID, &[JOIN])?;
@@ -129,14 +129,13 @@ impl Connection<'_> {
         }
     }
 
-    /// Ends it, if it hasn't ended, and waits until the driver has, before that is asked for more.
+    /// Ends it, or the try, and waits until the driver has, before that is asked for more.
     async fn end(&mut self) {
-        if !self.connected {
-            return;
-        }
         let ended = async {
             self.nl80211.disconnect().await?;
-            while !matches!(self.changes.next().await?, Change::Ended(_)) {}
+            while self.connected {
+                self.connected = !matches!(self.changes.next().await?, Change::Ended(_));
+            }
             Ok(())
         };
         let ended = timeout(DISCONNECT, ended).await;

@@ -733,8 +733,8 @@ enum AtReady {
     Hang,
 }
 
-/// Opens an access point on `wlan1` once that is there, out of the system's
-/// sight, then becomes the system: only what starts before that has the rights for it.
+/// Opens an access point on the radio of `wlan1` once that is there, out of the system's
+/// sight, and before it an impostor, with its name and another password, then becomes the system: only what starts before that has the rights for it.
 /// The access point has the password `password` on the kernel command line, or that of the
 /// system. Returns why it failed.
 fn first() -> std::io::Error {
@@ -743,7 +743,9 @@ fn first() -> std::io::Error {
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
+    let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     let written = fs::write("/access-point.conf", access_point)
+        .and_then(|()| fs::write("/impostor.conf", impostor))
         .and_then(|()| fs::write("/dhcp-server.conf", include_str!("dhcp-server.conf")));
     if let Err(e) = written {
         return e;
@@ -763,8 +765,10 @@ fn first() -> std::io::Error {
 /// each lease it announces an IPv6 router. Prints the system's addresses in its network before
 /// it stops and after, as `addresses …: …`.
 fn open_access_point() -> std::io::Result<()> {
-    let open = || Command::new("/usr/sbin/hostapd").arg("/access-point.conf").spawn();
-    let (mut server, mut access_point) = (serve_addresses()?, open()?);
+    let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
+    // As strong as the other, but its interface is older, so it is heard and tried first.
+    open("/impostor.conf")?;
+    let (mut server, mut access_point) = (serve_addresses()?, open("/access-point.conf")?);
     let mut leases = 0;
     for line in BufReader::new(server.stderr.take().unwrap()).lines() {
         let line = line?;
@@ -784,7 +788,7 @@ fn open_access_point() -> std::io::Result<()> {
                 thread::sleep(Duration::from_millis(50));
             }
             println!("addresses after it: {}.", addresses()?.join(" "));
-            access_point = open()?;
+            access_point = open("/access-point.conf")?;
         }
     }
     Ok(())
@@ -802,7 +806,7 @@ fn announce_router() -> std::io::Result<()> {
     set_ipv6_unicast_hops(&socket, Some(255))?;
     // What the kernel makes of the address of `wlan0`, 02:00:00:00:00:00.
     let system = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0xff, 0xfe00, 0);
-    let system = SocketAddrV6::new(system, 0, 0, name_to_index(&socket, "wlan1")?);
+    let system = SocketAddrV6::new(system, 0, 0, name_to_index(&socket, "wlan2")?);
     sendto(&socket, &[router, prefix, address].concat(), SendFlags::empty(), &system)?;
     Ok(())
 }
@@ -818,16 +822,17 @@ fn addresses() -> std::io::Result<Vec<String>> {
 /// The password of the access point.
 const PASSWORD: &str = "only for tests";
 
-/// Gives `wlan1` an address, and has a DHCP server give one to who joins.
+/// Gives `wlan2` an address, and has a DHCP server give one to who joins.
 fn serve_addresses() -> std::io::Result<Child> {
-    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan1"]).status()?;
+    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan2"]).status()?;
     if !set.success() {
         return Err(std::io::Error::other(format!("ip: {set}")));
     }
     Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).stderr(Stdio::piped()).spawn()
 }
 
-/// Gets a network namespace of its own, and moves the radio of `wlan1` there.
+/// Gets a network namespace of its own, moves the radio of `wlan1` there, and gives it a second
+/// interface, `wlan2`.
 fn move_radio() -> std::io::Result<()> {
     // `/sys` and `/proc` are mounted, and the radios' driver loaded, by the system.
     let radio = loop {
@@ -844,7 +849,12 @@ fn move_radio() -> std::io::Result<()> {
     // SAFETY: a system call alone.
     unsafe { iw.pre_exec(move || Ok(move_into_link_name_space(old.as_fd(), None)?)) };
     let moved = iw.status()?;
-    if moved.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {moved}"))) }
+    if !moved.success() {
+        return Err(std::io::Error::other(format!("iw: {moved}")));
+    }
+    let add = ["dev", "wlan1", "interface", "add", "wlan2", "type", "managed", "addr", "02:00:00:00:02:00"];
+    let added = Command::new("/usr/sbin/iw").args(add).status()?;
+    if added.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {added}"))) }
 }
 
 /// Has the system know the network from its next boot on: writes its file of the passwords, with
