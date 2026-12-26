@@ -2,11 +2,11 @@
 //! as its device's file, read-only. They go to the view on the panel ahead, or
 //! the one typed in, whose thread does what they ask (`views`, `panels::Key`).
 //!
-//! The kernel repeats a key that is held, which is then what `Key::repeated` says. The
-//! characters are those of a layout, US or Colemak-DH, which Meta+Space switches for all
-//! keyboards at once. With Ctrl, Alt or Meta down, no other key is one of these, so Alt+Tab is
-//! not Tab; but Ctrl+Z takes back what the user said last, Ctrl+Space has them speak, with Shift
-//! in the other language, and Meta+S opens the shell's own menu, or closes it.
+//! The kernel repeats a key that is held, which is then what `Key::repeated` says, if its press was that key's
+//! too, and not a shortcut whose Ctrl or Meta was let go first. The characters are those of a layout, US or
+//! Colemak-DH, which Meta+Space switches for all keyboards at once. With Ctrl, Alt or Meta down, no other key is
+//! one of these, so Alt+Tab is not Tab; but Ctrl+Z takes back what the user said last, Ctrl+Space has them speak,
+//! with Shift in the other language, and Meta+S opens the shell's own menu, or closes it.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -28,6 +28,8 @@ struct Keyboard {
     file: OwnedFd,
     /// The `MODIFIERS` down.
     held: u8,
+    /// The key pressed last, if that press was a shortcut.
+    shortcut: Option<u16>,
 }
 
 impl Keyboards {
@@ -37,7 +39,7 @@ impl Keyboards {
         if info.kind == DeviceKind::Keyboard {
             self.remove(info.id);
             eprintln!("Keyboard {:?}: its keys go to the panel ahead", info.name);
-            self.keyboards.push(Keyboard { id: info.id, file, held: 0 });
+            self.keyboards.push(Keyboard { id: info.id, file, held: 0, shortcut: None });
         }
     }
 
@@ -114,6 +116,11 @@ impl Keyboard {
         let (shift, repeat) = (self.held & SHIFT != 0, state == KeyState::Repeat);
         let only = |modifier: u8| self.held & modifier != 0 && self.held & !modifier == 0;
         let pressed = state == KeyState::Pressed;
+        if pressed {
+            self.shortcut = (self.held & !SHIFT != 0).then_some(event.code);
+        } else if repeat && self.shortcut == Some(event.code) {
+            return None;
+        }
         let key = match event.code {
             codes::KEY_SPACE if pressed && only(META) => {
                 *keymap = keymap.other();
@@ -163,7 +170,7 @@ mod tests {
     }
 
     fn keyboard() -> Keyboard {
-        Keyboard { id: DeviceId(1), file: pipe().0, held: 0 }
+        Keyboard { id: DeviceId(1), file: pipe().0, held: 0, shortcut: None }
     }
 
     /// What a keyboard makes of key `events`, presses (1), repeats (2) and releases (0),
@@ -230,6 +237,27 @@ mod tests {
         assert_eq!(typed(&mut keyboard(), &[&[(codes::KEY_RIGHTCTRL, 1)], &z[..]].concat()), [Key::Undo]);
         let both = [(codes::KEY_LEFTCTRL, 1), (codes::KEY_LEFTSHIFT, 1)];
         assert_eq!(typed(&mut keyboard(), &[&both, &z[..]].concat()), []);
+    }
+
+    /// A key held on after a shortcut, whose Ctrl, Alt or Meta was let go first, types nothing until it is pressed
+    /// anew.
+    #[test]
+    fn a_shortcut_held_on_types_nothing() {
+        for modifier in [codes::KEY_LEFTCTRL, codes::KEY_LEFTALT, codes::KEY_LEFTMETA] {
+            let (mut keyboard, mut keymap) = (keyboard(), Keymap::default());
+            let mut key = |code, value| keyboard.key(event(codes::EV_KEY, code, value), &mut keymap);
+            for code in [codes::KEY_S, codes::KEY_Z, codes::KEY_BACKSPACE] {
+                key(modifier, 1);
+                key(code, 1);
+                key(modifier, 0);
+                for value in [2, 2, 0] {
+                    assert_eq!(key(code, value), None);
+                }
+                for value in [1, 2] {
+                    assert!(matches!(key(code, value), Some(Typed::Key { .. })));
+                }
+            }
+        }
     }
 
     /// Ctrl+Space has the user speak, with either Shift in the other language, once a press, and with
