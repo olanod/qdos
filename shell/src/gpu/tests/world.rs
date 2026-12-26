@@ -1246,7 +1246,7 @@ fn the_sharp_one_shows_as_in_one_frame() {
     let [width, height] = [2560, 720];
     let nothing = Panels::default();
     let scene =
-        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), 0.86, Some([width, height]), &nothing) };
+        Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), 0.91, Some([width, height]), &nothing) };
     hung(&card, &gpu, &scene, &world);
     let (dmabuf, frame, shows) = dumb(&card, width, height);
     let mut target = gpu.target(dmabuf, frame.size, width, height, frame.pitch).unwrap();
@@ -1281,7 +1281,7 @@ fn the_sharp_one_shows_as_in_one_frame() {
         drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
         all().filter(|&(x, y)| is_sharp(x, y)).count()
     };
-    let [there, nearer, _, back, again] = [0.86, 0.82, 0.7, 0.82, 0.86].map(sharp_by);
+    let [there, nearer, _, back, again] = [0.91, 0.87, 0.7, 0.87, 0.91].map(sharp_by);
     assert!(nearer > there && nearer > back + 20_000 && again == there, "{there}, {nearer}, {back}, {again}");
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     // Behind the panels it is missing, until the world gives way.

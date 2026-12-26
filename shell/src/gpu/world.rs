@@ -76,9 +76,10 @@ const FADES: f32 = 0.1;
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
 /// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
-/// it, and how much it may take up to become so: at 0.25 that takes the A733's GPU 1.9 ms a frame more, and
-/// longer by as much as it is larger. Between the two it stays as it is, as what moves may go to and fro.
-const FILLS: [f32; 2] = [0.32, 0.28];
+/// it, and how much it may take up to become so: at 0.23 that takes the A733's GPU 1.5 to 2.3 ms a frame more, of the
+/// 2 to 3 that a world leaves it, and longer the larger it is. Between the two it stays as it is, as what moves may go to
+/// and fro.
+const FILLS: [f32; 2] = [0.28, 0.25];
 /// The most things that a world draws, and the most corners and triangles of all of them together.
 /// It is an outer limit and no promise of 60 frames a second: five agents of 48,000 triangles take the
 /// A733's GPU some 2 ms a frame, but as many that all face the eye, each a few pixels large, take 6, and
