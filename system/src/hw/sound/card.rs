@@ -114,8 +114,7 @@ async fn set_again(
                 Ok(()) => {
                     to = *target.borrow_and_update();
                     if now == to {
-                        // What others set is right, and may need the switches.
-                        mixer.switch(now > 0)?;
+                        mixer.settle(now)?;
                     }
                 }
                 Err(_) => return Ok(()),
@@ -254,8 +253,13 @@ impl<C: Levels> Mixer<C> {
         self.volumes.iter().map(|(.., value)| *value).collect()
     }
 
-    /// How loud it is, if a volume has another value than we set. If one of several was changed, all get as
-    /// loud as the least, as one number is to be true of all, and none louder by it.
+    /// Leaves the volumes as others set them, which may need the switches. But what is to be silent is.
+    fn settle(&mut self, percent: u8) -> rusty_alsa::Result<()> {
+        if percent > 0 { self.switch(true) } else { self.set(0) }
+    }
+
+    /// How loud it is, if a volume has another value than we set. Of several it is the least: they are all set
+    /// to that at the next change, and none is to get louder by it.
     fn set_by_others(&mut self) -> rusty_alsa::Result<Option<u8>> {
         let mut is_changed = false;
         for (control, _, value) in &mut self.volumes {
@@ -264,11 +268,7 @@ impl<C: Levels> Mixer<C> {
             *value = is;
         }
         let least = self.volumes.iter().map(|(_, volume, value)| volume.percent(*value)).min();
-        let Some(least) = least.filter(|_| is_changed) else { return Ok(None) };
-        if self.volumes.len() > 1 {
-            self.set_volumes(least)?;
-        }
-        Ok(Some(least))
+        Ok(least.filter(|_| is_changed))
     }
 }
 
@@ -282,16 +282,19 @@ fn that_play<'a>(sources: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
-/// `Headset` too, by which the kernel can mean its microphone. `Line Out` isn't one.
+/// `Headset` alone too, by which the kernel can mean its microphone.
 fn may_be_input(source: &str) -> bool {
-    const INPUTS: [&str; 14] = [
-        "Aux", "Beep", "Bypass", "CD", "Headset", "IEC958", "In", "Input", "Mic", "Microphone", "Monitor", "Phone", "Sidetone",
-        "Tuner",
-    ];
-    // Such as `Mic1`.
-    let words = || source.split(' ').map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit()));
-    let has = |name: &str| words().any(|word| word.eq_ignore_ascii_case(name));
-    INPUTS.into_iter().any(has) || has("Line") && !has("Out")
+    const INPUTS: [&str; 13] =
+        ["Aux", "Beep", "Bypass", "CD", "IEC958", "In", "Input", "Mic", "Microphone", "Monitor", "Phone", "Sidetone", "Tuner"];
+    // Those that are an input, unless they are said to be a way out, such as `Line Out`.
+    const EITHER: [&str; 2] = ["Headset", "Line"];
+    const WAYS_OUT: [&str; 4] = ["Earphone", "Headphone", "Out", "Speaker"];
+    let has = |names: &[&str]| {
+        let mut words = source.split(|c: char| !c.is_alphanumeric());
+        // Such as `Mic1`.
+        words.any(|word| names.iter().any(|name| word.trim_end_matches(|c: char| c.is_ascii_digit()).eq_ignore_ascii_case(name)))
+    };
+    has(&INPUTS) || has(&EITHER) && !has(&WAYS_OUT)
 }
 
 #[cfg(test)]
@@ -347,11 +350,21 @@ mod tests {
         assert_eq!(mixer.set_by_others(), Ok(None));
         mixer.controls.values.borrow_mut()[0] = 100;
         assert_eq!(mixer.set_by_others(), Ok(Some(50)));
-        assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1]);
-        mixer.controls.values.borrow_mut()[1] = 20;
-        assert_eq!(mixer.set_by_others(), Ok(Some(20)));
-        assert_eq!(*mixer.controls.values.borrow(), [20, 20, 1]);
         assert_eq!(mixer.set_by_others(), Ok(None));
+        mixer.settle(50).unwrap();
+        assert_eq!(*mixer.controls.values.borrow(), [100, 50, 1], "it is left as it was set");
+        mixer.set(52).unwrap();
+        assert_eq!(*mixer.controls.values.borrow(), [52, 52, 1]);
+    }
+
+    #[test]
+    fn what_is_silent_stays_so_whatever_others_set() {
+        let mut mixer = mixer();
+        mixer.set(0).unwrap();
+        *mixer.controls.values.borrow_mut() = vec![40, 0, 1];
+        assert_eq!(mixer.set_by_others(), Ok(Some(0)));
+        mixer.settle(0).unwrap();
+        assert_eq!(*mixer.controls.values.borrow(), [0, 0, 0]);
     }
 
     /// One that can't be set keeps no other from it, and is tried again until its card is silent.
@@ -376,9 +389,12 @@ mod tests {
     fn only_what_plays_is_set() {
         assert_eq!(that_play(&["Speaker", "PCM", "Master"]), ["Master"]);
         assert_eq!(that_play(&["Headset", "Speaker", "PCM"]), ["PCM"]);
-        let out = ["Speaker", "Headphone", "Line Out", "Microsoft LifeChat", "Audio Output Volume Control"];
+        let out = ["Speaker", "Headphone", "Line Out", "Microsoft LifeChat", "Headset Earphone", "Audio Output Volume Control"];
         assert_eq!(that_play(&out), out);
-        let inputs = ["Mic", "Front Mic", "Mic1", "microphone", "Sidetone", "Headset", "Line", "Line 1 In", "CD", "Digital In", "Phone"];
-        assert!(that_play(&inputs).is_empty(), "{:?}", that_play(&inputs));
+        let inputs = [
+            "Mic", "Front Mic", "Mic1", "Mic-In", "Mic/Line", "microphone", "Headset Mic Out", "Sidetone", "Headset", "Line",
+            "Line 1 In", "CD", "Digital In", "Phone",
+        ];
+        assert_eq!(that_play(&inputs), [""; 0]);
     }
 }

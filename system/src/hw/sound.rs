@@ -33,9 +33,10 @@ use crate::{app::AboutSound, bus::Bus};
 
 /// Where sysfs lists the sound cards and their nodes.
 const CLASS: &str = "/sys/class/sound";
-/// Where what the user set is kept, and as what.
+/// Where what the user set is kept, and as what, with the number of its format: one of another format
+/// isn't damaged.
 const DIR: &str = "/qdos/sound";
-const NAME: &str = "loudness";
+const NAME: &str = "loudness-1";
 /// How loud a card is that was never set, of 100: quiet, as nobody knows yet how loud it can be.
 const FIRST: u8 = 30;
 /// The most cards whose loudness is kept, far more than a user has.
