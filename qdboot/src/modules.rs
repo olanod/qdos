@@ -79,7 +79,7 @@ impl Selection {
         }
         let unknown: Vec<&str> = wanted.iter().map(|m| &**m).filter(|m| !deps.contains_key(*m)).collect();
         if !unknown.is_empty() {
-            return Err(format!("not in the kernel's modules.dep: {}", unknown.join(", ")));
+            return Err(format!("not in the kernel's modules.dep, nor an `extra_module`: {}", unknown.join(", ")));
         }
         let mut selection = Selection { dir, modules: Vec::new() };
         let mut seen = HashSet::new();
@@ -237,7 +237,7 @@ kernel/b.ko.gz: kernel/a.ko.gz
     #[test]
     fn unknown_names() {
         let err = select(&["btrfs", "virtio_gpo", "usb_storag"]).err().unwrap();
-        assert_eq!(err, "not in the kernel's modules.dep: virtio_gpo, usb_storag");
+        assert_eq!(err, "not in the kernel's modules.dep, nor an `extra_module`: virtio_gpo, usb_storag");
     }
 
     #[test]

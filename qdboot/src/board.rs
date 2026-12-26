@@ -93,8 +93,8 @@ impl BuiltFile {
     }
 }
 
-/// The `module_file` or the `extra_module` table, whose names are module names: two that the kernel reads as
-/// one are an error.
+/// The `module_file` or the `extra_module` table, whose names are module names: two that
+/// the kernel reads as one are an error.
 fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Module, BuiltFile>, D::Error> {
     let mut files = BTreeMap::new();
     for (name, file) in BTreeMap::<String, BuiltFile>::deserialize(deserializer)? {
@@ -496,6 +496,13 @@ impl Board {
                 &**name
             )));
         }
+        if let Some(name) = board.module_files.keys().find(|name| board.extra_modules.contains_key(name)) {
+            return Err(io::Error::other(format!(
+                "{}: {} is both a `module_file` and an `extra_module`",
+                profile.display(),
+                &**name
+            )));
+        }
         Ok(board)
     }
 }
@@ -641,6 +648,10 @@ mod tests {
             (format!("{X86}companion_firmware = {{ bin = \"t4-s3\" }}\n"), "missing field `flash_mib`"),
             (format!("{BOOT}{}", module_file("btrfs", "b.ko")), "a module file for btrfs, which `modules` does not list"),
             (format!("{LOADS}{}{}", module_file("usb-storage", "a.ko"), module_file("usb_storage", "b.ko")), "two module files for usb_storage"),
+            (
+                format!("{LOADS}{0}{1}", module_file("usb-storage", "a.ko"), module_file("usb_storage", "a.ko").replace("module_file", "extra_module")),
+                "usb_storage is both a `module_file` and an `extra_module`",
+            ),
             (format!("{LOADS}{}", module_file("usb/storage", "a.ko")), "\"usb/storage\" is not a module name"),
         ] {
             let err = load("refused", &text).err().unwrap().to_string();
