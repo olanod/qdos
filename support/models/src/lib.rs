@@ -51,7 +51,7 @@ pub mod limits;
 mod tests;
 
 use alloc::{string::String, vec, vec::Vec};
-use core::f32::consts::FRAC_PI_2;
+use core::f32::consts::{FRAC_PI_2, SQRT_2};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -197,6 +197,11 @@ pub enum Detail {
 /// A rectangle, in the frame of its groups' part, that shows a view as seen from in front. It
 /// has groups, all on one part, that lie flat in it, and their outline cuts the view; in a detail
 /// without any of them no view shows. Its sides, in metres, are what the view is laid out for.
+///
+/// The view is in its middle, with some room around it: [`screen_around`] says how large a screen is for a view
+/// of some size. How round its corners are is taken from that outline: an outline that has the corners of the
+/// rectangle leaves them square. The view is at most 2.6 times as high as it is wide, and lies behind the screen
+/// by some 17th of its width.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Screen {
     pub name: String,
@@ -204,6 +209,15 @@ pub struct Screen {
     pub corner: [f32; 3],
     pub across: [f32; 3],
     pub down: [f32; 3],
+}
+
+/// How large a [`Screen`] is to be, across and down, for the view on it to have the size `view`, in metres both, if
+/// its corners are `round` by this radius. The shell has it so to about a pixel, a 280th of the width.
+pub fn screen_around(view: [f32; 2], round: f32) -> [f32; 2] {
+    let [width, height] = view;
+    let free = width / 14.0;
+    // The view goes across from where the corners at one side, `free` from the edge, are half round.
+    [width + SQRT_2 * free + (2.0 - SQRT_2) * round, height + 2.0 * free]
 }
 
 /// A movement, by the poses of some parts; the others rest.
