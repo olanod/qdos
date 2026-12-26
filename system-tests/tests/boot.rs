@@ -334,13 +334,13 @@ fn a_cable_is_pulled_and_plugged_in() {
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn an_access_point_opens() {
     let mut vm = boot_two_apps("an_access_point_opens", "rdinit=/apps/granted", &[]);
-    let opens = "wlan1: AP-ENABLED";
+    let (opens, told) = ("wlan1: AP-ENABLED", "granted: got: interface wlan0");
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens));
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens) && log.contains(told));
         vm.end("ctrl-alt-delete");
     }
     vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-    vm.check(&[opens], &["granted: got: interface wlan0"]);
+    vm.check(&[opens], &[told]);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
