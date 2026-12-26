@@ -246,6 +246,14 @@ pub struct Player {
 /// its own time, some 20 ms over USB.
 const DRAINS: Duration = Duration::from_millis(100);
 
+/// To wait on with other files: writable once there is room for a period, or after
+/// [`Player::begin_drain`] once all was heard; or the stream failed.
+impl AsFd for Player {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.file.as_fd()
+    }
+}
+
 impl Player {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other
     /// copy of it does ends.
@@ -316,18 +324,25 @@ impl Player {
     ///
     /// Over USB, the last millisecond of the sound may be missing.
     pub fn drain(&mut self) -> Result<()> {
-        // Of a file that does not block the kernel only begins it, and says so. A stream
-        // that drains is never ready; one that is done, or failed, always is.
-        match sys::drain(&self.stream.file) {
-            Err(Errno::AGAIN) => {}
-            Err(Errno::BADFD) => return Err(Error::Suspended),
-            drained => drained?,
-        }
+        self.begin_drain()?;
         if self.wait(self.drains_in)? {
             self.recover()
         } else {
             self.stop()?;
             Err(Error::Xrun)
+        }
+    }
+
+    /// As [`Player::drain`], without the wait: from here on [`Player::wait`] is for the end, and
+    /// not for room. Then [`Player::recover`] says whether the device is still there. If the
+    /// player could not start, the end never comes.
+    pub fn begin_drain(&mut self) -> Result<()> {
+        // Of a file that does not block the kernel only begins it, and says so. A stream
+        // that drains is never ready; one that is done, or failed, always is.
+        match sys::drain(&self.stream.file) {
+            Err(Errno::AGAIN) => Ok(()),
+            Err(Errno::BADFD) => Err(Error::Suspended),
+            drained => Ok(drained?),
         }
     }
 

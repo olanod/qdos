@@ -353,7 +353,7 @@ impl Server {
                 Ok(None)
             }
             HostCommand::StartEffect { key, request: EffectRequest::Facility { facility, operation, args } }
-                if key.0 == say::KEY =>
+                if key.0 == say::KEY || key.0 == say::KEEP_KEY =>
             {
                 self.say(FacilityCall { call: 0, facility, operation, args })
             }
@@ -388,6 +388,9 @@ impl Server {
                 }
                 if key.0 == say::KEY {
                     self.calls.forget();
+                }
+                if key.0 == say::KEEP_KEY {
+                    self.calls.keeps.forget();
                 }
                 for flow in self.flows.values_mut() {
                     // A reliable one goes on to its end, as S4 has it.

@@ -28,9 +28,9 @@ of the manifest, unless the manifest cannot be read or decoded, or fails the che
 qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
 ends ("Health and the watchdog").
 
-- **As its own user:** uid and gid 1000 for the first in name order, 1001 for the
-  next, and so on: adding or removing an app shifts the others', which own no file
-  yet. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
+- **As its own user:** a uid and gid from 10000 to 59999 that follows from its name alone
+  (`Name::id`), so what it keeps stays its own whatever apps come and go. Two apps with one
+  number fail `apps::check`. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
   equal share of the apps' log rate and burst, so that together their lines cannot
   hold up a stop, and one app's flood holds back no other.
 - **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
@@ -60,9 +60,10 @@ ends ("Health and the watchdog").
   around the panels: the system tells each app that has a conduit to its holder, so that
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
-  an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
+  an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
+  a folder of its own, described below. The events of the
   system, storage, the network and the apps reach every app. Each grant but `power`,
-  `network` and `say` has one holder at most:
+  `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -79,6 +80,14 @@ ends ("Health and the watchdog").
   stream is there, and a holder that passes a copy on trusts the other app with it for
   good: if the holder then starts again, the stream is busy, and comes to it only once
   its card comes anew.
+- `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
+  directory that comes with the event of the root: before that the app cannot know what it
+  kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's
+  alone, so no app gets into another's by path or symlink, and the directory is the top of a
+  mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
+  Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
+  included. An update from a drive is recorded there first, so none can be installed then, not even
+  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -147,7 +156,8 @@ on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
 beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
-hears for it ("Dictation"), and the stand-in with `power`; `stress` runs it with eight
+hears for it ("Dictation"), `speaker` with the grant of that name, which speaks for it ("Speech"),
+and the stand-in with `power`; `stress` runs it with eight
 stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
@@ -439,8 +449,15 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
   the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
-  the glasses that is an app with the grant `say`; nothing speaks there yet, so each text is refused after
-  those 10 seconds.
+  the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
+  the glasses' first. Once they go the text is cut, and each is refused until there are others.
+  An app can have the sound of a short text made ahead by `s4_conduit::keep_sound`:
+  the process has it in memory, on a device also in its folder (the grant `keep`), found by a hash of app, text,
+  voice and model ([kept.rs](../speaker/src/kept.rs)).
+  On a device it says only what is kept, as it makes a sound three times slower than it is heard.
+- **Cores:** where some are faster than others, the shell's frames keep to a fast one, what hears the
+  user to another, and the sound of a text is made on a slow one: at full speed it makes frames late from
+  any other. Other apps, the system and the drivers may still run on each ([cores](../support/cores/src/lib.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

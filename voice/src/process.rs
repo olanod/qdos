@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
 };
 
+use cores::Work;
 use qdos::{
     Event, System, Update,
     sound::{self, StreamInfo, Way},
@@ -42,7 +43,10 @@ pub fn run(connection: OwnedFd, folder: PathBuf, microphones: Microphones) -> Re
     let system = System::connect(connection)?;
     system.ready()?;
     let open: Open = match microphones {
-        Microphones::System => |streams| first(streams, microphone::open),
+        Microphones::System => {
+            cores::keep_to(Work::Hearing);
+            |streams| first(streams, microphone::open)
+        }
         Microphones::Desktop => |_| {
             microphone::of_desktop().inspect_err(|error| eprintln!("the desktop's microphone: {error}")).ok()
         },

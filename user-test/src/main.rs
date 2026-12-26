@@ -13,7 +13,7 @@
 //! `qd.user-test=<app>:<word>` is for the app `<app>` alone. On each conduit it is
 //! given it sends its app's name, and prints each name the app at the other end
 //! sends. Once an interface is connected, or is not any more, it prints what it reaches of
-//! the network.
+//! the network. Given a folder, it tries to get out of it, and counts its runs there.
 
 use std::{
     collections::BTreeMap,
@@ -36,7 +36,7 @@ use qdos::{
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::OFlags,
+    fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
     net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, listen, recv, send, socket,
     },
@@ -366,6 +366,14 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
                 Err(e) => eprintln!("got: {got}; {e}"),
             }
         }
+        Update::Folder { folder, .. } => {
+            eprintln!("got: {got}");
+            escape(&folder);
+            match count_run(&folder) {
+                Ok(before) => eprintln!("read: folder: {before} run(s) before"),
+                Err(e) => eprintln!("read: folder: {e}"),
+            }
+        }
         update => {
             match update {
                 Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(given.devices.remove(&id.0)),
@@ -443,6 +451,7 @@ fn line(update: &Update) -> String {
         Update::Conduit { app, world, .. } => {
             return format!("conduit {app} opened{}", if *world { ", which may show a world" } else { "" });
         }
+        Update::Folder { root, .. } => return rooted(root),
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
         Update::Event(event) => event,
@@ -450,10 +459,7 @@ fn line(update: &Update) -> String {
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
-        Event::Storage(storage::Event::Root(root)) => {
-            read_models();
-            format!("root {} at {}", root.part.name, root.mount_point)
-        }
+        Event::Storage(storage::Event::Root(root)) => rooted(root),
         Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
         Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
@@ -471,6 +477,11 @@ fn line(update: &Update) -> String {
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
+}
+
+fn rooted(root: &storage::MountInfo) -> String {
+    read_models();
+    format!("root {} at {}", root.part.name, root.mount_point)
 }
 
 fn added(device: &input::DeviceInfo) -> String {
@@ -512,6 +523,44 @@ fn read_models() {
         let read = fs::read(&path).map_or_else(|e| e.to_string(), |bytes| format!("{} bytes", bytes.len()));
         eprintln!("read: {}: {read}", path.display());
     }
+}
+
+/// Prints, as `read: folder: …`, the flags of the mount that `folder` is on, and where each way
+/// out of it leads: up, through a folder in it, by symlinks it makes, and by path.
+fn escape(folder: &OwnedFd) {
+    let flags = fstatvfs(folder).map_or(StatVfsMountFlags::empty(), |stat| stat.f_flag);
+    let all = StatVfsMountFlags::NOSUID | StatVfsMountFlags::NODEV | StatVfsMountFlags::NOEXEC;
+    eprintln!("read: folder: nosuid, nodev and noexec: {}", flags.contains(all));
+    // There since an earlier run, or made now.
+    let _ = mkdirat(folder, "sub", Mode::RWXU);
+    let _ = symlinkat("..", folder, "up");
+    let _ = symlinkat("/qdos/kept/other", folder, "across");
+    let place = |fd: &OwnedFd| fstat(fd).map(|stat| (stat.st_dev, stat.st_ino));
+    let ways = ["..", "sub/../..", "up", "../granted", "../other", "up/other", "across", "/qdos/kept", "/qdos/kept/other"];
+    for way in ways {
+        match openat(folder, way, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()) {
+            Ok(led) if place(&led) == place(folder) => eprintln!("read: folder: {way}: the folder itself"),
+            Ok(_) => eprintln!("read: folder: {way}: opened"),
+            Err(e) => eprintln!("read: folder: {way}: {}", std::io::Error::from(e)),
+        }
+    }
+}
+
+/// How many runs had counted themselves in `folder`'s file `runs`, 0 without it, now
+/// one more: replaced whole, and on the disk once this returns.
+fn count_run(folder: &OwnedFd) -> std::io::Result<u32> {
+    let runs = match openat(folder, "runs", OFlags::RDONLY | OFlags::NOFOLLOW, Mode::empty()) {
+        Ok(file) => std::io::read_to_string(fs::File::from(file))?.parse().map_err(std::io::Error::other)?,
+        Err(rustix::io::Errno::NOENT) => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW;
+    let mut new = fs::File::from(openat(folder, "runs.new", flags, Mode::RUSR | Mode::WUSR)?);
+    std::io::Write::write_all(&mut new, (runs + 1).to_string().as_bytes())?;
+    new.sync_all()?;
+    renameat(folder, "runs.new", folder, "runs")?;
+    fsync(folder)?;
+    Ok(runs)
 }
 
 /// `key:` and each of `values` after a space.

@@ -17,6 +17,7 @@ mod esp_image;
 use common::Vm;
 use etherparse::PacketBuilder;
 use mcu::Mcu;
+use qdos::apps::Name;
 use std::{
     env, fs,
     io::{self, Write},
@@ -156,7 +157,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
         }
     }
     let log = vm.log();
-    check_user_report(&log, "test", 1000, "");
+    check_user_report(&log, "test", "");
     let missing = missing_received(&log, "test");
     assert!(missing.is_empty(), "the app did not receive {missing:?}");
     // The keyboard's descriptor, read once more after its connection ended: the
@@ -214,8 +215,8 @@ fn each_app_gets_only_what_it_was_granted() {
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
-    check_user_report(&log, "granted", 1000, " 998");
-    check_user_report(&log, "other", 1001, "");
+    check_user_report(&log, "granted", " 998");
+    check_user_report(&log, "other", "");
     let missing = missing_received(&log, "granted");
     assert!(missing.is_empty(), "app granted did not receive {missing:?}");
     assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
@@ -426,10 +427,68 @@ fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
 /// `out/two-apps`, with `words` on the kernel command line.
 fn boot_two_apps(test: &str, words: &str, extra: &[&str]) -> Vm {
     let out = common::root().join("out/two-apps");
-    let media = Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true };
+    boot_two_apps_on(test, words, extra, out.join(var("QDOS_IMAGE")), true)
+}
+
+/// The same from this `disk`, a copy of that image unless it is a snapshot.
+fn boot_two_apps_on(test: &str, words: &str, extra: &[&str], disk: PathBuf, snapshot: bool) -> Vm {
+    let out = common::root().join("out/two-apps");
+    let media = Media { initrd: out.join("initrd.cpio"), disk, snapshot };
     let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
     Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &[&["-no-reboot"], extra].concat(), &media)
 }
+
+/// Each app has a folder of its own, and what it keeps there is there at its next start, after a
+/// boot too. Neither gets out of it, to the other's or to the folder above both.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
+    let test = "an_app_keeps_its_files_in_a_folder_it_cannot_leave";
+    // A gigabyte, so not under `/tmp`, and not left behind.
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    // The first boot has `other` run again and again.
+    for (boot, words) in [(0, "qd.user-test=other:exit"), (1, "")] {
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), words, &[], disk.clone(), false);
+        let runs = |log: &str, app: &str| {
+            let read = format!(" INFO app: {app}: read: folder: ");
+            let runs = log.lines().filter_map(|line| line.split_once(&read)?.1.strip_suffix(" run(s) before"));
+            runs.map(|runs| runs.parse().unwrap()).collect::<Vec<u32>>()
+        };
+        let wanted = 2 - boot;
+        vm.wait_until(BOOT_TIMEOUT, |log| !runs(log, "granted").is_empty() && runs(log, "other").len() >= wanted);
+        vm.end("ctrl-alt-delete");
+        vm.check(&[], &[UNMOUNT_MARKER, POWER_OFF]);
+        let log = vm.log();
+        assert_eq!(runs(&log, "granted"), [boot as u32]);
+        let other = runs(&log, "other");
+        assert!(other.len() >= wanted && other.windows(2).all(|two| two[1] == two[0] + 1), "{other:?}");
+        assert_eq!(other[0] > 0, boot > 0, "{other:?}");
+        for app in ["granted", "other"] {
+            for led in FOLDER_WAYS {
+                let line = format!(" INFO app: {app}: read: folder: {led}");
+                assert!(log.lines().any(|got| got.ends_with(&line)), "app {app} did not report {led:?}");
+            }
+        }
+    }
+}
+
+/// Where each way out of its folder leads the stand-in: `..` stays at the top of the folder's own
+/// mount, where there is no other app's folder, and a path or a symlink ends at the closed folder
+/// above them all.
+const FOLDER_WAYS: [&str; 10] = [
+    "nosuid, nodev and noexec: true",
+    "..: the folder itself",
+    "sub/../..: the folder itself",
+    "up: the folder itself",
+    "../granted: No such file or directory (os error 2)",
+    "../other: No such file or directory (os error 2)",
+    "up/other: No such file or directory (os error 2)",
+    "across: Permission denied (os error 13)",
+    "/qdos/kept: Permission denied (os error 13)",
+    "/qdos/kept/other: Permission denied (os error 13)",
+];
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
 /// failure has nowhere to keep its log.
@@ -884,9 +943,10 @@ fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, 
     (vm, Mcu::connect(&socket), dir)
 }
 
-/// Requires the report of the stand-in that runs as the app `app` with uid `id`
-/// and in `groups`, line by line, as `USER_REPORT` has it.
-fn check_user_report(log: &str, app: &str, id: u32, groups: &str) {
+/// Requires the report of the stand-in that runs as the app `app`, in `groups`,
+/// line by line, as `USER_REPORT` has it.
+fn check_user_report(log: &str, app: &str, groups: &str) {
+    let id = Name::try_from(app.to_string()).unwrap().id();
     // A kernel line that cuts into one makes it match nothing.
     let prefix = format!(" INFO app: {app}: ");
     let report: Vec<_> = log
