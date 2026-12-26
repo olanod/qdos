@@ -4,8 +4,11 @@ features = ["distro-linux"]
 # The T4-S3, plugged into the A7Z's USB.
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
-# The release of `libraries`. Raising it means rebuilding the GPU's driver below
-# (`library_file`) against it.
+# What each country allows on the radio, for the Wi-Fi driver: signed by its keeper, whose
+# keys the kernel has.
+packages = ["wireless-regdb"]
+# The release of `packages` and `libraries`. Raising it means rebuilding the GPU's driver
+# below (`library_file`) against it.
 alpine = "v3.25"
 # What the apps linked against Alpine's musl load: Mesa's Vulkan driver for the GPU,
 # whose file `library_file` replaces, and the closure of the DT_NEEDED of our build of
@@ -42,18 +45,23 @@ modules = [
     "snd_usb_audio",
     # The GPU, which loads its firmware from /lib/firmware/powervr.
     "powervr",
+    # Wi-Fi: the first gives the chip its firmware, with which it appears on USB anew, for
+    # the second.
+    "aic_load_fw", "aic8800_fdrv",
 ]
 
 # DockSeed's mainline kernel for the A733 (github.com/DockSeed/a7s-linux-mainline),
 # Linux 7.3.8 with their patches, built by their CI from commit c4c04908. The release
 # is not signed (its SHA256SUMS is not either): the pin is this hash.
 #
-# With every new release, set its commit and revision in the justfile's
-# `display_modules`, which builds the two modules below, run it, and pin what it prints.
-# Once a release does what one of them is for, drop that one: its table here, its patch,
-# and its name in the recipe's two lists; with the second, the recipe goes too. A patch
-# that no longer applies stops the recipe: make its change by hand in the release's
-# source, as the patch's own words say.
+# With every new release, set its commit and revision in the justfile (`a7z_commit`), and
+# there in `wifi_modules` the address and the hash of its headers. Then run that and
+# `display_modules`, which build the modules below, and pin what they print.
+#
+# Once a release does what one of the display's modules is for, drop that one: its table
+# here, its patch, and its name in the recipe's two lists; with the second, the recipe goes
+# too. A patch that no longer applies stops the recipe: make its change by hand in the
+# release's source, as the patch's own words say.
 [[tarball]]
 url = "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1.tar.gz"
 size = 119765093
@@ -81,6 +89,16 @@ recipe = "display_modules"
 file = "../target/a7z/sun8i-mixer.ko"
 sha256 = "656b034a1f1d8b903b81eaaee576ab54090d8d87ec8708de555e640a6ed4a932"
 recipe = "display_modules"
+
+# The Wi-Fi chip's driver, which mainline Linux hasn't: `just wifi_modules` tells its source.
+[extra_module.aic_load_fw]
+file = "../target/a7z/aic_load_fw.ko"
+sha256 = "b4bb202e91eac0d37762d7bc1ef1abedc2d60e9dff4729ee419b0769d5896070"
+recipe = "wifi_modules"
+[extra_module.aic8800_fdrv]
+file = "../target/a7z/aic8800_fdrv.ko"
+sha256 = "6888051a92ac52f3adea886abd1917f1cf5b716f20bb6a87eec570ec1630c699"
+recipe = "wifi_modules"
 
 # Mesa checks in every fragment shader whether the pixel is discarded, also where
 # nothing can discard it, and the GPU then shades what is covered too. This build,
@@ -164,3 +182,43 @@ keys = [
 ]
 # u-boot-radxa-a733 holds only documents and depends on u-boot-dlan17.
 packages = ["u-boot-dlan17"]
+
+# The firmware of the Wi-Fi chip, an AIC8800D80, from Radxa's package of the driver. It comes
+# without terms from its maker; the package lists it under GPL-2, without a source. The
+# project's owner decided to include it all the same. The driver takes the second file for a
+# variant of the chip.
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fmacfw_8800d80_u02.bin"
+size = 358072
+sha256 = "23f2bed2ac0e8f7bda8f36df7defd30d9b928c97867f6f0f01f28d89dd78d670"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fmacfw_8800d80_u02.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fmacfw_8800d80_h_u02.bin"
+size = 358640
+sha256 = "c5c8c774dfae93aed71f8da7489e35159192135e4929591ea8a945b76deba6bd"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fmacfw_8800d80_h_u02.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fw_adid_8800d80_u02.bin"
+size = 1708
+sha256 = "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fw_adid_8800d80_u02.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fw_patch_8800d80_u02.bin"
+size = 32700
+sha256 = "f0e2f5bbc17bc327ca7f1574ff55370dfd863d931514347bb4abc18a74f6218f"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fw_patch_8800d80_u02.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fw_patch_8800d80_u02_ext0.bin"
+size = 16136
+sha256 = "ca738f5ea5aca6021c4f48b60ff35e835dfdaf072a8490e3ba8ba0a42440e3e5"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fw_patch_8800d80_u02_ext0.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/fw_patch_table_8800d80_u02.bin"
+size = 1384
+sha256 = "9decb77435b7e9713e33e32da483d683b7329ed93b672b2d1b134031d7da5f67"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/fw_patch_table_8800d80_u02.bin"
+[[file]]
+url = "https://raw.githubusercontent.com/radxa-pkg/aic8800/b6e136a9fe30a4babf0dde5ba9d02313e1c99c30/src/USB/driver_fw/fw/aic8800D80/aic_userconfig_8800d80.txt"
+size = 2724
+sha256 = "56c039d10af63c888b18890f508968a143f034de279fd2c4ec7ee65133e3dbdb"
+path = "lib/firmware/aic8800_fw/USB/aic8800D80/aic_userconfig_8800d80.txt"

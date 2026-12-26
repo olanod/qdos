@@ -657,10 +657,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by size and SHA-256 too. A module the
+(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
+chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
+without a source. That is to be settled before an image goes public (#236). A module the
 profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
 place of the package's. The initrd holds the profile's modules alone, and the files
-it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
+Wi-Fi driver opens its own there. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
 shell"). A profile can replace a file of these libraries as it does a module: the
@@ -941,6 +944,9 @@ or takes over 5 s, the look or the connection has failed. There are two:
   verified at boot, so whoever holds the card decides what runs. The bootloader and
   `boot.scr` are not updated in the field. A validly signed older bundle can roll a
   device back.
+- **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
+  It reads what every access point near it sends, and binds to any USB device that has its
+  ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
 - **Secrets**, such as the password of a Wi-Fi network, lie in `/qdos/secrets`, a file for each
   owner, which reaches only its own by their names (`hw/secrets.rs`). Only the system
   process can read them, and it shows none in its log. They are not encrypted yet, so
