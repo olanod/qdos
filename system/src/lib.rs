@@ -29,6 +29,7 @@ pub mod bus;
 mod child;
 pub mod logs;
 mod line_ring;
+mod netlink;
 mod network;
 mod system;
 mod app;
