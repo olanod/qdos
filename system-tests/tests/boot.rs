@@ -371,7 +371,8 @@ fn a_known_network_is_joined() {
     for (boot, password, wanted) in [
         (0, "", vec![]),
         (1, "", [&heard[..], &refused, &joined].concat()),
-        (2, "password=another-one", [&heard[..], &refused].concat()),
+        // Not the impostor alone is tried.
+        (2, "password=another-one", [&heard[..], &refused, &["wlan2: AP-STA-POSSIBLE-PSK-MISMATCH"]].concat()),
     ] {
         let words = format!("rdinit=/apps/granted {password}");
         let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
@@ -379,11 +380,7 @@ fn a_known_network_is_joined() {
         if vm.booted() {
             // A look takes 4 s, and two are needed if the first begins before the access point opens.
             // One that lacks the password takes 5 s.
-            // The impostor refuses us, and with another password the right one does so too.
-            let both_refuse = |log: &str| log.matches(refused[0]).count() >= 2;
-            let done = |log: &str| wanted.iter().all(|line| log.contains(line)) && (boot != 2 || both_refuse(log));
-            vm.wait_until(Duration::from_secs(45), done);
-            assert!(boot != 2 || both_refuse(&vm.log()), "not both access points were tried");
+            vm.wait_until(Duration::from_secs(45), |log| wanted.iter().all(|line| log.contains(line)));
             if boot == 1 {
                 let stopped = |log: &str| lost.iter().all(|line| log.contains(line));
                 vm.wait_until(Duration::from_secs(40), stopped);

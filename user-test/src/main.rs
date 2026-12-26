@@ -668,8 +668,8 @@ fn abstract_address(app: &str) -> rustix::io::Result<SocketAddrUnix> {
 }
 
 /// Prints, as `read: network: …`, the lines of `/etc/resolv.conf`, how many interfaces
-/// netlink lists, the IPv6 addresses that others can reach, which may come or go a moment after
-/// it is `connected` or not, and what comes of a connection to QEMU's host, at a port where nothing
+/// netlink lists, the IPv6 addresses that others can reach, which may come a moment after it is
+/// `connected`, and what comes of a connection to QEMU's host, at a port where nothing
 /// listens: refused, the network was reached.
 fn read_network(connected: bool) {
     match fs::read_to_string("/etc/resolv.conf") {
@@ -683,7 +683,7 @@ fn read_network(connected: bool) {
     }
     if count.is_ok_and(|count| count > 1) {
         let end = Instant::now() + Duration::from_secs(5);
-        while ipv6_addresses().is_empty() == connected && Instant::now() < end {
+        while connected && ipv6_addresses().is_empty() && Instant::now() < end {
             thread::sleep(Duration::from_millis(50));
         }
         eprintln!("read: network: IPv6 addresses: {:?}", ipv6_addresses());
