@@ -231,11 +231,12 @@ const ICONS: &[(&str, &[Stroke])] = &[
     (
         "MicrophoneOff",
         &[
-            Arc([12.0, 6.0], 3.0, 180, 360),
-            Line(&[[15.0, 6.0], [15.0, 11.0]]),
-            Arc([12.0, 11.0], 3.0, 0, 180),
-            Line(&[[9.0, 11.0], [9.0, 6.0]]),
-            Arc([12.0, 11.0], 6.5, 0, 180),
+            Arc([12.0, 6.0], 3.0, 205, 360),
+            Line(&[[15.0, 6.0], [15.0, 10.8]]),
+            Arc([12.0, 11.0], 3.0, 60, 180),
+            Line(&[[9.0, 11.0], [9.0, 8.81]]),
+            Arc([12.0, 11.0], 6.5, 0, 25),
+            Arc([12.0, 11.0], 6.5, 53, 180),
             Line(&[[12.0, 17.5], [12.0, 21.0]]),
             ACROSS,
         ],
@@ -324,12 +325,21 @@ const ICONS: &[(&str, &[Stroke])] = &[
         ],
     ),
     ("Upload", &[Line(&[[12.0, 15.5], [12.0, 4.0]]), Line(&[[7.75, 8.25], [12.0, 4.0], [16.25, 8.25]]), TRAY]),
-    ("Wifi", &WIFI),
-    ("WifiOff", &[WIFI[0], WIFI[1], WIFI[2], ACROSS]),
+    ("Wifi", &[Arc(WIFI_AT, 13.5, -135, -45), Arc(WIFI_AT, 8.0, -135, -45), WIFI_DOT]),
+    (
+        "WifiOff",
+        &[
+            Arc(WIFI_AT, 13.5, -135, -112),
+            Arc(WIFI_AT, 13.5, -98, -45),
+            Arc(WIFI_AT, 8.0, -135, -96),
+            Arc(WIFI_AT, 8.0, -57, -45),
+            WIFI_DOT,
+            ACROSS,
+        ],
+    ),
 ];
 /// A stroke of an icon: a line through points, or an arc around a middle, of a radius, from an
 /// angle to another, in degrees from the right on clockwise.
-#[derive(Clone, Copy)]
 enum Stroke {
     Line(&'static [Point]),
     Arc(Point, f32, i16, i16),
@@ -340,8 +350,9 @@ const CIRCLE: Stroke = Arc([12.0, 12.0], 9.0, 0, 360);
 const TRAY: Stroke = Line(&[[3.5, 16.0], [5.0, 20.0], [19.0, 20.0], [20.5, 16.0]]);
 const SPEAKER: Stroke =
     Line(&[[3.0, 9.5], [6.5, 9.5], [11.5, 5.0], [11.5, 19.0], [6.5, 14.5], [3.0, 14.5], [3.0, 9.5]]);
-const WIFI: [Stroke; 3] = [Arc([12.0, 19.0], 13.5, -135, -45), Arc([12.0, 19.0], 8.0, -135, -45), dot([12.0, 18.0])];
-/// Through what is off.
+const WIFI_AT: Point = [12.0, 19.0];
+const WIFI_DOT: Stroke = dot([12.0, 18.0]);
+/// Through what is off. Nothing else is within 3 units above it.
 const ACROSS: Stroke = Line(&[[4.0, 3.5], [20.0, 20.5]]);
 /// A dot, `at` its middle, twice as wide as a stroke.
 const fn dot(at: Point) -> Stroke {
