@@ -13,19 +13,21 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::MARGIN;
-use qdos_shell::scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, sized};
+use qdos_shell::scene::{self, PANELS, Sizes, Stand, VIEWPORT, pixels, reaching, sized};
 use s4_conduit::{panel::Place, s4_protocol::Viewport};
 
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
 /// it, where the name of its app is, and below.
 const AROUND: [f32; 2] = [32.0, 76.0];
-/// The size of the panel below in a high window, and of one at the top.
+/// The size of the panel below in a high window, and the least of one at the top.
 const BELOW: Viewport = sized([600, 700]);
 /// What is free around the surface of a panel at the side, or over one at the top, of the window's height, and
 /// around one below, of its width; and how much of the height the latter takes at most.
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
+/// What is free under a panel at the top of a high window, in its pixels: for the marker.
+const UNDER_TOP: f32 = AROUND[1] - MARGIN;
 /// How many times as wide as high a window gets before a panel below goes back to the side. It came
 /// down once the window was higher than wide.
 const WIDE: f32 = 1.1;
@@ -40,6 +42,8 @@ pub struct Look {
     /// The window's size, in its pixels, and whether it is a high one.
     size: [f32; 2],
     high: bool,
+    /// How much of it is covered from its left, top, right and lower edge, as by a phone's own bars.
+    edges: [f32; 4],
     /// How far the eye has turned left, and the panel it faces, or is turning to.
     yaw: f32,
     pub panel: usize,
@@ -82,13 +86,19 @@ impl Fit {
 impl Look {
     pub fn new(size: [u32; 2]) -> Look {
         let nowhere = Fit { scale: 1.0, middle: [0.0; 2], world: [0.0; 2] };
-        let mut look = Look { size: [1.0; 2], high: false, yaw: 0.0, panel: 0, place: None, fit: nowhere };
-        look.resize(size);
+        let mut look =
+            Look { size: [1.0; 2], high: false, edges: [0.0; 4], yaw: 0.0, panel: 0, place: None, fit: nowhere };
+        look.resize(size, [0.0; 4]);
         look
     }
 
-    pub fn resize(&mut self, size: [u32; 2]) {
-        self.size = size.map(|side| side.max(1) as f32);
+    /// The window is of this `size` now, with so much of it covered from its left, top, right and lower edge.
+    pub fn resize(&mut self, size: [u32; 2], edges: [f32; 4]) {
+        let size = size.map(|side| side.max(1) as f32);
+        if (self.size, self.edges) == (size, edges) {
+            return;
+        }
+        (self.size, self.edges) = (size, edges);
         let [width, height] = self.size;
         self.high = if self.high { width < WIDE * height } else { width < height };
         self.fit = self.fitted();
@@ -96,7 +106,14 @@ impl Look {
 
     /// The sizes that the panels that stand elsewhere are to have in this window.
     pub fn sizes(&self) -> Sizes {
-        if self.high { Sizes { side: BELOW, top: BELOW } } else { Sizes::default() }
+        if !self.high {
+            return Sizes::default();
+        }
+        let [width, height] = self.clear();
+        let scale = width / (BELOW.pixel_width as f32 + 2.0 * AROUND[0]);
+        let down = (1.0 - FREE_SIDE) * height / scale - UNDER_TOP;
+        let top = reaching(BELOW.pixel_width, down as u32);
+        Sizes { side: BELOW, top: if top.rows > BELOW.rows { top } else { BELOW } }
     }
 
     /// The panel that the eye faces is to stand at `place`, with this size, or as any other. It goes there as
@@ -113,11 +130,30 @@ impl Look {
     /// Where things are to show with the panel that the eye faces: all of it with what is `AROUND` it,
     /// in the middle, or up at the edge if it is at the top; or if it is at the side, as large as it may be there.
     fn fitted(&self) -> Fit {
-        let ([width, height], middle) = (self.size, self.size.map(|side| side / 2.0));
+        let Fit { scale, middle, world } = self.fitted_in(self.clear());
+        let [left, top, ..] = self.edges;
+        let there = |[x, y]: [f32; 2]| [left + x, top + y];
+        Fit { scale, middle: there(middle), world: there(world) }
+    }
+
+    /// The size of the window but for what is covered.
+    fn clear(&self) -> [f32; 2] {
+        let [left, top, right, bottom] = self.edges;
+        [self.size[0] - left - right, self.size[1] - top - bottom].map(|side| side.max(1.0))
+    }
+
+    /// So, in a window of this size.
+    fn fitted_in(&self, [width, height]: [f32; 2]) -> Fit {
+        let middle = [width / 2.0, height / 2.0];
         let (place, size) = self.place.unzip();
         let [across, down] = pixels(size.unwrap_or(VIEWPORT));
         if place != Some(Place::Side) {
-            let scale = (width / (across + 2.0 * AROUND[0])).min(height / (down + 2.0 * AROUND[1]));
+            let fits = if self.high && place.is_some() {
+                (1.0 - FREE_SIDE) * height / (down + UNDER_TOP)
+            } else {
+                height / (down + 2.0 * AROUND[1])
+            };
+            let scale = (width / (across + 2.0 * AROUND[0])).min(fits);
             let top = FREE_SIDE * height + scale * down / 2.0;
             let up = if place.is_some() { top } else { middle[1] };
             return Fit { scale, middle: [middle[0], up], world: middle };
@@ -147,9 +183,13 @@ impl Look {
     /// far from the lower edge, if a panel is at the top.
     pub fn marker(&self) -> [f32; 2] {
         let Fit { middle, world, .. } = self.fit;
-        let (top, within) = (middle[1] * self.grain(), (AROUND[1] - MARGIN) / 2.0);
+        let ([_, above, _, below], within) = (self.edges, UNDER_TOP / 2.0);
         let is_at_top = self.place.is_some_and(|(place, _)| place == Place::Top);
-        let up = if is_at_top { top - self.size[1] * self.grain() + within } else { top - within };
+        let up = if is_at_top {
+            (middle[1] - self.size[1] + below) * self.grain() + within
+        } else {
+            (middle[1] - above) * self.grain() - within
+        };
         [(world[0] - middle[0]) * self.grain(), up]
     }
 
@@ -165,7 +205,12 @@ impl Look {
 
     /// How high the upper half of the window is at a distance of 1.
     fn half_height(&self) -> f32 {
-        self.size[1] / 2.0 * self.grain() * pixel()
+        self.size[1] / 2.0 * self.angle()
+    }
+
+    /// How many radians one of the window's pixels is, in the middle of what the eye sees.
+    pub fn angle(&self) -> f32 {
+        self.grain() * pixel()
     }
 
     /// How many of a panel's pixels one of the window's is, on the panel faced.
@@ -176,15 +221,15 @@ impl Look {
     /// Where on `panel`, of this `size`, the point `at` of the window is, from its top left, if it
     /// is on it.
     pub fn gaze(&self, [x, y]: [f32; 2], panel: usize, size: Viewport) -> Option<[f32; 2]> {
-        let ([middle_x, middle_y], grain) = (self.fit.middle, self.grain() * pixel());
-        let look = [(x - middle_x) * grain, (middle_y - y) * grain, -1.0];
+        let ([middle_x, middle_y], angle) = (self.fit.middle, self.angle());
+        let look = [(x - middle_x) * angle, (middle_y - y) * angle, -1.0];
         scene::gaze_towards(self.orientation(), look, Stand::new(panel, None), size)
     }
 
     /// From where in the world the eye looks, and which way, through the point `at` of the window.
     pub fn past(&self, [x, y]: [f32; 2]) -> [[f32; 3]; 2] {
-        let ([middle_x, middle_y], grain) = (self.fit.world, self.grain() * pixel());
-        scene::looks(self.orientation(), [(x - middle_x) * grain, (middle_y - y) * grain, -1.0])
+        let ([middle_x, middle_y], angle) = (self.fit.world, self.angle());
+        scene::looks(self.orientation(), [(x - middle_x) * angle, (middle_y - y) * angle, -1.0])
     }
 
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
@@ -336,6 +381,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whatever covers the edges of a window, all in it is where it is in a smaller one without them, but for the ring.
+    #[test]
+    fn the_panels_keep_clear_of_what_covers_the_edges() {
+        let edges = [20.0, 40.0, 60.0, 80.0];
+        for size in SIZES {
+            for place in [None, Some(Place::Side), Some(Place::Top)] {
+                let clear = [size[0] - 80, size[1] - 120];
+                let [there, small] = [(size, edges), (clear, [0.0; 4])].map(|(size, edges)| {
+                    let mut look = Look::new(size);
+                    look.resize(size, edges);
+                    let of = match place {
+                        Some(Place::Side) => look.sizes().side,
+                        Some(Place::Top) => look.sizes().top,
+                        None => VIEWPORT,
+                    };
+                    look.stands(place.map(|place| (place, of)), true);
+                    let marker = [pixels(of)[0] / 2.0 + look.marker()[0], pixels(of)[1] / 2.0 - look.marker()[1]];
+                    [[0.0; 2], pixels(of), marker].map(|at| seen(&look, size, 0, of, at))
+                });
+                for (there, small) in there.iter().zip(small) {
+                    let off = [there[0] - small[0] - edges[0], there[1] - small[1] - edges[1]];
+                    assert!(off.iter().all(|off| off.abs() < 0.5), "{size:?} {place:?}: {off:?}");
+                }
+            }
+        }
+    }
+
     /// The pointer looks into the world where that is drawn under it, though the panels are elsewhere.
     #[test]
     fn the_pointer_looks_past_the_panels() {
@@ -402,6 +474,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// In a high window it goes down to where the marker is, in whole lines, as far as it may have text; in one that
+    /// is hardly higher than wide it is as large as the one below.
+    #[test]
+    fn a_panel_at_the_top_reaches_down() {
+        for (size, edges, least) in [([1116, 2484], [0.0, 110.0, 0.0, 61.0], 0.9), ([600, 1200], [0.0; 4], 0.88)] {
+            let mut look = Look::new(size);
+            look.resize(size, edges);
+            let top = look.sizes().top;
+            look.stands(Some((Place::Top, top)), true);
+            let clear = size[1] as f32 - edges[1] - edges[3];
+            let [_, below] = seen(&look, size, 0, top, pixels(top));
+            let marker = size[1] as f32 - edges[3] - UNDER_TOP / look.grain();
+            assert!((edges[1] + least * clear..marker + 0.5).contains(&below), "{size:?}: {top:?} to {below}");
+        }
+        assert_eq!(Look::new([799, 800]).sizes().top, BELOW);
+    }
+
     /// Turns the eye until it rests.
     fn come(look: &mut Look) {
         assert!((0..200).any(|_| {
@@ -429,7 +518,7 @@ pub(crate) mod tests {
             }
         }
         look.stands(Some((Place::Side, SIDE)), true);
-        look.resize([400, 850]);
+        look.resize([400, 850], [0.0; 4]);
         look.stands(Some((Place::Side, look.sizes().side)), false);
         assert!(look.rests());
     }
@@ -440,7 +529,7 @@ pub(crate) mod tests {
     fn the_panel_comes_down_in_a_high_window() {
         let mut look = Look::new([800, 800]);
         for (width, side) in [(800, SIDE), (799, BELOW), (879, BELOW), (881, SIDE), (801, SIDE)] {
-            look.resize([width, 800]);
+            look.resize([width, 800], [0.0; 4]);
             assert_eq!(look.sizes().side, side, "{width}");
         }
     }

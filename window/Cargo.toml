@@ -27,6 +27,7 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 copypasta = "0.10"
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
 winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
 
 [dev-dependencies]

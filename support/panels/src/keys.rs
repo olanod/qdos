@@ -35,7 +35,7 @@
 //!   pasted or said, as long as the field has what it made of it.
 //! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
 //!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
-//!   there is.
+//!   there is; or else presses what goes back in the app: the front one that shows and can be pressed.
 //!
 //! A press on a menu or a select opens it, and the focus goes in it, to its selected target,
 //! or else its first. While it is open, a press on what is in it does what that does and
@@ -195,7 +195,7 @@ impl Layout {
                 kept.close();
                 return None;
             }
-            Key::Escape => return self.dismissed(kept)?.event(None),
+            Key::Escape => return self.back(view, kept)?.event(None),
             Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste | Key::Undo => {
                 return None;
             }
@@ -331,6 +331,21 @@ impl Layout {
         }
         kept.focus_on(Some(on?));
         self.key(view, kept, Key::Select)
+    }
+
+    /// Whether an Escape does anything: whether there is something to end, to close or to go back from.
+    pub fn goes_back(&self, view: &View, kept: &Kept) -> bool {
+        kept.holds_line() || kept.is_at_work() || kept.any_opened() || self.back(view, kept).is_some()
+    }
+
+    /// What an Escape presses, once nothing of the view's own is left to end: what takes a part of the app's away,
+    /// or else what goes back, the front one of those that show and can be pressed.
+    fn back(&self, view: &View, kept: &Kept) -> Option<&Press> {
+        self.dismissed(kept).or_else(|| {
+            let backs: Vec<_> = self.presses(kept).into_iter().filter(|press| press.goes_back()).collect();
+            let mut front = view.targets().iter().rev().filter(|(_, shown)| shown.is_some());
+            front.find_map(|(target, _)| backs.iter().copied().find(|press| press.target == *target))
+        })
     }
 
     /// What asks the app to take away what the focus is in, or else the last that can be.

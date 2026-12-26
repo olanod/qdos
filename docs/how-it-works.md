@@ -228,7 +228,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
-  origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
+  origin, so that who is over a round ground stays over it. A place without a time it only follows: it is there in a
+  few frames, and what a screen in it shows stays. Only as an app first says so is a world made for it,
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
@@ -429,12 +430,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glasses alone, the keys on the panel have one to speak, where the system can hear and not
   in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
   which stays so for all fields. While they can't speak, as nothing hears any more, these keys
-  keep their place and only have the marker say why. Another takes the text back while there
+  keep their place, and mute it, as Ctrl+Space does then: the marker says so. Another takes the text back while there
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
   user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
+  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). If the
+  process that hears ends, no field listens to the next one until the user picks it anew, and a mute holds. No
   app is told that the user speaks, and nothing said is logged. In a window the same process
   hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
   microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
@@ -529,16 +531,23 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **In a window:** `just window` shows the demo's view in a window of a desktop
   (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
   Android phone, where an app starts no programs, the library shows views from threads instead
-  (`App::Thread`), which nothing keeps from each other. The
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
+  There the panels keep clear of the phone's own bars, and Back leaves
+  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
+  (`panel::goes_back`), and an Escape presses that too. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. Where the
-  pointer rests, the focus goes neither
+  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  may press too, as two thumbs type. If its app asks to be told of that
+  (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
+  or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
+  follows. Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
+  top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are

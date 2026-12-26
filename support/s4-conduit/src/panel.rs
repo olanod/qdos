@@ -1,13 +1,16 @@
-//! What an app says of its panel: where it stands. S4 has no words for that, so these are qdos's own.
+//! What an app says of its panel: where it stands, and what on it goes back. S4 has no words for that, so these are
+//! qdos's own.
 
 use s4_protocol::{TypeRef, Value, WidgetInstance};
-use s4_rui::{BuildError, NodeBuilder, extension};
+use s4_rui::{BuildError, Command, Node, NodeBuilder, extension};
 
 const STANDS: &str = "qdos.stands";
 const MAJOR: u16 = 1;
 const PLACE: &str = "place";
 const SIDE: &str = "side";
 const TOP: &str = "top";
+/// The command that goes back, as the shell knows it.
+const BACK: &str = "qdos.back";
 
 /// Where a panel stands that is not where any other is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,33 @@ pub fn stands<M>(place: Place) -> Result<NodeBuilder<M>, BuildError> {
         Place::Top => TOP,
     };
     Ok(extension::node(STANDS, MAJOR)?.optional().prop(PLACE, Value::Text(place.into())))
+}
+
+/// Has a press of this `button` go back, for which the app is told this `message`; and so does an Escape, or
+/// whatever else goes back where the shell is, as on a phone. That does no more than a press of the button would:
+/// nothing while it is disabled or out of sight. First it ends typing, closes what is open, or dismisses what can
+/// be; and of several buttons that go back, it is for the front one, or else the last.
+///
+/// A dialog, a drawer or a popover goes first, with its × and its own `on_dismiss`. Without one it takes the Escape or
+/// the Back all the same, and nothing happens: the shell can't know that the app doesn't listen.
+///
+/// ```
+/// use s4_conduit::{
+///     panel::goes_back,
+///     s4_rui::{BuildError, ButtonVariant, View, view},
+/// };
+///
+/// enum Message {
+///     Beds,
+/// }
+///
+/// fn bed() -> Result<View<Message>, BuildError> {
+///     let back = view::button("All beds", Message::Beds).variant(ButtonVariant::Secondary);
+///     Ok(View::new(view::column().text("Beans").child(goes_back(back, Message::Beds)?)))
+/// }
+/// ```
+pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, BuildError> {
+    button.into().command(Command::new(BACK, "Back", message)?)?.invoke(BACK)
 }
 
 /// Its kind, for both sides to say that they speak it.

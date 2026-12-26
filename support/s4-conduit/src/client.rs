@@ -21,7 +21,7 @@ use speech::speaker::{Kept, Said, Text, Voice};
 
 use crate::{
     CONTROL_LANE, Error, FILE_BYTES, Frame, LIMITS, Link, Offers, capabilities, code, fatal, grants, panel, say,
-    world::{self, World},
+    world::{self, Pull, World},
 };
 use blobs::Blobs;
 
@@ -47,6 +47,19 @@ pub struct Client {
     blobs: Blobs,
     /// The answers the socket had no room for yet.
     answers: VecDeque<Frame>,
+    /// How the app was told last that the user pulls at its world.
+    pull: Option<Pulled>,
+}
+
+/// A pull as the app was told of it.
+struct Pulled {
+    pull: Pull,
+    sequence: u64,
+    node: NodeId,
+    drawn: Drawing,
+    /// Once it is acknowledged, whether the app took it: S4 drops it if the world's node, or how many children one
+    /// above it has, is another by then.
+    taken: Option<bool>,
 }
 
 /// What the shell drew from: the app's document, at a revision. An event names a
@@ -123,6 +136,7 @@ impl Client {
             flows: Vec::new(),
             blobs: Blobs::default(),
             answers: VecDeque::new(),
+            pull: None,
         };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
@@ -162,7 +176,16 @@ impl Client {
     fn receive(&mut self) -> Result<Option<Received>, Error> {
         self.answer()?;
         for _ in 0..MESSAGES {
+            // As the app saw it: its answer may itself change what the pull was for.
+            let was_stale = self.is_pull_stale();
             let Some((message, observed)) = self.link.try_recv()? else { return Ok(None) };
+            let acknowledged = self.acknowledged();
+            if let Some(pull) = self.pull.as_mut()
+                && pull.taken.is_none()
+                && acknowledged >= pull.sequence
+            {
+                pull.taken = Some(!was_stale);
+            }
             if let Some(received) = self.reduce(message, observed)? {
                 return Ok(Some(received));
             }
@@ -227,6 +250,7 @@ impl Client {
     /// drops its chunks from now, and the others take the volume's boxes again.
     fn changed(&mut self) -> Received {
         let documents = self.link.state.documents();
+        self.pull.take_if(|_| !documents.document().is_some_and(|document| world::is_pulled(&document.root)));
         if let Some(document) = documents.document().filter(|_| !self.flows.is_empty()) {
             let shown = volumes(&document.root);
             for flow in &mut self.flows {
@@ -389,6 +413,36 @@ impl Client {
         let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
         let Some(event) = world::arrived(&document.root, at) else { return Ok(true) };
         Ok(self.try_send(event, drawn)?.is_some())
+    }
+
+    /// Tells the app how the user pulls at its world, if it asks for that and has answered the last. Whether it took
+    /// this one: until then the shell tells it again after each of its answers, or what it is by then.
+    pub fn pulled(&mut self, pull: Pull) -> Result<bool, Error> {
+        let (Some(document), Some(drawn)) = (self.documents().document(), self.drawing()) else { return Ok(true) };
+        let Some((node, event)) = world::pulls(&document.root, pull) else { return Ok(true) };
+        if self.is_pull_open() {
+            return Ok(false);
+        }
+        if self.pull.take().is_some_and(|last| last.taken == Some(true) && last.pull == pull) {
+            return Ok(true);
+        }
+        let sent = self.try_send(event, drawn)?;
+        self.pull = sent.map(|sequence| Pulled { pull, sequence, node, drawn, taken: None });
+        Ok(false)
+    }
+
+    /// Whether S4 drops the last pull if it comes to the app with the document that the shell has now.
+    fn is_pull_stale(&self) -> bool {
+        let documents = self.documents();
+        self.pull.as_ref().is_some_and(|Pulled { node, drawn, .. }| {
+            documents.document().is_none_or(|document| document.document != drawn.document)
+                || documents.is_stale(*node, drawn.revision)
+        })
+    }
+
+    /// Whether the app has yet to answer the last pull that it was told of.
+    pub fn is_pull_open(&self) -> bool {
+        self.pull.as_ref().is_some_and(|pull| pull.taken.is_none())
     }
 
     /// Tells the app that its view now has `viewport`'s columns and lines, neither 0, by which its
