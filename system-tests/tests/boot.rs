@@ -324,6 +324,7 @@ fn a_cable_is_pulled_and_plugged_in() {
         "granted: read: network: host: Network unreachable (os error 101)",
         "granted: got: disconnected eth0",
         "granted: got: interface eth0 link Up",
+        "granted: read: network: IPv6 addresses: [\"fec0",
         "granted: got: connected eth0",
     ];
     vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
