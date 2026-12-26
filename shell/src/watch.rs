@@ -135,7 +135,8 @@ impl Watch {
                 self.wait = (2 * self.wait).min(LONGEST);
             }
             self.goes(now, self.step + 1);
-            // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with more room.
+            // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with
+            // more room.
             self.before = Some(mean.max(BOUND));
             return Some(mean);
         }
