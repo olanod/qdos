@@ -267,10 +267,10 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
-    /// Tells the front where the pointer is on what a screen in the world shows, if it is on that.
+    /// Tells the front where the pointer and the fingers are on what a screen in the world shows, if they are on that.
     fn looks_behind(&mut self) {
         let Some(open) = &self.open else { return };
-        self.front.looks_behind(self.front.looks_past().and_then(|look| open.gpu.looked_on(look)));
+        self.front.looks_behind(|look| open.gpu.looked_on(look));
     }
 
     /// What the user and the desktop do that the front is told of.
