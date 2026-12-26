@@ -1,9 +1,9 @@
-use qdos::network::LinkState;
+use qdos::network::{InterfaceInfo, LinkState};
 
 use crate::{
     app::{Essential, Readiness},
     bus::Bus,
-    network::{Iface, RESOLV_CONF, read_iface},
+    network::{Iface, RESOLV_CONF, has_link, read_iface},
 };
 use bootstate::Slot;
 use rustix::{
@@ -38,6 +38,7 @@ pub(crate) mod companion;
 pub(crate) mod display;
 pub(crate) mod glasses;
 pub mod input;
+mod link;
 pub(crate) mod sound;
 pub(crate) mod storage;
 mod update;
@@ -101,6 +102,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     )?;
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
+    let links = AsyncFd::with_interest(link::listen()?, Interest::READABLE)?;
     load_modules().await;
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
@@ -132,6 +134,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         ifaces: HashMap::new(),
         net,
         uevents,
+        links,
     };
     Ok((devices, companion))
 }
@@ -385,19 +388,22 @@ pub struct Devices {
     /// not. Only while it is set does the commit wait for the essential apps.
     commit_by: Option<Instant>,
     displays: display::Displays,
-    /// Network interfaces and their last link state.
-    ifaces: HashMap<String, LinkState>,
+    /// Network interfaces by name, with their last link state.
+    ifaces: HashMap<String, InterfaceInfo>,
     net: mpsc::Sender<Iface>,
     uevents: AsyncFd<OwnedFd>,
+    /// The kernel's messages on interfaces: a link that comes or goes gives no uevent.
+    links: AsyncFd<OwnedFd>,
 }
 
 impl Devices {
-    /// Looks at what exists, then handles uevents. A trial commits once healthy and
-    /// once `essential` has every essential app ready. Returns only if receiving
-    /// fails, or a trial did not commit in time, or an essential app failed in it.
+    /// Looks at what exists, then handles uevents and changes of links. A trial commits
+    /// once healthy and once `essential` has every essential app ready. Returns only if
+    /// receiving fails, or a trial did not commit in time, or an essential app failed in it.
     pub async fn run(mut self, mut essential: watch::Receiver<Essential>) -> io::Result<()> {
         self.scan().await;
-        let mut buf = vec![0u8; 8192];
+        // Each future of the loop has one of its own.
+        let (mut buf, mut link_buf) = (vec![0u8; 8192], vec![0u8; 8192]);
         let mut poll = time::interval(Duration::from_secs(2));
         loop {
             // Seen whatever the boot, or `changed` would wake the loop again at once.
@@ -420,7 +426,20 @@ impl Devices {
                     Readiness::Failed(_) => false,
                 };
             tokio::select! {
-                received = recv_uevents(&self.uevents, &mut buf) => {
+                received = recv(&self.links, &mut link_buf, link::parse) => {
+                    let (mut changes, lost) = received?;
+                    if lost {
+                        changes.clear();
+                        for name in self.ifaces.keys() {
+                            let info = read_iface(name).await;
+                            changes.push((info.index, has_link(&info.link_state)));
+                        }
+                    }
+                    for (index, linked) in changes {
+                        self.link_changed(index, linked).await;
+                    }
+                },
+                received = recv(&self.uevents, &mut buf, parse_uevent) => {
                     let (events, lost) = received?;
                     for event in events {
                         self.handle(event).await;
@@ -664,13 +683,14 @@ async fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Waits for the socket to be readable and receives the uevents queued, dropping
-/// those not sent by the kernel, and whether some were lost to a full receive
-/// buffer. Cancel safe: nothing is awaited once the socket is readable.
-async fn recv_uevents(
+/// Waits for the netlink socket to be readable and receives the messages queued, each as
+/// `parse` reads it, dropping those not sent by the kernel, and whether some were lost to a full
+/// receive buffer. Cancel safe: nothing is awaited once the socket is readable.
+async fn recv<T>(
     socket: &AsyncFd<OwnedFd>,
     buf: &mut [u8],
-) -> io::Result<(Vec<Uevent>, bool)> {
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> io::Result<(Vec<T>, bool)> {
     let mut ready = socket.readable().await?;
     let (mut events, mut lost) = (Vec::new(), false);
     // Each receive returns one datagram: drain the queue before waiting again.
@@ -680,7 +700,7 @@ async fn recv_uevents(
         let (n, from) = match received {
             Ok((n, _, from)) => (n, from),
             Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
-                warn!("uevents lost, receive buffer overflowed");
+                warn!("messages of the kernel lost, receive buffer overflowed");
                 lost = true;
                 continue;
             }
@@ -690,12 +710,12 @@ async fn recv_uevents(
             .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
             .is_some_and(|addr| addr.pid() == 0);
         if !from_kernel {
-            debug!("dropped a uevent not sent by the kernel");
+            debug!("dropped a message not sent by the kernel");
             continue;
         }
-        match parse_uevent(&buf[..n]) {
-            Some(uevent) => events.push(uevent),
-            None => warn!("failed to parse uevent"),
+        match parse(&buf[..n]) {
+            Some(event) => events.push(event),
+            None => debug!("skipped a message of the kernel"),
         }
     }
     Ok((events, lost))
@@ -810,17 +830,16 @@ impl Devices {
                     let _ = self.net.send(Iface::Removed(iface_name.into())).await;
                 }
             }
-            Action::Change => {
-                let Some(link) = self.ifaces.get_mut(iface_name) else {
-                    return;
-                };
-                let info = read_iface(iface_name).await;
-                if *link == info.link_state {
-                    return;
-                }
-                *link = info.link_state.clone();
-                let _ = self.net.send(Iface::Changed(info)).await;
-            }
+            Action::Change => {}
+        }
+    }
+
+    /// The interface `index`, if it is known, is `linked` now or not.
+    async fn link_changed(&mut self, index: u32, linked: bool) {
+        let Some(info) = self.ifaces.values_mut().find(|info| info.index == index) else { return };
+        if has_link(&info.link_state) != linked {
+            info.link_state = if linked { LinkState::Up } else { LinkState::Down };
+            let _ = self.net.send(Iface::Changed(info.clone())).await;
         }
     }
 
@@ -892,7 +911,7 @@ impl Devices {
         }
         debug!("Network interface added: {name}");
         let info = read_iface(name).await;
-        self.ifaces.insert(name.to_owned(), info.link_state.clone());
+        self.ifaces.insert(name.to_owned(), info.clone());
         let _ = self.net.send(Iface::Added(info)).await;
     }
 }

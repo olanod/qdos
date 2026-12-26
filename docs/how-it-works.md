@@ -784,9 +784,11 @@ switch needs no restart. From half the lease on it asks for the lease again. If 
 given by its end, or its server refuses, the address goes, and with it the routes, and it
 starts over. An interface that has an address already, as in a container, is left as it is.
 
+If the cable is pulled, the address goes at once. When one is plugged in, the system asks
+for a new lease, as it may lead to another network.
+
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
-the link state given is that of before the system brought the interface up. The name
+there are. `LinkChanged` tells of a cable pulled or plugged in. The name
 servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
 programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
 `getent`, which no image has.
