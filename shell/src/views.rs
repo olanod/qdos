@@ -845,8 +845,7 @@ impl Views {
     }
 
     /// Has the user heard from now on where a key would go, in this `language`; or if they are already,
-    /// mutes it, for all fields.
-    /// While the menu is open it works the switch there.
+    /// mutes it, for all fields. While the menu is open it works the switch there.
     fn speak(&mut self, ahead: usize, language: Language) {
         if self.open_menu().is_some() {
             if self.voice.can_hear() {
@@ -2341,6 +2340,10 @@ impl Viewer {
     /// flat under those, and so drawn once more if they go with what it shows now.
     fn draw(&mut self) -> bool {
         let mut drawn = false;
+        // The menu's sign has no focus while the user is elsewhere.
+        if self.menu.as_ref().is_some_and(|(menu, _)| !menu.is_open()) && self.aim.is_none() {
+            self.kept.focus_on(None);
+        }
         loop {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
@@ -2625,7 +2628,7 @@ pub(crate) mod tests {
 
     use glasses::Quat;
     use models::{Detail, Material};
-    use panels::{DIP, Raised};
+    use panels::DIP;
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -5974,11 +5977,8 @@ pub(crate) mod tests {
         let (mut two, _) = with_menu();
         two.keys(0, &[Key::Char('a')]);
         two.gets(0, "a", 0);
-        let focuses = |two: &Two| {
-            let has_focus = |(raised, _): &(Raised, Went)| raised.most > raised.rest;
-            [two.views.menu(), two.views.shown()[0].clone()]
-                .map(|shown| shown.unwrap().levels[0].rising.iter().any(has_focus))
-        };
+        let focuses =
+            |two: &Two| [two.views.menu(), two.views.shown()[0].clone()].map(|shown| has_focus(&shown.unwrap()));
         let keys = [Key::Escape, Key::Enter].map(|key| Typed::Key { key, repeat: false });
         for close in keys.into_iter().chain([Typed::Menu]) {
             two.views.typed(0, Typed::Menu);
@@ -5998,6 +5998,21 @@ pub(crate) mod tests {
         two.views.typed(1, Typed::Menu);
         two.keys(0, &[Key::Char('d')]);
         two.gets(0, "ad", 0);
+    }
+
+    /// Whether the focus shows on what is `shown`.
+    fn has_focus(shown: &Shown) -> bool {
+        shown.levels[0].rising.iter().any(|(raised, _)| raised.most > raised.rest)
+    }
+
+    /// The menu's sign, while it is closed, has the focus only while the user looks at it.
+    #[test]
+    fn the_sign_has_the_focus_only_as_it_is_looked_at() {
+        let (mut two, sign) = with_menu();
+        for aim in [Some(sign), None] {
+            two.views.gaze_menu(0, aim);
+            two.until(|two, _| has_focus(&two.views.menu().unwrap()) == aim.is_some());
+        }
     }
 
     /// A select on the sign opens the menu, and closes it; one beside it closes it too, and does nothing else. With it

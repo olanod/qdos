@@ -41,6 +41,8 @@ const FORGETS: u32 = 5000;
 /// What the shell and the menu's thread know of it.
 pub(crate) struct Menu {
     open: AtomicBool,
+    /// Whether it was closed, though it may be open again, which its thread has yet to see.
+    closed: AtomicBool,
     /// Whether the system refused what it asked for last, which its thread has yet to see.
     refused: AtomicBool,
     /// Has the thread look.
@@ -51,7 +53,8 @@ impl Menu {
     /// Begins it, closed: with what it asks of the system, and the shell's end of its conduit.
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-        let menu = Arc::new(Menu { open: AtomicBool::new(false), refused: AtomicBool::new(false), wake });
+        let [open, closed, refused] = [false; 3].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, refused, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (asks, asked) = channel();
         let page = Page { menu: menu.clone(), voice, asks, open: false, power: Asks::Nothing };
@@ -92,6 +95,7 @@ impl Menu {
 
     pub(crate) fn opens(&self, open: bool) {
         self.open.store(open, Ordering::Relaxed);
+        self.closed.fetch_or(!open, Ordering::Relaxed);
         self.wakes();
     }
 
@@ -199,6 +203,10 @@ impl App for Page {
     }
 
     fn update(&mut self, message: Message, cx: &mut Cx<Message>) {
+        // Nothing goes on from before it was closed.
+        if self.menu.closed.swap(false, Ordering::Relaxed) {
+            (self.open, self.power) = (false, Asks::Nothing);
+        }
         match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -250,7 +258,8 @@ mod tests {
     fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let wake = eventfd(0, EventfdFlags::NONBLOCK).unwrap();
-        let menu = Menu { open: AtomicBool::new(true), refused: AtomicBool::new(false), wake };
+        let [open, closed, refused] = [true, false, false].map(AtomicBool::new);
+        let menu = Menu { open, closed, refused, wake };
         (Page { menu: Arc::new(menu), voice, asks, open: true, power: Asks::Nothing }, asked)
     }
 
@@ -259,8 +268,8 @@ mod tests {
     }
 
     /// Restart and switch off each take a second press of the same, not at once, and once: the first alone is
-    /// forgotten after a while, or as the menu closes, for what comes right behind that too. One that the system
-    /// refused can be asked for again.
+    /// forgotten after a while, or as the menu closes, for what comes right behind that too, though it is open again
+    /// by then. One that the system refused can be asked for again.
     #[test]
     fn power_takes_a_second_press() {
         let (mut page, asked) = page(Voice::default());
@@ -269,18 +278,19 @@ mod tests {
             let Asks::Once(_, at) = &mut page.power else { panic!("not the first") };
             *at -= ago;
         };
-        for [power, other] in [[Power::Reboot, Power::Shutdown], [Power::Shutdown, Power::Reboot]] {
+        let ways = [[Power::Reboot, Power::Shutdown], [Power::Shutdown, Power::Reboot]];
+        for ([power, other], looks) in ways.into_iter().flat_map(|way| [(way, true), (way, false)]) {
             for between in [None, Some(Message::Forget), Some(Message::Opens(false))] {
                 once(&mut page, power, if between.is_none() { Duration::ZERO } else { TWICE });
                 if let Some(message) = between {
                     told(&mut page, message);
                     if !page.menu.is_open() {
-                        told(&mut page, Message::Press(power));
-                        assert!(asked.try_recv().is_err());
+                        if looks {
+                            told(&mut page, Message::Press(power));
+                            told(&mut page, Message::Look);
+                        }
+                        page.menu.opens(true);
                     }
-                    told(&mut page, Message::Look);
-                    page.menu.opens(true);
-                    told(&mut page, Message::Look);
                 }
                 told(&mut page, Message::Press(power));
                 assert!(asked.try_recv().is_err());
