@@ -799,8 +799,8 @@ impl Layout {
     /// that is clear has only for the gap in the focus's ring.
     fn ground(&self) -> (&'static Surface, Role) {
         match self.height > 0.0 {
+            _ if self.clear => (&Surface::NONE, Role::Panel),
             true => (&PANEL_OVER, Role::Surface),
-            false if self.clear => (&Surface::NONE, Role::Panel),
             false => (&PANEL, Role::Panel),
         }
     }

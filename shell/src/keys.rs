@@ -5,8 +5,8 @@
 //! The kernel repeats a key that is held, which is then what `Key::repeated` says. The
 //! characters are those of a layout, US or Colemak-DH, which Meta+Space switches for all
 //! keyboards at once. With Ctrl, Alt or Meta down, no other key is one of these, so Alt+Tab is
-//! not Tab; but Ctrl+Z takes back what the user said last, and Ctrl+Space has them speak, with Shift
-//! in the other language.
+//! not Tab; but Ctrl+Z takes back what the user said last, Ctrl+Space has them speak, with Shift
+//! in the other language, and Meta+S opens the shell's own menu, or closes it.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -122,6 +122,7 @@ impl Keyboard {
             codes::KEY_SPACE if pressed && self.held & CTRL != 0 && only(CTRL | SHIFT) => {
                 return Some(Typed::speak(shift));
             }
+            code if pressed && only(META) && keymap.character(code, false) == Some('s') => return Some(Typed::Menu),
             // Where both layouts have the z.
             codes::KEY_Z if pressed && only(CTRL) => Key::Undo,
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
@@ -245,6 +246,22 @@ mod tests {
             let events = held.iter().map(|&code| (code, 1)).chain(space);
             let mut key = |(code, value)| keyboard.key(event(codes::EV_KEY, code, value), &mut keymap);
             assert_eq!(events.filter_map(&mut key).collect::<Vec<_>>(), typed, "{held:?}");
+        }
+    }
+
+    /// Meta+S is for the menu, wherever the layout has the s, once a press, and with nothing else held.
+    #[test]
+    fn meta_s_is_for_the_menu() {
+        for (mut keymap, [is, is_not]) in [
+            (Keymap::default(), [codes::KEY_S, codes::KEY_D]),
+            (Keymap::default().other(), [codes::KEY_D, codes::KEY_S]),
+        ] {
+            let mut keyboard = keyboard();
+            let keys = [is_not, is].into_iter().flat_map(|code| [1, 2, 0].map(|value| (code, value)));
+            let events = [(codes::KEY_LEFTMETA, 1)].into_iter().chain(keys);
+            let events = events.chain([(codes::KEY_LEFTSHIFT, 1), (is, 1)]);
+            let typed = events.filter_map(|(code, value)| keyboard.key(event(codes::EV_KEY, code, value), &mut keymap));
+            assert_eq!(typed.collect::<Vec<_>>(), [Typed::Menu]);
         }
     }
 
