@@ -1389,11 +1389,11 @@ impl Viewer {
         }
     }
 
-    /// The pictures that fill things' screens, as far as they came.
+    /// The pictures that fill things' screens, and those that are still to come.
     fn on_things(&self) -> Arc<[Fills]> {
-        let fills = self.stands.pictures().filter_map(|(node, screen, of)| {
-            let picture = self.pictures.iter().find(|picture| picture.of == of)?.clone();
-            Some(Fills { node, screen: screen.into(), picture })
+        let fills = self.stands.pictures().map(|(node, screen, of)| {
+            let picture = self.pictures.iter().find(|picture| picture.of == of).cloned();
+            Fills { node, screen: screen.into(), picture }
         });
         fills.collect()
     }
@@ -4011,17 +4011,26 @@ pub(crate) mod tests {
         steps.lay_out();
         steps.settle();
         let world = |steps: &Steps| steps.viewer.shared.world().clone().unwrap();
-        let of = |things: &Things| things.pictures.iter().map(|on| on.picture.of).collect::<Vec<_>>();
+        let of =
+            |things: &Things| things.pictures.iter().filter_map(|on| Some(on.picture.as_ref()?.of)).collect::<Vec<_>>();
         let first = world(&steps);
         assert_eq!((of(&first), first.small.is_none()), (vec![beans.reference(), peas.reference()], true));
         assert!(first.iter().map(|thing| thing.node).eq(first.pictures.iter().map(|on| on.node)));
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
+        // The next one is still to come: its thing has none until then.
+        let nodes = |things: &Things| things.pictures.iter().map(|on| on.node).collect::<Vec<_>>();
+        assert_eq!(nodes(&world(&steps)), nodes(&first));
+        let mut there = Things::new(false, []);
+        assert!(!there.may_sway());
+        there.pictures = first.pictures.clone();
+        assert!(there.may_sway());
         steps.lay_out();
         steps.settle();
         let next = world(&steps);
         assert_eq!(of(&next), [chard.reference(), peas.reference()]);
-        assert!(next.are(&first) && Arc::ptr_eq(&next.pictures[1].picture, &first.pictures[1].picture));
+        let second = |things: &Things| things.pictures[1].picture.clone().unwrap();
+        assert!(next.are(&first) && Arc::ptr_eq(&second(&next), &second(&first)));
     }
 
     /// A press at a node that a patch has since changed is dropped, and the view

@@ -30,7 +30,7 @@ use super::{
     moves::{Moves, Place},
     picture::{PART, lock},
     pipeline,
-    screen::{Filled, Fills, Hung, Looked, Opening, Pane, Small},
+    screen::{Filled, Fills, Hung, Looked, On, Opening, Pane, Small},
     set_layout, shader,
     sight::{Seen, Sight, shows},
     staged,
@@ -226,6 +226,11 @@ impl Things {
         let none = self.is_empty() && other.is_empty();
         let same = self.floor == other.floor && self.refused == other.refused;
         same && (none || Arc::ptr_eq(&self.each, &other.each) && self.seen.is_some() == other.seen.is_some())
+    }
+
+    /// Whether something in it is to be looked at, a view or a picture on a screen, which their world may sway about.
+    pub fn may_sway(&self) -> bool {
+        !self.floor && (self.small.is_some() || !self.pictures.is_empty())
     }
 }
 
@@ -728,7 +733,7 @@ impl World {
     }
 
     /// Has these pictures fill its things' screens from the next frame on.
-    fn fills(&self, pictures: Arc<[Fills]>) {
+    pub(super) fn fills(&self, pictures: Arc<[Fills]>) {
         *lock(&self.pictures) = pictures;
     }
 
@@ -801,9 +806,10 @@ impl World {
 
     /// Whether the next frame has something in it elsewhere.
     pub(super) fn goes_on(&self) -> bool {
-        let comes = lock(&self.small).is_some();
+        let pictures = self.pictures();
+        let comes = lock(&self.small).is_some() || !pictures.is_empty();
         let sight = lock(&self.ground.sight);
-        let pictured = lock(&self.pictures).iter().any(|on| on.picture.comes());
+        let pictured = pictures.iter().filter_map(|on| on.picture.as_ref()).any(|picture| picture.comes());
         let calms = comes && sight.calm() < 1.0;
         let sways = lock(&self.ground.sway).goes_on();
         self.goes_on.load(Ordering::Relaxed) || pictured || sight.goes_on() || calms || sways
@@ -811,9 +817,15 @@ impl World {
 
     /// Has all be as it is at `time`: writes where the parts of the things that are drawn are from the eye, each in
     /// its instance's place, and finds which of them are near enough for high detail. The view on a screen as it
-    /// shows then, if one does: about that it sways, as who looks at it `leans`, unless the shell's floor is in it,
-    /// which stays.
-    pub(super) fn places(&self, time: Duration, leans: Option<Leans>, to: &mut [Place]) -> Option<Opening> {
+    /// shows then, if one does: about that it sways, or about a picture that these `eyes` see, as who looks at it
+    /// `leans`, unless the shell's floor is in it, which stays.
+    pub(super) fn places(
+        &self,
+        time: Duration,
+        leans: Option<Leans>,
+        eyes: &[Eye],
+        to: &mut [Place],
+    ) -> Option<Opening> {
         let (step, mut goes_on, mut all) = (self.step.load(Ordering::Relaxed), false, Vec::new());
         let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
@@ -822,7 +834,8 @@ impl World {
         };
         let gives = lock(&self.gives);
         let (small, mut opening) = (lock(&self.small).clone().filter(|_| step < gives.view), None);
-        let (pictures, mut filled) = (self.pictures(), Vec::new());
+        let (pictures, mut filled, mut pictured) = (self.pictures(), Vec::new(), Vec::new());
+        let mut sway = lock(&self.ground.sway);
         let high = in_high(&self.weighs, &gives, step, &seen);
         let [world, sky] = [&seen[0], &Pose::IDENTITY].map(|from| (Place::new(from), from.scale[0]));
         let each = gives.gone.iter().zip(high);
@@ -841,23 +854,23 @@ impl World {
                     let screen = stands.detail().and_then(|drawn| drawn.screen(small.glass.screen).next());
                     opening = screen.and_then(|_| small.at(&places, calm)).map(|opening| (opening, stands.in_sky));
                 }
-                if let Some(Fills { screen, picture, .. }) =
-                    pictures.iter().find(|on| on.node == stands.node && on.picture.is_there())
+                if let Some(Fills { node, screen, picture }) = pictures.iter().find(|on| on.node == stands.node)
+                    && let Some(on) = On::of(&stands.model, screen, &places)
                 {
-                    filled.extend(Filled::on(nth, &stands.model, screen, picture, &places));
+                    let picture = picture.clone().filter(|picture| picture.is_there());
+                    // It stays with one whose next picture is still to come.
+                    let may_sway = !stands.in_sky && (picture.is_some() || sway.is_on((*node, on.nth)));
+                    pictured.extend(may_sway.then(|| on.about(*node, eyes)));
+                    filled.extend(picture.map(|picture| Filled::on(nth, &on, picture)));
                 }
             }
             all.push(places);
             stands.ball = (from.at(stands.pose.at), scale * stands.reach);
         }
         // What is in the sky stays, and nothing sways about that.
-        let about = opening.as_ref().filter(|(_, in_sky)| !in_sky).map(|(opening, _)| opening);
-        let sways = {
-            let mut sway = lock(&self.ground.sway);
-            let on = about.map(|opening| (opening.screen(), opening.middle()));
-            sway.goes(time, leans.filter(|_| !self.floor), on, about.map_or(0.0, Opening::shows_ahead));
-            sway.takes()
-        };
+        let view = opening.as_ref().filter(|(_, in_sky)| !in_sky).map(|(opening, _)| opening.about(eyes));
+        sway.goes(time, leans.filter(|_| !self.floor), view, &pictured, calm);
+        let sways = sway.takes();
         let sways = |in_sky: bool| sways.as_ref().filter(|_| !in_sky);
         let mut left = &mut to[1..];
         for (stands, mut places) in each_stands.iter_mut().zip(all) {
