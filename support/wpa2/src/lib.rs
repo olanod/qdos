@@ -19,7 +19,7 @@
 //! frames under one key and one count give both away (the KRACK attack). So a frame that
 //! brings again what was given out is answered, as the access point may have missed our
 //! first answer, but brings no key. For the frames to all that holds against the last key of
-//! each index: only an access point that knows the password could bring an older one again.
+//! each index: only someone who knows the password could bring an older one again.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
