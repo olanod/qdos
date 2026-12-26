@@ -37,6 +37,7 @@ use crate::{
 mod moves;
 mod picture;
 mod screen;
+mod sharp;
 mod sight;
 mod sway;
 pub mod window;
@@ -45,6 +46,7 @@ mod world;
 pub use picture::Picture;
 pub use screen::Looked;
 pub(crate) use screen::{Fills, Glass, MOST, Small};
+pub use sharp::in_order;
 pub(crate) use sight::Seen;
 pub(crate) use world::GIVEN;
 pub use world::{Backdrop, Thing, Things, World};
@@ -690,32 +692,43 @@ impl Gpu {
                 let offset = vk::Offset2D { x: x as i32, y: 0 };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent: on }]);
             };
+            let places = (target.buffer, PLACES_AT as u64);
+            // However near a thing of the world is, it is behind the panels.
+            let clear_depth = |of: vk::Rect2D| {
+                let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
+                let of = vk::ClearRect { rect: of, base_array_layer: 0, layer_count: 1 };
+                device.cmd_clear_attachments(commands, &[depth], &[of]);
+            };
             // The background, or the world: where that has nothing, below the sky, is haze.
-            let begin_behind = |on: &Canvas| {
+            let begin_behind = |on: &Canvas, apart: bool| {
                 let [r, g, b] = HORIZON;
                 begin(on, if world.is_some() { [r, g, b, 1.0] } else { scene.background });
                 if let Some(world) = world {
                     for eye in &eyes {
                         view(eye, on);
-                        world.record(commands, eye, scene.time, (target.buffer, PLACES_AT as u64));
+                        world.record(commands, eye, scene.time, places, apart);
                     }
                 }
             };
             if let Some((behind, alone)) = &mut target.behind {
                 // The background alone stays as it was drawn.
                 if world.is_some() || *alone != Some(scene.background) {
-                    begin_behind(behind);
+                    begin_behind(behind, true);
                     hand_over(behind);
                     *alone = world.is_none().then_some(scene.background);
                 }
                 begin(&target.canvas, [0.0; 4]);
+                if let Some(world) = world {
+                    for eye in &eyes {
+                        view(eye, &target.canvas);
+                        let on = world.record_sharp(commands, eye, scene.time, places, extent.height);
+                        on.into_iter().for_each(clear_depth);
+                    }
+                }
             } else {
-                begin_behind(&target.canvas);
+                begin_behind(&target.canvas, false);
                 if world.is_some() {
-                    // However near a thing of the world is, it is behind the panels.
-                    let depth = vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH);
-                    let whole = vk::ClearRect { rect: extent.into(), base_array_layer: 0, layer_count: 1 };
-                    device.cmd_clear_attachments(commands, &[depth], &[whole]);
+                    clear_depth(extent.into());
                 }
             }
             let graphics = vk::PipelineBindPoint::GRAPHICS;

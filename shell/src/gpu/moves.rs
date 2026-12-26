@@ -217,6 +217,13 @@ impl Place {
         [0, 1, 2].map(|n| self.origin[n] + from[n])
     }
 
+    /// A plane of the frame that this is in, by what each axis and the origin have of it, as what is in this has it.
+    pub fn plane(&self, [a, b, c, d]: [f32; 4]) -> [f32; 4] {
+        let of = |[x, y, z]: [f32; 3]| a * x + b * y + c * z;
+        let [x, y, z] = self.axes.map(of);
+        [x, y, z, of(self.origin) + d]
+    }
+
     pub fn along(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
         [0, 1, 2].map(|n| x * self.axes[0][n] + y * self.axes[1][n] + z * self.axes[2][n])
     }
