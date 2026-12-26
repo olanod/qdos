@@ -38,12 +38,13 @@ ends ("Health and the watchdog").
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
 - **In a network namespace of its own,** unless it has the grant `network`, which leaves it
-  in the system's. Nothing is in its own but a loopback interface that is down, so it
-  has no address, and reaches neither another's abstract sockets nor, by netlink, the
-  system's network. `/sys/class/net` still shows it the names, MAC addresses and traffic
-  counters of the system's interfaces. Without `CONFIG_NET_NS`, or in a container without
-  `CAP_SYS_ADMIN`, such an app does not start. A socket belongs to the network it was made
-  in: conduits cross, and an app that has the network and hands on a socket of it shares it.
+  in the system's, and in group 998, which may read the name servers. Nothing is in its
+  own but a loopback interface that is down, so it has no address, and reaches neither
+  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
+  still shows it the names, MAC addresses and traffic counters of the system's
+  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
+  app does not start. A socket belongs to the network it was made in: conduits cross, and
+  an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
@@ -748,14 +749,15 @@ An update bundle is one file, read from the start of a disk:
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
 the system tries again, after 1 s and up to 32 s, so a cable plugged in late or a slow
 switch needs no restart. From half the lease on it asks for the lease again. If none is
-given by its end, or a server refuses, the address goes, and with it the routes, and it
+given by its end, or its server refuses, the address goes, and with it the routes, and it
 starts over. An interface that has an address already, as in a container, is left as it is.
 
 The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
 there are. A cable pulled or plugged is no event yet, as the kernel tells only netlink, so
 the link state given is that of before the system brought the interface up. The name
-servers are in `/etc/resolv.conf`. Our own programs cannot look names up through the
-standard library: eyra's `getaddrinfo` runs `getent`, which no image has.
+servers are in `/etc/resolv.conf`, for apps with the grant `network` only. Our own
+programs cannot look names up through the standard library: eyra's `getaddrinfo` runs
+`getent`, which no image has.
 
 ## The companion
 

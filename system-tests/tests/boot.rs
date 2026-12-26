@@ -72,7 +72,7 @@ const USER_READY: &str = " INFO app: test: inside /qdos";
 const USER_REPORT: &[&str] = &[
     "Uid: {id} {id} {id} {id}",
     "Gid: {id} {id} {id} {id}",
-    "Groups:",
+    "Groups:{groups}",
     "CapInh: 0000000000000000",
     "CapPrm: 0000000000000000",
     "CapEff: 0000000000000000",
@@ -156,7 +156,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
         }
     }
     let log = vm.log();
-    check_user_report(&log, "test", 1000);
+    check_user_report(&log, "test", 1000, "");
     let missing = missing_received(&log, "test");
     assert!(missing.is_empty(), "the app did not receive {missing:?}");
     // The keyboard's descriptor, read once more after its connection ended: the
@@ -197,6 +197,7 @@ fn each_app_gets_only_what_it_was_granted() {
         ("other", format!("host: {no_route}")),
         // QEMU's.
         ("granted", "resolv.conf: [\"nameserver 10.0.2.3\"]".into()),
+        ("other", "resolv.conf: Permission denied (os error 13)".into()),
         // Each listens, and only for its own namespace.
         ("granted", "abstract socket of granted: connected".into()),
         ("other", "abstract socket of other: connected".into()),
@@ -213,8 +214,8 @@ fn each_app_gets_only_what_it_was_granted() {
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
-    check_user_report(&log, "granted", 1000);
-    check_user_report(&log, "other", 1001);
+    check_user_report(&log, "granted", 1000, " 998");
+    check_user_report(&log, "other", 1001, "");
     let missing = missing_received(&log, "granted");
     assert!(missing.is_empty(), "app granted did not receive {missing:?}");
     assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
@@ -236,7 +237,8 @@ fn each_app_gets_only_what_it_was_granted() {
 /// A DHCP server that leaves the first round of DISCOVERs unanswered, as a slow switch's
 /// port does, then gives a lease of 6 s. The interface is configured all the same, and its
 /// lease renewed at half its length, once: then the server is silent until the client
-/// starts over, and gets a lease of an hour. In between, the address and the routes are gone, and the apps are told.
+/// starts over, and gets a lease of an hour, whose router it can't have: it keeps the
+/// address. In between, the address and the routes are gone, and the apps are told.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
@@ -255,6 +257,7 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
         "eth0 is not configured: DHCP timeout; tried again in 1 s",
         "Configured eth0 via DHCP: 10.0.2.15/24",
         "eth0 is not configured: the lease ended; tried again in 2 s",
+        "eth0: no route through 10.0.9.9: Network unreachable (os error 101)",
         "Configured eth0 via DHCP: 10.0.2.15/24",
     ];
     let told = [
@@ -273,14 +276,19 @@ fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
     vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
     vm.check(&[], &told);
 
-    let requests: Vec<_> = requests.try_iter().collect();
     // Whether each has our address in the header, or asks for one in an option.
-    let kinds: Vec<_> = requests.iter().map(|r| (r.kind, r.source == ADDRESS, r.held == ADDRESS, r.asks)).collect();
+    let kind = |r: &Request| (r.kind, r.source == ADDRESS, r.held == ADDRESS, r.asks);
+    // The first of each kind in a row: the client repeats one whose answer takes over 1 s.
+    let mut requests: Vec<_> = requests.try_iter().collect();
+    requests.dedup_by_key(|r| kind(r));
     let (discover, request, renew) = ((1, false, false, false), (3, false, false, true), (3, true, true, false));
-    let first = [discover, discover, discover, discover, discover, request, renew, renew];
-    assert!(kinds.starts_with(&first) && kinds.ends_with(&[renew, discover, request]), "{kinds:?}");
-    let after = requests[6].at - requests[5].at;
+    let kinds: Vec<_> = requests.iter().map(kind).collect();
+    assert_eq!(kinds, [discover, request, renew, discover, request]);
+    let after = requests[2].at - requests[1].at;
     assert!(after >= Duration::from_millis(2500), "renewed after {after:?}, before half of 6 s");
+    // The 6 s of the renewed lease, then the 2 s before the next try: not renewed, 5 s.
+    let after = requests[3].at - requests[2].at;
+    assert!(after >= Duration::from_secs(7), "started over {after:?} after renewing");
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
@@ -334,11 +342,12 @@ fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
             let mut reply = message[..240].to_vec();
             reply[0] = 2;
             reply[16..20].copy_from_slice(&ADDRESS);
-            let lease = if renewals > 1 { 3600u32 } else { 6 };
+            let (lease, router) = if renewals > 1 { (3600u32, [10, 0, 9, 9]) } else { (6, [10, 0, 2, 2]) };
             reply.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 51, 4]);
             reply.extend(lease.to_be_bytes());
-            reply.extend([1, 4, 255, 255, 255, 0]);
-            reply.extend([3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 3, 255]);
+            reply.extend([1, 4, 255, 255, 255, 0, 3, 4]);
+            reply.extend(router);
+            reply.extend([6, 4, 10, 0, 2, 3, 255]);
             let ethernet = PacketBuilder::ethernet2([2, 0, 0, 0, 0, 2], [255; 6]);
             let packet = ethernet.ipv4([10, 0, 2, 2], [255; 4], 64).udp(67, 68);
             let mut frame = vec![];
@@ -875,9 +884,9 @@ fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, 
     (vm, Mcu::connect(&socket), dir)
 }
 
-/// Requires the report of the stand-in that runs as the app `app` with uid `id`,
-/// line by line, as `USER_REPORT` has it.
-fn check_user_report(log: &str, app: &str, id: u32) {
+/// Requires the report of the stand-in that runs as the app `app` with uid `id`
+/// and in `groups`, line by line, as `USER_REPORT` has it.
+fn check_user_report(log: &str, app: &str, id: u32, groups: &str) {
     // A kernel line that cuts into one makes it match nothing.
     let prefix = format!(" INFO app: {app}: ");
     let report: Vec<_> = log
@@ -887,8 +896,8 @@ fn check_user_report(log: &str, app: &str, id: u32) {
         .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
     let fill = |line: &&str| {
-        let line = line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{pid}", pid);
-        line.replace("{version}", &qdos::VERSION.to_string())
+        let line = line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{groups}", groups);
+        line.replace("{pid}", pid).replace("{version}", &qdos::VERSION.to_string())
     };
     let expected: Vec<_> = USER_REPORT.iter().map(fill).collect();
     let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));

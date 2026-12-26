@@ -2,15 +2,21 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt::Write;
 use std::future::pending;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::fchown;
 use std::path::Path;
 use std::time::Duration;
 
 use qdos::network;
 
-use crate::{bus::Bus, child::Backoff, read_sysfs};
+use crate::{
+    bus::Bus,
+    child::{Backoff, NETWORK_GROUP},
+    read_sysfs,
+};
 use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
 use tokio::{
-    fs, io,
+    fs,
+    io::{self, AsyncWriteExt},
     sync::mpsc,
     task::{AbortHandle, JoinSet},
     time::{Instant, sleep},
@@ -30,7 +36,8 @@ pub enum Iface {
 }
 
 /// The name servers of the leases, for the resolvers, which look for them in
-/// `/etc/resolv.conf`: a link to it, as the initramfs is read-only.
+/// `/etc/resolv.conf`: a link to it, as the initramfs is read-only. Only who is in our
+/// network may read it, through its group, [`NETWORK_GROUP`].
 pub const RESOLV_CONF: &str = "/run/resolv.conf";
 
 /// An Ethernet interface that is configured, and stays so until it is gone.
@@ -147,7 +154,10 @@ async fn write_name_servers(wired: &BTreeMap<String, Wired>, written: &mut Vec<I
     }
     let new = format!("{RESOLV_CONF}.new");
     let replaced = async {
-        fs::write(&new, resolv_conf(&servers)).await?;
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o640).open(&new).await?;
+        fchown(&file, None, Some(NETWORK_GROUP))?;
+        file.write_all(resolv_conf(&servers).as_bytes()).await?;
+        file.flush().await?;
         fs::rename(&new, RESOLV_CONF).await
     };
     match replaced.await {
@@ -233,9 +243,8 @@ async fn configure(info: &InterfaceInfo) -> io::Result<dhcp::Lease> {
     if let Some(gw) = lease.gateway
         && let Err(e) = link::add_default_route(gw, info.index).await
     {
-        // Whole or not at all: it is tried again.
-        remove_addr(info, &lease).await;
-        return Err(e);
+        // As of a router outside the subnet. The subnet can still be reached.
+        warn!("{}: no route through {gw}: {e}", info.name);
     }
     info!(
         "Configured {} via DHCP: {}/{prefix} gw={:?} name servers={:?}",

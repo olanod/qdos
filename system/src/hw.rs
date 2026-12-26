@@ -469,8 +469,6 @@ impl Devices {
                 // Looked at again at the top.
                 () = changed(&mut essential) => {},
                 // The supervisor restarts at once in a trial, and the committed slot boots.
-                // Logged here: the network task, whose inbox this takes along, may be
-                // reported as the one that ended.
                 () = sleep_until(self.commit_by) => {
                     let root = if self.root.is_some() { "" } else { ", no root was mounted" };
                     let waiting = Vec::from_iter(essential.borrow().waiting().map(ToString::to_string));

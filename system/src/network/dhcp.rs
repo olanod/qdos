@@ -54,6 +54,8 @@ pub struct Lease {
     pub subnet_mask: Ipv4Addr,
     pub gateway: Option<Ipv4Addr>,
     pub name_servers: Vec<Ipv4Addr>,
+    /// The server that gave it, if it says.
+    pub server_id: Option<Ipv4Addr>,
     /// Never, if the server says so, or not when.
     pub ends: Option<Instant>,
 }
@@ -79,7 +81,7 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
     // DISCOVER → OFFER
     let unset = Ipv4Addr::UNSPECIFIED;
     let discover = build_dhcp(xid, mac, DHCPDISCOVER, unset, &[]);
-    let offer = exchange(&fd, &wrap_udp(unset, &discover), &dest, xid, mac, DHCPOFFER).await?;
+    let offer = exchange(&fd, &wrap_udp(unset, &discover), &dest, xid, mac, DHCPOFFER, None).await?;
     debug!(
         "DHCP offer on {iface}: {} from {:?}",
         offer.yiaddr, offer.server_id
@@ -90,25 +92,26 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
     addrs.extend(offer.server_id.map(|id| (OPT_SERVER_ID, id)));
     let request = build_dhcp(xid, mac, DHCPREQUEST, unset, &addrs);
     let asked = Instant::now();
-    let ack = exchange(&fd, &wrap_udp(unset, &request), &dest, xid, mac, DHCPACK).await?;
+    let ack = exchange(&fd, &wrap_udp(unset, &request), &dest, xid, mac, DHCPACK, offer.server_id).await?;
     debug!("DHCP ack on {iface}: {} lease={:?}s", ack.yiaddr, ack.lease_secs);
     granted_lease(&ack, asked)
 }
 
 /// Asks for `lease` once more, for its whole length from now on: of every server, as
 /// RFC 2131 has it when the one that gave it stays silent, which needs no address of it.
+/// Only that one can refuse it.
 pub async fn renew_lease(lease: &Lease, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
     let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
     let xid = random_xid()?;
     let request = wrap_udp(lease.client_ip, &build_dhcp(xid, mac, DHCPREQUEST, lease.client_ip, &[]));
     let asked = Instant::now();
-    let ack = exchange(&fd, &request, &sockaddr_ll_broadcast(ifindex), xid, mac, DHCPACK).await?;
+    let ack = exchange(&fd, &request, &sockaddr_ll_broadcast(ifindex), xid, mac, DHCPACK, lease.server_id).await?;
     granted_lease(&ack, asked)
 }
 
 /// Waits for half of what is left of `lease`, then has `renew` renew it, and again until
-/// it does. Fails once the lease has ended, a server refused it, or it came back as
-/// another: its address is not ours any more.
+/// it does. Fails once the lease has ended, its server refused it, or it came back with
+/// another address, mask or router: then the interface has to be configured anew.
 pub async fn hold<R>(lease: &Lease, renew: impl Fn() -> R) -> io::Result<Lease>
 where
     R: Future<Output = io::Result<Lease>>,
@@ -120,7 +123,11 @@ where
             sleep(((ends - Instant::now()) / 2).max(Duration::from_secs(1))).await;
             match renew().await {
                 Ok(new) if given(&new) == given(lease) => return Ok(new),
-                Ok(new) => return Err(io::Error::other(format!("the server now gives {}", new.client_ip))),
+                Ok(new) => {
+                    let (ip, mask, gw) = given(&new);
+                    let now = format!("the server now gives {ip}, mask {mask}, gw={gw:?}");
+                    return Err(io::Error::other(now));
+                }
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
                 Err(e) => debug!("DHCP: {} not renewed yet: {e}", lease.client_ip),
             }
@@ -248,6 +255,7 @@ fn granted_lease(ack: &Reply, asked: Instant) -> io::Result<Lease> {
         subnet_mask,
         gateway: ack.router,
         name_servers: ack.name_servers.iter().copied().filter(|&ip| is_host(ip)).collect(),
+        server_id: ack.server_id,
         // All ones is forever.
         ends: ack.lease_secs.filter(|&secs| secs != u32::MAX).map(|secs| asked + Duration::from_secs(secs.into())),
     })
@@ -315,7 +323,8 @@ fn sockaddr_ll(ifindex: u32, dest_mac: &[u8; 6]) -> SocketAddrAny {
 
 // --- exchange loop ---
 
-/// Send a packet and wait for a matching DHCP response (exponential backoff).
+/// Send a packet and wait for a matching DHCP response, as `receive` does (exponential
+/// backoff).
 async fn exchange(
     fd: &AsyncFd<OwnedFd>,
     pkt: &[u8],
@@ -323,12 +332,13 @@ async fn exchange(
     xid: u32,
     mac: &[u8; 6],
     expected: u8,
+    server: Option<Ipv4Addr>,
 ) -> io::Result<Reply> {
     for attempt in 0..4u32 {
         net::sendto(fd, pkt, SendFlags::empty(), dest)?;
         match timeout(
             Duration::from_secs(1 << attempt),
-            receive(fd, xid, mac, expected),
+            receive(fd, xid, mac, expected, server),
         )
         .await
         {
@@ -340,13 +350,14 @@ async fn exchange(
     Err(io::Error::new(io::ErrorKind::TimedOut, "DHCP timeout"))
 }
 
-/// Wait for the DHCP reply of type `expected` to transaction `xid`. A NAK
-/// while waiting for an ACK is an error.
+/// Wait for the DHCP reply of type `expected` to transaction `xid`. A NAK while waiting
+/// for an ACK is an error, if it is of `server`, unless that is not known.
 async fn receive(
     fd: &AsyncFd<OwnedFd>,
     xid: u32,
     mac: &[u8; 6],
     expected: u8,
+    server: Option<Ipv4Addr>,
 ) -> io::Result<Reply> {
     let mut buf = vec![0u8; 1500];
     loop {
@@ -365,7 +376,9 @@ async fn receive(
         };
         match reply.msg_type {
             t if t == expected => return Ok(reply),
-            DHCPNAK if expected == DHCPACK => return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "DHCP NAK")),
+            DHCPNAK if expected == DHCPACK && (server.is_none() || reply.server_id == server) => {
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "DHCP NAK"));
+            }
             _ => {}
         }
     }
@@ -461,7 +474,7 @@ mod tests {
         assert_eq!(ack, expected);
         let asked = Instant::now();
         let ends = Some(asked + Duration::from_secs(7200));
-        let expected = Lease { client_ip: yiaddr, subnet_mask: mask.unwrap(), gateway: server, name_servers: vec![names], ends };
+        let expected = Lease { client_ip: yiaddr, subnet_mask: mask.unwrap(), gateway: server, name_servers: vec![names], server_id: server, ends };
         assert_eq!(granted_lease(&ack, asked).unwrap(), expected);
         let forever = Reply { lease_secs: Some(u32::MAX), ..ack };
         assert_eq!(granted_lease(&forever, asked).unwrap().ends, None);
@@ -469,7 +482,7 @@ mod tests {
         let offer = parse(&reply(DHCPOFFER, &[])).unwrap();
         assert_eq!((offer.msg_type, offer.yiaddr, offer.server_id), (DHCPOFFER, yiaddr, None));
         let mask = Ipv4Addr::new(255, 255, 255, 0);
-        let expected = Lease { client_ip: yiaddr, subnet_mask: mask, gateway: None, name_servers: vec![], ends: None };
+        let expected = Lease { client_ip: yiaddr, subnet_mask: mask, gateway: None, name_servers: vec![], server_id: None, ends: None };
         assert_eq!(granted_lease(&offer, asked).unwrap(), expected);
     }
 
@@ -566,6 +579,7 @@ mod tests {
             subnet_mask: Ipv4Addr::new(255, 255, 255, 0),
             gateway: None,
             name_servers: vec![],
+            server_id: None,
             ends: Some(started + Duration::from_secs(secs)),
         };
         let (held, asked) = (lease([10, 0, 0, 50], 80), RefCell::new(vec![]));
@@ -593,7 +607,8 @@ mod tests {
         assert!(hold(&Lease { ends, ..held.clone() }, ask(refused)).await.is_err());
         let ends = Some(Instant::now() + Duration::from_secs(80));
         let other = |_| Ok([10, 0, 0, 51]);
-        assert!(hold(&Lease { ends, ..held }, ask(other)).await.is_err());
+        let now = "the server now gives 10.0.0.51, mask 255.255.255.0, gw=None";
+        assert_eq!(hold(&Lease { ends, ..held }, ask(other)).await.unwrap_err().to_string(), now);
         assert_eq!(asked.take(), [180, 220]);
     }
 
@@ -635,14 +650,23 @@ mod tests {
         send(&[1, 2, 3]);
         send(&from_server(&reply(DHCPOFFER, ACK_OPTIONS), 67, 67));
         send(&from_server(&reply(DHCPOFFER, &ACK_OPTIONS[..6]), 67, 68));
-        let offer = receive(&rx, XID, &MAC, DHCPOFFER).await.unwrap();
+        let offer = receive(&rx, XID, &MAC, DHCPOFFER, None).await.unwrap();
         assert_eq!((offer.server_id, offer.subnet_mask), (Some(Ipv4Addr::new(10, 0, 0, 1)), None));
 
         send(&from_server(&reply(DHCPOFFER, &[]), 67, 68));
-        send(&from_server(&reply(DHCPNAK, &[]), 67, 68));
+        // Only the server asked refuses: 10.0.0.1, not one that names another or none.
+        let nak = |id: u8| from_server(&reply(DHCPNAK, &[54, 4, 10, 0, 0, id]), 67, 68);
+        let nameless = from_server(&reply(DHCPNAK, &[]), 67, 68);
+        let wait = async |server| receive(&rx, XID, &MAC, DHCPACK, server).await.map_err(|e| e.to_string());
+        send(&nak(2));
+        send(&nameless);
+        send(&nak(1));
+        send(&nameless);
         send(&from_server(&reply(DHCPACK, &[]), 67, 68));
-        assert_eq!(receive(&rx, XID, &MAC, DHCPACK).await.unwrap_err().to_string(), "DHCP NAK");
-        assert_eq!(receive(&rx, XID, &MAC, DHCPACK).await.unwrap().msg_type, DHCPACK);
+        assert_eq!(wait(offer.server_id).await.unwrap_err(), "DHCP NAK");
+        // Not known, any of them does.
+        assert_eq!(wait(None).await.unwrap_err(), "DHCP NAK");
+        assert_eq!(wait(None).await.unwrap().msg_type, DHCPACK);
     }
 
     /// Mutates valid replies, either the whole IP packet (with or without an
