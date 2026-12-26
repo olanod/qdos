@@ -234,7 +234,7 @@ mod tests {
     }
 
     fn world(things: Vec<Named>) -> Option<World> {
-        Some(World { floor: true, seen: None, things, ahead: vec![] })
+        Some(World { floor: true, seen: None, pulled: false, things, ahead: vec![] })
     }
 
     fn came(stands: &mut Stands, file: &[u8]) -> Vec<(usize, Material, f32)> {
@@ -286,7 +286,7 @@ mod tests {
     fn with_ahead(things: Vec<Named>, ahead: &[&[Vec<u8>]], up: f32) -> Option<World> {
         let seen = world::Seen { way: vec![(Some(to(up)), Duration::from_secs(1))], fades: false };
         let ahead = ahead.iter().map(|files| files.iter().map(|file| name(file)).collect()).collect();
-        Some(World { floor: false, seen: Some(seen), things, ahead })
+        Some(World { floor: false, seen: Some(seen), pulled: false, things, ahead })
     }
 
     fn is_seen(things: &Things) -> Pose {
@@ -394,7 +394,7 @@ mod tests {
             |things: Things| things.seen.map(|seen| seen.way.iter().map(|(pose, _)| pose.at[1]).collect::<Vec<_>>());
         let mut named = |floor, way: &[_], things: &[Named]| {
             let seen = Some(world::Seen { way: way.to_vec(), fades: false });
-            stands.named(Some(World { floor, seen, things: things.to_vec(), ahead: vec![] })).unwrap()
+            stands.named(Some(World { floor, seen, pulled: false, things: things.to_vec(), ahead: vec![] })).unwrap()
         };
         let one = [thing(7, &[], 0.0)];
         let first = named(false, &[to(-1.0)], &one);
@@ -421,12 +421,14 @@ mod tests {
         let last = stands.named(Some(World {
             floor: false,
             seen: Some(world::Seen { way, fades: true }),
+            pulled: false,
             things: two.to_vec(),
             ahead: vec![],
         }));
         let last = last.unwrap();
         // The first way of a world has another made, which keeps what it needs for that.
-        let still = stands.named(Some(World { floor: false, seen: None, things: two.into(), ahead: vec![] })).unwrap();
+        let still = World { floor: false, seen: None, pulled: false, things: two.into(), ahead: vec![] };
+        let still = stands.named(Some(still)).unwrap();
         assert!(still.len() == 1 && still.seen.is_none() && !still.are(&last));
         assert_eq!(seen(last), Some(vec![-4.0]));
     }
