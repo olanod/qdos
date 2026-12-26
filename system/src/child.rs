@@ -1,7 +1,8 @@
 //! The less-privileged processes the daemon starts, the apps and the
 //! companion: each as a user of its own with no capabilities, in a cgroup of its
-//! own, with only the descriptors it is given, watched through a pidfd. Their
-//! supervisors share [`Backoff`] and [`Failure`] to start them again.
+//! own, with only the descriptors it is given, in a network namespace of its own but
+//! for an app granted ours, watched through a pidfd. Their supervisors share
+//! [`Backoff`] and [`Failure`] to start them again.
 
 use std::{
     fmt, io,
@@ -21,8 +22,8 @@ use rustix::{
         Gid, Pid, PidfdFlags, Signal, Uid, WaitId, WaitIdOptions, WaitIdStatus, pidfd_open, pidfd_send_signal, waitid,
     },
     thread::{
-        CapabilitySet, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups, set_thread_res_gid,
-        set_thread_res_uid,
+        CapabilitySet, UnshareFlags, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups,
+        set_thread_res_gid, set_thread_res_uid, unshare_unsafe,
     },
 };
 use tokio::{
@@ -37,11 +38,16 @@ use tracing::warn;
 /// daemon, so that std's channel for spawn errors lies here or above too.
 const ABOVE: RawFd = 10;
 
+/// The group of a process that stays in our network namespace, for what of the network
+/// lies in files. No process's own id: those are from 999.
+pub const NETWORK_GROUP: u32 = 998;
+
 /// The wait before a process that ended is started again: from `WAIT`, doubled
 /// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
 /// a start every half a minute, and a start that fails a line as often. A run that
 /// ended by asking to be started afresh waits `WAIT` and doubles nothing, so a
-/// process that always asks costs a start a second.
+/// process that always asks costs a start a second. So does that of an app with the
+/// microphone that is killed as a conduit of its own ended.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
 const STABLE: Duration = Duration::from_secs(60);
@@ -56,14 +62,14 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    /// The wait after a run of `ran`. One that ended as it `asked` to be started afresh
+    /// The wait after a run of `ran`. One that is to be started `afresh`, as its end was no failure,
     /// waits `WAIT` and leaves the next wait as it was; any other doubles it. A run of
     /// `STABLE` or longer starts the wait over from `WAIT`.
-    pub fn next(&mut self, ran: Duration, asked: bool) -> Duration {
+    pub fn next(&mut self, ran: Duration, afresh: bool) -> Duration {
         if ran >= STABLE {
             self.0 = WAIT;
         }
-        if asked {
+        if afresh {
             return WAIT;
         }
         let wait = self.0;
@@ -104,13 +110,20 @@ impl Drop for Child {
 }
 
 impl Child {
-    /// Spawns `command` as uid and gid `id`, with no groups and no capabilities,
-    /// once it joined the cgroup whose directory is `cgroup`, if any, and has each
-    /// of `fds` at the number paired with it and no other descriptor of the
-    /// daemon's but its standard ones. Fails, and the program never runs, if any of
-    /// that cannot be done, if a number in `fds` is not in `3..ABOVE`, or if what
-    /// the daemon had at one of them changed before the fork (`EBUSY`).
-    pub fn spawn(command: &mut Command, id: u32, cgroup: Option<&OwnedFd>, fds: &[(BorrowedFd, RawFd)]) -> io::Result<Child> {
+    /// Spawns `command` as uid and gid `id`, with no capabilities and no group but
+    /// [`NETWORK_GROUP`], and that only without `NEWNET` in `own`,
+    /// once it joined the cgroup whose directory is `cgroup`, if any, has a namespace of
+    /// its own of each kind in `own`, and has each of `fds` at the number paired with it
+    /// and no other descriptor of the daemon's but its standard ones. Fails, and the
+    /// program never runs, if any of that cannot be done, if a number in `fds` is not in
+    /// `3..ABOVE`, or if what the daemon had at one of them changed before the fork (`EBUSY`).
+    pub fn spawn(
+        command: &mut Command,
+        id: u32,
+        cgroup: Option<&OwnedFd>,
+        own: UnshareFlags,
+        fds: &[(BorrowedFd, RawFd)],
+    ) -> io::Result<Child> {
         if let Some((_, to)) = fds.iter().find(|(_, to)| !(3..ABOVE).contains(to)) {
             let message = format!("descriptor number {to} is not in 3..{ABOVE}");
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
@@ -138,10 +151,10 @@ impl Child {
         unsafe {
             command.pre_exec(move || {
                 let procs = procs_fd.map(|fd| BorrowedFd::borrow_raw(fd));
-                Ok(drop_privileges(procs, &raw, id)?)
+                Ok(drop_privileges(procs, own, &raw, id)?)
             })
         };
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(|e| namespace_error(own).unwrap_or(e))?;
         // Nobody else reaps it, so its pid is its own until it is waited for.
         let pidfd = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())
             .map_err(io::Error::from)
@@ -223,15 +236,33 @@ fn unchanged(fds: &[(RawFd, RawFd, (u64, u64))]) -> rustix::io::Result<()> {
     if fds.iter().all(|&(_, to, had)| identity(to) == Ok(had)) { Ok(()) } else { Err(Errno::BUSY) }
 }
 
+/// Why no namespaces of the kinds in `own` can be made, if so: of a spawn that failed the
+/// child tells only the error's number. Tried in a thread, which leaves ours alone.
+fn namespace_error(own: UnshareFlags) -> Option<io::Error> {
+    // SAFETY: the thread ends right after, and uses nothing that it no longer shares.
+    let tried = std::thread::spawn(move || unsafe { unshare_unsafe(own) }).join();
+    let e = tried.ok()?.err()?;
+    Some(io::Error::new(io::Error::from(e).kind(), format!("no namespace of its own, {own:?}: {e}")))
+}
+
 /// In the child, between fork and exec, in this order: joins the cgroup whose
-/// `cgroup.procs` is `procs`, if any, checks that the numbers of `fds` are
-/// `unchanged`, puts each of its descriptors at the number paired with it, then
-/// drops every privilege for good, to uid and gid `id`. Raw system calls only.
-fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd, (u64, u64))], id: u32) -> rustix::io::Result<()> {
+/// `cgroup.procs` is `procs`, if any, leaves the daemon's namespaces of the kinds in
+/// `own` for new ones, checks that the numbers of `fds` are `unchanged`, puts each of its
+/// descriptors at the number paired with it, then drops every privilege for good, to uid
+/// and gid `id`, and to no group but [`NETWORK_GROUP`] if it stays in our network. Raw
+/// system calls only.
+fn drop_privileges(
+    procs: Option<BorrowedFd>,
+    own: UnshareFlags,
+    fds: &[(RawFd, RawFd, (u64, u64))],
+    id: u32,
+) -> rustix::io::Result<()> {
     // While it may: `0` is the writer itself.
     if let Some(procs) = procs {
         write(procs, b"0")?;
     }
+    // SAFETY: the child has one thread, so no other sees what is no longer shared.
+    unsafe { unshare_unsafe(own)? };
     unchanged(fds)?;
     for &(from, to, _) in fds {
         // Replaces what the child has there, such as the supervisor's signal socket
@@ -242,7 +273,8 @@ fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd, (u64, u64))]
         let mut fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(to) });
         dup2(unsafe { BorrowedFd::borrow_raw(from) }, &mut fd)?;
     }
-    set_thread_groups(&[])?;
+    let groups = [Gid::from_raw(NETWORK_GROUP)];
+    set_thread_groups(if own.contains(UnshareFlags::NEWNET) { &[] } else { &groups })?;
     // Needs CAP_SETPCAP, so before the uid changes. EINVAL past the last capability.
     for cap in 0..u64::BITS {
         match remove_capability_from_bounding_set(CapabilitySet::from_bits_retain(1 << cap)) {
@@ -297,12 +329,13 @@ mod tests {
         assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [WAIT; 2]);
     }
 
-    /// Off root, the groups cannot be dropped: the spawn fails before the exec.
+    /// Off root, there is no new namespace: the spawn fails before the exec, and says why.
     #[test]
     fn a_spawn_that_cannot_drop_privileges_fails() {
-        let expected = if rustix::process::geteuid().is_root() { Errno::NOENT } else { Errno::PERM };
+        let root = rustix::process::geteuid().is_root();
+        let (kind, named) = if root { (io::ErrorKind::NotFound, false) } else { (io::ErrorKind::PermissionDenied, true) };
         let e = spawn_error(&[]);
-        assert_eq!(e.raw_os_error(), Some(expected.raw_os_error()), "{e}");
+        assert_eq!((e.kind(), e.to_string().starts_with("no namespace of its own")), (kind, named), "{e}");
     }
 
     /// Passed at every number from 3 to `ABOVE`, a descriptor replaces none of
@@ -334,7 +367,9 @@ mod tests {
     }
 
     fn spawn_error(fds: &[(BorrowedFd, RawFd)]) -> io::Error {
-        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, fds) else { panic!("spawned") };
+        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, UnshareFlags::NEWNET, fds) else {
+            panic!("spawned")
+        };
         e
     }
 }

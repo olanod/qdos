@@ -15,12 +15,16 @@ mod mcu;
 mod esp_image;
 
 use common::Vm;
+use etherparse::PacketBuilder;
 use mcu::Mcu;
+use qdos::apps::Name;
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    os::unix::net::UnixDatagram,
+    path::{Path, PathBuf},
     process::Command,
+    sync::mpsc,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -69,7 +73,7 @@ const USER_READY: &str = " INFO app: test: inside /qdos";
 const USER_REPORT: &[&str] = &[
     "Uid: {id} {id} {id} {id}",
     "Gid: {id} {id} {id} {id}",
-    "Groups:",
+    "Groups:{groups}",
     "CapInh: 0000000000000000",
     "CapPrm: 0000000000000000",
     "CapEff: 0000000000000000",
@@ -153,7 +157,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
         }
     }
     let log = vm.log();
-    check_user_report(&log, "test", 1000);
+    check_user_report(&log, "test", "");
     let missing = missing_received(&log, "test");
     assert!(missing.is_empty(), "the app did not receive {missing:?}");
     // The keyboard's descriptor, read once more after its connection ended: the
@@ -168,30 +172,48 @@ fn boots_and_stops_on_ctrl_alt_del() {
 }
 
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
-/// of its own, and only `granted` gets the display and input. The events of the
+/// of its own, and only `granted` gets the display, input and network. The events of the
 /// system, its root and the network reach both. The two have a conduit between
 /// them: each gets its end, sends its name on it and reads the other's, and `other` is
 /// told that `granted` may show a world. Both read what the image has at `/models`, which only
-/// `other` names. Nothing else reaches `other`. The daemon waits
+/// `other` names. Nothing else reaches `other`, whose network namespace is its own,
+/// though the conduit crosses it. The daemon waits
 /// for the essential `granted` to be ready, not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn each_app_gets_only_what_it_was_granted() {
-    let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
+    let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "", &[]);
     let ready = "Essential app granted is ready";
     let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(e));
     let conduit = |log: &str| {
         let line = |app: &str, other: &str| format!(" INFO app: {app}: read: conduit {other}: {other:?}");
         log.contains(&line("granted", "other")) && log.contains(&line("other", "granted"))
     };
+    let (no_route, refused) = ("Network unreachable (os error 101)", "Connection refused (os error 111)");
+    let network = [
+        // The loopback, and QEMU's card. QEMU refuses for the host, so it was reached.
+        ("granted", "netlink lists 2 interface(s)".into()),
+        ("granted", format!("host: {refused}")),
+        ("other", "netlink lists 1 interface(s)".into()),
+        ("other", format!("host: {no_route}")),
+        // Each listens, and only for its own namespace.
+        ("granted", "abstract socket of granted: connected".into()),
+        ("other", "abstract socket of other: connected".into()),
+        ("granted", format!("abstract socket of other: {refused}")),
+        ("other", format!("abstract socket of granted: {refused}")),
+    ];
+    let network = network.map(|(app, line)| format!(" INFO app: {app}: read: network: {line}"));
     if vm.booted() {
-        let all = |log: &str| log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log);
+        let all = |log: &str| {
+            let reached = network.iter().all(|line| log.contains(line));
+            log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log) && reached
+        };
         vm.wait_until(USER_TIMEOUT, all);
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
-    check_user_report(&log, "granted", 1000);
-    check_user_report(&log, "other", 1001);
+    check_user_report(&log, "granted", " 998");
+    check_user_report(&log, "other", "");
     let missing = missing_received(&log, "granted");
     assert!(missing.is_empty(), "app granted did not receive {missing:?}");
     assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
@@ -206,20 +228,259 @@ fn each_app_gets_only_what_it_was_granted() {
     let (granted, other) = (read("granted"), read("other"));
     let models = "Mounted vda7 at /models (read-only)";
     let seen = [ready, models, &granted, &other, "app: App granted stopped", "app: App other stopped"];
-    vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+    let network = network.each_ref().map(String::as_str);
+    vm.check_board(&[BOOT_MARKERS, &seen, &network].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+}
+
+/// A DHCP server that leaves the first round of DISCOVERs unanswered, as a slow switch's
+/// port does, then gives a lease of 6 s. The interface is configured all the same, and its
+/// lease renewed at half its length, once: then the server is silent until the client
+/// starts over, and gets a lease of an hour, whose router it can't have: it keeps the
+/// address. In between, the address and the routes are gone, and the apps are told.
+///
+/// The machine's own clock says 2001, so the system starts at the image's date. It asks for
+/// the time on each connecting: the first answer is from 2001 too, and refused; the second,
+/// from after 2036, when NTP's seconds start again, sets the clock, and the apps are told.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped() {
+    let test = "a_late_dhcp_server_is_waited_for_and_a_lease_that_ends_is_dropped";
+    // A socket's path is short: not under `target/`.
+    let dir = tempfile::tempdir().unwrap();
+    let requests = dhcp_server(&dir.path().join("dhcp"));
+    let (at, to) = (dir.path().join("vm"), dir.path().join("dhcp"));
+    let link = format!(
+        "dgram,id=net0,local.type=unix,local.path={},remote.type=unix,remote.path={}",
+        at.display(),
+        to.display()
+    );
+    let mut vm = boot_two_apps(test, "", &["-netdev", &link, "-rtc", "base=2001-09-09"]);
+    let steps = [
+        "eth0 is not configured: DHCP timeout; tried again in 1 s",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+        "eth0 is not configured: the lease ended; tried again in 2 s",
+        "eth0: no route through 10.0.9.9: Network unreachable (os error 101)",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+    ];
+    let told = [
+        r#"granted: read: network: resolv.conf: ["nameserver 10.0.2.3"]"#,
+        "granted: got: connected eth0",
+        "granted: read: network: resolv.conf: []",
+        "granted: read: network: host: Network unreachable (os error 101)",
+        "granted: got: disconnected eth0",
+        "granted: got: connected eth0",
+    ];
+    let clock = [
+        "INFO clock: The clock said 2001-09-09 00:0",
+        "UTC: it is set to the image's date, 20",
+        "WARN clock: The clock is not set: 10.0.2.2: the time server's time is earlier than the image; tried again in 16 s",
+        "INFO clock: The clock is set to 2036-07-18 13:20:0",
+        "granted: got: clock set",
+    ];
+    if vm.booted() {
+        // 12 s without load.
+        vm.wait_until(USER_TIMEOUT * 6, |log| log.matches(told[5]).count() == 2 && log.contains(clock[4]));
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check(&[], &clock);
+    vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
+    vm.check(&["other: read: network: resolv.conf: Permission denied (os error 13)"], &told);
+
+    // Whether each has our address in the header, or asks for one in an option.
+    let kind = |r: &Request| (r.kind, r.source == ADDRESS, r.held == ADDRESS, r.asks);
+    // The first of each kind in a row: the client repeats one whose answer takes over 1 s.
+    let mut requests: Vec<_> = requests.try_iter().collect();
+    requests.dedup_by_key(|r| kind(r));
+    let (discover, request, renew) = ((1, false, false, false), (3, false, false, true), (3, true, true, false));
+    let kinds: Vec<_> = requests.iter().map(kind).collect();
+    assert_eq!(kinds, [discover, request, renew, discover, request]);
+    let after = requests[2].at - requests[1].at;
+    assert!(after >= Duration::from_millis(2500), "renewed after {after:?}, before half of 6 s");
+    // The 6 s of the renewed lease, then the 2 s before the next try: not renewed, 5 s.
+    let after = requests[3].at - requests[2].at;
+    assert!(after >= Duration::from_secs(7), "started over {after:?} after renewing");
+}
+
+/// A machine that starts without a cable waits for one, and gets an address as soon as it is
+/// plugged in. If it is pulled, the address and the routes go, and the apps are told;
+/// plugged in again, all is back.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_cable_is_pulled_and_plugged_in() {
+    let mut vm = boot_two_apps("a_cable_is_pulled_and_plugged_in", "", &[]);
+    vm.monitor("set_link net0 off");
+    let steps = [
+        "eth0 is up, and waits for its link",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+        "eth0 has lost its link",
+        "Configured eth0 via DHCP: 10.0.2.15/24",
+    ];
+    let told = [
+        "granted: got: interface eth0 link Up",
+        "granted: got: connected eth0",
+        "granted: got: interface eth0 link Down",
+        "granted: read: network: host: Network unreachable (os error 101)",
+        "granted: got: disconnected eth0",
+        "granted: got: interface eth0 link Up",
+        "granted: got: connected eth0",
+    ];
+    vm.wait_until(BOOT_TIMEOUT, |log| log.contains(steps[0]));
+    vm.monitor("set_link net0 on");
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[1]));
+        vm.monitor("set_link net0 off");
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(told[4]));
+        vm.monitor("set_link net0 on");
+        vm.wait_until(USER_TIMEOUT, |log| log.matches(told[6]).count() == 2);
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &[&steps[..], &["System shutting down", POWER_OFF]].concat());
+    vm.check(&[], &told);
+}
+
+/// Of two simulated radios one is an access point, which the later tests of Wi-Fi join.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn an_access_point_opens() {
+    let mut vm = boot_two_apps("an_access_point_opens", "rdinit=/apps/granted", &[]);
+    let (opens, told) = ("wlan1: AP-ENABLED", "granted: got: interface wlan0");
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(opens) && log.contains(told));
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    vm.check(&[opens], &[told]);
+}
+
+const ADDRESS: [u8; 4] = [10, 0, 2, 15];
+
+/// A request that the DHCP server got: its type, the address that it comes from, the one
+/// it says its sender holds, and whether it asks for one in an option.
+struct Request {
+    at: Instant,
+    kind: u8,
+    source: [u8; 4],
+    held: [u8; 4],
+    asks: bool,
+}
+
+/// Serves DHCP on the Ethernet frames sent to the socket `path`, from 10.0.2.2, and tells
+/// each request. It leaves the first four DISCOVERs unanswered, and every renewal but the first.
+/// It is the name server and the time server too.
+fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
+    let socket = UnixDatagram::bind(path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let answer = move || {
+        let (mut frame, mut discovers, mut renewals, mut times) = ([0; 2048], 0, 0, 0);
+        loop {
+            let (len, from) = socket.recv_from(&mut frame).unwrap();
+            if let Some(reply) = tell_the_time(&frame[..len], &mut times) {
+                _ = socket.send_to_addr(&reply, &from);
+                continue;
+            }
+            // Ethernet, IPv4 without options, UDP to the server's port, then the message.
+            let Some((head, message)) = frame[..len].split_first_chunk::<42>() else { continue };
+            if head[12..14] != [8, 0] || head[23] != 17 || head[36..38] != [0, 67] {
+                continue;
+            }
+            let options = &message[240..];
+            let (source, held) = (head[26..30].try_into().unwrap(), message[12..16].try_into().unwrap());
+            // Our client's first option is the type; the requested address is its second.
+            let request = Request { at: Instant::now(), kind: options[2], source, held, asks: options[3] == 50 };
+            let answered = match (request.kind, held == ADDRESS) {
+                (1, _) => {
+                    discovers += 1;
+                    discovers > 4
+                }
+                (_, true) => {
+                    renewals += 1;
+                    renewals == 1
+                }
+                _ => true,
+            };
+            let kind = if request.kind == 1 { 2 } else { 5 };
+            if tx.send(request).is_err() {
+                return;
+            }
+            if !answered {
+                continue;
+            }
+            let mut reply = message[..240].to_vec();
+            reply[0] = 2;
+            reply[16..20].copy_from_slice(&ADDRESS);
+            let (lease, router) = if renewals > 1 { (3600u32, [10, 0, 9, 9]) } else { (6, [10, 0, 2, 2]) };
+            reply.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 51, 4]);
+            reply.extend(lease.to_be_bytes());
+            reply.extend([1, 4, 255, 255, 255, 0, 3, 4]);
+            reply.extend(router);
+            reply.extend([6, 4, 10, 0, 2, 3, 255]);
+            let ethernet = PacketBuilder::ethernet2([2, 0, 0, 0, 0, 2], [255; 6]);
+            let packet = ethernet.ipv4([10, 0, 2, 2], [255; 4], 64).udp(67, 68);
+            let mut frame = vec![];
+            packet.write(&mut frame, &reply).unwrap();
+            // Fails once QEMU has ended.
+            _ = socket.send_to_addr(&frame, &from);
+        }
+    };
+    std::thread::spawn(answer);
+    rx
+}
+
+/// The frame that answers `frame`, if that asks for the MAC address of 10.0.2.2 or 10.0.2.3,
+/// for the address of any name, which is 10.0.2.2, or for the time. That is in 2001 the first
+/// of the `times`, and in 2036 then.
+fn tell_the_time(frame: &[u8], times: &mut u32) -> Option<Vec<u8>> {
+    const SERVER: [u8; 6] = [2, 0, 0, 0, 0, 2];
+    let (head, message) = frame.split_first_chunk::<42>()?;
+    let client: [u8; 6] = head[6..12].try_into().unwrap();
+    if head[12..14] == [8, 6] && head[38..41] == [10, 0, 2] && [2, 3].contains(&head[41]) {
+        return Some([&client, &SERVER, &head[12..20], &[0, 2], &SERVER, &head[38..42], &head[22..32]].concat());
+    }
+    if head[12..14] != [8, 0] || head[23] != 17 {
+        return None;
+    }
+    let port = |at: usize| u16::from_be_bytes([head[at], head[at + 1]]);
+    let reply = match port(36) {
+        53 => {
+            let record = [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2];
+            [&message[..2], &[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], &message[12..], &record].concat()
+        }
+        123 => {
+            *times += 1;
+            // 1,000,000,000 and 2,100,000,000 seconds after 1970.
+            let seconds: u32 = if *times == 1 { 3_208_988_800 } else { 14_021_504 };
+            [&[0x24, 2][..], &[0; 22], &message[40..48], &[0; 8], &seconds.to_be_bytes(), &[0; 4]].concat()
+        }
+        _ => return None,
+    };
+    let (to, from) = (head[26..30].try_into().unwrap(), head[30..34].try_into().unwrap());
+    let packet = PacketBuilder::ethernet2(SERVER, client).ipv4(from, to, 64).udp(port(36), port(34));
+    let mut frame = vec![];
+    packet.write(&mut frame, &reply).unwrap();
+    Some(frame)
 }
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at
 /// each of its runs. The daemon starts it again after a second, afresh: the new
-/// process gets its Hello, the state, and its lease and keyboard again. `other` is
-/// told that `granted` ended and runs again, is served on, and is stopped as before.
+/// process gets its Hello, the state, and its lease and keyboard again. `other`, which has the
+/// microphone, is ended each time their conduit is, though a signal stopped it, and is started
+/// again, too, each time after a second: that is no failure of its own.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
-    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit");
+    let words = "qd.user-test=granted:exit qd.user-test=other:hang";
+    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", words, &[]);
     let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
-    let other = " INFO app: other: got: app granted";
-    let told = |log: &str| after(log, &format!("{other} ended"), &format!("{other} running"));
+    let left = [
+        "other: hangs",
+        "app: App other lost a conduit, and may still have the microphone open",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+        " INFO app: Started app other (pid ",
+        "other: hangs",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+    ];
     // A run after the first that the daemon started, as its pid shows, and that got
     // all it should, its lease and keyboard among them.
     let served = |log: &str| {
@@ -229,34 +490,36 @@ fn an_app_that_exits_is_started_again() {
         runs(log, "granted").into_iter().skip(1).find(served).map(|(pid, _)| pid)
     };
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && told(log));
+        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && in_order(log, &left));
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
     let first = runs(&log, "granted").first().map(|&(pid, _)| pid);
     assert!(served(&log).is_some(), "no run of app granted after the first ({first:?}) got all it should");
-    assert!(told(&log), "app other was not told that granted ended and runs again");
-    let stopped = ["System shutting down", "app: App other stopped", UNMOUNT_MARKER, POWER_OFF];
+    assert!(in_order(&log, &left), "app other was not ended with its conduit, and started again");
+    let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[&[ended, again, " INFO app: Started app granted (pid "][..], &stopped].concat());
 }
 
 /// In the two-app image `other` exits once it has the state, at each of its runs.
 /// `granted`, at the other end of their conduit, reads `other`'s name on it, then
 /// the close, and once `other` runs again gets a new conduit, on which it reads its
-/// name again.
+/// name again. It is told that `other` ended and runs again, is served on, and is stopped as before.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_ends_gets_a_new_conduit() {
-    let mut vm = boot_two_apps("an_app_that_ends_gets_a_new_conduit", "qd.user-test=other:exit");
+    let mut vm = boot_two_apps("an_app_that_ends_gets_a_new_conduit", "qd.user-test=other:exit", &[]);
     let read = " INFO app: granted: read: conduit other: ";
     let (name, closed) = (format!(r#"{read}"other""#), format!("{read}the other end closed"));
     // Its own name it sends after `other` may have exited.
     let opened = " INFO app: granted: got: conduit other opened; ";
     let again = [name.as_str(), &closed, opened, &name];
+    let told = |log: &str| after(log, "granted: got: app other ended", "granted: got: app other running");
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again));
+        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again) && told(log));
         vm.end("ctrl-alt-delete");
     }
+    assert!(told(&vm.log()), "app granted was not told that other ended and runs again");
     let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1 s"];
     let stopped = ["System shutting down", "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &ended].concat(), &[&again[..], &stopped].concat());
@@ -273,12 +536,70 @@ fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
 
 /// Boots the image of the tests' two-app distro, which `just smoke` packs into
 /// `out/two-apps`, with `words` on the kernel command line.
-fn boot_two_apps(test: &str, words: &str) -> Vm {
+fn boot_two_apps(test: &str, words: &str, extra: &[&str]) -> Vm {
     let out = common::root().join("out/two-apps");
-    let media = Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true };
-    let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
-    Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &["-no-reboot"], &media)
+    boot_two_apps_on(test, words, extra, out.join(var("QDOS_IMAGE")), true)
 }
+
+/// The same from this `disk`, a copy of that image unless it is a snapshot.
+fn boot_two_apps_on(test: &str, words: &str, extra: &[&str], disk: PathBuf, snapshot: bool) -> Vm {
+    let out = common::root().join("out/two-apps");
+    let media = Media { initrd: out.join("initrd.cpio"), disk, snapshot };
+    let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
+    Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &[&["-no-reboot"], extra].concat(), &media)
+}
+
+/// Each app has a folder of its own, and what it keeps there is there at its next start, after a
+/// boot too. Neither gets out of it, to the other's or to the folder above both.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
+    let test = "an_app_keeps_its_files_in_a_folder_it_cannot_leave";
+    // A gigabyte, so not under `/tmp`, and not left behind.
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    // The first boot has `other` run again and again.
+    for (boot, words) in [(0, "qd.user-test=other:exit"), (1, "")] {
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), words, &[], disk.clone(), false);
+        let runs = |log: &str, app: &str| {
+            let read = format!(" INFO app: {app}: read: folder: ");
+            let runs = log.lines().filter_map(|line| line.split_once(&read)?.1.strip_suffix(" run(s) before"));
+            runs.map(|runs| runs.parse().unwrap()).collect::<Vec<u32>>()
+        };
+        let wanted = 2 - boot;
+        vm.wait_until(BOOT_TIMEOUT, |log| !runs(log, "granted").is_empty() && runs(log, "other").len() >= wanted);
+        vm.end("ctrl-alt-delete");
+        vm.check(&[], &[UNMOUNT_MARKER, POWER_OFF]);
+        let log = vm.log();
+        assert_eq!(runs(&log, "granted"), [boot as u32]);
+        let other = runs(&log, "other");
+        assert!(other.len() >= wanted && other.windows(2).all(|two| two[1] == two[0] + 1), "{other:?}");
+        assert_eq!(other[0] > 0, boot > 0, "{other:?}");
+        for app in ["granted", "other"] {
+            for led in FOLDER_WAYS {
+                let line = format!(" INFO app: {app}: read: folder: {led}");
+                assert!(log.lines().any(|got| got.ends_with(&line)), "app {app} did not report {led:?}");
+            }
+        }
+    }
+}
+
+/// Where each way out of its folder leads the stand-in: `..` stays at the top of the folder's own
+/// mount, where there is no other app's folder, and a path or a symlink ends at the closed folder
+/// above them all.
+const FOLDER_WAYS: [&str; 10] = [
+    "nosuid, nodev and noexec: true",
+    "..: the folder itself",
+    "sub/../..: the folder itself",
+    "up: the folder itself",
+    "../granted: No such file or directory (os error 2)",
+    "../other: No such file or directory (os error 2)",
+    "up/other: No such file or directory (os error 2)",
+    "across: Permission denied (os error 13)",
+    "/qdos/kept: Permission denied (os error 13)",
+    "/qdos/kept/other: Permission denied (os error 13)",
+];
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
 /// failure has nowhere to keep its log.
@@ -395,17 +716,21 @@ const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, then its second start of the stand-in, which does the same and ends with
-/// the daemon's line `again`, and the supervisor's reap of the first run's child
-/// before the system stops on ctrl-alt-del, in the wait before a third start, and
-/// nothing left at the stop.
+/// the daemon's line `again`, and the supervisor's reap of both runs' children before the
+/// system stops on ctrl-alt-del, and nothing left at the stop, unless that came so late,
+/// 2 s after, that it met a third run.
 /// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
-/// an OOM kill takes the child with the stand-in. Of the stand-in only the child's
-/// pid, printed before its end: what it prints after races its kill.
+/// an OOM kill takes the child with the stand-in, and one that is killed takes a while to
+/// be gone. Of the stand-in only the child's pid, printed before its end: what it prints
+/// after races its kill.
 fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let started_again = " INFO app: Started app test (pid ";
-    // Reaped by the supervisor, its parent once the stand-in is gone.
-    let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
+    // The first two runs', reaped by the supervisor, their parent once the stand-in is gone.
+    let reaped = |log: &str| {
+        let children = Vec::from_iter(children_reaped(log).take(2));
+        children.len() == 2 && children.iter().all(|line| log.contains(line))
+    };
     let mut before_stop = String::new();
     if vm.booted() {
         let ended_again = |log: &str| ended.last().is_some_and(|last| after(log, last, again));
@@ -416,17 +741,17 @@ fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again], &stopped].concat());
     let log = vm.log();
-    let child = child_reaped(&log);
-    assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
-    // Each run's child died with its run, before the stop, so none can be counted here.
-    assert!(!log.contains("reaped what was left"), "a process was left at the stop");
+    let children = Vec::from_iter(children_reaped(&log));
+    assert!(reaped(&before_stop), "the stand-in's children ({children:?}) were not killed before the stop");
+    let third = log.matches(started_again).count() > 2;
+    assert!(third || !log.contains("reaped what was left"), "a process was left at the stop");
     assert!(!log.contains("last cgroup cannot be removed"), "a start found its last cgroup in use");
 }
 
-/// The supervisor's line for the stand-in's child, from the pid it printed.
-fn child_reaped(log: &str) -> Option<String> {
-    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse().ok())?;
-    Some(format!("supervisor: reaped child {pid} ("))
+/// The supervisor's line for the child of each run of the stand-in, from the pid that run printed.
+fn children_reaped(log: &str) -> impl Iterator<Item = String> {
+    let pids = log.lines().filter_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse::<u32>().ok());
+    pids.map(|pid| format!("supervisor: reaped child {pid} ("))
 }
 
 /// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
@@ -733,9 +1058,10 @@ fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, 
     (vm, Mcu::connect(&socket), dir)
 }
 
-/// Requires the report of the stand-in that runs as the app `app` with uid `id`,
+/// Requires the report of the stand-in that runs as the app `app`, in `groups`,
 /// line by line, as `USER_REPORT` has it.
-fn check_user_report(log: &str, app: &str, id: u32) {
+fn check_user_report(log: &str, app: &str, groups: &str) {
+    let id = Name::try_from(app.to_string()).unwrap().id();
     // A kernel line that cuts into one makes it match nothing.
     let prefix = format!(" INFO app: {app}: ");
     let report: Vec<_> = log
@@ -745,8 +1071,8 @@ fn check_user_report(log: &str, app: &str, id: u32) {
         .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
     let fill = |line: &&str| {
-        let line = line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{pid}", pid);
-        line.replace("{version}", &qdos::VERSION.to_string())
+        let line = line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{groups}", groups);
+        line.replace("{pid}", pid).replace("{version}", &qdos::VERSION.to_string())
     };
     let expected: Vec<_> = USER_REPORT.iter().map(fill).collect();
     let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));
@@ -865,7 +1191,7 @@ struct Board {
 
 fn board(name: &str) -> Board {
     match name {
-        "qemu-x86" => Board {
+        "qemu-x86" | "qemu-x86-wifi" => Board {
             qemu: "qemu-system-x86_64",
             machine: &[
                 "-M", "q35", "-cpu", "host", "-enable-kvm",
@@ -916,7 +1242,8 @@ impl Vm {
     }
 
     /// Boots `media` with `panic=-1` and `cmdline` added to the kernel command line,
-    /// and `extra` arguments for QEMU.
+    /// and `extra` arguments for QEMU, which may have a `-netdev` with the id `net0`. Without
+    /// one, it gets an address and reaches nobody.
     fn boot_from(test: &str, cmdline: &str, extra: &[&str], media: &Media) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
@@ -942,7 +1269,8 @@ impl Vm {
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
             .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on,cache=unsafe", image.display()))
-            .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
+            .args(if extra.contains(&"-netdev") { &[][..] } else { &["-netdev", "user,id=net0,restrict=on"] })
+            .args(["-device", "virtio-net-pci,netdev=net0"])
             .args(extra)
             .arg("-append")
             // `quiet`, as the boards have it: the kernel's lines would cut into ours.

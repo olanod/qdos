@@ -11,7 +11,7 @@ use std::{
 
 use glasses::Quat;
 use models::{Pose, limits};
-use s4_conduit::world::{self, REACH, WAY};
+use s4_conduit::world::{self, REACH, TIMES, WAY};
 use spatial::Matrix;
 
 /// From where a world is to be seen: the last place of a way, which has one at least, each with how long it takes
@@ -36,6 +36,9 @@ impl Seen {
 /// How long what is to be read in a world takes to go as that sets out, and to come as it is at rest.
 const CALMS: Duration = Duration::from_millis(250);
 
+/// How long a world that follows takes: a few frames, so that it goes softly though its places come one by one.
+const FOLLOWS: Duration = Duration::from_millis(80);
+
 /// How a world is seen now.
 #[derive(Default)]
 pub struct Sight {
@@ -44,6 +47,8 @@ pub struct Sight {
     /// The way to the next place, and those after it.
     way: Option<Way>,
     after: VecDeque<(Pose, Duration)>,
+    /// Whether it only follows what the user does, and so is calm on its way.
+    follows: bool,
     /// Where the world is to be once the haze hides all of it.
     then: Option<Pose>,
     /// How much of the haze there is, from 0 to 1; and how long it takes to come, or to go.
@@ -69,13 +74,13 @@ impl Sight {
         if !self.goes_on() {
             self.at = None;
         }
-        self.to = Some(to);
+        (self.to, self.follows) = (Some(to), time.is_zero() && !seen.fades);
         match &mut self.way {
             None => self.way = Some(Way::at(to)),
             // What it is on goes on, until the haze hides it.
-            Some(_) if seen.fades => (self.then, self.fades) = (Some(to), time / 2),
+            Some(_) if seen.fades => (self.then, self.fades) = (Some(to), time.max(*TIMES.start()) / 2),
             Some(way) => {
-                (self.then, self.after) = (None, seen.way.iter().copied().collect());
+                (self.then, self.after) = (None, seen.way.iter().map(takes).collect());
                 way.next(&mut self.after);
             }
         }
@@ -85,7 +90,8 @@ impl Sight {
     pub fn goes(&mut self, time: Duration) {
         let past = self.at.replace(time).map_or(Duration::ZERO, |at| time.saturating_sub(at));
         let part = past.div_duration_f32(CALMS);
-        self.stirs = (self.stirs + if self.goes_on() { part } else { -part }).clamp(0.0, 1.0);
+        let stirs = self.goes_on() && !self.follows;
+        self.stirs = (self.stirs + if stirs { part } else { -part }).clamp(0.0, 1.0);
         let Some(way) = &mut self.way else { return };
         way.goes(past, &mut self.after);
         if !self.fades.is_zero() {
@@ -104,8 +110,8 @@ impl Sight {
         self.way.as_ref().is_some_and(|way| !way.is_over()) || self.then.is_some() || self.haze > 0.0
     }
 
-    /// How calm it is, from 0 to 1: that begins as it `rests`, and is all a moment later. What is to be read in it
-    /// comes and goes by this.
+    /// How calm it is, from 0 to 1: that begins as it `rests`, or only follows, and is all a moment later. What is
+    /// to be read in it comes and goes by this.
     pub fn calm(&self) -> f32 {
         1.0 - self.stirs
     }
@@ -253,6 +259,11 @@ impl Way {
     }
 }
 
+/// A place, and how long it takes there.
+fn takes(&(to, time): &(Pose, Duration)) -> (Pose, Duration) {
+    (to, if time.is_zero() { FOLLOWS } else { time })
+}
+
 /// Which of the numbers that a `Way` is off is how `high` it is.
 const HIGH: usize = 6;
 /// Where the world's origin is from the eye as good as any other, if it is at the eye.
@@ -374,6 +385,31 @@ mod tests {
         assert!(!sight.0.goes_on() && sight.0.calm() < 0.2);
         goes(&mut sight, CALMS + FRAME);
         assert_eq!(sight.0.calm(), 1.0);
+    }
+
+    /// It follows places that come one by one softly, is at the last a moment later, and calm all along; and on a way
+    /// from there it is not.
+    #[test]
+    fn it_follows() {
+        let mut sight = at(AFAR);
+        let mut way = Vec::new();
+        for nth in 1..=50 {
+            sight.0.becomes(Some(&moves(turned(AFAR, [0.0, 0.02 * nth as f32, 0.0]), Duration::ZERO)));
+            way.extend(goes(&mut sight, 2 * FRAME));
+        }
+        way.extend(goes(&mut sight, FOLLOWS + FRAME));
+        assert_eq!((sight.0.rests(), sight.0.calm()), (Some(turned(AFAR, [0.0, 1.0, 0.0])), 1.0));
+        let steps: Vec<_> = way.windows(2).map(|two| between(&two[0].0, &two[1].0)).collect();
+        let fast = way.windows(101).map(|way| between(&way[0].0, &way[100].0) / 100.0).fold(0.0, f32::max);
+        assert!(steps.iter().all(|&step| step < 1.1 * fast), "{steps:?}");
+        assert!(steps.windows(2).all(|two| (two[1] - two[0]).abs() < 0.3 * fast), "{steps:?}");
+        sight.0.becomes(Some(&moves(AFAR, SECOND)));
+        goes(&mut sight, SECOND / 2);
+        assert_eq!(sight.0.calm(), 0.0);
+        // Not through a haze: there is no place to be at while that comes.
+        sight.0.becomes(Some(&Seen { fades: true, ..moves(ON_TOP, Duration::ZERO) }));
+        goes(&mut sight, SECOND);
+        assert_eq!(sight.0.rests(), Some(ON_TOP));
     }
 
     /// How far the eye is from the origin, in the world's own metres.

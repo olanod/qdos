@@ -27,6 +27,7 @@
 //!             let greetings: Conduit<Greeting, Greeting> = socket.try_into()?;
 //!             println!("a conduit to {app}: {greetings:?}");
 //!         }
+//!         Update::Folder { folder, .. } => println!("a folder of the app's own: {folder:?}"),
 //!         Update::Reply { id, reply } => println!("request {id}: {reply:?}"),
 //!         Update::Lagged => println!("events were lost: the state follows"),
 //!     }
@@ -70,7 +71,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 13;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -128,8 +129,8 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device, a card's lease, glasses, a sound stream, a conduit's socket, or
-    /// a file.
+    /// One: an input device, a card's lease, glasses, a sound stream, a conduit's socket, a
+    /// file, or the app's folder.
     const MAX_FDS: usize = 1;
 }
 
@@ -139,7 +140,7 @@ impl Message for ToUser {
 pub enum Update {
     /// An event. The system sends an input device's `DeviceAdded`, a card's `Ready`,
     /// and glasses' and a sound stream's `Added` as `Input`, `Display`, `Glasses` and
-    /// `Sound`, with their descriptors, never as events.
+    /// `Sound`, with their descriptors, never as events; and the root's `Root` as `Folder` if it can.
     Event(Event),
     /// An input device given to the app (`input::Event::DeviceAdded`), and its
     /// descriptor, opened read-only and non-blocking. It is revoked before the
@@ -189,10 +190,27 @@ pub enum Update {
         #[serde(with = "conduits::fd")]
         socket: OwnedFd,
     },
+    /// The root (`storage::Event::Root`), and the app's own folder on it, for one granted
+    /// [`keep`](apps::Grant::Keep): a directory open for reading, whose files the app makes, opens,
+    /// renames and syncs relative to it (`openat` and its like). Its user alone gets at them, and
+    /// they are there at its next start, whatever apps come and go. No program runs from it, and
+    /// `..` leads nowhere: it is the top of a mount of its own.
+    ///
+    /// Until this comes, the app cannot know what it kept; once it has, a file that is not there was
+    /// never kept. If the folder cannot be given, as one that is still to be made on a root that is
+    /// read-only, `Root` comes as an event. It comes anew after `Lagged`, the same folder: the earlier
+    /// descriptor is still good.
+    ///
+    /// The app is to bound what it keeps: nothing else does, and a full root is full for all.
+    Folder {
+        root: storage::MountInfo,
+        #[serde(with = "conduits::fd")]
+        folder: OwnedFd,
+    },
     /// The answer to the request `id`.
     Reply { id: u32, reply: Reply },
-    /// Events were lost, and the devices and leases given were taken back, but for
-    /// the sound streams: the state follows, as events, and replaces what was known. The
+    /// Events were lost, and the devices and leases given were taken back, but not
+    /// the sound streams or the folder: the state follows, as events, and replaces what was known. The
     /// conduits are not events, and stay.
     Lagged,
 }

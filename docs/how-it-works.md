@@ -28,20 +28,29 @@ of the manifest, unless the manifest cannot be read or decoded, or fails the che
 qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
 ends ("Health and the watchdog").
 
-- **As its own user:** uid and gid 1000 for the first in name order, 1001 for the
-  next, and so on: adding or removing an app shifts the others', which own no file
-  yet. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
+- **As its own user:** a uid and gid from 10000 to 59999 that follows from its name alone
+  (`Name::id`), so what it keeps stays its own whatever apps come and go. Two apps with one
+  number fail `apps::check`. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
   equal share of the apps' log rate and burst, so that together their lines cannot
   hold up a stop, and one app's flood holds back no other.
 - **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
   with limits of its own: at most 1024 processes, and an equal share of the apps'
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
+- **In a network namespace of its own,** unless it has the grant `network`, which leaves it
+  in the system's, and in group 998, which may read the name servers. Nothing is in its
+  own but a loopback interface that is down, so it has no address, and reaches neither
+  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
+  still shows it the names, MAC addresses and traffic counters of the system's
+  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
+  app does not start. A socket belongs to the network it was made in: conduits cross, and
+  an app that has the network and hands on a socket of it shares it.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
+  which are `Refused` without it; `network`, described above;
+  `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
@@ -51,9 +60,10 @@ ends ("Health and the watchdog").
   around the panels: the system tells each app that has a conduit to its holder, so that
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
-  an app with `speaker` can play past that, so one that is only to speak gets `say` alone. The events of the
-  system, storage, the network and the apps reach every app. Each grant but `power`
-  and `say` has one holder at most:
+  an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
+  a folder of its own, described below. The events of the
+  system, storage, the network and the apps reach every app. Each grant but `power`,
+  `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
@@ -70,6 +80,14 @@ ends ("Health and the watchdog").
   stream is there, and a holder that passes a copy on trusts the other app with it for
   good: if the holder then starts again, the stream is busy, and comes to it only once
   its card comes anew.
+- `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
+  directory that comes with the event of the root: before that the app cannot know what it
+  kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's
+  alone, so no app gets into another's by path or symlink, and the directory is the top of a
+  mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
+  Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
+  included. An update from a drive is recorded there first, so none can be installed then, not even
+  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -116,7 +134,8 @@ The system process is the apps' supervisor. An app that ends, breaks the protoco
 and is killed, or does not start is started again as the companion is: after 1 s,
 doubled after each run shorter than 60 s, up to 32 s. An app that exits with
 `qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
-again after 1 s, however often it asks. Each start is afresh: a new process in a
+again after 1 s, however often it asks. So is one that has the microphone and is
+killed as a conduit of its own ended. Each start is afresh: a new process in a
 new cgroup, with a new connection, over which it gets the state again after its
 Hello, and its devices; the last run's cgroup was killed whole and is removed
 first, or the start fails, and its devices were revoked. All its runs write
@@ -138,7 +157,8 @@ on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
 beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
-hears for it ("Dictation"), and the stand-in with `power`; `stress` runs it with eight
+hears for it ("Dictation"), `speaker` with the grant of that name, which speaks for it ("Speech"),
+and the stand-in with `power`; `stress` runs it with eight
 stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
@@ -206,18 +226,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
-  origin, so that who is over a round ground stays over it. Only as an app first says so is a world made for it,
+  origin, so that who is over a round ground stays over it. A place without a time it only follows: it is there in a
+  few frames, and what a screen in it shows stays. Only as an app first says so is a world made for it,
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
   An app that asks for it is told once the world is there.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
-  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, the next
-  leaves out a step more of the world: first the view on a thing's screen, whose thing goes last of
-  all, then by what is seen least: high detail but for the nearest thing, the shades, that detail too,
-  then thing by thing, the heaviest first, and what is under the viewer's feet, such as an app's own
-  ground, after the others; in a world seen from elsewhere that is only what has the world's origin in it,
-  not a piece of ground that lies on this. Floor and sky stay.
+  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
+  second came late for which it took over 10, the next leaves out a step more of the world, by what is
+  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
+  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
+  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
+  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
+  all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -406,15 +428,22 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glasses alone, the keys on the panel have one to speak, where the system can hear and not
   in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
   which stays so for all fields. While they can't speak, as nothing hears any more, these keys
-  keep their place and only have the marker say why. Another takes the text back while there
+  keep their place, and mute it, as Ctrl+Space does then: the marker says so. Another takes the text back while there
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
-  user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
-  app is told that the user speaks, and nothing said is logged. In a window the same process
-  hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
-  microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
+  user. If the process doesn't say so within 2 s of being asked to close it, it hangs: the shell lets go of
+  it, and the marker says that it is being stopped. The system does that, or in a window the window: an app
+  that has the microphone is killed as soon as a conduit of its own ends, so also if the shell crashes
+  ([connection.rs](../system/src/app/connection.rs)). Two can't be caught: one that says it closed the
+  microphone, keeps it open and tells no more how loud it is, and one that is stuck in the kernel, which no
+  signal ends. Where the marker can't be seen, with the display gone,
+  or the window hidden or not in front, nothing listens; the field does again once it can
+  ([voice.rs](../shell/src/voice.rs)). If the process that hears ends, no field listens
+  to the next one until the user picks it anew, and a mute holds. No app is told that the user speaks, and
+  nothing said is logged. In a window the same process hears, if the window's `Settings` name it. It is
+  started with `desktop` then, and takes the microphone that the user chose for their desktop from its
+  sound server, PulseAudio or PipeWire
   ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
   waits for it nor fails with it.
 - **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
@@ -428,10 +457,18 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the microphone until that is closed, or the process that hears let go of, every text is refused; and a
   field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
   for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it; in a window nothing speaks then until it is
+  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
+  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
   opened anew. In a window the `Settings` name the process, and the app that may speak. On
-  the glasses that is an app with the grant `say`; nothing speaks there yet, so each text is refused after
-  those 10 seconds.
+  the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
+  the glasses' first. Once they go the text is cut, and each is refused until there are others.
+  An app can have the sound of a short text made ahead by `s4_conduit::keep_sound`:
+  the process has it in memory, on a device also in its folder (the grant `keep`), found by a hash of app, text,
+  voice and model ([kept.rs](../speaker/src/kept.rs)).
+  On a device it says only what is kept, as it makes a sound three times slower than it is heard.
+- **Cores:** where some are faster than others, the shell's frames keep to a fast one, what hears the
+  user to another, and the sound of a text is made on a slow one: at full speed it makes frames late from
+  any other. Other apps, the system and the drivers may still run on each ([cores](../support/cores/src/lib.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
@@ -496,14 +533,25 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
 - **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
+  Android phone, where an app starts no programs, the library shows views from threads instead
+  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
+  There the panels keep clear of the phone's own bars, and Back leaves
+  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
+  (`panel::goes_back`), and an Escape presses that too. The
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
+  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  may press too, as two thumbs type. If its app asks to be told of that
+  (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
+  or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
+  follows. Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. An app whose view says so
   (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). The
+  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
+  top reaches down to the lower edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
@@ -735,6 +783,34 @@ An update bundle is one file, read from the start of a disk:
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
 
+## The network
+
+Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
+the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
+half the lease on it asks for the lease again. If none is given by its end, or its server
+refuses, the address goes, and with it the routes, and it starts over. An interface that
+has an address already, as in a container, is left as it is.
+
+Without a cable the system waits for one. If it is pulled, the address goes at once. When
+one is plugged in, the system asks for a new lease, as it may lead to another network.
+
+The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
+there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
+`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
+names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
+has.
+
+**The clock** starts at the date of the commit the image was built from, unless the board's
+own clock says a later one. Once an interface is connected the system asks
+`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
+apps get `ClockSet` the first time, for what needs the right time, such as a certificate's
+check. They aren't told of later corrections, which can go backwards. It may never come, as
+without a network, even if the clock is right, so no app should wait for it for ever.
+
+An answer from before the image's date is refused. Any later one is believed, so who
+controls the network can still set the clock ahead. The board's own clock then keeps that
+time through a restart, until an honest answer.
+
 ## The companion
 
 - **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
@@ -747,9 +823,9 @@ An update bundle is one file, read from the start of a disk:
   after 3 s without one.
 - **The companion process** starts when the board's tty appears, with the tty (raw)
   and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, a cgroup with `pids.max` 1 and 16 MiB of memory. It reports small
-  typed messages (hello, up, down, silent, a flash's progress) and is killed for
-  anything else. It is started again after it ends, after 1 s and up to 32 s.
+  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
+  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
+  for anything else. It is started again after it ends, after 1 s and up to 32 s.
 - **Firmware updates:** the image carries the MCU's firmware
   (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
   that says another identity, or nothing for 10 s, is flashed. The system process
@@ -782,13 +858,14 @@ An update bundle is one file, read from the start of a disk:
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
-  shell) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
-  `expect` and `panic`; what input devices send, by `rusty-input`, which denies
-  the same and whose ioctls are its only `unsafe`. `just test` runs clippy on
-  them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
+  shell, the answers of name and time servers) is parsed by crates that forbid `unsafe`
+  and deny indexing, `unwrap`, `expect` and `panic`; what input devices send, by
+  `rusty-input`, which denies the same and whose ioctls are its only `unsafe`. `just test`
+  runs clippy on them, and on S4's `s4-protocol`, whose lints Cargo caps as a git
+  dependency.
   Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
   S4's check of the bytes' depth and lengths first.
-- **Privileges:** each app and the companion has its own uid, no capabilities and
-  its own cgroup with its own limits, which every kill takes whole. The apps together
-  may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
-  the A7Z's development profile turns SysRq back on for the bench.
+- **Privileges:** each app and the companion has its own uid, no capabilities, no
+  network but by the grant `network`, and its own cgroup with its own limits, which every
+  kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.

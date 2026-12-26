@@ -6,10 +6,13 @@ pub enum Event {
     InterfaceUp(InterfaceInfo),
     /// Its link state changed.
     LinkChanged(InterfaceInfo),
-    /// It went away.
+    /// It went away; if it was connected, `Disconnected` comes first.
     InterfaceDown(String),
     /// It was configured: by DHCP, or before the daemon started.
     Connected { interface: String },
+    /// It has no address any more, as its lease ended, or as it or its cable is gone. The
+    /// system configures it again as soon as it can.
+    Disconnected { interface: String },
 }
 
 /// The kind of network interface.
