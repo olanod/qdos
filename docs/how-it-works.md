@@ -855,8 +855,10 @@ When a connection ends, it joins the same access point again at once, and keeps 
 if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
 may be another network behind the access point by now, a server is asked whether the lease
 still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and listens again. It also does so if the connection after such a quick return lasts
-less than a minute: an access point that keeps sending us away would keep us from the others.
+is left, and the next access point is tried; after the last one it listens again. A connection after
+such a quick return that lasts less than a minute is given up in the same way, as an access point may
+keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
+start over.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
 is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
 A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
