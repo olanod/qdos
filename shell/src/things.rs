@@ -13,7 +13,7 @@ use s4_conduit::{
     world::{Named, World},
 };
 
-use crate::gpu::{GIVEN, Glass, Seen, Thing, Things};
+use crate::gpu::{GIVEN, Glass, Seen, Thing, Things, in_order};
 
 /// Why a thing is not drawn whose files were to come before it.
 const NO_ROOM: &str = "its files were named ahead, and there was no room for them";
@@ -80,7 +80,11 @@ impl Stands {
             } else if is_model {
                 Model::read(bytes).map(|model| File::Model(Arc::new(model))).map_err(|e| e.to_string())
             } else {
-                Group::read(bytes).map(|group| File::Group(Arc::new(group))).map_err(|e| e.to_string())
+                let group = Group::read(bytes).map(|mut group| {
+                    in_order(&mut group);
+                    File::Group(Arc::new(group))
+                });
+                group.map_err(|e| e.to_string())
             };
             let bytes = if file.is_ok() { bytes.len() } else { 0 };
             self.files.insert(name, (file.unwrap_or_else(File::Refused), bytes));

@@ -6,8 +6,9 @@ use std::{collections::VecDeque, mem, time::Duration};
 /// How long the GPU may take for a frame that comes in time: a sixtieth of a second, less the 3 to 5 ms
 /// from a vblank until the frame after it is submitted.
 pub const BOUND: Duration = Duration::from_millis(12);
-/// The most that one may take, a step taken back, for it to be taken back: well under the bound.
-const ROOM: Duration = Duration::from_millis(11);
+/// The most that one may take, a step taken back, for it to be taken back: under the bound by more than frames of one
+/// world differ, of which one in a hundred takes the A733's GPU 0.2 ms more than most.
+const ROOM: Duration = Duration::from_micros(11_500);
 /// It is too much if so many of the last frames are over the bound, of this many. One alone isn't.
 const OVER: usize = 4;
 const LAST: usize = 8;
@@ -263,10 +264,31 @@ mod tests {
         assert_eq!(Row::new(5).goes(60.0, |nth, _| Some(if nth % 300 == 7 { 40.0 } else { 11.9 })), []);
     }
 
+    /// What drew in time before a load came is taken back soon after that is gone, also if it is not far under the
+    /// bound: a thing as sharp as the panels, as the A733 draws it, and a flight.
+    #[test]
+    fn what_was_in_time_is_taken_back() {
+        let took = |nth: usize, step: usize, more: f32| {
+            let differs = if nth % 500 == 499 {
+                1.0
+            } else if nth.is_multiple_of(50) {
+                0.25
+            } else {
+                0.0
+            };
+            Some([10.8, 8.9][step] + differs + more)
+        };
+        let mut row = Row::new(1);
+        assert_eq!(row.goes(20.0, |nth, step| took(nth, step, 0.0)), []);
+        assert_eq!(row.goes(2.4, |nth, step| took(nth, step, 1.5)).len(), 1);
+        let back = row.goes(600.0, |nth, step| took(nth, step, 0.0));
+        assert!(back.len() == 1 && back[0].0 < 11_000, "{back:?}");
+    }
+
     /// What swings about the bound goes down once, and not up again, as there would be no room.
     #[test]
     fn swinging_about_the_bound_goes_down_once() {
-        let took = |nth: usize, step| Some(11.5 + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
+        let took = |nth: usize, step| Some(11.6 + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
         assert_eq!(Row::new(1).goes(600.0, took).len(), 1);
     }
 

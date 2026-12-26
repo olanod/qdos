@@ -227,6 +227,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
   a world shows such a view.
+  Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
+  the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
+  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
@@ -251,11 +254,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: high detail but for the nearest thing, the shades, the view on a thing's screen, the
-  nearest's detail too, then thing by thing, the heaviest first, and what is under the viewer's feet, such
-  as an app's own ground, after the others; in a world seen from elsewhere that is only what has the
-  world's origin in it, not a piece of ground that lies on this. The thing that has the view goes last of
-  all. Floor and sky stay.
+  seen least: that the thing with the view is as sharp as the panels, high detail but for the nearest thing,
+  the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
+  and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
+  elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing
+  that has the view goes last of all. Floor and sky stay.
   With room again it takes a step back every 5 s at the most, and waits longer each time that
   it was too soon. The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
@@ -419,16 +422,20 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
   window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do. A scroll across has them at its sides, ← and → go along it, and it glides. Cards
+  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
+  which takes the press, and what is in the scroll fades out before that. A scroll across
+  has them at its sides, ← and → go along it, and it glides. Cards
   side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
   dimmed, and all of that is one target which brings it whole. Of a long
   collection the app sends the part it is told shows, with some around it, and bars show where
   the rest will be. An app may have a scroll follow its
   end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill fades away 0.7 s
-  after the user last looked at its scroll or near it, unless they go by the keys there, and
-  starts to come back as soon as they look there again; it shows for 0.7 s too as a key scrolls
-  from elsewhere. The select at one that is not there yet presses nothing
+  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
+  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
+  near it, unless they go by the keys there, and starts to come back as soon as they look
+  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
+  that is not there yet presses nothing, nor does one more at the place of a pill that
+  brought its scroll to the end, unless the user looked elsewhere on that panel since
   ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
   reticle while glasses track the head, goes to the view too: once it comes on a target anew and
   rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
