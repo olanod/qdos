@@ -69,7 +69,7 @@ fn begun(card: &OwnedFd, gpu: &Gpu, things: &Things) -> Arc<World> {
 fn a_cube() -> Thing {
     let (model, group) = cube(Material::Glows, Detail::High);
     let pose = Pose { at: [-1.1, -0.7, -1.9], scale: [0.5; 3], ..Pose::IDENTITY };
-    Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+    Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
 }
 
 /// The first world that `backdrop` makes, for `things`.
@@ -304,7 +304,7 @@ fn a_view_goes_with_its_screen() {
     let groups = groups.map(Arc::new);
     let small = a_view(&model, &groups);
     let pose = Pose { at: [0.0, -1.0, -2.3], ..Pose::IDENTITY };
-    let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose };
+    let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose, in_sky: false };
     let all = || [on(board().0), Thing { node: 1, nth: 1, ..a_cube() }];
     let (mut with, without) = (Things::new(true, all()), Things::new(true, all()));
     with.small = Some(small.clone());
@@ -343,7 +343,7 @@ fn a_view_shows_on_a_things_screen() {
     for (name, turn) in [("on-screen", 0.0_f32), ("on-screen-aside", 0.5)] {
         let (sin, cos) = (turn / 2.0).sin_cos();
         let pose = Pose { at: [0.0, -1.0, -2.3], turn: [0.0, sin, 0.0, cos], ..Pose::IDENTITY };
-        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose };
+        let thing = Thing { node: 0, nth: 0, model: model.clone(), groups: groups.to_vec(), pose, in_sky: false };
         let mut things = Things::new(true, [thing]);
         let bare = begun(&card, &gpu, &things);
         things.small = Some(small.clone());
@@ -388,7 +388,8 @@ fn fills(node: u64, png: &s4_rui::Picture) -> Fills {
 fn frame(node: u64, [x, y, z]: [f32; 3], turn: f32) -> Thing {
     let ((model, groups), (sin, cos)) = (board(), (turn / 2.0).sin_cos());
     let pose = Pose { at: [x, y - 1.0, z], turn: [0.0, sin, 0.0, cos], scale: [1.0, 1.0, 0.05] };
-    Thing { node, nth: node as usize, model: Arc::new(model), groups: groups.map(Arc::new).to_vec(), pose }
+    let groups = groups.map(Arc::new).to_vec();
+    Thing { node, nth: node as usize, model: Arc::new(model), groups, pose, in_sky: false }
 }
 
 /// Draws the world until its pictures are there, and says how many frames that took.
@@ -777,7 +778,7 @@ fn a_world_has_a_ground_of_its_own() {
     let (card, gpu) = open();
     let thing = |(model, group): (Model, Group), at, size| {
         let pose = Pose { at, scale: [size; 3], ..Pose::IDENTITY };
-        Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+        Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
     };
     let glows = || cube(Material::Glows, Detail::High);
     let things = Things::new(
@@ -838,7 +839,14 @@ fn a_part_is_lit_as_it_faces() {
     let nothing = Panels::default();
     let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
     let shows = |model: &Model, group: Group| {
-        let thing = Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups: vec![Arc::new(group)], pose };
+        let thing = Thing {
+            node: 0,
+            nth: 0,
+            model: Arc::new(model.clone()),
+            groups: vec![Arc::new(group)],
+            pose,
+            in_sky: false,
+        };
         seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(true, [thing])))
     };
     let by_itself = shows(&model, placed);
@@ -872,7 +880,8 @@ fn each_material_is_lit_from_its_own_ball() {
     for (ball, material) in materials.into_iter().enumerate() {
         let (model, group) = cube(material, Detail::High);
         let pose = Pose { at: [0.0, -1.0, -2.0], ..Pose::IDENTITY };
-        let thing = Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose };
+        let thing =
+            Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false };
         let world = begun(&card, &gpu, &Things::new(true, [thing]));
         // The middle is where four of the picture's pixels meet.
         let texel = |[x, y]: [usize; 2]| light.levels[0][y * light.size[0] as usize + 128 * ball + x].map(f32::from);
@@ -966,7 +975,7 @@ fn a_world_has_so_many_parts() {
         let (mut model, group) = cube(Material::Glows, Detail::High);
         model.parts.resize(parts, model.parts[0]);
         let pose = Pose { at: [0.15 * nth as f32 - 0.7, -0.1, -4.0], scale: [0.1; 3], ..Pose::IDENTITY };
-        Thing { node: nth as u64, nth, model: Arc::new(model), groups: vec![Arc::new(group)], pose }
+        Thing { node: nth as u64, nth, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
     };
     let shows = |things: Vec<Thing>| seen(&card, &gpu, &scene, &begun(&card, &gpu, &Things::new(false, things)));
     let eight = || (0..8).map(|nth| stands(nth, 31));
@@ -991,6 +1000,36 @@ fn near_all(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
     a.iter().zip(b).filter(|(a, b)| !near(**a, **b)).count() < 20
 }
 
+/// A thing in the sky is where it is, and as large, wherever its world is seen from, also if only its edge is in view.
+/// And one of the world that begins to stand there doesn't jump, with the pose at which it was seen.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_thing_in_the_sky_stays_as_its_world_goes() {
+    let (card, gpu) = open();
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let shows = |pose, in_sky, from: Option<Pose>| {
+        let mut things = Things::new(false, [Thing { pose, in_sky, ..a_cube() }]);
+        things.seen = from.map(|from| Seen { way: [(from, Duration::ZERO)].into(), fades: false });
+        seen(&card, &gpu, &scene, &begun(&card, &gpu, &things))
+    };
+    let quarter = [0.0, 0.5f32.sqrt(), 0.0, 0.5f32.sqrt()];
+    let from = Pose { at: [3.0, 1.0, -20.0], turn: quarter, scale: [0.1; 3] };
+    let high = Pose { at: [20.0, 15.0, -150.0], scale: [20.0; 3], ..Pose::IDENTITY };
+    // A cube is one of its sizes over its origin.
+    let at_the_edge = Pose { at: [4.0, -6.0, -6.0], scale: [6.0; 3], ..Pose::IDENTITY };
+    let empty = shows(Pose { at: [0.0, 0.0, 9.0], ..Pose::IDENTITY }, false, None);
+    for pose in [high, at_the_edge] {
+        let still = shows(pose, false, None);
+        assert!(!near_all(&still, &empty) && near_all(&still, &shows(pose, true, Some(from))));
+        assert!(!near_all(&still, &shows(pose, false, Some(from))));
+    }
+    // What is ahead of the world's origin is at the left of it from there.
+    let in_world = Pose { at: [0.0, 10.0, -20.0], scale: [30.0; 3], ..Pose::IDENTITY };
+    let seen_at = Pose { at: [1.0, 2.0, -20.0], turn: quarter, scale: [3.0; 3] };
+    assert!(near_all(&shows(in_world, false, Some(from)), &shows(seen_at, true, Some(from))));
+}
+
 /// A world seen from elsewhere is as one whose things stand elsewhere: near, far, small and turned. It
 /// comes there with no other world made and nothing copied, at the display's own pace, and then the window has its
 /// time again; and what is named on the way, with other things, stands where it belongs.
@@ -1001,7 +1040,7 @@ fn a_world_is_seen_from_elsewhere() {
     let (ground, on_it) = (ball(10.0, PI), cube(Material::Glows, Detail::High));
     let thing = |nth: usize, (model, group): &(Model, Group), pose| {
         let (model, groups) = (Arc::new(model.clone()), vec![Arc::new(group.clone())]);
-        Thing { node: nth as u64, nth, model, groups, pose }
+        Thing { node: nth as u64, nth, model, groups, pose, in_sky: false }
     };
     // The ball's origin is its top: of a ground of 25 m round the world's origin, with a cube on it 3 m ahead, and a
     // second on its other side.

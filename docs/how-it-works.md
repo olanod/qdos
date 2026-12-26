@@ -235,7 +235,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
   things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
   is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
-  An app that asks for it is told once the world is there.
+  An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
+  the world: its place and its size are from the eye.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
