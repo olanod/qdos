@@ -174,6 +174,11 @@ impl Front {
         self.views.have_sizes(self.look.sizes());
     }
 
+    /// Whether something hears the user, and the shell has not let go of it.
+    pub fn can_hear(&self) -> bool {
+        self.views.can_hear()
+    }
+
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;

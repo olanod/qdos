@@ -23,7 +23,7 @@ use qdos_shell::{Result, failed};
 use rustix::{
     io::{Errno, dup2, fcntl_dupfd_cloexec, retry_on_intr},
     net::{AddressFamily, Shutdown, SocketFlags, SocketType, shutdown, socketpair},
-    process::{Pid, WaitId, WaitIdOptions, waitid},
+    process::{Pid, Signal, WaitId, WaitIdOptions, set_parent_process_death_signal, waitid},
 };
 
 use crate::requests;
@@ -99,6 +99,14 @@ impl Apps {
         self.running.iter().any(|app| app.name == name)
     }
 
+    /// Ends the one that has the `name`, if it runs, without asking it to: it is let go of by `reap`.
+    pub fn kill(&mut self, name: &str) {
+        for app in self.running.iter_mut().filter(|app| app.name == name) {
+            // It fails only if that has ended.
+            let _ = app.process.kill();
+        }
+    }
+
     /// Lets go of those that ended, noting a crash: whether the last just did.
     pub fn reap(&mut self) -> bool {
         let ran = !self.running.is_empty();
@@ -140,12 +148,29 @@ impl Drop for Apps {
     }
 }
 
+/// Has the `program` killed as the thread that starts it ends, with the window or before: should that crash,
+/// nothing else would.
+pub fn ends_with_us(mut program: Command) -> Command {
+    // SAFETY: after `fork` it makes one system call, and allocates nothing.
+    unsafe { program.pre_exec(|| Ok(set_parent_process_death_signal(Some(Signal::KILL))?)) };
+    program
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::kill_process;
     use std::{env, path::PathBuf, sync::mpsc::channel};
 
     use crate::front::tests::{SOON, app};
+
+    impl Apps {
+        /// Has the one that has the `name` hang, as a signal does.
+        pub fn stop(&self, name: &str) {
+            let app = self.running.iter().find(|app| app.name == name).unwrap();
+            kill_process(Pid::from_child(&app.process), Signal::STOP).unwrap();
+        }
+    }
 
     fn processes(apps: &Apps) -> Vec<PathBuf> {
         apps.running.iter().map(|app| format!("/proc/{}", app.process.id()).into()).collect()

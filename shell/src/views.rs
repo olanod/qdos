@@ -550,6 +550,11 @@ impl Views {
         }
     }
 
+    /// Whether a process hears the user, and the shell has not let go of it.
+    pub fn can_hear(&self) -> bool {
+        self.voice.can_hear()
+    }
+
     /// What the shell shows `now` of a dictation, over all else, if anything.
     pub fn marker(&self, now: Instant) -> Option<Marker> {
         self.voice.marker(now)
