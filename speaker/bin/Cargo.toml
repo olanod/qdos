@@ -6,7 +6,8 @@ edition = "2024"
 license = "GPL-3.0-only AND Apache-2.0"
 publish = false
 
-# The app that speaks, for the window of a desktop. Linked with eyra, so `just test` leaves it out of its
+# The app that speaks, for a distro to declare with the grant `speaker` and a conduit to the shell, or for the
+# window of a desktop. Linked with eyra, so `just test` leaves it out of its
 # workspace run; its logic is the `speaker` crate.
 [[bin]]
 name = "qdos-speaker"

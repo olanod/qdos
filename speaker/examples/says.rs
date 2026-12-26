@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (_, voice) = VOICES.iter().find(|(name, _)| name == voice).ok_or(format!("the voices are {names}"))?;
     let speaker = Speaker::load(Path::new(models))?;
     let asked = Instant::now();
-    let sounds = speaker.say(text, *voice)?;
+    let sounds = speaker.say(text, *voice, usize::MAX)?;
     let mut player = Player::start("A text", RATE as u32)?;
     thread::scope(|scope| {
         // The next is made while one plays.

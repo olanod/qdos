@@ -1,0 +1,10 @@
+[package]
+name = "cores"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Which core of a device does which of the works that must not hold each other up"
+
+[dependencies]
+rustix = { workspace = true, features = ["thread"] }

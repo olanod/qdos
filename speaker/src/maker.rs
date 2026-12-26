@@ -22,12 +22,13 @@ pub type Piece = io::Result<Vec<i16>>;
 
 /// What makes sound of a text.
 pub trait Says {
-    fn pieces(&self, text: &str, voice: Voice) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>>;
+    /// Fails as [`io::ErrorKind::FileTooLarge`] if it takes more than `most` phonemes.
+    fn pieces(&self, text: &str, voice: Voice, most: usize) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>>;
 }
 
 impl Says for Speaker {
-    fn pieces(&self, text: &str, voice: Voice) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>> {
-        Ok(Box::new(self.say(text, voice)?))
+    fn pieces(&self, text: &str, voice: Voice, most: usize) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>> {
+        Ok(Box::new(self.say(text, voice, most)?))
     }
 }
 
@@ -44,6 +45,7 @@ struct Shared {
 struct Ask {
     text: Text,
     voice: Voice,
+    most: usize,
     gives: SyncSender<Piece>,
 }
 
@@ -65,18 +67,19 @@ impl Maker {
         Ok(Self(shared))
     }
 
-    /// The sound of `text`, in place of any other that is still to be made. It ends after the last piece,
-    /// or an error. No more than two pieces are made ahead; once it is dropped, none but the one at hand.
-    pub fn sound(&self, text: Text, voice: Voice) -> Receiver<Piece> {
+    /// The sound of `text`, of so many phonemes at `most`, in place of any other that is still to be made. It ends
+    /// after the last piece, or an error, which is `Interrupted` if another took its place before it was begun. No
+    /// more than two pieces are made ahead; once it is dropped, none but the one at hand.
+    pub fn sound(&self, text: Text, voice: Voice, most: usize) -> Receiver<Piece> {
         let (gives, sound) = sync_channel(1);
-        *self.0.next() = Some(Ask { text, voice, gives });
+        self.0.put(Some(Ask { text, voice, most, gives }));
         self.0.asked.notify_one();
         sound
     }
 
     /// Makes nothing of a text that it has not begun.
     pub fn forget(&self) {
-        *self.0.next() = None;
+        self.0.put(None);
     }
 
     /// Is not readable any more, until there is more.
@@ -87,6 +90,14 @@ impl Maker {
 }
 
 impl Shared {
+    /// This one is next, if any, and not the one that was.
+    fn put(&self, ask: Option<Ask>) {
+        if let Some(old) = std::mem::replace(&mut *self.next(), ask) {
+            // It fails only if nobody waits for it.
+            let _ = old.gives.try_send(Err(io::ErrorKind::Interrupted.into()));
+        }
+    }
+
     fn next(&self) -> MutexGuard<'_, Option<Ask>> {
         self.next.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -105,7 +116,7 @@ impl Shared {
     fn make<S: Says>(&self, load: impl Fn() -> io::Result<S>, rest: Duration) {
         let mut loaded = None;
         loop {
-            let Some(Ask { text, voice, gives }) = self.wait(loaded.as_ref().map(|_| rest)) else {
+            let Some(Ask { text, voice, most, gives }) = self.wait(loaded.as_ref().map(|_| rest)) else {
                 loaded = None;
                 continue;
             };
@@ -118,7 +129,7 @@ impl Shared {
                 loaded = load().map_err(|error| give(Err(error))).ok();
             }
             if let Some(says) = &loaded {
-                match says.pieces(text.as_str(), voice) {
+                match says.pieces(text.as_str(), voice, most) {
                     Ok(mut pieces) => _ = pieces.all(give),
                     Err(error) => _ = give(Err(error)),
                 }
@@ -140,13 +151,20 @@ pub mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Makes a piece of ten samples of each word, and says no to `no`.
+    /// Makes a piece of ten samples of each word, none of `-`, and says no to `no`. A word is
+    /// as long as a phoneme.
     pub struct Words;
 
     impl Says for Words {
-        fn pieces(&self, text: &str, _: Voice) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>> {
+        fn pieces(&self, text: &str, _: Voice, most: usize) -> io::Result<Box<dyn Iterator<Item = Piece> + '_>> {
             if text == "no" {
                 return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if text.split(' ').count() > most {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            if text == "-" {
+                return Ok(Box::new(std::iter::empty()));
             }
             let sizes: Vec<_> = text.split(' ').map(|word| word.len() as i16).collect();
             Ok(Box::new(sizes.into_iter().map(|size| Ok(vec![size; 10]))))
@@ -160,13 +178,13 @@ pub mod tests {
     #[test]
     fn it_makes_one_text_at_a_time() {
         let maker = Maker::new(|| Ok(Words), Duration::MAX).unwrap();
-        let old = maker.sound(text("one two three four five"), Voice::Plain);
+        let old = maker.sound(text("one two three four five"), Voice::Plain, 5);
         assert_eq!(old.recv().unwrap().unwrap(), [3; 10]);
         // The old one is still wanted, so this waits.
-        let new = maker.sound(text("three"), Voice::Plain);
+        let new = maker.sound(text("three"), Voice::Plain, 5);
         assert_eq!(old.iter().count(), 4);
         assert_eq!(new.iter().map(Result::unwrap).collect::<Vec<_>>(), [[5; 10]]);
-        assert!(maker.sound(text("no"), Voice::Plain).recv().unwrap().is_err());
+        assert!(maker.sound(text("no"), Voice::Plain, 5).recv().unwrap().is_err());
     }
 
     #[test]
@@ -177,7 +195,7 @@ pub mod tests {
             if LOADS.fetch_add(1, Ordering::Relaxed) == 0 { Err(io::ErrorKind::NotFound.into()) } else { Ok(Words) }
         };
         let maker = Maker::new(load, Duration::from_millis(1)).unwrap();
-        let says = |words| maker.sound(text(words), Voice::Plain).iter().filter(Result::is_ok).count();
+        let says = |words| maker.sound(text(words), Voice::Plain, 5).iter().filter(Result::is_ok).count();
         assert_eq!(LOADS.load(Ordering::Relaxed), 0);
         assert_eq!(says("one two"), 0);
         assert_eq!(says("one two"), 2);

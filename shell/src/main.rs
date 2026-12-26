@@ -35,6 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cores::Work;
 use glasses::{Model, Quat};
 use qdos::{
     CONNECTION_FD, Event, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
@@ -237,6 +238,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             }
             Ok(Instant::now() + SHOWN)
         };
+    // What this thread starts from here on leaves its core, and what the driver started is on any.
+    cores::keep_to(Work::Frames);
     loop {
         // The marker that the microphone is open shows with the picture, or not at all.
         views.marker_seen(screen.display().is_some() && settled.is_none());

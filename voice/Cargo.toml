@@ -10,6 +10,7 @@ description = "Hears what is said and writes it down"
 
 [dependencies]
 conduits = { path = "../support/conduits" }
+cores = { path = "../support/cores" }
 libm = "0.2"
 pinned = { path = "../support/pinned" }
 pulse = { path = "../support/pulse" }

@@ -8,8 +8,8 @@ use rten_tensor::{AsView, Layout, NdTensor, Tensor};
 
 use crate::body::Body;
 
-/// The faster two of the board's cores: more are none faster.
-const THREADS: usize = 2;
+/// With both of the board's fast cores at full load its power gave out, as a PC's USB port fed it.
+const THREADS: usize = 1;
 /// Where the model has its pitch, in Hz.
 const PITCH: &str = "/F0_proj/Conv_output_0";
 

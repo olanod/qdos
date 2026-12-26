@@ -141,7 +141,7 @@ mod tests {
                 app("a", "\"microphone\"") + &app("b", "\"microphone\", \"speaker\""),
                 "apps a, b hold `microphone`: one app at most",
             ),
-            (app("a", "\"network\""), "unknown variant `network`"),
+            (app("a", "\"root\""), "unknown variant `root`"),
             (app("A", ""), "\"A\" is not an app name"),
             (app("a.b", ""), "unknown field `b`"),
             (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),

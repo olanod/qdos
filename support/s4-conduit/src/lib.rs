@@ -15,7 +15,8 @@
 //! A view may say where its panel [`stands`](panel::stands), as at the side of what else the shell shows.
 //! And it may have a [`world`](world::world) behind the panels, if the shell lets this app have one.
 //!
-//! An app may have a text said aloud ([`say`](fn@say)), if the shell lets it.
+//! An app may have a text said aloud ([`say`](fn@say)), and its sound kept for that ([`keep_sound`]), if the shell
+//! lets it.
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
@@ -76,9 +77,9 @@ pub use files::Files;
 pub use models;
 pub use s4_protocol;
 pub use s4_rui;
-pub use say::say;
+pub use say::{keep_sound, say};
 pub use server::Server;
-pub use speech::speaker::{Said, Voice};
+pub use speech::speaker::{Kept, Said, Voice};
 
 mod client;
 mod files;
@@ -90,7 +91,7 @@ mod tests;
 pub mod world;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and an app has one text
-/// said, and one more that cuts it. Its resources are the files the document names, and its flows
+/// said, one more that cuts it, and one kept. Its resources are the files the document names, and its flows
 /// those of the poses of at most 16 volumes, and of the bytes of one file at a time.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
@@ -103,7 +104,7 @@ pub const LIMITS: Limits = Limits {
     // Stated, not enforced: the shell takes in all an app sends, and lays out at
     // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
-    max_pending_calls: 2,
+    max_pending_calls: 3,
     max_open_resources: VIEW_FILES,
     max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16 + 1,
     // Half of what a datagram holds; S4 keeps those of poses to 4 KiB.
