@@ -168,8 +168,7 @@ impl Front {
         if self.pulls || self.pull.is_some() || !self.fingers.is_empty() {
             return Some(Leans::Holds);
         }
-        let may_sway = self.sways && !world.floor && world.small.is_some();
-        may_sway.then(|| self.lean())
+        (self.sways && world.may_sway()).then(|| self.lean())
     }
 
     fn lean(&self) -> Leans {
