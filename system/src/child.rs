@@ -39,7 +39,7 @@ use tracing::warn;
 const ABOVE: RawFd = 10;
 
 /// The group of a process that stays in our network namespace, for what of the network
-/// lies in files. No process's own id: those are 997, 999 and from 10000.
+/// lies in files. No process's own id: those are 996, 997, 999 and from 10000.
 pub const NETWORK_GROUP: u32 = 998;
 
 /// The wait before a process that ended is started again: from `WAIT`, doubled

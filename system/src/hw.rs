@@ -441,11 +441,11 @@ impl Devices {
                         changes.clear();
                         for name in self.ifaces.keys() {
                             let info = read_iface(name).await;
-                            changes.push((info.index, has_link(&info.link_state)));
+                            changes.push((info.index, info.link_state));
                         }
                     }
-                    for (index, linked) in changes {
-                        self.link_changed(index, linked).await;
+                    for (index, state) in changes {
+                        self.link_changed(index, state).await;
                     }
                 },
                 received = recv(&self.uevents, &mut buf, parse_uevent) => {
@@ -764,6 +764,10 @@ async fn mount_essential() -> io::Result<()> {
     if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
         warn!("Disabling sysrq failed: {e}");
     }
+    // It names access points, which tells where the device is.
+    if let Err(e) = fs::write("/proc/sys/kernel/dmesg_restrict", "1").await {
+        warn!("Keeping the kernel's log from the apps failed: {e}");
+    }
     // Nothing needs user namespaces, and in one of its own any process is root.
     if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
         warn!("Disabling user namespaces failed: {e}");
@@ -846,11 +850,13 @@ impl Devices {
         }
     }
 
-    /// The interface `index`, if it is known, is `linked` now or not.
-    async fn link_changed(&mut self, index: u32, linked: bool) {
+    /// The interface `index`, if it is known, is in `state` now. Told only if it got its link, or
+    /// lost it.
+    async fn link_changed(&mut self, index: u32, state: LinkState) {
         let Some(info) = self.ifaces.values_mut().find(|info| info.index == index) else { return };
-        if has_link(&info.link_state) != linked {
-            info.link_state = if linked { LinkState::Up } else { LinkState::Down };
+        let had_link = has_link(info);
+        info.link_state = state;
+        if has_link(info) != had_link {
             let _ = self.net.send(Iface::Changed(info.clone())).await;
         }
     }

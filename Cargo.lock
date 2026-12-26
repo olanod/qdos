@@ -2870,6 +2870,7 @@ dependencies = [
  "tracing-subscriber",
  "tty",
  "wifi",
+ "wpa2",
  "zeroize",
 ]
 
@@ -4885,6 +4886,7 @@ version = "0.1.0"
 dependencies = [
  "conduits",
  "serde",
+ "wpa2",
 ]
 
 [[package]]

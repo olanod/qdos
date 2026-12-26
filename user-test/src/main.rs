@@ -20,14 +20,16 @@
 use std::{
     collections::BTreeMap,
     fmt::Display,
-    fs, iter,
-    net::TcpStream,
+    fs,
+    io::{BufRead, BufReader},
+    iter,
+    net::{Ipv6Addr, SocketAddrV6, TcpStream},
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
-    process::Command,
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -41,8 +43,10 @@ use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, fsync, mkdirat, openat, renameat, symlinkat},
     net::{
-        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, listen, recv, send, socket,
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, connect, ipproto, listen,
+        netdevice::name_to_index, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
     },
+    process::{Pid, Signal, getpid, kill_process},
     thread::{UnshareFlags, move_into_link_name_space, unshare_unsafe},
 };
 use rusty_drm::{Format, ModeInfo};
@@ -403,7 +407,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
         AtReady::Exit(code) if ready => std::process::exit(code.into()),
         AtReady::Hang if ready => {
             eprintln!("hangs");
-            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+            let _ = kill_process(getpid(), Signal::STOP);
         }
         _ => {}
     }
@@ -744,18 +748,27 @@ enum AtReady {
     Hang,
 }
 
-/// Has `hostapd` open an access point on `wlan1` once that is there, out of the system's
-/// sight, then becomes the system: only what starts before that has the rights for it.
-/// Returns why it failed.
+/// Opens an access point on the radio of `wlan1` once that is there, out of the system's sight,
+/// and before it an impostor, with its name and another password, then becomes the system: only
+/// what starts before that has the rights for it. The access point has the password `password` on
+/// the kernel command line, or that of the system. Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
-    if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
+    let mut access_point = include_str!("access-point.conf").to_owned();
+    if let Ok(password) = std::env::var("password") {
+        access_point = access_point.replace(PASSWORD, &password);
+    }
+    let impostor = include_str!("access-point.conf").replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
+    let written = fs::write("/access-point.conf", access_point)
+        .and_then(|()| fs::write("/impostor.conf", impostor))
+        .and_then(|()| fs::write("/dhcp-server.conf", include_str!("dhcp-server.conf")));
+    if let Err(e) = written {
         return e;
     }
     // SAFETY: the process has one thread.
     match unsafe { fork() } {
-        0 => match move_radio().and_then(|()| know_network()) {
-            Ok(()) => Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec(),
+        0 => match move_radio().and_then(|()| know_network()).and_then(|()| open_access_point()) {
+            Ok(()) => std::io::Error::other("the DHCP server ended"),
             Err(e) => e,
         },
         -1 => std::io::Error::last_os_error(),
@@ -763,7 +776,81 @@ fn first() -> std::io::Error {
     }
 }
 
-/// Gets a network namespace of its own, and moves the radio of `wlan1` there.
+/// Runs the access point, stops it once it has given out five leases, and opens it again. With
+/// each lease it announces an IPv6 router. Prints the system's addresses in its network before
+/// it stops and after, as `addresses …: …`.
+fn open_access_point() -> std::io::Result<()> {
+    let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
+    // As strong as the other, but its interface is older, so it is heard and tried first.
+    open("/impostor.conf")?;
+    let (mut server, mut access_point) = (serve_addresses()?, open("/access-point.conf")?);
+    let mut leases = 0;
+    for line in BufReader::new(server.stderr.take().unwrap()).lines() {
+        let line = line?;
+        println!("{line}");
+        if !line.contains("sending ACK") {
+            continue;
+        }
+        leases += 1;
+        // Once it was stopped its interface may be down.
+        if leases <= 5 {
+            announce_router()?;
+        }
+        if leases == 5 {
+            println!("addresses in the network: {}", addresses()?.join(" "));
+            kill_process(Pid::from_child(&access_point), Signal::TERM)?;
+            access_point.wait()?;
+            // The system takes a moment to notice.
+            let end = Instant::now() + Duration::from_secs(5);
+            while !addresses()?.is_empty() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(50));
+            }
+            println!("addresses after it: {}.", addresses()?.join(" "));
+            access_point = open("/access-point.conf")?;
+        }
+    }
+    Ok(())
+}
+
+/// Tells the system of a router with the prefix 2001:db8::/64, of which it makes itself an address.
+fn announce_router() -> std::io::Result<()> {
+    // The kind, no checksum yet, 64 hops, and for how long: half an hour. Then the prefix: its
+    // kind and length, 64 bits, that it is here and for addresses, and for how long, a day each.
+    let router = [134, 0, 0, 0, 64, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let prefix = [3, 4, 64, 0xc0, 0, 1, 0x51, 0x80, 0, 1, 0x51, 0x80, 0, 0, 0, 0];
+    let address = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0).octets();
+    let socket = socket(AddressFamily::INET6, SocketType::RAW, Some(ipproto::ICMPV6))?;
+    // One from further away doesn't count.
+    set_ipv6_unicast_hops(&socket, Some(255))?;
+    // What the kernel makes of the address of `wlan0`, 02:00:00:00:00:00.
+    let system = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0xff, 0xfe00, 0);
+    let system = SocketAddrV6::new(system, 0, 0, name_to_index(&socket, "wlan2")?);
+    sendto(&socket, &[router, prefix, address].concat(), SendFlags::empty(), &system)?;
+    Ok(())
+}
+
+/// The system's addresses in the access point's network. The system is in the first network
+/// namespace, unlike this process.
+fn addresses() -> std::io::Result<Vec<String>> {
+    let (v4, v6) = (fs::read_to_string("/proc/1/net/fib_trie")?, fs::read_to_string("/proc/1/net/if_inet6")?);
+    let v4 = v4.contains("10.9.0.2").then(|| "10.9.0.2".into());
+    Ok(v4.into_iter().chain(v6.lines().filter(|line| line.starts_with("20010db8")).map(String::from)).collect())
+}
+
+/// The password of the access point.
+const PASSWORD: &str = "only for tests";
+
+/// Gives `wlan2` an address, and has a DHCP server give one to who joins.
+fn serve_addresses() -> std::io::Result<Child> {
+    let set = Command::new("/bin/busybox").args(["ip", "address", "add", "10.9.0.1/24", "dev", "wlan2"]).status()?;
+    if !set.success() {
+        return Err(std::io::Error::other(format!("ip: {set}")));
+    }
+    Command::new("/bin/busybox-extras").args(["udhcpd", "-f", "/dhcp-server.conf"]).stderr(Stdio::piped()).spawn()
+}
+
+/// Gets a network namespace of its own, moves the radio of `wlan1` there, and gives it a second
+/// interface, `wlan2`.
 fn move_radio() -> std::io::Result<()> {
     // `/sys` and `/proc` are mounted, and the radios' driver loaded, by the system.
     let radio = loop {
@@ -780,24 +867,31 @@ fn move_radio() -> std::io::Result<()> {
     // SAFETY: a system call alone.
     unsafe { iw.pre_exec(move || Ok(move_into_link_name_space(old.as_fd(), None)?)) };
     let moved = iw.status()?;
-    if moved.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {moved}"))) }
+    if !moved.success() {
+        return Err(std::io::Error::other(format!("iw: {moved}")));
+    }
+    let add = ["dev", "wlan1", "interface", "add", "wlan2", "type", "managed", "addr", "02:00:00:00:02:00"];
+    let added = Command::new("/usr/sbin/iw").args(add).status()?;
+    if added.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {added}"))) }
 }
 
-/// Has the system know the network from its next boot on: writes its record of them, with
-/// this one name, if it has none.
+/// Has the system know the network from its next boot on: writes its file of the passwords, with
+/// this one, if it has none.
 fn know_network() -> std::io::Result<()> {
     let dev = |path| fs::metadata(path).map(|m| m.dev()).ok();
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/wifi")? {
+    if fs::exists("/qdos/secrets")? {
         return Ok(());
     }
-    // The system looks for the record as it mounts `/qdos`, and is to find none in this boot.
+    // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.
     thread::sleep(Duration::from_secs(1));
-    fs::create_dir("/qdos/wifi")?;
-    // The record's format, how many names there are, and the length of each before it.
-    fs::write("/qdos/wifi/known", b"\x01\x01\x09qdos-test")
+    fs::create_dir("/qdos/secrets")?;
+    // The format, how many passwords there are, then the network's name and its password, each
+    // after its length.
+    let length = [PASSWORD.len() as u8];
+    fs::write("/qdos/secrets/wifi", [b"\x01\x01\x09qdos-test", &length[..], PASSWORD.as_bytes()].concat())
 }
 
 unsafe extern "C" {
@@ -825,7 +919,7 @@ fn kill_companion() {
     for _ in 0..100 {
         let pids = fs::read_to_string("/sys/fs/cgroup/companion/cgroup.procs").unwrap_or_default();
         if let Some(pid) = pids.lines().find_map(|pid| rustix::process::Pid::from_raw(pid.parse().ok()?)) {
-            return match rustix::process::kill_process(pid, rustix::process::Signal::KILL) {
+            return match kill_process(pid, Signal::KILL) {
                 Ok(()) => eprintln!("kill companion {pid}: killed"),
                 Err(e) => eprintln!("kill companion {pid}: {}", std::io::Error::from(e)),
             };

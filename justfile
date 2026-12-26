@@ -360,10 +360,10 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
 # Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
-smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip a_known_network_is_heard")
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset --skip a_known_network_is_joined")
 
-# Boot an x86 VM with two simulated radios, one of them an access point, which the other hears.
-smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "a_known_network_is_heard")
+# Boot an x86 VM with two simulated radios, one of them an access point, whose network the other joins.
+smoke_wifi profile="quick": (_vm_tests profile "qemu-x86-wifi" "a_known_network_is_joined")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
 smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")
