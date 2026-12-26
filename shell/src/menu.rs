@@ -1,10 +1,11 @@
 //! The shell's own menu for what is the system's, whatever app is open: a sign that is always there, and under
-//! it, once open, whether the microphone may listen, and restart and switch off. It is an app of the shell's, on
-//! a thread, and its view one as any, beside the panel ahead ([`views`](crate::views)).
+//! it, once open, the Wi-Fi networks, whether the microphone may listen, and restart and switch off. It is an app
+//! of the shell's, on a thread, and its view one as any, beside the panel ahead ([`views`](crate::views)).
 //!
 //! What it asks of the system goes by the shell, which has the grants.
 
 use std::{
+    mem,
     os::fd::OwnedFd,
     sync::{
         Arc,
@@ -15,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use qdos::{Power, Request};
+use qdos::{Power, Reply, Request, network};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -32,10 +33,21 @@ use s4_conduit::{
 };
 
 use crate::{Result, voice::Voice};
+use wifi::Wifi;
 
-/// How soon after the first press the second does nothing, as it may be of the same; and how long after it, in ms,
-/// it is a first one again.
-const TWICE: Duration = Duration::from_millis(500);
+mod wifi;
+
+type Built = std::result::Result<Node<Message>, BuildError>;
+
+/// How wide what is on a page is, in `ch`.
+const WIDE: f64 = 32.0;
+/// The sign while it is open.
+const CLOSES: &str = "closes";
+
+const REFUSED: &str = "The system refused that.";
+/// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
+/// first too; and how long after it, in ms, it is a first one again.
+pub(crate) const TWICE: Duration = Duration::from_millis(500);
 const FORGETS: u32 = 5000;
 
 /// What the shell and the menu's thread know of it.
@@ -43,21 +55,34 @@ pub(crate) struct Menu {
     open: AtomicBool,
     /// Whether it was closed, though it may be open again, which its thread has yet to see.
     closed: AtomicBool,
-    /// Whether the system refused what it asked for last, which its thread has yet to see.
-    refused: AtomicBool,
+    /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
+    /// from it.
+    alone: AtomicBool,
+    /// What the system told.
+    says: Sender<Told>,
     /// Has the thread look.
     wake: OwnedFd,
+}
+
+pub(crate) enum Told {
+    /// The reply to that request of the menu's.
+    Reply(Request, Reply),
+    Network(network::Event),
+    /// Events were lost: what is so comes anew.
+    Lagged,
 }
 
 impl Menu {
     /// Begins it, closed: with what it asks of the system, and the shell's end of its conduit.
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-        let [open, closed, refused] = [false; 3].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, refused, wake });
+        let ((says, said), (asks, asked)) = (channel(), channel());
+        let [open, closed, alone] = [false; 3].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, alone, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-        let (asks, asked) = channel();
-        let page = Page { menu: menu.clone(), voice, asks, open: false, power: Asks::Nothing };
+        let wifi = Wifi::new(asks.clone());
+        let (menu_too, power) = (menu.clone(), Asks::Nothing);
+        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, wifi, power };
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -93,15 +118,19 @@ impl Menu {
         self.open.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn is_alone(&self) -> bool {
+        self.is_open() && self.alone.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn opens(&self, open: bool) {
         self.open.store(open, Ordering::Relaxed);
         self.closed.fetch_or(!open, Ordering::Relaxed);
         self.wakes();
     }
 
-    /// Takes it that the system refused what it asked for last.
-    pub(crate) fn refused(&self) {
-        self.refused.store(true, Ordering::Relaxed);
+    pub(crate) fn says(&self, said: Told) {
+        // Its thread is gone only if the menu ended.
+        let _ = self.says.send(said);
         self.wakes();
     }
 
@@ -115,10 +144,13 @@ impl Menu {
 /// Its view.
 struct Page {
     menu: Arc<Menu>,
+    said: Receiver<Told>,
     voice: Voice,
     asks: Sender<Request>,
-    /// Whether it shows open.
+    /// Whether it shows open, and since when the page is there that shows, if another was open before.
     open: bool,
+    came: Option<Instant>,
+    wifi: Wifi,
     power: Asks,
 }
 
@@ -135,6 +167,7 @@ enum Asks {
 enum Message {
     Look,
     Opens(bool),
+    Wifi(wifi::Message),
     Listens(bool),
     Press(Power),
     Forget,
@@ -146,22 +179,30 @@ impl Page {
         self.voice.can_hear().then(|| !self.voice.is_muted())
     }
 
-    fn sign(&self) -> std::result::Result<Node<Message>, BuildError> {
+    fn sign(&self) -> Built {
         let mut signs = view::row().gap(0.75).align(CrossAlign::Center);
-        signs = signs.child(view::text("").icon(Icon::Settings).variant(TextVariant::Muted));
+        let sign = match self.wifi.is_connected() {
+            Some(false) => view::text("").icon(Icon::WifiOff),
+            Some(true) => view::text("").icon(Icon::Wifi).variant(TextVariant::Muted),
+            None => view::text("").icon(Icon::Settings).variant(TextVariant::Muted),
+        };
+        signs = signs.child(sign);
         if self.listens() == Some(false) {
             signs = signs.child(view::text("").icon(Icon::MicrophoneOff));
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
         match self.open {
-            true => goes_back(view::identified(closes(), sign), Message::Opens(false)),
+            true => goes_back(view::identified(Id::root(CLOSES), sign), Message::Opens(false)),
             false => sign.command(Command::new("open", "Open", Message::Opens(true))?)?.invoke("open"),
         }
     }
 
-    /// What is under the sign.
-    fn parts(&self) -> Node<Message> {
+    /// What is under the sign first.
+    fn parts(&self) -> Built {
         let mut parts = view::column().gap(0.75);
+        if let Some(wifi) = self.wifi.row() {
+            parts = parts.child(wifi?).child(view::separator());
+        }
         if let Some(listens) = self.listens() {
             let switch = view::switch("", listens, Message::Listens);
             let microphone = view::text("Microphone").icon(Icon::Microphone).grow(1.0);
@@ -180,49 +221,22 @@ impl Page {
         let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Restarting"]);
         let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Switching off"]);
         let parts = parts.row(|row| row.gap(1.0).child(restart).child(off));
-        let parts = if matches!(self.power, Asks::Refused) { parts.text("The system refused that.") } else { parts };
-        view::card().body(parts).build()
+        let parts = if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts };
+        Ok(view::card().body(parts).build())
     }
 
-    fn page(&self) -> std::result::Result<View<Message>, BuildError> {
+    fn page(&self) -> Built {
         let page = view::column().gap(0.5).align(CrossAlign::Start).child(stands(Place::Top)?).child(self.sign()?);
-        Ok(View::new(if self.open { page.child(self.parts()) } else { page }))
-    }
-}
-
-/// The sign while it is open, on which the focus is first: an Enter too many only closes it again.
-fn closes() -> Id {
-    Id::root("closes")
-}
-
-impl App for Page {
-    type Message = Message;
-
-    fn view(&self, _context: &ViewContext) -> View<Message> {
-        self.page().unwrap_or_else(|e| View::new(view::text(format!("{e:?}"))))
-    }
-
-    fn update(&mut self, message: Message, cx: &mut Cx<Message>) {
-        // Nothing goes on from before it was closed.
-        if self.menu.closed.swap(false, Ordering::Relaxed) {
-            (self.open, self.power) = (false, Asks::Nothing);
+        if !self.open {
+            return Ok(page.build());
         }
+        Ok(page.child(self.wifi.page().unwrap_or_else(|| self.parts())?).build())
+    }
+
+    /// Does what the user says of the microphone or the power, or whether it is open.
+    fn does(&mut self, message: Message) {
         match message {
-            Message::Look => {
-                let open = self.menu.is_open();
-                if self.open != open {
-                    (self.open, self.power) = (open, Asks::Nothing);
-                    if open {
-                        cx.focus(closes());
-                    }
-                }
-                if self.menu.refused.swap(false, Ordering::Relaxed) {
-                    self.power = Asks::Refused;
-                }
-            }
             Message::Opens(open) => self.menu.opens(open),
-            // What came right behind the Escape that closed it.
-            Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => {}
             Message::Listens(listens) => self.voice.mute(!listens),
             Message::Press(power) => match self.power {
                 Asks::Once(pressed, at) if pressed == power => {
@@ -233,8 +247,59 @@ impl App for Page {
                 Asks::Twice(_) => {}
                 _ => self.power = Asks::Once(power, Instant::now()),
             },
-            Message::Forget => self.power = Asks::Nothing,
+            _ => self.power = Asks::Nothing,
         }
+    }
+
+    /// Takes what the system told; whether another page shows then.
+    fn told(&mut self, said: Told) -> bool {
+        match said {
+            Told::Reply(Request::Wifi(asked), reply) => return self.wifi.told(asked, reply),
+            Told::Reply(_, Reply::Refused) => self.power = Asks::Refused,
+            Told::Reply(..) => {}
+            Told::Network(event) => self.wifi.hears(event),
+            Told::Lagged => self.wifi.begins_anew(),
+        }
+        false
+    }
+}
+
+impl App for Page {
+    type Message = Message;
+
+    fn view(&self, _context: &ViewContext) -> View<Message> {
+        View::new(self.page().unwrap_or_else(|e| view::text(format!("{e:?}"))))
+    }
+
+    fn update(&mut self, message: Message, cx: &mut Cx<Message>) {
+        // Nothing goes on from before it was closed.
+        if self.menu.closed.swap(false, Ordering::Relaxed) {
+            (self.open, self.power) = (false, Asks::Nothing);
+            self.wifi.closes();
+        }
+        let was_open = self.open;
+        let turns = match message {
+            Message::Look => {
+                let open = self.menu.is_open();
+                let mut turns = mem::replace(&mut self.open, open) != open;
+                while let Ok(said) = self.said.try_recv() {
+                    turns |= self.told(said);
+                }
+                turns && open
+            }
+            // What came right behind the Escape that closed it.
+            Message::Wifi(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => return,
+            // What was pressed twice was not chosen on the page that came by the first.
+            Message::Wifi(message) if message.is_press() && self.came.is_some_and(|at| at.elapsed() < TWICE) => return,
+            Message::Wifi(message) => self.wifi.update(message),
+            message => return self.does(message),
+        };
+        if turns {
+            self.came = was_open.then(Instant::now);
+            // On the sign an Enter too many only closes it again, as one on what goes back only does that.
+            cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
+        }
+        self.menu.alone.store(self.wifi.is_typed_in(), Ordering::Relaxed);
     }
 
     fn subscriptions(&self) -> Subscriptions<Message> {
@@ -249,22 +314,32 @@ impl App for Page {
 
 #[cfg(test)]
 mod tests {
-    use panels::{Kept, Layout};
+    use panels::{Kept, Layout, Rect, Target};
     use s4_conduit::s4_protocol::{Document, Route};
 
     use super::*;
     use crate::{scene::MENU, voice::tests::Ear};
 
-    fn page(voice: Voice) -> (Page, Receiver<Request>) {
+    pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
-        let wake = eventfd(0, EventfdFlags::NONBLOCK).unwrap();
-        let [open, closed, refused] = [true, false, false].map(AtomicBool::new);
-        let menu = Menu { open, closed, refused, wake };
-        (Page { menu: Arc::new(menu), voice, asks, open: true, power: Asks::Nothing }, asked)
+        let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
+        let [open, closed, alone] = [true, false, false].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, alone, says, wake });
+        let wifi = Wifi::new(asks.clone());
+        (Page { menu, said, voice, asks, open: true, came: None, wifi, power: Asks::Nothing }, asked)
     }
 
-    fn told(page: &mut Page, message: Message) {
+    pub(super) fn told(page: &mut Page, message: Message) {
         page.update(message, &mut Cx::new());
+    }
+
+    /// What can be pressed on it, and where that shows. All of it has room.
+    pub(super) fn shown(page: &Page) -> Vec<(Target, Option<Rect>)> {
+        let root = Box::new(View::new(page.page().unwrap()).into_protocol());
+        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+        let view = Layout::new(&document, MENU).clear().draw(&mut Kept::default());
+        assert!(!view.cut());
+        view.targets().to_vec()
     }
 
     /// Restart and switch off each take a second press of the same, not at once, and once: the first alone is
@@ -303,7 +378,7 @@ mod tests {
                 told(&mut page, Message::Press(power));
             }
             assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(power)]);
-            page.menu.refused();
+            page.menu.says(Told::Reply(Request::Power(power), Reply::Refused));
             told(&mut page, Message::Look);
         }
     }
@@ -322,13 +397,9 @@ mod tests {
                 let [restart, off] = [Power::Reboot, Power::Shutdown];
                 for power in [once(restart), once(off), Asks::Twice(restart), Asks::Twice(off), Asks::Refused] {
                     page.power = power;
-                    let root = Box::new(page.page().unwrap().into_protocol());
-                    let document =
-                        Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-                    let view = Layout::new(&document, MENU).clear().draw(&mut Kept::default());
                     // And what is on each is one line.
-                    let mut rects = view.targets().iter().map(|&(_, shown)| shown.unwrap());
-                    assert!(!view.cut() && rects.all(|[[_, top], [_, bottom]]| bottom - top < 80.0));
+                    let mut rects = shown(&page).into_iter().map(|(_, shown)| shown.unwrap());
+                    assert!(rects.all(|[[_, top], [_, bottom]]| bottom - top < 80.0));
                 }
             }
         }

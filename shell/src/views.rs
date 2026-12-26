@@ -121,7 +121,7 @@ use std::{
 
 use models::Pose;
 use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, Target, View, Way};
-use qdos::Request;
+use qdos::{Reply, Request, network};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -143,7 +143,7 @@ use crate::{
     clock,
     gpu::{Fills, Looked, Picture, Things},
     keymap::Keymap,
-    menu::Menu,
+    menu::{Menu, Told},
     on_screen::OnScreen,
     pad::{Does, Pad},
     pills::Pills,
@@ -347,8 +347,9 @@ pub struct Views {
 /// The shell's own menu, whose view stands beside the panel ahead.
 struct Own {
     menu: Arc<Menu>,
-    /// What it asks of the system.
+    /// What it asks of the system, and what the system has yet to reply to, by the ids of that.
     asks: Receiver<Request>,
+    asked: Vec<(u32, Request)>,
     view: AppView,
     /// The panel that it was told last is ahead, and whether the microphone may listen, if there is any.
     beside: usize,
@@ -685,7 +686,7 @@ impl Views {
         let begun = Menu::begin(voice.clone()).and_then(|(menu, asks, socket)| {
             let sizes = Sizes { top: MENU, ..self.sizes };
             let viewer = Viewer { sizes, voice, menu: Some((menu.clone(), 0)), ..Viewer::new(PANELS, MENU, "menu") };
-            Ok(Own { menu, asks, view: viewer.begin(socket)?, beside: 0, listens: None })
+            Ok(Own { menu, asks, asked: Vec::new(), view: viewer.begin(socket)?, beside: 0, listens: None })
         });
         match begun {
             Ok(own) => self.menu = Some(own),
@@ -697,6 +698,11 @@ impl Views {
     pub fn menu(&self) -> Option<Shown> {
         let handover = lock(&self.menu.as_ref()?.view.shared);
         Some(handover.shown.clone()).filter(|shown| shown.place.is_some() && !handover.ended)
+    }
+
+    /// Whether nothing else is to show, as the user types a password in the menu.
+    pub fn is_menu_alone(&self) -> bool {
+        self.menu.as_ref().is_some_and(|own| own.is_open() && own.menu.is_alone())
     }
 
     /// The menu, while it is open: it alone is for the user then.
@@ -745,14 +751,31 @@ impl Views {
         }
     }
 
-    /// The next that the menu asks of the system, if anything.
-    pub fn asks(&self) -> Option<Request> {
-        self.menu.as_ref()?.asks.try_recv().ok()
+    /// Asks the `system`, which gives each request an id, for what the menu asks of it.
+    pub fn asks<E>(
+        &mut self,
+        mut system: impl FnMut(Request) -> std::result::Result<u32, E>,
+    ) -> std::result::Result<(), E> {
+        let Some(own) = &mut self.menu else { return Ok(()) };
+        while let Ok(request) = own.asks.try_recv() {
+            own.asked.push((system(request.clone())?, request));
+        }
+        Ok(())
     }
 
-    /// Tells it that the system refused that.
-    pub fn refused(&self) {
-        self.menu.iter().for_each(|own| own.menu.refused());
+    /// Tells the menu the system's `reply` to the request of this `id`, if that is the menu's.
+    pub fn replied(&mut self, id: u32, reply: Reply) {
+        let Some(own) = &mut self.menu else { return };
+        if let Some(at) = own.asked.iter().position(|&(asked, _)| asked == id) {
+            own.menu.says(Told::Reply(own.asked.swap_remove(at).1, reply));
+        }
+    }
+
+    /// Tells the menu what the system tells of the network: nothing is so any more if that is `None`, and comes anew.
+    pub fn network(&self, event: Option<network::Event>) {
+        if let Some(own) = &self.menu {
+            own.menu.says(event.map_or(Told::Lagged, Told::Network));
+        }
     }
 
     /// Has the `app` that ended have no world: another process may hold its conduit open still.
@@ -981,9 +1004,10 @@ impl Views {
         }
     }
 
-    /// The user has the `panel` before them: only its app is to speak. A pointer may be on another.
+    /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer
+    /// may be on another.
     pub fn faces(&self, panel: usize) {
-        self.voice.faces(panel, Instant::now());
+        self.voice.faces(if self.is_menu_alone() { PANELS } else { panel }, Instant::now());
     }
 
     /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
@@ -2157,9 +2181,11 @@ impl Viewer {
         Ok(true)
     }
 
-    /// Whether the user can speak in the field with the focus, as last drawn.
+    /// Whether the user can speak in the field with the focus, as last drawn. In the shell's own menu they can't: a
+    /// password that shows there is in a field like any other.
     fn takes_speech(&self) -> bool {
-        self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
+        self.menu.is_none()
+            && self.shown.as_ref().is_some_and(|Laid { layout, view, .. }| layout.takes_speech(view, &self.kept))
     }
 
     /// The language that they can do so in now, if something hears.
@@ -2193,7 +2219,8 @@ impl Viewer {
         let line = self.typed_on();
         let language = self.speaks_in();
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
-        let typed = self.kept.before_caret(&shown.layout);
+        // The words that the keys complete are no names or passwords.
+        let typed = self.kept.before_caret(&shown.layout).filter(|_| self.menu.is_none());
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
@@ -2626,9 +2653,11 @@ pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
+    use crate::menu::TWICE;
     use glasses::Quat;
     use models::{Detail, Material};
     use panels::DIP;
+    use qdos::wifi;
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -5939,7 +5968,19 @@ pub(crate) mod tests {
 
     /// What the menu shows, open or not, with a microphone if that listens or not, once `keys` are pressed.
     pub(crate) fn menu(open: bool, listens: Option<bool>, keys: &[Key]) -> Shown {
+        menu_of(&mut with_menu().0, open, listens, keys, wifi::Failure::NoRadio)
+    }
+
+    /// The same, with a radio that is connected or not, and joins no network, for this reason; and whether it shows
+    /// alone.
+    pub(crate) fn wifi_menu(open: bool, connected: bool, keys: &[Key], why: wifi::Failure) -> (Shown, bool) {
         let (mut two, _) = with_menu();
+        has_radio(&two.views, connected);
+        let shown = menu_of(&mut two, open, Some(true), keys, why);
+        (shown, two.views.is_menu_alone())
+    }
+
+    fn menu_of(two: &mut Two, open: bool, listens: Option<bool>, keys: &[Key], why: wifi::Failure) -> Shown {
         let _ear = listens.map(|listens| {
             two.views.voice.mute(!listens);
             Ear::new(&two.views.voice, || ())
@@ -5947,19 +5988,137 @@ pub(crate) mod tests {
         two.views.gaze_menu(0, None);
         if open {
             two.views.typed(0, Typed::Menu);
-            shows_menu(&mut two, true);
+            shows_menu(two, true);
         }
-        let mut last = None;
-        // Until nothing new comes of it.
-        for &key in keys.iter().chain(&[Key::Copy]) {
-            two.keys(0, &[key]);
+        settle(two, why);
+        for keys in keys.chunk_by(|a, b| matches!((a, b), (Key::Char(_), Key::Char(_)))) {
+            two.keys(0, keys);
+            settle(two, why);
+        }
+        risen(two.views.menu().unwrap())
+    }
+
+    /// Waits until nothing new comes of what was pressed, and of what the system replies to that, for its part
+    /// ([`replies`]), and what is on the page then can be pressed. What the menu asked for.
+    fn settle(two: &mut Two, why: wifi::Failure) -> Vec<wifi::Request> {
+        let asked = [(); 2].map(|()| {
+            let since = Instant::now();
+            two.until(|_, _| since.elapsed() > HELD + TWICE);
+            replies(&mut two.views, why)
+        });
+        asked.concat()
+    }
+
+    /// Tells `views` of a radio, connected or not.
+    fn has_radio(views: &Views, connected: bool) {
+        use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
+        let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
+        let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
+        views.network(Some(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 })));
+        if connected {
+            views.network(Some(Event::Connected { interface }));
+        }
+    }
+
+    /// Does the system's part for the menu's Wi-Fi: some networks are heard, one of them joined, and none is joined
+    /// anew, for the reason `why`. What was asked for.
+    fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
+        use wifi::Security::{Open, Wpa2, Wpa3};
+        let mut asked = Vec::new();
+        let ids = |request| {
+            let Request::Wifi(request) = request else { panic!("{request:?}") };
+            asked.push(request);
+            Ok::<_, ()>(asked.len() as u32)
+        };
+        views.asks(ids).unwrap();
+        let networks = [
+            ("Chestnut Lane 12", Wpa3, 4, true),
+            ("Upstairs", Wpa2, 3, false),
+            ("Corner Cafe Guests", Open, 3, false),
+            ("Workshop", Wpa3, 1, true),
+            ("Garden House", Wpa2, 1, false),
+        ];
+        let heard = networks.map(|(name, security, strength, known)| wifi::Network {
+            name: name.as_bytes().to_vec().try_into().unwrap(),
+            security,
+            strength: Some(strength),
+            known,
+            joined: strength == 4,
+        });
+        for (id, request) in (1..).zip(&asked) {
+            views.replied(
+                id,
+                match request {
+                    wifi::Request::List => Reply::Networks(heard.to_vec()),
+                    wifi::Request::Join { .. } => Reply::Wifi(why),
+                    _ => Reply::Ok,
+                },
+            );
+        }
+        asked
+    }
+
+    /// A network is picked and joined by the keys alone, its password typed where the focus is, and each reply goes to
+    /// what it is for. Nothing but the menu shows while the password is typed. Escape goes back a page at a time, and
+    /// closes the menu from its first. Each page has the focus as it comes.
+    #[test]
+    fn a_network_is_joined_by_the_keys() {
+        let (mut two, _) = with_menu();
+        has_radio(&two.views, false);
+        two.views.typed(0, Typed::Menu);
+        shows_menu(&mut two, true);
+        settle(&mut two, wifi::Failure::WrongPassword);
+        let mut press = |keys: &[Key]| {
+            two.keys(0, keys);
+            let asked = settle(&mut two, wifi::Failure::WrongPassword);
+            (asked, [two.views.open_menu().is_some(), two.views.is_menu_alone()])
+        };
+        let [closed, open, alone] = [[false, false], [true, false], [true, true]];
+        assert_eq!(press(&[Key::Tab, Key::Enter]), (vec![wifi::Request::List], open));
+        // One that is known, and from there back with what has the focus.
+        assert_eq!(press(&[Key::Tab, Key::Enter]), (vec![], open));
+        assert_eq!(press(&[Key::Enter]), (vec![], open));
+        assert_eq!(press(&[Key::Tab, Key::Tab, Key::Enter]), (vec![], alone));
+        let name = wifi::Name::try_from(b"Upstairs".to_vec()).unwrap();
+        for (typed, all) in [("seven brown", "seven brown"), (" hens", "seven brown hens")] {
+            let password = wifi::Password::try_from(all.to_string()).ok();
+            let keys: Vec<_> = typing(typed).into_iter().chain([Key::Enter]).collect();
+            let joins = wifi::Request::Join { name: name.clone(), password, hidden: false };
+            assert_eq!(press(&keys), (vec![joins], alone));
+        }
+        for shows in [open, open, closed] {
+            assert_eq!(press(&[Key::Escape]), (vec![], shows));
+        }
+    }
+
+    /// A password that the user has shown is not to be heard either: the microphone stays closed as they pick its
+    /// field, and as the menu closes over it, either way.
+    #[test]
+    fn a_password_that_shows_is_not_spoken() {
+        for by_key in [true, false] {
+            let (mut two, _) = with_menu();
+            let _ear = Ear::new(&two.views.voice, || ());
+            has_radio(&two.views, false);
+            two.views.typed(0, Typed::Menu);
+            shows_menu(&mut two, true);
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
+                two.keys(0, keys);
+                settle(&mut two, wifi::Failure::NotHeard);
+            }
+            two.keys(0, &[Key::BackTab, Key::Select]);
+            settle(&mut two, wifi::Failure::NotHeard);
+            assert!(two.views.is_menu_alone() && two.views.marker(Instant::now()).is_none());
+            if by_key {
+                two.views.typed(0, Typed::Menu);
+            } else {
+                assert!(two.views.select_menu(None, None));
+            }
             let since = Instant::now();
             two.until(|two, _| {
-                last = two.views.menu();
+                assert!(two.views.marker(Instant::now()).is_none());
                 since.elapsed() > 2 * HELD
             });
         }
-        risen(last.unwrap())
     }
 
     /// Waits until the menu shows open, or closed, which is only the sign.

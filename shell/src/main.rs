@@ -38,7 +38,7 @@ use std::{
 use cores::Work;
 use glasses::{Model, Quat};
 use qdos::{
-    CONNECTION_FD, Event, Reply, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
+    CONNECTION_FD, Event, System, Update, apps::Event as AppsEvent, display::Event as DisplayEvent,
     glasses::Event as GlassesEvent, input::Event as InputEvent, system::Event as SystemEvent,
 };
 use qdos_shell::{
@@ -208,6 +208,10 @@ fn run(connection: OwnedFd) -> Result<End> {
             views.gaze(ahead, gaze);
             let mut frame = scene(glasses, &shown);
             frame.menu = menu.as_ref().map_or(&[], |menu| &menu.levels);
+            let alone = views.is_menu_alone();
+            if alone {
+                frame.leaves_menu();
+            }
             // On no panel, but on a screen in the world.
             let past = backdrop.as_ref().filter(|_| head.is_some() && on_menu.or(gaze).is_none());
             let (behind, far) = past.and_then(|backdrop: &Backdrop| backdrop.looked_on(frame.look())).unzip();
@@ -230,7 +234,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 }
                 backdrop.world(things.as_ref())
             });
-            display.show(&gpu, &frame, world)?;
+            display.show(&gpu, &frame, world.filter(|_| !alone))?;
             views.rests(backdrop.as_ref().and_then(Backdrop::rests));
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
@@ -302,9 +306,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         for typed in keyboards.read(typed) {
             views.typed(ahead, typed);
         }
-        while let Some(request) = views.asks() {
-            system.request(request)?;
-        }
+        views.asks(|request| system.request(request))?;
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
                 let mut events = [0; 256];
@@ -391,7 +393,9 @@ fn run(connection: OwnedFd) -> Result<End> {
                     Screen::Waiting { card: given, .. } if *given == card => screen = Screen::None,
                     _ => {}
                 },
-                Update::Reply { reply: Reply::Refused, .. } => views.refused(),
+                Update::Reply { id, reply } => views.replied(id, reply),
+                Update::Event(Event::Network(event)) => views.network(Some(event)),
+                Update::Lagged => views.network(None),
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
                 _ => {}
             }

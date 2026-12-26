@@ -6,6 +6,7 @@ use std::io::BufWriter;
 
 use glasses::NECK;
 use panels::{Key, SWING};
+use qdos::wifi::Failure::{NotHeard, OnlyWpa2, WrongPassword};
 use s4_conduit::{
     Bytes, panel,
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
@@ -21,7 +22,9 @@ use crate::{
     scene::{Went, tests::panel},
     views::{
         Views,
-        tests::{asks, at_rest, bar, benches, drawn_as, heard, keys_lost, menu, stopped, tapped, typed, typing},
+        tests::{
+            asks, at_rest, bar, benches, drawn_as, heard, keys_lost, menu, stopped, tapped, typed, typing, wifi_menu,
+        },
     },
 };
 
@@ -275,6 +278,7 @@ fn the_menu_is_drawn_as_pictures() {
     let [width, height] = [1920, 1080];
     let (mut target, pixel) = buffer(&card, &gpu, width, height);
     let panels = std::array::from_fn(|panel| (panel == 0).then(|| drawn_as(beds(), None)));
+    let mut menus = Vec::new();
     for (name, open, listens, keys) in [
         ("closed", false, Some(true), &[][..]),
         ("closed-muted", false, Some(false), &[]),
@@ -284,8 +288,27 @@ fn the_menu_is_drawn_as_pictures() {
         ("restart", true, Some(true), &[Key::Tab, Key::Tab, Key::Enter]),
         ("off", true, Some(true), &[Key::Tab, Key::Tab, Key::Tab, Key::Enter]),
     ] {
-        let menu = menu(open, listens, keys);
-        let scene = Scene { menu: &menu.levels, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+        menus.push((name, (menu(open, listens, keys), false)));
+    }
+    let list = [Key::Tab, Key::Enter, Key::Tab];
+    let picks = |tabs, typed| [&list[..], &vec![Key::Tab; tabs], &[Key::Enter], &typing(typed), &[Key::Enter]].concat();
+    for (name, open, connected, keys, why) in [
+        ("offline", false, false, vec![], NotHeard),
+        ("wifi", true, true, vec![], NotHeard),
+        ("wifi-list", true, true, list.to_vec(), NotHeard),
+        ("wifi-known", true, true, [&list[..], &[Key::Enter]].concat(), NotHeard),
+        ("wifi-form", true, true, picks(1, "seven"), NotHeard),
+        ("wifi-wrong", true, true, picks(1, "seven brown hens"), WrongPassword),
+        ("wifi-changed", true, true, picks(1, "seven brown hens"), OnlyWpa2),
+        ("wifi-another", true, true, picks(4, ""), NotHeard),
+    ] {
+        menus.push((name, wifi_menu(open, connected, &keys, why)));
+    }
+    for (name, (menu, alone)) in menus {
+        let mut scene = Scene { menu: &menu.levels, ..scene(Quat::IDENTITY, None, &panels, &[]) };
+        if alone {
+            scene.leaves_menu();
+        }
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
         write(&format!("menu-{name}"), [width, height], &pixel);
     }
