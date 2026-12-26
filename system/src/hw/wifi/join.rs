@@ -34,7 +34,7 @@ use wpa2::{Address, GroupKey, Keys, Refused, Step, Way};
 use super::{
     Confined, SECRETS,
     nl80211::{AccessPoint, Change, Changes, Nl80211},
-    within,
+    password_of, within,
 };
 use crate::{
     hw::{link, secrets::Secrets},
@@ -160,7 +160,7 @@ async fn secret(network: Network, password: Option<Password>) -> io::Result<Secr
         None => {
             let kept = Secrets::of(SECRETS).get(network.name.as_ref())?;
             let kept = kept.ok_or_else(|| io::Error::other("its password is not known any more"))?;
-            secret_of(&network, kept.expose())
+            secret_of(&network, password_of(&kept))
         }
     });
     made.await.map_err(io::Error::other)?

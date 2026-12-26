@@ -2,13 +2,14 @@
 //! What access points send, anyone in reach can make up, so a process without rights reads it
 //! (`wifi/`): one for each look, and one for each connection.
 //!
-//! A look only listens: it sends nothing, so it is allowed on every channel that the rules
+//! A look listens: that sends nothing, so it is allowed on every channel that the rules
 //! for the radio leave open, and tells nobody that we are there. One is made only for a
-//! network that we know, or as an app asks what there is.
+//! network that we know, or as an app asks what there is. Only for a known network that hides
+//! its name does it ask too, if it heard one that does: that tells all in reach the name.
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::pending,
     io::{self, ErrorKind},
     os::fd::{AsFd, AsRawFd},
@@ -34,8 +35,9 @@ use tokio::{
     task::{AbortHandle, spawn_blocking},
     time::{sleep, timeout},
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wifi::{Answer, ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
+use wpa2::Address;
 
 use self::{
     join::{Ended, Entrance, is_of_password, join},
@@ -59,6 +61,8 @@ const PROGRAM: &str = "/wifi";
 const ID: u32 = 997;
 /// The owner of the passwords, each by its network's name: those are the networks that we know.
 const SECRETS: &str = "wifi";
+/// Is kept before the password of a network that hides its name. No password has it.
+const HIDDEN: u8 = 0;
 
 /// How long the entries of a scan may take to be read, all together.
 const READ: Duration = Duration::from_secs(5);
@@ -166,6 +170,8 @@ struct Choice {
     name: Name,
     /// None if it is kept.
     password: Option<Password>,
+    /// It hides its name.
+    hidden: bool,
     answer: oneshot::Sender<Reply>,
 }
 
@@ -204,20 +210,27 @@ impl Attendant {
         loop {
             let known = known().await.unwrap_or_else(|e| {
                 warn!("No Wi-Fi network is known: {e}");
-                vec![]
+                Known::default()
             });
-            if known.is_empty() && choice.is_none() {
+            if known.names.is_empty() && choice.is_none() {
                 choice = self.rest(None).await;
                 continue;
             }
             let interface = &self.info.name;
-            if known.len() != listens_for {
-                listens_for = known.len();
+            if known.names.len() != listens_for {
+                listens_for = known.names.len();
                 info!("{interface}: listens for {listens_for} known network(s)");
             }
+            let hidden = match &mut choice {
+                Some(chosen) => {
+                    chosen.hidden |= known.hidden.contains(&chosen.name);
+                    chosen.hidden.then(|| chosen.name.clone()).into_iter().collect()
+                }
+                None => known.hidden,
+            };
             let air = self.radio.air.lock().await;
             // A task of its own, which ends its process also if this one is aborted.
-            let looked = tokio::spawn(look(interface.clone(), self.info.index)).await.map_err(io::Error::other).flatten();
+            let looked = tokio::spawn(look(interface.clone(), self.info.index, hidden)).await.map_err(io::Error::other).flatten();
             drop(air);
             let mut lasted = Duration::ZERO;
             match (looked, choice.take()) {
@@ -234,7 +247,7 @@ impl Attendant {
                 }
                 (Ok(heard), None) => {
                     let networks = heard.iter().map(|heard| &heard.network).collect::<HashSet<_>>().len();
-                    let known: Vec<_> = heard.into_iter().filter(|heard| heard.is_one_of(&known)).collect();
+                    let known: Vec<_> = heard.into_iter().filter(|heard| heard.is_one_of(&known.names)).collect();
                     // Their names would tell where we are, and can hold anything.
                     match known.first() {
                         Some(strongest) => {
@@ -380,12 +393,12 @@ impl Attendant {
     async fn handle(&self, AboutWifi { request, answer }: AboutWifi, current: Option<&Name>, next: &mut Next) {
         match request {
             Request::List => _ = tokio::spawn(list(self.info.clone(), self.radio.clone(), answer)),
-            Request::Join { name, password } => {
-                let choice = Choice { name, password, answer };
+            Request::Join { name, password, hidden } => {
+                let choice = Choice { name, password, hidden, answer };
                 // Before we leave the network that we are in.
                 match known().await {
                     Err(e) => choice.failed(failure(&e)),
-                    Ok(known) if choice.password.is_none() && !known.contains(&choice.name) => {
+                    Ok(known) if choice.password.is_none() && !known.names.contains(&choice.name) => {
                         choice.failed(Failure::NoPassword);
                     }
                     Ok(_) => next.join = Some(choice),
@@ -410,10 +423,10 @@ impl Choice {
 
     /// We are in: the password was right, and is kept.
     async fn keep(self) {
-        let Self { name, password, answer } = self;
+        let Self { name, password, hidden, answer } = self;
         let kept = match password {
             Some(password) => {
-                let secret = Secret::new(password.expose().into());
+                let secret = to_keep(&password, hidden);
                 secrets(move |secrets| secrets.set(name.as_ref(), secret)).await
             }
             None => Ok(()),
@@ -423,8 +436,33 @@ impl Choice {
 }
 
 /// The networks whose password we have.
-async fn known() -> io::Result<Vec<Name>> {
-    Ok(secrets(Secrets::names).await?.into_iter().flat_map(Name::try_from).collect())
+#[derive(Default)]
+struct Known {
+    names: Vec<Name>,
+    /// Those of them that hide it.
+    hidden: Vec<Name>,
+}
+
+async fn known() -> io::Result<Known> {
+    let mut known = Known::default();
+    for (name, secret) in secrets(Secrets::all).await? {
+        let Ok(name) = Name::try_from(name) else { continue };
+        if secret.expose().starts_with(&[HIDDEN]) {
+            known.hidden.push(name.clone());
+        }
+        known.names.push(name);
+    }
+    Ok(known)
+}
+
+/// What is kept of a network: its password, and before it whether it is `hidden`.
+fn to_keep(password: &Password, hidden: bool) -> Secret {
+    Secret::new([&[HIDDEN][..usize::from(hidden)], password.expose().as_bytes()].concat())
+}
+
+/// The password in what is kept.
+fn password_of(kept: &Secret) -> &[u8] {
+    kept.expose().strip_prefix(&[HIDDEN]).unwrap_or(kept.expose())
 }
 
 /// Does something with the passwords, on a thread that may wait for the disk.
@@ -456,8 +494,8 @@ async fn list(info: InterfaceInfo, radio: Radio, answer: oneshot::Sender<Reply>)
     if answer.is_closed() {
         return;
     }
-    let reply = match (look(info.name.clone(), info.index).await, known().await) {
-        (Ok(heard), known) => Reply::Networks(listed(heard, &known.unwrap_or_default(), radio.joined.borrow().as_ref())),
+    let reply = match (look(info.name.clone(), info.index, vec![]).await, known().await) {
+        (Ok(heard), known) => Reply::Networks(listed(heard, &known.unwrap_or_default().names, radio.joined.borrow().as_ref())),
         (Err(e), _) => {
             warn!("{}: no networks heard: {e}", info.name);
             Reply::Wifi(Failure::NoRadio)
@@ -551,11 +589,37 @@ fn has_password(security: Security) -> bool {
 }
 
 /// Listens once on every channel, and has a process read what the kernel has heard then, and
-/// in the 30 s before: the strongest first.
-async fn look(interface: String, index: u32) -> io::Result<Vec<Heard>> {
+/// in the 30 s before: the strongest first. If some hide their name, it asks there for each network
+/// of `hidden`, as they may be of one.
+async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Vec<Heard>> {
     set_link_up(index).await?;
     let nl80211 = Nl80211::of(index).await?;
-    nl80211.scan().await?;
+    nl80211.listen().await?;
+    let Looked { heard, nameless } = read_all(&nl80211, &interface).await?;
+    if hidden.is_empty() || nameless.is_empty() {
+        return Ok(heard);
+    }
+    let frequencies = nameless.into_values().collect::<BTreeSet<_>>();
+    debug!("{interface}: asks for {} hidden network(s) on {} channel(s)", hidden.len(), frequencies.len());
+    for name in &hidden {
+        if let Err(e) = nl80211.ask_for(name, &frequencies).await {
+            warn!("{interface}: a hidden network is not asked for: {e}");
+        }
+    }
+    Ok(read_all(&nl80211, &interface).await?.heard)
+}
+
+/// What a look heard.
+#[derive(Default)]
+struct Looked {
+    heard: Vec<Heard>,
+    /// The access points that hide the name of a network with a password, and haven't told it in an
+    /// answer either: the address of each, and its frequency in MHz.
+    nameless: BTreeMap<Address, u32>,
+}
+
+/// Has a process read what the kernel has heard.
+async fn read_all(nl80211: &Nl80211, interface: &str) -> io::Result<Looked> {
     let mut heard = nl80211.access_points().await?;
     let all = heard.len();
     keep_readable(&mut heard);
@@ -563,13 +627,13 @@ async fn look(interface: String, index: u32) -> io::Result<Vec<Heard>> {
         warn!("{interface}: {} of {all} access points are not read: too many, or they say too much", all - heard.len());
     }
     if heard.is_empty() {
-        return Ok(vec![]);
+        return Ok(Looked::default());
     }
     let process = Confined::start(&format!("wifi-{interface}"), ID, &[])?;
     match read(&process.socket, heard).await {
-        Ok(heard) => {
+        Ok(looked) => {
             process.end().await;
-            Ok(heard)
+            Ok(looked)
         }
         Err(what) => Err(process.fault(&what).await),
     }
@@ -625,16 +689,24 @@ fn keep_readable(heard: &mut Vec<AccessPoint>) {
 }
 
 /// Has the process at the other end of `socket` read the entries, one after the other, or says
-/// what it did instead. Those that tell no name are left out.
-async fn read(socket: &AsyncFd<SystemEnd>, access_points: Vec<AccessPoint>) -> Result<Vec<Heard>, String> {
+/// what it did instead.
+async fn read(socket: &AsyncFd<SystemEnd>, access_points: Vec<AccessPoint>) -> Result<Looked, String> {
     let read = async {
-        let mut heard = vec![];
+        let mut looked = Looked::default();
         for access_point in access_points {
             send(socket, &access_point.entry).await?;
-            let Answer { network, wpa2_too } = recv(socket).await?;
-            heard.extend(network.map(|network| Heard { network, wpa2_too, access_point }));
+            let Answer { name, security, wpa2_too } = recv(socket).await?;
+            match name {
+                Some(name) => looked.heard.push(Heard { network: Network { name, security }, wpa2_too, access_point }),
+                None if has_password(security) => _ = looked.nameless.insert(access_point.address, access_point.frequency),
+                None => {}
+            }
         }
-        Ok(heard)
+        // What one sends unasked and its answer are two entries.
+        for heard in &looked.heard {
+            looked.nameless.remove(&heard.access_point.address);
+        }
+        Ok(looked)
     };
     within(READ, read).await
 }
@@ -664,7 +736,7 @@ mod tests {
     /// A choice of the network `name`, and where its answer comes.
     fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
         let (answer, answered) = oneshot::channel();
-        (Choice { name: Name::try_from(name.as_bytes().to_vec()).unwrap(), password: None, answer }, answered)
+        (Choice { name: Name::try_from(name.as_bytes().to_vec()).unwrap(), password: None, hidden: false, answer }, answered)
     }
 
     /// Whichever comes first: to join another network and to forget the one that we are in are both
@@ -774,11 +846,18 @@ mod tests {
         let reader = wifi::ReaderEnd::try_from(theirs).unwrap();
         let reading = std::thread::spawn(move || while reader.recv().is_ok_and(|entry| reader.send(&entry.read()).is_ok()) {});
         let entries = [&b"one"[..], b"", b"two"].into_iter().zip([-3000, -4000, -5000]);
-        let entries = entries.map(|(name, signal)| heard(named(name), signal)).collect();
-        let heard = read(&socket, entries).await.ok().unwrap();
-        let heard: Vec<_> = heard.into_iter().map(|heard| (heard.network.name, heard.access_point.signal)).collect();
+        let mut entries: Vec<_> = entries.map(|(name, signal)| heard(named(name), signal)).collect();
+        // Two others that hide their name, but have a password. One has told its name in an answer.
+        let wpa2 = [48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0];
+        for address in [[1; 6], [2; 6]] {
+            entries.push(AccessPoint { address, ..heard([&named(&[0; 4])[..], &wpa2].concat(), -6000) });
+        }
+        entries.push(AccessPoint { address: [2; 6], ..heard(named(b"three"), -7000) });
+        let looked = read(&socket, entries).await.ok().unwrap();
+        assert_eq!(looked.nameless, [([1; 6], 2437)].into());
+        let heard: Vec<_> = looked.heard.into_iter().map(|heard| (heard.network.name, heard.access_point.signal)).collect();
         let name = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
-        assert_eq!(heard, [(name("one"), -3000), (name("two"), -5000)]);
+        assert_eq!(heard, [(name("one"), -3000), (name("two"), -5000), (name("three"), -7000)]);
         drop(socket);
         reading.join().unwrap();
     }
@@ -818,6 +897,17 @@ mod tests {
         let mut wait_after = |millis| wait_after(Duration::from_millis(millis), &mut backoff).as_secs();
         assert_eq!([500; 7].map(&mut wait_after), [1, 2, 4, 8, 16, 32, 32]);
         assert_eq!([54_000, 9_999, 0, 10_000].map(&mut wait_after), [1, 2, 4, 1]);
+    }
+
+    /// Whether a network hides its name is kept with its password. What was kept before that is only a
+    /// password.
+    #[test]
+    fn a_password_is_kept_with_whether_its_network_hides() {
+        let password = Password::try_from("only for tests".to_owned()).unwrap();
+        for (hidden, kept) in [(false, &b"only for tests"[..]), (true, b"\0only for tests")] {
+            let secret = to_keep(&password, hidden);
+            assert_eq!((secret.expose(), password_of(&secret)), (kept, password.expose().as_bytes()));
+        }
     }
 
     /// Many of one name leave the others their chance.

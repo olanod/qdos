@@ -72,7 +72,7 @@ pub mod system;
 pub mod tokio;
 pub mod wifi;
 
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -272,8 +272,8 @@ mod tests {
             let password = Some("p".repeat(63).try_into().unwrap());
             for request in [
                 Request::Wifi(wifi::Request::List),
-                Request::Wifi(wifi::Request::Join { name: name.clone(), password }),
-                Request::Wifi(wifi::Request::Join { name: name.clone(), password: None }),
+                Request::Wifi(wifi::Request::Join { name: name.clone(), password, hidden: true }),
+                Request::Wifi(wifi::Request::Join { name: name.clone(), password: None, hidden: false }),
                 Request::Wifi(wifi::Request::Forget(name)),
                 Request::Wifi(wifi::Request::StartOver),
                 Request::Power(Power::Shutdown),

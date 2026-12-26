@@ -26,7 +26,8 @@ fn element(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn read(private: bool, elements: &[Vec<u8>]) -> Option<Network> {
-    Entry { private, wpa3: true, elements: elements.concat() }.read().network
+    let Answer { name, security, .. } = Entry { private, wpa3: true, elements: elements.concat() }.read();
+    name.map(|name| Network { name, security })
 }
 
 fn network(name: &[u8], security: Security) -> Option<Network> {
@@ -81,8 +82,8 @@ fn a_network_is_known_by_its_name_and_how_it_is_secured() {
 fn a_network_with_both_goes_by_the_radio() {
     let of = |proofs, wpa3| {
         let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], proofs)), element(RSNX, &[0x20])].concat();
-        let Answer { network, wpa2_too } = Entry { private: true, wpa3, elements }.read();
-        (network.unwrap().security, wpa2_too)
+        let Answer { security, wpa2_too, .. } = Entry { private: true, wpa3, elements }.read();
+        (security, wpa2_too)
     };
     assert_eq!([of(&[2, 8], true), of(&[2, 8], false)], [(Security::Wpa3, true), (Security::Wpa2, false)]);
     // It is told all the same what a network with WPA3 alone has.
@@ -97,7 +98,10 @@ fn a_name_is_any_bytes_but_not_none() {
     }
     // Hidden: no name, or zeros in its place. And one too long.
     for name in [&[][..], &[0], &[0; 32], &[7; 33], &[7; 255]] {
-        assert_eq!(read(false, &[element(SSID, name)]), None, "{name:02x?}");
+        // How it is secured is told all the same.
+        let elements = [element(SSID, name), element(RSN, &rsn(4, &[4], &[2]))].concat();
+        let answer = Entry { private: true, wpa3: true, elements }.read();
+        assert_eq!(answer, Answer { name: None, security: Security::Wpa2, wpa2_too: false }, "{name:02x?}");
     }
     assert_eq!(read(false, &[]), None);
     assert_eq!(read(false, &[element(1, b"home")]), None);
@@ -118,7 +122,7 @@ fn of_repeated_elements_the_first_counts() {
 fn elements_cut_short_end_the_entry() {
     let elements = [element(SSID, b"home"), element(RSN, &rsn(4, &[4], &[2]))].concat();
     for end in 0..=elements.len() {
-        let read = Entry { private: true, wpa3: true, elements: elements[..end].to_vec() }.read().network;
+        let read = read(true, &[elements[..end].to_vec()]);
         let security = if end == elements.len() { Security::Wpa2 } else { Security::Other };
         assert_eq!(read, if end < 6 { None } else { network(b"home", security) }, "{end}");
     }
@@ -165,7 +169,7 @@ fn any_bytes_give_an_answer() {
         reader.send(&answer).unwrap();
         assert_eq!(system.recv().unwrap(), answer);
         if n % 2 == 0 {
-            assert_eq!(answer.network.map(|network| network.name), Name::try_from(name).ok());
+            assert_eq!(answer.name, Name::try_from(name).ok());
         }
     }
 }
@@ -176,7 +180,7 @@ fn the_limits_hold_what_they_say() {
     let (system, reader) = SystemEnd::pair().unwrap();
     system.send(&Entry { private: true, wpa3: true, elements: vec![1; ELEMENTS_MAX] }).unwrap();
     assert!(system.send(&Entry { private: true, wpa3: true, elements: vec![1; ELEMENTS_MAX + 1] }).is_err());
-    let largest = Answer { network: network(&[7; NAME_MAX], Security::Other), wpa2_too: true };
+    let largest = Answer { name: Name::try_from(vec![7; NAME_MAX]).ok(), security: Security::Other, wpa2_too: true };
     reader.send(&largest).unwrap();
     assert_eq!(system.recv().unwrap(), largest);
 }
@@ -186,14 +190,14 @@ fn the_limits_hold_what_they_say() {
 fn an_answer_with_no_name_of_a_network_is_refused() {
     use conduits::Error;
     #[derive(Serialize, Deserialize)]
-    struct Forged(Option<(Vec<u8>, Security)>);
+    struct Forged(Option<Vec<u8>>, Security, bool);
     impl Message for Forged {
         const MAX_LEN: usize = 64;
     }
     for name in [vec![], vec![0; 4], vec![7; NAME_MAX + 1]] {
         let (forger, system) = Conduit::<Forged, Entry>::pair().unwrap();
         let system = SystemEnd::try_from(system.as_fd().try_clone_to_owned().unwrap()).unwrap();
-        forger.send(&Forged(Some((name, Security::Open)))).unwrap();
+        forger.send(&Forged(Some(name), Security::Open, false)).unwrap();
         let refused = system.recv().unwrap_err();
         assert!(!matches!(refused, Error::Closed | Error::Io(_)), "{refused}");
     }

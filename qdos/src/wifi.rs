@@ -17,7 +17,11 @@ pub enum Request {
     /// has let us in, or else with the one that is kept. Answered `Ok` once we are in. An address may
     /// take a moment more: [`Connected`](crate::network::Event::Connected) tells. If it fails the
     /// known networks are joined again.
-    Join { name: Name, password: Option<Password> },
+    ///
+    /// Of a network that hides its name the user has to type that: then it is `hidden`, which is kept
+    /// with the password. The radio asks for it by its name, aloud, wherever it hears a network with a
+    /// password that hides its own. So say it only of one that does hide.
+    Join { name: Name, password: Option<Password>, hidden: bool },
     /// Deletes the password that is kept, and leaves the network if we are in it. Answered `Ok` once
     /// we are out of it.
     Forget(Name),
@@ -31,7 +35,8 @@ pub enum Request {
 pub enum Failure {
     /// There is no radio, or it doesn't work.
     NoRadio,
-    /// The network is not heard any more.
+    /// The network is not heard. It may hide its name, but wasn't said to be `hidden`; or it is, and
+    /// has no password that we can join by.
     NotHeard,
     /// It is secured in a way that we can't join yet, or not at all.
     Unsupported,
@@ -48,7 +53,8 @@ pub enum Failure {
     Store,
 }
 
-/// A network that is heard, or known. Access points that agree in name and security are one.
+/// A network that is heard, or known. Access points that agree in name and security are one. Those
+/// that hide their name are left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub name: Name,

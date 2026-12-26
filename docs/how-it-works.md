@@ -858,6 +858,15 @@ Only networks with a password count, by WPA2 or WPA3, as nothing would prove tha
 is ours. A radio that listens sends nothing, so nobody learns that we are there. The log never
 names a network, as that would tell where the device is.
 
+**A hidden network** leaves its name out of what it sends, or sends zeros, so listening doesn't
+find it. The user has to type its name, and say that it is hidden, which is kept with the password.
+If a look hears an access point that hides its name and has a password, the radio asks for the network
+by its name on that channel, if the rules let it send there; and again after each look, unless that
+access point has told its name. So whoever is near any such access point, or puts one up, can read the
+names of all the hidden networks that we know, with the radio's address, which is always the same.
+Where no access point hides its name nothing is asked, nor while we are in a network, nor for a list.
+Hiding protects nothing: whoever joins a network sends its name for all to read.
+
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
 what one look hears, and the known networks; only the app that asks gets it, as it tells where
