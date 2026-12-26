@@ -23,8 +23,9 @@ use std::{
 
 use conduits::decode;
 use qdos::{
-    CONNECTION_FD, Power, SystemEnd,
+    CONNECTION_FD, Power, Reply, SystemEnd,
     apps::{self, App, Grant, Name},
+    wifi,
 };
 use rustix::{
     fs::{Mode, OFlags, openat},
@@ -168,11 +169,24 @@ impl Essential {
     }
 }
 
+/// Those who take the apps' requests.
+#[derive(Clone)]
+pub struct Requests {
+    pub power: mpsc::Sender<Power>,
+    pub wifi: mpsc::Sender<AboutWifi>,
+}
+
+/// A request about Wi-Fi, and where its answer goes: dropped, it is `Refused`.
+pub struct AboutWifi {
+    pub request: wifi::Request,
+    pub answer: oneshot::Sender<Reply>,
+}
+
 /// Starts the apps of the image's manifest, each in a cgroup that `cgroup` makes
 /// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
 /// its requests to `requests`. One that ends is started again after a wait. Returns
 /// them, and a receiver of what became of their essential ones.
-pub fn start(bus: Bus, requests: mpsc::Sender<Power>, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
+pub fn start(bus: Bus, requests: Requests, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
     let manifest = manifest(std::fs::read(apps::MANIFEST));
     let (essential, receiver) = watch::channel(manifest.as_deref().map_or_else(Essential::broken, Essential::of));
     let apps = manifest.unwrap_or_default();
@@ -194,7 +208,7 @@ pub type Cgroup = fn(&str, u32) -> io::Result<Option<OwnedFd>>;
 #[derive(Clone)]
 struct Shared {
     bus: Bus,
-    requests: mpsc::Sender<Power>,
+    requests: Requests,
     essential: watch::Sender<Essential>,
     cgroup: Cgroup,
     mailboxes: Mailboxes,
@@ -435,7 +449,7 @@ impl Process {
         &self,
         mut connection: Connection,
         bus: &Bus,
-        requests: &mpsc::Sender<Power>,
+        requests: &Requests,
         stop: &mut oneshot::Receiver<()>,
     ) -> Result<(), Failure<Fault>> {
         let Process { name, child, .. } = self;
@@ -728,7 +742,8 @@ mod tests {
         let bus = Bus::new(16);
         let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
         let mut events = bus.subscribe();
-        let (requests, cgroup) = (mpsc::channel(1).0, |_: &str, _| Ok(None));
+        let requests = Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0 };
+        let cgroup = |_: &str, _| Ok(None);
         let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(supervise(app("vos", false), shared, stopped));

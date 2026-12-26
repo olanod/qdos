@@ -17,6 +17,8 @@
 use std::{iter, os::fd::RawFd};
 
 use conduits::{Conduit, Message};
+use qdos::wifi::NAME_MAX;
+pub use qdos::wifi::{Name, Security};
 use serde::{Deserialize, Serialize};
 use wpa2::{Address, GroupKey, Handshake, Key, NetworkKey, Nonce, Refused, Step};
 
@@ -34,8 +36,6 @@ pub type JoinerEnd = Conduit<Reply, Joining>;
 
 /// The most bytes of elements that an entry may have: over three times what a beacon holds.
 pub const ELEMENTS_MAX: usize = 8 << 10;
-/// The longest name of a network.
-const NAME_MAX: usize = 32;
 
 /// An access point as a scan heard it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,41 +65,6 @@ impl Message for Answer {
 pub struct Network {
     pub name: Name,
     pub security: Security,
-}
-
-/// A network's name: 1 to 32 bytes, not all zero. Any bytes, so not always text, and as text
-/// not always fit to be shown or logged.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "Vec<u8>")]
-pub struct Name(Vec<u8>);
-
-impl TryFrom<Vec<u8>> for Name {
-    type Error = &'static str;
-
-    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        match bytes.len() <= NAME_MAX && bytes.iter().any(|&byte| byte != 0) {
-            true => Ok(Self(bytes)),
-            false => Err("no name of a network"),
-        }
-    }
-}
-
-impl AsRef<[u8]> for Name {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-/// How a network is secured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Security {
-    /// Not at all.
-    Open,
-    /// By a password, as WPA2 has it, with AES-CCMP for every frame. Perhaps by WPA3 as well.
-    Wpa2,
-    /// In a way that we don't know: by WPA3 alone, by accounts, or by the broken WEP and
-    /// TKIP.
-    Other,
 }
 
 /// What the process that joins is told: the network, then the frames.

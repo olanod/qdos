@@ -407,19 +407,62 @@ fn a_known_network_is_joined() {
         if let Some((_, after)) = log.split_once(moved[0]) {
             assert!(!after.contains("20010db8"), "an IPv6 address of the old network is left");
         }
-        // The first bytes of the network's key.
-        for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
-            let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
-            let shown = [
-                String::from_utf8_lossy(secret).into_owned(),
-                secret.iter().map(hex).collect(),
-                secret.iter().map(hex).collect::<Vec<_>>().join(" "),
-                secret.iter().map(hex).collect::<Vec<_>>().join(", "),
-                secret.iter().map(list).collect::<Vec<_>>().join(", "),
-            ];
-            assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
-        }
+        assert_no_password(&log);
     }
+}
+
+/// The log has neither the network's password nor the first bytes of the key made of it.
+fn assert_no_password(log: &str) {
+    for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {
+        let (hex, list) = (|byte: &u8| format!("{byte:02x}"), |byte: &u8| byte.to_string());
+        let shown = [
+            String::from_utf8_lossy(secret).into_owned(),
+            secret.iter().map(hex).collect(),
+            secret.iter().map(hex).collect::<Vec<_>>().join(" "),
+            secret.iter().map(hex).collect::<Vec<_>>().join(", "),
+            secret.iter().map(list).collect::<Vec<_>>().join(", "),
+        ];
+        assert!(shown.iter().all(|shown| !log.to_lowercase().contains(shown)), "the log has {secret:?}");
+    }
+}
+
+/// An app with the grant `wifi` lists the networks, joins one and forgets it, at the same access
+/// points. Why it isn't joined is told, and a wrong password is not kept. A list that is asked for
+/// just before is made all the same, and so is what is asked for just after.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn a_network_is_chosen_and_forgotten() {
+    let words = "rdinit=/apps/granted qd.user-test=granted:wifi";
+    let mut vm = boot_two_apps("a_network_is_chosen_and_forgotten", words, &[]);
+    let listed = |known| format!("networks: \"qdos-test\" Wpa2, strength Some(4), known {known}, joined {known}");
+    let answers = [
+        "Wifi(NoPassword)",
+        "Wifi(NotHeard)",
+        "Wifi(WrongPassword)",
+        &listed(false),
+        "Ok",
+        &listed(true),
+        // Asked for at once: a list, to forget it, and to join one that isn't there.
+        &listed(false),
+        "Ok",
+        "Wifi(NotHeard)",
+        &listed(false),
+    ];
+    // The first ones are lists, until the network is heard.
+    let told = |log: &str| {
+        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
+        replies.skip_while(|reply| !reply.starts_with("Wifi")).map(String::from).collect::<Vec<_>>()
+    };
+    let gone = "granted: got: disconnected wlan0";
+    if vm.booted() {
+        vm.wait_until(Duration::from_secs(90), |log| told(log).len() == answers.len() && log.contains(gone));
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    vm.check(&["granted: got: connected wlan0", gone], &[]);
+    let log = vm.log();
+    assert_eq!(told(&log), answers);
+    assert_no_password(&log);
 }
 
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
