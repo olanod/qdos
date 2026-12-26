@@ -205,6 +205,11 @@ impl Front {
         self.views.have_sizes(self.look.sizes());
     }
 
+    /// Whether something hears the user, and the shell has not let go of it.
+    pub fn can_hear(&self) -> bool {
+        self.views.can_hear()
+    }
+
     /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
@@ -236,7 +241,8 @@ impl Front {
         self.mouse = at;
         match at {
             Some(at) if self.button().is_some() => self.touch(BUTTON, TouchPhase::Moved, at, 1.0),
-            _ => self.points(at),
+            _ if self.fingers.is_empty() => self.points(at),
+            _ => {}
         }
     }
 
@@ -256,14 +262,22 @@ impl Front {
         }
     }
 
-    /// From where and which way the pointer looks into the world, if it is on no panel, and doesn't pull the ring.
-    pub fn looks_past(&self) -> Option<[[f32; 3]; 2]> {
-        let at = self.pointer.filter(|_| !self.pulls && self.pointed().is_none())?;
-        Some(self.look.past(at))
+    /// From where and which way it is into the world `at` there in the window, unless a panel is there, or the pointer
+    /// pulls the ring.
+    fn looks_past(&self, at: [f32; 2]) -> Option<[[f32; 3]; 2]> {
+        (!self.pulls && self.panel_at(at).is_none()).then(|| self.look.past(at))
     }
 
-    /// It is there on what a screen in the world shows, if it is on that.
-    pub fn looks_behind(&mut self, at: Option<Looked>) {
+    /// Asks where on what a screen in the world `shows` the pointer is, and where each finger was put down, if on that.
+    pub fn looks_behind(&mut self, shows: impl Fn([[f32; 3]; 2]) -> Option<Looked>) {
+        for nth in 0..self.fingers.len() {
+            self.fingers[nth].behind = self.looks_past(self.fingers[nth].from).and_then(&shows);
+        }
+        self.is_behind(self.pointer.and_then(|at| self.looks_past(at)).and_then(shows));
+    }
+
+    /// The pointer is there on it.
+    fn is_behind(&mut self, at: Option<Looked>) {
         self.behind = at;
         self.views.looks_behind(at);
     }
@@ -297,6 +311,8 @@ impl Front {
     /// The finger `id` was put `at` there on the window, moved, or was lifted. The first that has something to press or
     /// to move is the pointer. `scale` of its pixels are as large as one is on a common screen.
     pub fn touch(&mut self, id: u64, phase: TouchPhase, at: [f32; 2], scale: f32) {
+        // X11 says of the first finger that the mouse is there.
+        self.mouse.take_if(|mouse| id != BUTTON && *mouse == at);
         match phase {
             TouchPhase::Started => {
                 // One that was lifted elsewhere may be told of by nothing but the next.
@@ -316,7 +332,7 @@ impl Front {
         let pulls = self.pinch.as_ref().is_some_and(|pinch| pinch.pulls);
         let is_alone = !pulls && self.fingers.iter().all(|finger| !matches!(finger.does, Does::Moves | Does::Pulls));
         let does = if is_alone { Does::Presses } else { Does::Nothing };
-        self.fingers.push(Finger { id, from: at, at, does });
+        self.fingers.push(Finger { id, from: at, at, behind: None, does });
         match &self.fingers[..] {
             [_] => self.swiped = None,
             [one, other] if self.button().is_none() && self.views.is_pulled() => {
@@ -394,14 +410,13 @@ impl Front {
 
     /// The `nth` finger presses what it was put on, if it is to.
     fn presses(&mut self, nth: usize) {
-        let Finger { from, does, .. } = self.fingers[nth];
+        let Finger { from, behind, does, .. } = self.fingers[nth];
         if does != Does::Presses {
             return;
         }
         if self.pointer != Some(from) {
             self.points(Some(from));
-            // What a screen in the world shows there is not told yet.
-            self.looks_behind(None);
+            self.is_behind(behind);
         }
         self.select(Some(Keymap::default()));
         (self.pulls, self.pressed) = (false, None);
@@ -611,7 +626,11 @@ impl Front {
 
     /// The panel under the pointer, of those that show anything and are seen, and where on it.
     fn pointed(&self) -> Option<(usize, [f32; 2])> {
-        let at = self.pointer?;
+        self.panel_at(self.pointer?)
+    }
+
+    /// And the one at any place.
+    fn panel_at(&self, at: [f32; 2]) -> Option<(usize, [f32; 2])> {
         let mut seen = (0..PANELS).filter(|&panel| self.look.sees(panel));
         seen.find_map(|panel| {
             let shown = self.open[panel].as_ref()?;
@@ -621,11 +640,13 @@ impl Front {
     }
 }
 
-/// A finger, with where it was put down, where it is, and what it does.
+/// A finger, with where it was put down, and where that is on what a screen in the world shows, if it is on that; where
+/// it is, and what it does.
 #[derive(Clone, Copy)]
 struct Finger {
     id: u64,
     from: [f32; 2],
+    behind: Option<Looked>,
     at: [f32; 2],
     does: Does,
 }
@@ -1178,16 +1199,45 @@ pub(crate) mod tests {
     fn the_pointer_is_on_a_screen_in_the_world() {
         let (mut front, ..) = rows(["aside"], SIZE);
         for (at, is_past) in [([200.0, 300.0], true), ([1100.0, 400.0], false)] {
-            front.point(Some(at));
-            assert_eq!(front.looks_past().is_some(), is_past, "{at:?}");
+            assert_eq!(front.looks_past(at).is_some(), is_past, "{at:?}");
         }
         front.point(Some([200.0, 300.0]));
         for (behind, pulls) in [(Some(Looked { at: [5.0; 2], nth: 0 }), false), (None, true)] {
-            front.looks_behind(behind);
+            front.looks_behind(|_| behind);
             front.press();
-            assert!(front.pulls == pulls && front.looks_past().is_none() == pulls);
+            assert!(front.pulls == pulls && front.looks_past([200.0, 300.0]).is_none() == pulls);
             front.release();
         }
+    }
+
+    /// Of two fingers, each taps what it is on there, the second also as the first still is on the window.
+    #[test]
+    fn each_finger_is_on_a_screen_in_the_world() {
+        let (mut front, ..) = rows(["aside"], SIZE);
+        let on = [[200.0, 300.0], [200.0, 400.0]];
+        let ways = on.map(|at| front.look.past(at));
+        for (id, at) in (0..).zip(on) {
+            front.touch(id, TouchPhase::Started, at, 1.0);
+        }
+        front.looks_behind(|look| {
+            let (nth, _) = (0..).zip(ways).find(|&(_, way)| way == look)?;
+            Some(Looked { at: [5.0; 2], nth })
+        });
+        assert_eq!(front.behind.map(|behind| behind.nth), Some(0));
+        front.touch(1, TouchPhase::Ended, on[1], 1.0);
+        assert_eq!(front.behind.map(|behind| behind.nth), Some(1));
+    }
+
+    /// X11 says of the first finger on the window, before each word of it, that the mouse is there: it doesn't stay.
+    #[test]
+    fn no_pointer_stays_where_a_finger_was() {
+        use TouchPhase::*;
+        let (mut front, ..) = rows(["one"], SIZE);
+        for (phase, at) in [(Started, row(1.0)), (Moved, row(3.0)), (Ended, row(4.0))] {
+            front.point(Some(at));
+            front.touch(1, phase, at, 1.0);
+        }
+        assert_eq!((front.pointer, front.mouse), (None, None));
     }
 
     /// A click beside the panel at the side presses nothing of one that is hidden there.

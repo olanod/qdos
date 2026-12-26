@@ -763,16 +763,88 @@ fn an_app_hears_that_its_world_is_there() {
         let mut server = Server::new(view, Arrives(vec![], asks)).unwrap();
         turn(&mut server);
         until(&mut client, |client| client.world().is_some());
-        for at in [Garden::SEEN, Garden::POSE] {
-            assert!(client.arrived(at).unwrap());
-        }
+        assert_eq!([Garden::SEEN, Garden::POSE].map(|at| client.arrived(at).unwrap()), [true, !asks]);
+        assert_eq!(client.is_arrival_open(), asks);
         let focus = send(&mut client, UiEvent::Focus { node: None });
         assert_eq!(focus, if asks { 2 } else { 1 });
         (0..focus).for_each(|_| turn(&mut server));
         until(&mut client, |client| client.acknowledged() == focus);
         let heard = if asks { vec![Garden::POSE] } else { vec![] };
         assert!(node(&client, "text", &format!("{heard:?}")).is_some());
+        assert!(client.arrived(Garden::POSE).unwrap(), "it took that");
     }
+}
+
+/// Whose world goes elsewhere or back with each press of a button; before it come cards, one with each press of another
+/// and each time that it heard that the world is there.
+#[derive(Default)]
+struct Comes {
+    is_away: bool,
+    cards: usize,
+    heard: usize,
+}
+
+#[derive(Clone)]
+enum Came {
+    There,
+    Card,
+    Goes,
+}
+
+impl App for Comes {
+    type Message = Came;
+
+    fn view(&self, _context: &ViewContext) -> View<Came> {
+        let to = if self.is_away { Garden::SEEN } else { Garden::POSE };
+        let world = arrives(goes(without_floor().unwrap(), &[(to, Duration::from_secs(1))]), |_| Came::There);
+        let page = view::column().text(format!("heard {}", self.heard));
+        let page = (0..self.cards + self.heard).fold(page, |page, _| page.text("a card")).child(world.unwrap());
+        View::new(page.child(view::button("card", Came::Card)).child(view::button("go", Came::Goes)))
+    }
+
+    fn update(&mut self, came: Came, _cx: &mut Cx<Came>) {
+        match came {
+            Came::There => self.heard += 1,
+            Came::Card => self.cards += 1,
+            Came::Goes => self.is_away = !self.is_away,
+        }
+    }
+}
+
+/// An app hears that its world is there though a card comes just then, by which S4 drops it, and once each time; and
+/// anew if it went away and back meanwhile.
+#[test]
+fn an_arrival_that_is_dropped_is_told_again() {
+    let (shell, view) = pair();
+    let mut client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+    let mut server = Server::new(view, Comes::default()).unwrap();
+    turn(&mut server);
+    until(&mut client, |client| client.world().is_some());
+    let mut answers = |client: &mut Client, heard: usize| {
+        while client.is_arrival_open() {
+            turn(&mut server);
+            client.try_recv().unwrap();
+        }
+        assert!(node(client, "text", &format!("heard {heard}")).is_some(), "{heard}");
+    };
+    press(&mut client, "card");
+    for heard in [0, 1] {
+        assert!(!client.arrived(Garden::POSE).unwrap());
+        answers(&mut client, heard);
+    }
+    assert!(client.arrived(Garden::POSE).unwrap(), "though a card came before the world with that");
+    // It took this one, but goes away before the shell asks for that.
+    assert!(!client.arrived(Garden::POSE).unwrap());
+    answers(&mut client, 2);
+    for is_away in [true, false] {
+        press(&mut client, "go");
+        turn(&mut server);
+        until(&mut client, |client| {
+            let to = if is_away { Garden::SEEN } else { Garden::POSE };
+            client.world().is_some_and(|world| world.seen.unwrap().way[0].0 == Some(to))
+        });
+    }
+    assert!(!client.arrived(Garden::POSE).unwrap(), "it is news again");
 }
 
 /// Whose world is pulled at. It tells how, if it `asks`; and with each pull and each press of its button the world goes

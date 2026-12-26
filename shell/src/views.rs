@@ -582,6 +582,11 @@ impl Views {
         }
     }
 
+    /// Whether a process hears the user, and the shell has not let go of it.
+    pub fn can_hear(&self) -> bool {
+        self.voice.can_hear()
+    }
+
     /// What the shell shows `now` of a dictation, over all else, if anything.
     pub fn marker(&self, now: Instant) -> Option<Marker> {
         self.voice.marker(now)
@@ -1126,7 +1131,8 @@ impl Viewer {
             let (draw, dwells) = (draws.then_some(self.next_draw), self.dwell.map(|(_, at)| at));
             // A report, a pull or a size there was no room for.
             let pulls = !client.is_pull_open() && self.shared.pulls().as_ref().is_some_and(|of| !of.waits.is_empty());
-            let waits = self.kept.is_due() || self.owes(&client).is_some() || self.is_there().is_some() || pulls;
+            let there = !client.is_arrival_open() && self.is_there().is_some();
+            let waits = self.kept.is_due() || self.owes(&client).is_some() || there || pulls;
             let again = waits.then(|| Instant::now() + RELAYOUT);
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();

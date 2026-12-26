@@ -151,8 +151,9 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
 /// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
 /// never hears.
 ///
-/// The app may have named another pose as the message comes: look whether it is the one named last, which it equals. It
-/// may never come, as from a shell that draws no world: what the user needs should not wait for it.
+/// It comes once, also if the view changes just then; but not for a pose if the app named another before the world was
+/// there, nor from a shell that draws no world. The app may have named another as it comes: look whether it is the
+/// one named last, which it equals.
 ///
 /// ```
 /// use std::time::Duration;
@@ -216,7 +217,7 @@ impl From<Move> for [f32; 3] {
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
 /// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
-/// began before the app asked it doesn't hear of.
+/// began before the app asked it doesn't hear of; and it may hear of none while it names a new place each millisecond.
 ///
 /// ```
 /// use s4_conduit::{
@@ -443,13 +444,14 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<World> {
     Some(World { floor, seen, pulled: asks(world, PULLED), things, ahead })
 }
 
-/// What tells the app of the view with this `root` that its world is seen from there now, if it asks for that and has
-/// it go nowhere else since.
-pub(crate) fn arrived(root: &WidgetInstance, at: Pose) -> Option<UiEvent> {
+/// Where the world of the view with this `root` is to be in the end, by a way that takes a time, and what tells its app
+/// that it is there, if that asks for it.
+pub(crate) fn arrives_at(root: &WidgetInstance) -> Option<(Pose, UiEvent)> {
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let Some(Value::Array(way)) = world.props.get(SEEN) else { return None };
-    let is_there = way.last().is_some_and(|last| place(last).0 == Some(at));
-    if is_there { tells(world, ARRIVES, numbers(at)) } else { None }
+    let (to, time) = place(way.last()?);
+    let to = to.filter(|_| !time.is_zero())?;
+    Some((to, tells(world, ARRIVES, numbers(to))?))
 }
 
 /// Whether the app of the view with this `root` asks to be told as the user pulls at its world.
@@ -457,11 +459,11 @@ pub(crate) fn is_pulled(root: &WidgetInstance) -> bool {
     root.children.iter().find(|child| is(child, WORLD)).is_some_and(|world| asks(world, PULLED))
 }
 
-/// What tells it how they do, if it asks for that, and at which node.
-pub(crate) fn pulls(root: &WidgetInstance, Pull { by, speed }: Pull) -> Option<(NodeId, UiEvent)> {
+/// What tells it how they do, if it asks for that.
+pub(crate) fn pulls(root: &WidgetInstance, Pull { by, speed }: Pull) -> Option<UiEvent> {
     let world = root.children.iter().find(|child| is(child, WORLD))?;
     let numbers = [by].into_iter().chain(speed).flat_map(<[f32; 3]>::from);
-    Some((world.id, tells(world, PULLED, floats(numbers))?))
+    tells(world, PULLED, floats(numbers))
 }
 
 /// What tells the app this `value` at its `world`, if it asks for what has this `name`.

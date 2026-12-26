@@ -400,15 +400,25 @@ fn dhcp_server(path: &Path) -> mpsc::Receiver<Request> {
 
 /// In the two-app image `granted` forks a child and exits once it has the state, at
 /// each of its runs. The daemon starts it again after a second, afresh: the new
-/// process gets its Hello, the state, and its lease and keyboard again. `other` is
-/// told that `granted` ended and runs again, is served on, and is stopped as before.
+/// process gets its Hello, the state, and its lease and keyboard again. `other`, which has the
+/// microphone, is ended each time their conduit is, though a signal stopped it, and is started
+/// again, too, each time after a second: that is no failure of its own.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
-    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit", &[]);
+    let words = "qd.user-test=granted:exit qd.user-test=other:hang";
+    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", words, &[]);
     let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
-    let other = " INFO app: other: got: app granted";
-    let told = |log: &str| after(log, &format!("{other} ended"), &format!("{other} running"));
+    let left = [
+        "other: hangs",
+        "app: App other lost a conduit, and may still have the microphone open",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+        " INFO app: Started app other (pid ",
+        "other: hangs",
+        "app: App other ended: signal 9",
+        "app: App other: starting again in 1 s",
+    ];
     // A run after the first that the daemon started, as its pid shows, and that got
     // all it should, its lease and keyboard among them.
     let served = |log: &str| {
@@ -418,21 +428,21 @@ fn an_app_that_exits_is_started_again() {
         runs(log, "granted").into_iter().skip(1).find(served).map(|(pid, _)| pid)
     };
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && told(log));
+        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && in_order(log, &left));
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
     let first = runs(&log, "granted").first().map(|&(pid, _)| pid);
     assert!(served(&log).is_some(), "no run of app granted after the first ({first:?}) got all it should");
-    assert!(told(&log), "app other was not told that granted ended and runs again");
-    let stopped = ["System shutting down", "app: App other stopped", UNMOUNT_MARKER, POWER_OFF];
+    assert!(in_order(&log, &left), "app other was not ended with its conduit, and started again");
+    let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[&[ended, again, " INFO app: Started app granted (pid "][..], &stopped].concat());
 }
 
 /// In the two-app image `other` exits once it has the state, at each of its runs.
 /// `granted`, at the other end of their conduit, reads `other`'s name on it, then
 /// the close, and once `other` runs again gets a new conduit, on which it reads its
-/// name again.
+/// name again. It is told that `other` ended and runs again, is served on, and is stopped as before.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_ends_gets_a_new_conduit() {
@@ -442,10 +452,12 @@ fn an_app_that_ends_gets_a_new_conduit() {
     // Its own name it sends after `other` may have exited.
     let opened = " INFO app: granted: got: conduit other opened; ";
     let again = [name.as_str(), &closed, opened, &name];
+    let told = |log: &str| after(log, "granted: got: app other ended", "granted: got: app other running");
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again));
+        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again) && told(log));
         vm.end("ctrl-alt-delete");
     }
+    assert!(told(&vm.log()), "app granted was not told that other ended and runs again");
     let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1 s"];
     let stopped = ["System shutting down", "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &ended].concat(), &[&again[..], &stopped].concat());
