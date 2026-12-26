@@ -30,7 +30,7 @@ pub fn request(nonce: [u8; 8]) -> [u8; 48] {
     request
 }
 
-/// The time since 1970 that `answer` was sent at, by the server's clock, from 1968 to 2104.
+/// The time since 1970 that `answer` was sent at, by the server's clock, up to 2104.
 pub fn time(answer: &[u8], nonce: [u8; 8]) -> Result<Duration, Error> {
     const SHORT: Error = "a time server's answer is too short";
     let &[first, stratum, ..] = answer else { return Err(SHORT) };

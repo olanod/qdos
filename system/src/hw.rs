@@ -34,13 +34,13 @@ use tokio::{
 };
 use tracing::{debug, info, trace, warn};
 
+mod clock;
 pub(crate) mod companion;
 pub(crate) mod display;
 pub(crate) mod glasses;
 pub mod input;
 pub(crate) mod sound;
 pub(crate) mod storage;
-mod clock;
 mod update;
 pub(crate) mod watchdog;
 
