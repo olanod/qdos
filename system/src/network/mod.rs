@@ -24,7 +24,8 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 mod dhcp;
-mod link;
+pub mod link;
+pub mod packet;
 
 /// What the device side reports about a network interface.
 pub enum Iface {
@@ -35,9 +36,14 @@ pub enum Iface {
     Removed(String),
 }
 
-/// Whether an interface in this state has a link: also if its driver can't tell.
-pub fn has_link(state: &LinkState) -> bool {
-    matches!(state, LinkState::Up | LinkState::Unknown)
+/// Whether an interface has a link: also if its driver can't tell, but for a radio, which is in
+/// no network then.
+pub fn has_link(info: &InterfaceInfo) -> bool {
+    match info.link_state {
+        LinkState::Up => true,
+        LinkState::Unknown => info.kind != InterfaceKind::Wifi,
+        LinkState::Down | LinkState::Dormant => false,
+    }
 }
 
 /// The name servers of the leases, for the resolvers, which look for them in
@@ -45,8 +51,8 @@ pub fn has_link(state: &LinkState) -> bool {
 /// network may read it, through its group, [`NETWORK_GROUP`].
 pub const RESOLV_CONF: &str = "/run/resolv.conf";
 
-/// An Ethernet interface that is configured, and stays so until it or its link is gone.
-struct Wired {
+/// An Ethernet or Wi-Fi interface that is configured, and stays so until it or its link is gone.
+struct Configured {
     info: InterfaceInfo,
     /// Tells what it is configured with next, or fails; none if there is nothing to do. It
     /// changes no address, so it can be aborted at any time.
@@ -57,14 +63,14 @@ struct Wired {
 }
 
 /// Publishes what `inbox` reports about the interfaces, in the order reported, and
-/// configures the Ethernet ones by DHCP, each again and again until it is gone: after a
+/// configures those of Ethernet and Wi-Fi by DHCP, each again and again until it is gone: after a
 /// failure or a lease that ended it waits, up to 32 s. One that loses its link loses its
 /// lease, as it may come back in another network, and is configured anew then. The last
 /// state of each interface is retained until it is gone, and `Connected` while it is; the
 /// name servers of those connected are in [`RESOLV_CONF`]. Does not end by itself, not even
 /// once `inbox` is closed.
 pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
-    let mut wired: BTreeMap<String, Wired> = BTreeMap::new();
+    let mut configured: BTreeMap<String, Configured> = BTreeMap::new();
     let mut steps = JoinSet::new();
     let mut name_servers = vec![];
     loop {
@@ -74,10 +80,10 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                     Iface::Added(info) => (info.clone(), Event::InterfaceUp(info)),
                     Iface::Changed(info) => (info.clone(), Event::LinkChanged(info)),
                     Iface::Removed(name) => {
-                        if let Some(mut iface) = wired.remove(&name) {
+                        if let Some(mut iface) = configured.remove(&name) {
                             iface.stop();
                             if iface.connected.is_some() {
-                                write_name_servers(&wired, &mut name_servers).await;
+                                write_name_servers(&configured, &mut name_servers).await;
                                 disconnected(&bus, &name);
                             }
                         }
@@ -91,29 +97,32 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                     bus.update(format!("network/{}", info.name), Event::InterfaceUp(info.clone()));
                     bus.publish(event);
                 }
-                if info.kind != InterfaceKind::Ethernet {
+                if !matches!(info.kind, InterfaceKind::Ethernet | InterfaceKind::Wifi) {
                     continue;
                 }
                 let name = info.name.clone();
-                let Some(iface) = wired.get_mut(&name) else {
+                let Some(iface) = configured.get_mut(&name) else {
                     let step = Some(steps.spawn(step(name.clone(), configure(info.clone()))));
-                    wired.insert(name, Wired { info, step, backoff: Backoff::default(), connected: None });
+                    configured.insert(name, Configured { info, step, backoff: Backoff::default(), connected: None });
                     continue;
                 };
-                iface.info = info.clone();
-                if has_link(&info.link_state) {
+                let had_link = has_link(&std::mem::replace(&mut iface.info, info.clone()));
+                if has_link(&info) {
                     if iface.connected.is_none() {
                         iface.stop();
                         iface.backoff = Backoff::default();
                         iface.step = Some(steps.spawn(step(name, configure(info))));
                     }
-                } else if !matches!(iface.connected, Some((_, None))) {
+                } else if had_link && !matches!(iface.connected, Some((_, None))) {
                     info!("{name} has lost its link");
                     iface.stop();
                     if let Some((_, Some(lease))) = iface.connected.take() {
                         remove_addr(&info, &lease).await;
-                        write_name_servers(&wired, &mut name_servers).await;
+                        write_name_servers(&configured, &mut name_servers).await;
                         disconnected(&bus, &name);
+                    }
+                    if let Err(e) = forget_ipv6(&name).await {
+                        warn!("{name}: resetting its IPv6 failed: {e}");
                     }
                 }
             }
@@ -121,8 +130,8 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 // Aborted: its interface or its link is gone.
                 let Ok((id, (name, result))) = done else { continue };
                 // None if it finished just before that.
-                let current = |iface: &&mut Wired| iface.step.as_ref().is_some_and(|step| step.id() == id);
-                let Some(iface) = wired.get_mut(&name).filter(current) else { continue };
+                let current = |iface: &&mut Configured| iface.step.as_ref().is_some_and(|step| step.id() == id);
+                let Some(iface) = configured.get_mut(&name).filter(current) else { continue };
                 iface.step = None;
                 let info = iface.info.clone();
                 let was = iface.connected.take();
@@ -138,7 +147,7 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                             iface.step = Some(steps.spawn(step(name.clone(), hold(info, lease))));
                         }
                         // Before `Connected`, which has an app look names up.
-                        write_name_servers(&wired, &mut name_servers).await;
+                        write_name_servers(&configured, &mut name_servers).await;
                         if was.is_none() {
                             bus.lock().retain(connected_key(&name), Event::Connected { interface: name });
                         }
@@ -155,7 +164,7 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                             configure(info).await
                         })));
                         if was.is_some() {
-                            write_name_servers(&wired, &mut name_servers).await;
+                            write_name_servers(&configured, &mut name_servers).await;
                             disconnected(&bus, &name);
                         }
                     }
@@ -166,7 +175,7 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     }
 }
 
-impl Wired {
+impl Configured {
     /// Ends what is being done to configure it.
     fn stop(&mut self) {
         if let Some(step) = self.step.take() {
@@ -189,10 +198,10 @@ fn disconnected(bus: &Bus, name: &str) {
     bus.lock().forget(&connected_key(name), Event::Disconnected { interface: name.into() });
 }
 
-/// Writes the name servers of the leases of `wired` to [`RESOLV_CONF`], unless they are
+/// Writes the name servers of the leases of `configured` to [`RESOLV_CONF`], unless they are
 /// those `written` last.
-async fn write_name_servers(wired: &BTreeMap<String, Wired>, written: &mut Vec<Ipv4Addr>) {
-    let leases = wired.values().filter_map(|iface| iface.connected.as_ref()?.1.as_ref());
+async fn write_name_servers(configured: &BTreeMap<String, Configured>, written: &mut Vec<Ipv4Addr>) {
+    let leases = configured.values().filter_map(|iface| iface.connected.as_ref()?.1.as_ref());
     let servers: Vec<_> = leases.flat_map(|lease| lease.name_servers.iter().copied()).collect();
     if servers == *written {
         return;
@@ -269,17 +278,23 @@ async fn iface_kind(sys: &Path) -> InterfaceKind {
     }
 }
 
-/// Brings up an Ethernet interface and gets it a lease by DHCP: none, if it has an IPv4
-/// address already, as from a container runtime. Without a link it never ends, as the link
-/// has it started anew.
+/// Gets an interface a lease by DHCP: none, if it has an IPv4 address already, as from a
+/// container runtime. Without a link it never ends, as the link has it started anew. It brings
+/// up an Ethernet one for that, but not a radio, which is to stay off until it is needed: a
+/// Wi-Fi one has its link once a network is joined (`hw/wifi`).
 async fn configure(info: InterfaceInfo) -> io::Result<Option<dhcp::Lease>> {
     if let Some((ip, prefix)) = link::get_addr(info.index).await? {
         info!("Interface {} already configured: {ip}/{prefix}", info.name);
         return Ok(None);
     }
-    link::set_link_up(info.index).await?;
-    if !has_link(&info.link_state) {
-        info!("{} is up, and waits for its link", info.name);
+    let is_wired = info.kind == InterfaceKind::Ethernet;
+    if is_wired {
+        link::set_link_up(info.index).await?;
+    }
+    if !has_link(&info) {
+        if is_wired {
+            info!("{} is up, and waits for its link", info.name);
+        }
         return pending().await;
     }
     dhcp::request_lease(&info.name, &parse_mac(&info.mac)?, info.index).await.map(Some)
@@ -317,7 +332,22 @@ async fn remove_addr(info: &InterfaceInfo, lease: &dhcp::Lease) {
     }
 }
 
-fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
+/// Removes the IPv6 addresses and routes that the kernel gave an interface, which it keeps
+/// without a link. It asks for new ones once there is a link again. IPv6 is on afterwards, also
+/// where it was off.
+async fn forget_ipv6(name: &str) -> io::Result<()> {
+    let disabled = format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6");
+    for value in ["1", "0"] {
+        match fs::write(&disabled, value).await {
+            // The interface is gone, or the kernel has no IPv6.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
     let parts: Vec<&str> = mac.split(':').collect();
     if parts.len() != 6 {
         return Err(io::Error::other("invalid MAC address"));
@@ -337,8 +367,9 @@ fn mask_to_prefix(mask: Ipv4Addr) -> u8 {
 mod tests {
     use super::*;
 
-    fn wifi(link_state: LinkState) -> InterfaceInfo {
-        let (name, kind) = ("wlan0".into(), InterfaceKind::Wifi);
+    /// Of a kind that is not configured.
+    fn iface(link_state: LinkState) -> InterfaceInfo {
+        let (name, kind) = ("lora0".into(), InterfaceKind::Lora);
         InterfaceInfo { name, mac: String::new(), kind, link_state, index: 3, mtu: 1500 }
     }
 
@@ -351,13 +382,13 @@ mod tests {
         let mut rx = bus.subscribe();
         let (tx, inbox) = mpsc::channel(8);
         let task = tokio::spawn(run(inbox, bus.clone()));
-        let other = |link_state| InterfaceInfo { name: "wlan1".into(), ..wifi(link_state) };
+        let other = |link_state| InterfaceInfo { name: "lora1".into(), ..iface(link_state) };
         for report in [
-            Iface::Added(wifi(LinkState::Down)),
-            Iface::Changed(wifi(LinkState::Up)),
-            Iface::Changed(wifi(LinkState::Dormant)),
-            Iface::Removed("wlan0".into()),
-            Iface::Added(wifi(LinkState::Up)),
+            Iface::Added(iface(LinkState::Down)),
+            Iface::Changed(iface(LinkState::Up)),
+            Iface::Changed(iface(LinkState::Dormant)),
+            Iface::Removed("lora0".into()),
+            Iface::Added(iface(LinkState::Up)),
             Iface::Added(other(LinkState::Up)),
             Iface::Changed(other(LinkState::Dormant)),
         ] {
@@ -371,18 +402,18 @@ mod tests {
             other => format!("{other:?}"),
         };
         for expected in [
-            "wlan0 up Down",
-            "wlan0 link Up",
-            "wlan0 link Dormant",
-            "wlan0 down",
-            "wlan0 up Up",
-            "wlan1 up Up",
-            "wlan1 link Dormant",
+            "lora0 up Down",
+            "lora0 link Up",
+            "lora0 link Dormant",
+            "lora0 down",
+            "lora0 up Up",
+            "lora1 up Up",
+            "lora1 link Dormant",
         ] {
             assert_eq!(text(rx.recv().await.unwrap().1), expected);
         }
         let retained: Vec<_> = bus.lock().snapshot().1.into_iter().map(text).collect();
-        assert_eq!(retained, ["wlan0 up Up", "wlan1 up Dormant"]);
+        assert_eq!(retained, ["lora0 up Up", "lora1 up Dormant"]);
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
     }
