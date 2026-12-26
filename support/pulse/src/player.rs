@@ -7,12 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{AT_ONCE, OPENS, Server, bytes, of_user, wire};
+use crate::{AT_ONCE, Server, bytes, of_user, wire};
 
 /// How much sound waits at the server, so that the program may be that late with more.
 const WAITS: Duration = Duration::from_millis(200);
 /// The number of the ask to be told of the end; those before it opened the stream.
 const DRAIN: u32 = 3;
+/// How long the server has to open the stream.
+const OPENS: Duration = Duration::from_secs(3);
 
 /// Plays through the speakers that the user chose for their desktop, and through others as soon as
 /// they choose those. The samples have 16 bit, in one channel. Dropped, it is silent at once.
@@ -38,7 +40,8 @@ impl AsFd for Player {
 impl Player {
     /// Opens a stream for `rate` samples a second, for a program with this `name`, by which the desktop
     /// shows the user who plays. Finds the server, waits and fails as
-    /// [`Recorder::start`](crate::Recorder::start) does, with speakers in place of the microphone.
+    /// [`Recorder::start`](crate::Recorder::start) does, with speakers in place of the microphone and 3 s to
+    /// open the stream.
     pub fn start(name: &str, rate: u32) -> Result<Self> {
         Self::start_at(&of_user()?, name, rate)
     }

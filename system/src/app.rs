@@ -224,12 +224,14 @@ async fn supervise(app: App, shared: Shared, mut stop: oneshot::Receiver<()>) {
                 // Its connection is dropped as it returns: the devices it holds are
                 // revoked before the kill.
                 let Err(why) = process.run(connection, &bus, &requests, &mut stop).await else { return };
+                // It is the other app that ended, perhaps to be started afresh, or that let go of it.
+                let left = matches!(why, Failure::Fault(Fault::LeftListening));
                 // Only an app that ended, or closed its connection as it does when it
                 // ends, may ask to be started afresh.
-                let (ended, afresh) = match why {
+                let (ended, asked) = match why {
                     Failure::Exited(ended) => {
-                        let afresh = ended.restarts();
-                        (ended, afresh)
+                        let asked = ended.restarts();
+                        (ended, asked)
                     }
                     Failure::Fault(fault) => {
                         let closed = fault.closed();
@@ -246,22 +248,22 @@ async fn supervise(app: App, shared: Shared, mut stop: oneshot::Receiver<()>) {
                                 ended
                             }
                         };
-                        let afresh = closed && ended.restarts();
-                        if !afresh {
+                        let asked = closed && ended.restarts();
+                        if !asked {
                             warn!("App {name} {fault}");
                         }
-                        (ended, afresh)
+                        (ended, asked)
                     }
                 };
-                if afresh {
+                if asked {
                     info!("App {name} asked to be started afresh");
                 } else {
                     warn!("App {name} ended: {ended}");
-                    essential.send_if_modified(|essential| essential.mark_failed(&app));
+                    essential.send_if_modified(|essential| !left && essential.mark_failed(&app));
                 }
                 // Dropped here: nothing it started outlives the run, and an OOM kill
                 // of any of it is logged.
-                afresh
+                asked || left
             }
         };
         bus.lock().retain(key.clone(), apps::Event::Ended(name.clone()));

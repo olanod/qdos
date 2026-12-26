@@ -13,6 +13,8 @@ use tokio::io::{self, Interest, unix::AsyncFd};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tracing::{debug, trace};
 
+use crate::random;
+
 // ETH_P_IP (0x0800) in network byte order — used for AF_PACKET socket protocol
 const ETH_P_IP_BE: u16 = 0x0800u16.to_be();
 
@@ -76,7 +78,7 @@ struct Reply {
 pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
     let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
     let dest = sockaddr_ll_broadcast(ifindex);
-    let xid = random_xid()?;
+    let xid = u32::from_ne_bytes(random()?);
 
     // DISCOVER → OFFER
     let unset = Ipv4Addr::UNSPECIFIED;
@@ -102,7 +104,7 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
 /// Only that one can refuse it.
 pub async fn renew_lease(lease: &Lease, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
     let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
-    let xid = random_xid()?;
+    let xid = u32::from_ne_bytes(random()?);
     let request = wrap_udp(lease.client_ip, &build_dhcp(xid, mac, DHCPREQUEST, lease.client_ip, &[]));
     let asked = Instant::now();
     let ack = exchange(&fd, &request, &sockaddr_ll_broadcast(ifindex), xid, mac, DHCPACK, lease.server_id).await?;
@@ -382,12 +384,6 @@ async fn receive(
             _ => {}
         }
     }
-}
-
-fn random_xid() -> io::Result<u32> {
-    let mut buf = [0u8; 4];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut buf)?;
-    Ok(u32::from_ne_bytes(buf))
 }
 
 #[cfg(test)]

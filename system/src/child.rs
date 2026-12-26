@@ -46,7 +46,8 @@ pub const NETWORK_GROUP: u32 = 998;
 /// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
 /// a start every half a minute, and a start that fails a line as often. A run that
 /// ended by asking to be started afresh waits `WAIT` and doubles nothing, so a
-/// process that always asks costs a start a second.
+/// process that always asks costs a start a second. So does that of an app with the
+/// microphone that is killed as a conduit of its own ended.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
 const STABLE: Duration = Duration::from_secs(60);
@@ -61,14 +62,14 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    /// The wait after a run of `ran`. One that ended as it `asked` to be started afresh
+    /// The wait after a run of `ran`. One that is to be started `afresh`, as its end was no failure,
     /// waits `WAIT` and leaves the next wait as it was; any other doubles it. A run of
     /// `STABLE` or longer starts the wait over from `WAIT`.
-    pub fn next(&mut self, ran: Duration, asked: bool) -> Duration {
+    pub fn next(&mut self, ran: Duration, afresh: bool) -> Duration {
         if ran >= STABLE {
             self.0 = WAIT;
         }
-        if asked {
+        if afresh {
             return WAIT;
         }
         let wait = self.0;

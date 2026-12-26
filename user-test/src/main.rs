@@ -6,14 +6,16 @@
 //! on the kernel command line it forks a child that only waits, then breaks the
 //! protocol, exits once it has the state, the same asking to be started afresh
 //! (`qdos::RESTART`), or fills memory until it is killed; each run that
-//! the daemon starts again does the same. With `=ignore-term` it ignores
-//! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
-//! writes to its stderr without pause; with `=companion` it tries to kill the
-//! companion process; with `=unready` it never says it is ready.
+//! the daemon starts again does the same. With `=hang` it stops itself, by a
+//! signal, once it has the state. With `=ignore-term` it ignores SIGTERM, which leaves the
+//! stop its kill; with `=flood` it does so too, and writes to its stderr without pause;
+//! with `=companion` it tries to kill the companion process; with `=unready` it never says it is ready.
 //! `qd.user-test=<app>:<word>` is for the app `<app>` alone. On each conduit it is
 //! given it sends its app's name, and prints each name the app at the other end
 //! sends. Once an interface is connected, or is not any more, it prints what it reaches of
 //! the network. Given a folder, it tries to get out of it, and counts its runs there.
+//!
+//! As the kernel's first program, with `rdinit=/apps/<app>`, it is no app: see [`first`].
 
 use std::{
     collections::BTreeMap,
@@ -23,8 +25,9 @@ use std::{
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
+    process::Command,
     thread,
     time::Duration,
 };
@@ -58,6 +61,10 @@ impl Message for Greeting {
 type Greetings = Conduit<Greeting, Greeting>;
 
 fn main() {
+    if rustix::process::getpid().is_init() {
+        eprintln!("first: {}", first());
+        return;
+    }
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     for key in ["Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"] {
         match status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':')) {
@@ -187,12 +194,13 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready) | None => {}
+        Some(Test::Unready | Test::Hang) | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
+        Some(Test::Hang) => AtReady::Hang,
         _ => AtReady::Say,
     };
     // Once the test started: by then it ignores SIGTERM if asked to.
@@ -391,8 +399,13 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
             eprintln!("got: {got}");
         }
     }
-    if ready && let AtReady::Exit(code) = at_ready {
-        std::process::exit(code.into());
+    match at_ready {
+        AtReady::Exit(code) if ready => std::process::exit(code.into()),
+        AtReady::Hang if ready => {
+            eprintln!("hangs");
+            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+        }
+        _ => {}
     }
     ControlFlow::Continue(())
 }
@@ -459,6 +472,7 @@ fn line(update: &Update) -> String {
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
+        Event::System(system::Event::ClockSet) => "clock set".into(),
         Event::Storage(storage::Event::Root(root)) => rooted(root),
         Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
@@ -594,6 +608,7 @@ enum Test {
     Flood,
     Companion,
     Unready,
+    Hang,
 }
 
 impl Test {
@@ -615,6 +630,7 @@ impl Test {
             "flood" => Test::Flood,
             "companion" => Test::Companion,
             "unready" => Test::Unready,
+            "hang" => Test::Hang,
             word => {
                 eprintln!("qd.user-test: error: unknown word {word:?}");
                 return None;
@@ -702,13 +718,35 @@ fn app_name() -> String {
     program.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-/// What it does at `system ready`: says it is ready, says nothing, or exits with a
-/// code.
+/// What it does at `system ready`: says it is ready, says nothing, exits with a
+/// code, or stops.
 #[derive(Clone, Copy, PartialEq)]
 enum AtReady {
     Say,
     Silent,
     Exit(u8),
+    Hang,
+}
+
+/// Has `hostapd` open an access point on `wlan1` once that is there, then becomes the
+/// system: only what starts before that has the rights for it. Returns why it failed.
+fn first() -> std::io::Error {
+    // The root is read-only later.
+    if let Err(e) = fs::write("/access-point.conf", include_str!("access-point.conf")) {
+        return e;
+    }
+    // SAFETY: the process has one thread.
+    match unsafe { fork() } {
+        0 => {
+            // `/sys` is mounted, and the radios' driver loaded, by the system.
+            while !fs::exists("/sys/class/net/wlan1").unwrap_or(false) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Command::new("/usr/sbin/hostapd").arg("/access-point.conf").exec()
+        }
+        -1 => std::io::Error::last_os_error(),
+        _ => Command::new("/init").args(std::env::args_os().skip(1)).exec(),
+    }
 }
 
 unsafe extern "C" {
