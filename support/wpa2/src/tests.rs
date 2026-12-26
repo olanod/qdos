@@ -55,6 +55,56 @@ fn a_pairs_keys_are_the_standards() {
     }
 }
 
+/// A handshake that `hostapd` had with us in a VM, and the first new key of its frames to all.
+/// It took our answers, and its frames could be read with the keys.
+#[test]
+fn a_recorded_handshake_gives_its_keys() {
+    let network = NetworkKey::new(b"only for tests", b"qdos-test").unwrap();
+    let nonce = hex("1ffe8f5d0f7fbef312dc752060a245832acbf139ca21c39cd961c6d955ada701");
+    let (ours, theirs) = ([2, 0, 0, 0, 0, 0], [2, 0, 0, 0, 1, 0]);
+    let mut station = Handshake::new(network, ours, theirs, RSN.to_vec(), nonce);
+    let mut exchange = |frame: &[u8], answer: &[u8]| {
+        let step = station.receive(frame, [0x51; 32]).unwrap();
+        assert_eq!(step.answer, answer);
+        (step.keys.pair, step.keys.group.as_ref().map(|group| (group.index, group.key)))
+    };
+    let keys = exchange(
+        &hex::<99>("\
+            0203005f02008a001000000000000000013ada8d9708ea51affec1cb5873993c892fe215d7d2dbd50c669a55440a1dc7\
+            620000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\
+            000000"),
+        &hex::<121>("\
+            0103007502010a000000000000000000011ffe8f5d0f7fbef312dc752060a245832acbf139ca21c39cd961c6d955ada7\
+            0100000000000000000000000000000000000000000000000000000000000000003b11325f02d82153149eae859e0031\
+            b1001630140100000fac040100000fac040100000fac020000"),
+    );
+    assert_eq!(keys, (None, None));
+    let keys = exchange(
+        &hex::<155>("\
+            020300970213ca001000000000000000023ada8d9708ea51affec1cb5873993c892fe215d7d2dbd50c669a55440a1dc7\
+            6200000000000000000000000000000000000000000000000000000000000000007d6041947bab42da713cea8b5ad537\
+            67003829452b8303e19d934c036f1a60444b0137ed37e8e97c3ed44a9947d74dc1d86610317e1df752565743e8d11047\
+            e99c20e55e101f3316c9ea"),
+        &hex::<99>("\
+            0103005f02030a0000000000000000000200000000000000000000000000000000000000000000000000000000000000\
+            000000000000000000000000000000000000000000000000000000000000000000aa65afe1a124622b7685f6f49653b4\
+            be0000"),
+    );
+    let pair = hex("bd6c2ee4e20430bd68210636e719a4e6");
+    assert_eq!(keys, (Some(pair), Some((2, hex("11dd48b027e4008556ef4764a19aabae")))));
+    let keys = exchange(
+        &hex::<131>("\
+            0203007f0213820000000000000000000300000000000000000000000000000000000000000000000000000000000000\
+            0000000000000000000000000000000000000000000000000000000000000000005b6c9d2ba2f99c7ef2345f4da24497\
+            8900202bfd3a873771f7613990ff1bc95921db6e9357fb3a1660d0675630faffb967c5"),
+        &hex::<99>("\
+            0103005f0203020000000000000000000300000000000000000000000000000000000000000000000000000000000000\
+            000000000000000000000000000000000000000000000000000000000000000000b4b36e4f2392443470cf26171ae439\
+            d40000"),
+    );
+    assert_eq!(keys, (None, Some((1, hex("5227536e010103164494fbf97f16284f")))));
+}
+
 /// The access point's side.
 struct AccessPoint {
     network: NetworkKey,
