@@ -221,7 +221,6 @@ impl Conversation {
     /// loads.
     fn write(&mut self) -> Result<bool, Error> {
         let Some(listen) = &mut self.listen else { return Ok(true) };
-        listen.ear.tell_closed(&self.shell)?;
         if let Some(text) = listen.all.take() {
             self.engine.forget();
             return self.wrote(&text).map(|()| true);
@@ -355,7 +354,8 @@ impl Ear {
                 Some(ToVoice::Next { .. } | ToVoice::Finish { .. }) => {}
                 // Of one that ended already.
                 Some(ToVoice::Cancel { id }) if id != self.id => {}
-                ask => return Ok(ask),
+                // At once, though the model may be at work for long: the shell lets go of a process that hangs.
+                ask => return self.tell_closed(shell).map(|()| ask),
             }
         }
     }
@@ -705,7 +705,7 @@ mod tests {
         room.did.dedup();
         let words = Did::Hears(1, Heard::Words(line("hello world")));
         let text = sentence("hello world");
-        assert_eq!(room.did, [Did::Opens, words.clone(), text.clone(), words, text, Did::Closes, FINISHED]);
+        assert_eq!(room.did, [Did::Opens, words.clone(), text.clone(), words, text, Did::Closes, CLOSED, FINISHED]);
     }
 
     #[test]
@@ -809,9 +809,9 @@ mod tests {
         // Nobody spoke yet, or it is not even open.
         test.listen(1);
         test.asks(&[ToVoice::Finish { id: 1 }]);
-        assert_eq!(test.did(), [Did::Opens, Did::Closes, FINISHED]);
+        assert_eq!(test.did(), [Did::Opens, Did::Closes, CLOSED, FINISHED]);
         test.asks(&[listen(1), ToVoice::Finish { id: 1 }]);
-        assert_eq!(test.did(), [FINISHED]);
+        assert_eq!(test.did(), [CLOSED, FINISHED]);
     }
 
     /// The answer comes after the text of what was said before it, also if that was asked while the
@@ -837,6 +837,23 @@ mod tests {
         test.asks(&[ToVoice::Finish { id: 1 }]);
         let hello = sentence("hello");
         assert_eq!(test.ends(), [hello.clone(), hello.clone(), NEXT, Did::Closes, CLOSED, hello, FINISHED]);
+    }
+
+    /// Though the model is still at work, on a text that takes it long: the shell waits for that to say that the
+    /// user isn't heard any more, and only so long.
+    #[test]
+    fn the_shell_is_told_at_once_that_the_microphone_is_closed() {
+        let mut test = Test::new(&["▁on"], true);
+        test.listen(1);
+        test.no_words();
+        test.hear(&speech(2));
+        // Read between two tokens, as the sentence is written.
+        test.room.borrow_mut().sound.extend([0.01; 6].map(|time| Ok(fake::silence(time))));
+        test.room.borrow_mut().later = Some((2, Box::new(|shell| shell.send(&ToVoice::Finish { id: 1 }).unwrap())));
+        test.asks(&[next(1)]);
+        let did = test.did();
+        assert!(did.starts_with(&[Did::Opens, Did::Closes, CLOSED]) && did.ends_with(&[FINISHED]), "{did:?}");
+        assert!(matches!(did[3], Did::Hears(1, Heard::Sentence(_))));
     }
 
     /// What comes after it is in its language, and what came before in the one before.
@@ -1067,7 +1084,8 @@ mod tests {
         assert_eq!(test.did(), [ended(1, Stopped::Cancelled), ended(2, Stopped::NoModel)]);
         test.asks(&[listen(3)]);
         test.give(Err(Stopped::NoMicrophone));
-        assert_eq!(test.did(), [Did::Opens, Did::Closes, ended(3, Stopped::NoMicrophone)]);
+        let closed = Did::Hears(3, Heard::Closed);
+        assert_eq!(test.did(), [Did::Opens, Did::Closes, closed.clone(), ended(3, Stopped::NoMicrophone)]);
         // One that gives nothing. That the model was long at work is no fault of its own.
         test.asks(&[listen(3)]);
         let back = |test: &mut Test, by| test.conversation.listen.as_mut().unwrap().ear.last -= by;
@@ -1077,7 +1095,7 @@ mod tests {
         assert_eq!(test.did(), [Did::Opens]);
         back(&mut test, LATE);
         test.goes_on().unwrap();
-        assert_eq!(test.did(), [Did::Closes, ended(3, Stopped::NoMicrophone)]);
+        assert_eq!(test.did(), [Did::Closes, closed.clone(), ended(3, Stopped::NoMicrophone)]);
         test.room.borrow().shell.send(&listen(4)).unwrap();
         test.conversation.go_on(|| None).unwrap();
         assert_eq!(test.did(), [ended(4, Stopped::NoMicrophone)]);
