@@ -8,7 +8,8 @@
 //! The text may come from any app: it has a limit, and what reads it can't fail.
 //!
 //! It is an app of its own (`speaker/bin`), of which this crate is all but the start: the shell gives it
-//! texts, and its `process` plays them ([`run`]), while a thread, the `maker`, makes the sound.
+//! texts, and its `process` plays them ([`run`]), while a thread, the `maker`, makes the sound. That of a text can be
+//! made ahead, and is `kept`; on a device only such a one is said.
 //!
 //! `just says` fetches the files and says something, and tests this on them. `just test` has only the
 //! steps that need none.
@@ -18,6 +19,7 @@
 
 mod body;
 mod english;
+mod kept;
 mod letters;
 mod maker;
 mod model;
@@ -43,6 +45,8 @@ pub const RATE: usize = 24_000;
 
 /// The most phonemes of a text, some three minutes: numbers and signs are far longer said than written.
 const SOUND_MAX: usize = 3000;
+/// And of one to keep, some twelve seconds.
+const KEEP_SOUND_MAX: usize = 200;
 
 /// The quiet between two pieces, in samples, beside the little that each has.
 const PAUSE: usize = RATE * 3 / 20;
@@ -70,6 +74,9 @@ const MORE_WORDS: (&str, Pinned) = (
     Pinned { len: 3_418_388, sha256: "ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04" },
 );
 
+/// All of them: another of any may have a text sound otherwise.
+const FILES: [(&str, Pinned); 5] = [NETWORK, SOUNDS, VOICES, MORE_WORDS, WORDS];
+
 /// All that it takes to speak, in memory.
 pub struct Speaker {
     english: English,
@@ -85,23 +92,23 @@ impl Speaker {
     }
 
     /// The sound of `text`, in pieces that are made one by one as they are asked for. Fails as
-    /// [`ErrorKind::InvalidInput`] if there is nothing to say in it, or too much, as in more characters than
-    /// [`TEXT_MAX`].
+    /// [`ErrorKind::InvalidInput`] if there is nothing to say in it, and as [`ErrorKind::FileTooLarge`] if it has more
+    /// characters than [`TEXT_MAX`], or takes more phonemes than `most`.
     pub fn say<'a>(
         &'a self,
         text: &str,
         voice: Voice,
+        most: usize,
     ) -> io::Result<impl Iterator<Item = io::Result<Vec<i16>>> + use<'a>> {
-        let refused = |why| io::Error::new(ErrorKind::InvalidInput, why);
         if text.chars().nth(TEXT_MAX).is_some() {
-            return Err(refused("a text that is too long"));
+            return Err(io::Error::new(ErrorKind::FileTooLarge, "a text that is too long"));
         }
         let pieces = self.english.pieces(text);
         if pieces.is_empty() {
-            return Err(refused("a text with nothing to say"));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "a text with nothing to say"));
         }
-        if pieces.iter().map(|piece| piece.chars().count()).sum::<usize>() > SOUND_MAX {
-            return Err(refused("a text that takes too long to say"));
+        if pieces.iter().map(|piece| piece.chars().count()).sum::<usize>() > most {
+            return Err(io::Error::new(ErrorKind::FileTooLarge, "a text that takes too long to say"));
         }
         let last = pieces.len() - 1;
         Ok(pieces.into_iter().enumerate().map(move |(i, piece)| {
@@ -126,8 +133,7 @@ mod tests {
             let text = |key: &str| file[key].as_str().unwrap().to_owned();
             (text("path"), file["size"].as_integer().unwrap() as usize, text("sha256"))
         });
-        let own = [NETWORK, SOUNDS, VOICES, MORE_WORDS, WORDS];
-        assert!(listed.eq(own.map(|(path, pinned)| (path.into(), pinned.len, pinned.sha256.into()))));
+        assert!(listed.eq(FILES.map(|(path, pinned)| (path.into(), pinned.len, pinned.sha256.into()))));
     }
 
     #[test]
@@ -140,14 +146,18 @@ mod tests {
         assert!(speaker.english.phonemes().chain(",;:.!?…—()“”".chars()).all(|phoneme| known.contains_key(&phoneme)));
         let line = "The window is open, and it is 5 degrees outside.";
         for voice in [Voice::Plain, Voice::Calm, Voice::Light, Voice::Deep, Voice::Thin] {
-            let sound = speaker.say(line, voice).unwrap().collect::<io::Result<Vec<_>>>().unwrap().concat();
+            let sound = speaker.say(line, voice, SOUND_MAX).unwrap().collect::<io::Result<Vec<_>>>().unwrap().concat();
             assert!((RATE * 2..RATE * 5).contains(&sound.len()), "{voice:?}: {} samples", sound.len());
             assert_eq!(sound.iter().map(|sample| sample.unsigned_abs()).max(), Some(6553), "{voice:?}");
         }
         let two = "It is open, and it is cold outside. Shall I close it?";
-        assert_eq!(speaker.say(two, Voice::Plain).unwrap().count(), 2);
-        for refused in ["", "…", &"a".repeat(TEXT_MAX + 1), &"%".repeat(TEXT_MAX)] {
-            assert_eq!(speaker.say(refused, Voice::Plain).err().unwrap().kind(), ErrorKind::InvalidInput);
+        assert_eq!(speaker.say(two, Voice::Plain, SOUND_MAX).unwrap().count(), 2);
+        let (nothing, long) = (ErrorKind::InvalidInput, ErrorKind::FileTooLarge);
+        let texts = [("", nothing), ("…", nothing), (&"a".repeat(TEXT_MAX + 1), long), (&"%".repeat(TEXT_MAX), long)];
+        for (text, refused) in texts {
+            assert_eq!(speaker.say(text, Voice::Plain, SOUND_MAX).err().unwrap().kind(), refused);
         }
+        assert!(speaker.say(line, Voice::Plain, KEEP_SOUND_MAX).is_ok());
+        assert!(speaker.say(&line.repeat(4), Voice::Plain, KEEP_SOUND_MAX).is_err());
     }
 }

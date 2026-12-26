@@ -3,10 +3,11 @@
 //! begun and no model in memory. No text goes to a log.
 
 use std::{
+    collections::VecDeque,
     io::{self, ErrorKind},
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::mpsc::{Receiver, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
 
@@ -15,16 +16,17 @@ use cores::Work;
 use qdos::{
     Event, System, Update,
     sound::{self, StreamInfo, Way},
-    system,
+    storage, system,
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
 };
-use speech::speaker::{FromSpeaker, Said, SpeakerEnd, ToSpeaker};
+use speech::speaker::{FromSpeaker, Kept, Said, SpeakerEnd, ToSpeaker, Utterance};
 
 use crate::{
-    Speaker,
+    KEEP_SOUND_MAX, SOUND_MAX, Speaker,
+    kept::{self, LONGEST, Sounds},
     maker::{Maker, Piece},
     speakers::{self, Speakers},
 };
@@ -37,6 +39,12 @@ const REST: Duration = Duration::from_secs(120);
 
 /// So long the speakers may take none of the sound, or not say that all is played.
 const LATE: Duration = Duration::from_secs(3);
+
+/// So long after its start it waits for the storage, before it goes on without.
+const STORAGE: Duration = Duration::from_secs(10);
+
+/// So many texts wait to be kept at most.
+const KEEPS: usize = 8;
 
 /// Whose speakers it speaks through.
 pub enum Through {
@@ -64,7 +72,7 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<(),
         Speaker::load(&models)
     };
     let maker = Maker::new(load, REST)?;
-    let mut process = Process::new(maker, open);
+    let mut process = Process::new(maker, open, on_a_device);
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -86,6 +94,27 @@ struct Process {
     /// The conduit of the shell that runs now.
     shell: Option<SpeakerEnd>,
     speech: Option<Speech>,
+    /// Whether it says only what is kept: the sound is made too slowly here to say it meanwhile.
+    only_kept: bool,
+    kept: Sounds,
+    /// Until when the texts to keep wait for the storage, where the models are, too, and what was kept before. None
+    /// once it is there, or that time is over.
+    waits: Option<Instant>,
+    /// The texts to keep, in their order, and the one whose sound is being made.
+    keeps: VecDeque<Keep>,
+    making: Option<Making>,
+}
+
+struct Keep {
+    id: u32,
+    what: Utterance,
+}
+
+struct Making {
+    keep: Keep,
+    sound: Receiver<Piece>,
+    /// What came of it so far.
+    made: Vec<i16>,
 }
 
 type Stream = (StreamInfo, OwnedFd);
@@ -108,15 +137,28 @@ struct Speech {
 }
 
 impl Process {
-    fn new(maker: Maker, open: Open) -> Self {
-        Self { maker, open, streams: Vec::new(), shell: None, speech: None }
+    fn new(maker: Maker, open: Open, on_a_device: bool) -> Self {
+        Self {
+            maker,
+            open,
+            streams: Vec::new(),
+            shell: None,
+            speech: None,
+            only_kept: on_a_device,
+            kept: Sounds::default(),
+            waits: on_a_device.then(|| Instant::now() + STORAGE),
+            keeps: VecDeque::new(),
+            making: None,
+        }
     }
 
     /// Waits until there may be something to do.
     fn wait(&self, system: &impl AsFd) -> io::Result<()> {
         // What they say while the next piece is made can wait for that.
         let plays = self.speech.as_ref().filter(|speech| speech.plays());
-        let until = plays.and_then(|speech| Timespec::try_from(LATE.saturating_sub(speech.since.elapsed())).ok());
+        let late = plays.map(|speech| LATE.saturating_sub(speech.since.elapsed()));
+        let waits = self.waits.map(|until| until.saturating_duration_since(Instant::now()));
+        let until = late.into_iter().chain(waits).min().and_then(|left| Timespec::try_from(left).ok());
         let mut on = vec![PollFd::new(system, PollFlags::IN), PollFd::new(&self.maker, PollFlags::IN)];
         on.extend(self.shell.iter().map(|shell| PollFd::new(shell, PollFlags::IN)));
         on.extend(plays.iter().flat_map(|speech| &speech.speakers).map(|speakers| speakers.waits()));
@@ -135,6 +177,14 @@ impl Process {
                 self.streams.sort_by_key(|(info, _)| (info.glasses.is_none(), info.id.card, info.id.device));
             }
             Update::Event(Event::Sound(sound::Event::Removed(id))) => self.streams.retain(|(info, _)| info.id != id),
+            Update::Folder { folder, .. } => {
+                if let Err(error) = self.kept.open(folder) {
+                    eprintln!("what is made is kept only until this process ends: {error}");
+                }
+                self.waits = None;
+            }
+            // Without a folder.
+            Update::Event(Event::Storage(storage::Event::Root(_))) => self.waits = None,
             // They all come again. One that plays goes on.
             Update::Lagged => self.streams.clear(),
             Update::Conduit { app, socket, .. } if &*app == SHELL => {
@@ -149,7 +199,7 @@ impl Process {
     /// another only once this process starts anew.
     fn go_on(&mut self) -> io::Result<()> {
         self.maker.seen();
-        match self.asked().and_then(|()| self.speak()) {
+        match self.asked().and_then(|()| self.speak()).and_then(|()| self.keep()) {
             Ok(()) => Ok(()),
             // The next one comes with a conduit of its own.
             Err(Error::Closed) => {
@@ -162,7 +212,8 @@ impl Process {
 
     /// The shell has gone.
     fn leave(&mut self) {
-        (self.speech, self.shell) = (None, None);
+        (self.speech, self.shell, self.making) = (None, None, None);
+        self.keeps.clear();
         self.maker.forget();
     }
 
@@ -171,15 +222,27 @@ impl Process {
         while let Some(shell) = &self.shell {
             match shell.try_recv() {
                 Ok(None) => break,
-                Ok(Some(ask)) => {
+                Ok(Some(ToSpeaker::Say { id, what })) => {
                     self.end(Said::Cut)?;
-                    match ask {
-                        ToSpeaker::Say { id, voice, text } => {
-                            self.speech = Some(Speech::new(id, self.maker.sound(text, voice)));
+                    let sound = match self.kept.sound(&kept::name(&what)) {
+                        Some(sound) => whole(sound.to_vec()),
+                        None if self.only_kept => {
+                            self.tell(FromSpeaker::Said { id, said: Said::NotKept })?;
+                            continue;
                         }
-                        ToSpeaker::Stop => self.maker.forget(),
-                    }
+                        None => self.maker.sound(what.text, what.voice, SOUND_MAX),
+                    };
+                    self.speech = Some(Speech::new(id, sound));
                 }
+                Ok(Some(ToSpeaker::Stop)) => {
+                    self.end(Said::Cut)?;
+                    self.maker.forget();
+                }
+                // One that an app no longer waits for is here still.
+                Ok(Some(ToSpeaker::Keep { id, .. })) if self.keeps.len() >= KEEPS => {
+                    self.tell(FromSpeaker::Kept { id, kept: Kept::No })?;
+                }
+                Ok(Some(ToSpeaker::Keep { id, what })) => self.keeps.push_back(Keep { id, what }),
                 Err(error @ (Error::Closed | Error::Io(_))) => return Err(error),
                 Err(error) => eprintln!("from the shell: {error}"),
             }
@@ -193,7 +256,7 @@ impl Process {
         let went = speech.go_on(|| (self.open)(&self.streams));
         let begun = speech.begun;
         if begun && !had_begun {
-            self.tell(id, Said::Begun)?;
+            self.tell(FromSpeaker::Said { id, said: Said::Begun })?;
         }
         match went {
             Ok(false) => Ok(()),
@@ -205,15 +268,67 @@ impl Process {
         }
     }
 
-    /// Ends the text, if there is one: it is silent before the shell hears what came of it.
-    fn end(&mut self, said: Said) -> Result<(), Error> {
-        self.speech.take().map_or(Ok(()), |speech| self.tell(speech.id, said))
+    /// Goes on with the texts to keep, one after the other. None begins while one is said, which may need the maker.
+    fn keep(&mut self) -> Result<(), Error> {
+        self.waits.take_if(|until| Instant::now() >= *until);
+        while self.waits.is_none() {
+            let Some(making) = &mut self.making else {
+                if self.speech.is_some() {
+                    break;
+                }
+                let Some(keep) = self.keeps.pop_front() else { break };
+                if self.kept.sound(&kept::name(&keep.what)).is_some() {
+                    self.tell(FromSpeaker::Kept { id: keep.id, kept: Kept::Yes })?;
+                    continue;
+                }
+                let sound = self.maker.sound(keep.what.text.clone(), keep.what.voice, KEEP_SOUND_MAX);
+                self.making = Some(Making { keep, sound, made: Vec::new() });
+                continue;
+            };
+            let refused = match making.sound.try_recv() {
+                Ok(Ok(piece)) => {
+                    making.made.extend(piece);
+                    if making.made.len() <= LONGEST {
+                        continue;
+                    }
+                    ErrorKind::FileTooLarge.into()
+                }
+                // One to be said took its place.
+                Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => {
+                    let Some(making) = self.making.take() else { break };
+                    self.keeps.push_front(making.keep);
+                    continue;
+                }
+                Ok(Err(error)) => error,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) if making.made.is_empty() => {
+                    io::Error::new(ErrorKind::InvalidInput, "there is nothing to hear in it")
+                }
+                Err(TryRecvError::Disconnected) => {
+                    let Some(Making { keep, made, .. }) = self.making.take() else { break };
+                    self.kept.add(kept::name(&keep.what), made);
+                    self.tell(FromSpeaker::Kept { id: keep.id, kept: Kept::Yes })?;
+                    continue;
+                }
+            };
+            let id = making.keep.id;
+            eprintln!("a text is not kept: {refused}");
+            self.making = None;
+            let kept = if refused.kind() == ErrorKind::FileTooLarge { Kept::TooLong } else { Kept::No };
+            self.tell(FromSpeaker::Kept { id, kept })?;
+        }
+        Ok(())
     }
 
-    fn tell(&self, id: u32, said: Said) -> Result<(), Error> {
+    /// Ends the text, if there is one: it is silent before the shell hears what came of it.
+    fn end(&mut self, said: Said) -> Result<(), Error> {
+        self.speech.take().map_or(Ok(()), |speech| self.tell(FromSpeaker::Said { id: speech.id, said }))
+    }
+
+    fn tell(&self, what: FromSpeaker) -> Result<(), Error> {
         let Some(shell) = &self.shell else { return Ok(()) };
         // The socket has room for many: with it full, the shell has long stopped reading.
-        match shell.try_send(&FromSpeaker { id, said })? {
+        match shell.try_send(&what)? {
             TrySend::Sent => Ok(()),
             TrySend::Full => Err(Error::Io(ErrorKind::WouldBlock.into())),
         }
@@ -266,6 +381,14 @@ impl Speech {
     }
 }
 
+/// A sound that is all there.
+fn whole(sound: Vec<i16>) -> Receiver<Piece> {
+    let (gives, whole) = sync_channel(1);
+    // It fails only if nobody receives.
+    let _ = gives.send(Ok(sound));
+    whole
+}
+
 /// The first of the `streams` that opens.
 fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Speakers>>) -> io::Result<Box<dyn Speakers>> {
     let say = |info: &StreamInfo, error: &io::Error| eprintln!("the speakers {}: {error}", info.id);
@@ -281,6 +404,10 @@ mod tests {
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::speaker::{ShellEnd, Voice};
     use std::{fs::File, thread};
+
+    fn what(words: &str) -> Utterance {
+        Utterance { app: "notes".into(), voice: Voice::Plain, text: text(words) }
+    }
 
     fn sockets() -> (OwnedFd, OwnedFd) {
         socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
@@ -341,7 +468,7 @@ mod tests {
         fn new() -> Self {
             let (theirs, speakers) = sockets();
             let mut process =
-                Process::new(Maker::new(|| Ok(Words), REST).unwrap(), |streams| first(streams, Stand::open));
+                Process::new(Maker::new(|| Ok(Words), REST).unwrap(), |streams| first(streams, Stand::open), false);
             process.update(sound(1, Some("1-1"), theirs));
             let (shell, end) = ShellEnd::pair().unwrap();
             process.shell = Some(end);
@@ -349,7 +476,7 @@ mod tests {
         }
 
         fn say(&self, id: u32, words: &str) {
-            self.shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: text(words) }).unwrap();
+            self.shell.send(&ToSpeaker::Say { id, what: what(words) }).unwrap();
         }
 
         /// Goes on until the speakers got so much, for as many asks.
@@ -371,10 +498,26 @@ mod tests {
         /// What came of the next text.
         fn said(&mut self) -> (u32, Said) {
             loop {
-                if let Some(FromSpeaker { id, said }) = self.shell.try_recv().unwrap() {
-                    return (id, said);
+                match self.shell.try_recv().unwrap() {
+                    Some(FromSpeaker::Said { id, said }) => return (id, said),
+                    Some(kept) => panic!("{kept:?}"),
+                    None => self.go_on(),
                 }
-                self.go_on();
+            }
+        }
+
+        fn keep(&self, id: u32, words: &str) {
+            self.shell.send(&ToSpeaker::Keep { id, what: what(words) }).unwrap();
+        }
+
+        /// What came of the next text to keep.
+        fn kept(&mut self) -> (u32, Kept) {
+            loop {
+                match self.shell.try_recv().unwrap() {
+                    Some(FromSpeaker::Kept { id, kept }) => return (id, kept),
+                    Some(said) => panic!("{said:?}"),
+                    None => self.go_on(),
+                }
             }
         }
     }
@@ -412,6 +555,87 @@ mod tests {
         test.shell = ShellEnd::pair().unwrap().0;
         test.process.go_on().unwrap();
         assert!(test.process.speech.is_none() && test.process.shell.is_none());
+    }
+
+    /// On a device only what is kept is said, there after a restart, too. None is known before the storage is.
+    #[test]
+    fn a_device_says_what_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let part = storage::PartInfo { name: String::new(), dev_path: String::new(), size_bytes: 0 };
+        let (label, fs_uuid, mount_point) = (String::new(), String::new(), String::new());
+        let root = storage::MountInfo { part, label, fs_uuid, mount_point };
+        let given = || Update::Folder { root: root.clone(), folder: File::open(folder.path()).unwrap().into() };
+        for start in 0..2 {
+            let mut test = Test::new();
+            (test.process.only_kept, test.process.waits) = (true, Some(Instant::now() + STORAGE));
+            test.keep(1, "one two");
+            test.say(1, "one two");
+            assert_eq!(test.said(), (1, Said::NotKept));
+            assert_eq!((test.process.keeps.len(), test.process.making.is_none()), (1, true), "it waits");
+            test.process.update(given());
+            test.process.go_on().unwrap();
+            assert_eq!(test.process.making.is_none(), start == 1, "made once");
+            assert_eq!(test.kept(), (1, Kept::Yes));
+            // The same in another voice, or another text, is not.
+            test.say(2, "one");
+            assert_eq!(test.said(), (2, Said::NotKept));
+            test.say(3, "one two");
+            test.plays(20);
+            send(&test.speakers, &[0], SendFlags::empty()).unwrap();
+            assert_eq!([test.said(), test.said()], [(3, Said::Begun), (3, Said::Spoken)]);
+        }
+        // Without a folder it keeps, too.
+        let mut test = Test::new();
+        (test.process.only_kept, test.process.waits) = (true, Some(Instant::now() + STORAGE));
+        test.keep(1, "one");
+        test.process.update(Update::Event(Event::Storage(storage::Event::Root(root))));
+        assert_eq!(test.kept(), (1, Kept::Yes));
+    }
+
+    /// Without storage a text to keep is answered all the same, after a while.
+    #[test]
+    fn a_text_to_keep_does_not_wait_for_ever() {
+        let mut test = Test::new();
+        test.process.waits = Some(Instant::now() + Duration::from_millis(500));
+        test.keep(1, "no");
+        test.process.go_on().unwrap();
+        assert_eq!((test.process.keeps.len(), test.kept()), (1, (1, Kept::No)));
+    }
+
+    /// One after the other, and what is said goes first: none is lost by that, nor by a stop.
+    #[test]
+    fn texts_are_kept_beside_what_is_said() {
+        let mut test = Test::new();
+        test.keep(1, "no");
+        test.keep(2, "one two three four");
+        test.keep(3, "five");
+        test.say(1, "six seven");
+        test.shell.send(&ToSpeaker::Stop).unwrap();
+        test.say(2, "eight");
+        test.plays(10);
+        send(&test.speakers, &[0], SendFlags::empty()).unwrap();
+        assert_eq!([test.said(), test.said(), test.said()], [(1, Said::Cut), (2, Said::Begun), (2, Said::Spoken)]);
+        assert_eq!([test.kept(), test.kept(), test.kept()], [(1, Kept::No), (2, Kept::Yes), (3, Kept::Yes)]);
+        test.keep(4, "one two three four");
+        test.process.go_on().unwrap();
+        assert_eq!(test.kept(), (4, Kept::Yes));
+        // Nothing is heard of this one, and more than a few do not wait.
+        test.keep(5, "-");
+        assert_eq!(test.kept(), (5, Kept::No));
+        test.keep(5, &"a ".repeat(KEEP_SOUND_MAX));
+        assert_eq!(test.kept(), (5, Kept::TooLong));
+        test.process.waits = Some(Instant::now() + STORAGE);
+        (0..=KEEPS as u32).for_each(|id| test.keep(id, "one"));
+        assert_eq!(test.kept(), (KEEPS as u32, Kept::No));
+        test.process.waits = None;
+        test.process.go_on().unwrap();
+        (0..KEEPS as u32).for_each(|id| assert_eq!(test.kept(), (id, Kept::Yes)));
+        // The shell goes with one on its way, which nobody waits for then.
+        test.keep(6, "six");
+        test.process.go_on().unwrap();
+        test.shell = ShellEnd::pair().unwrap().0;
+        test.process.go_on().unwrap();
+        assert!(test.process.making.is_none() && test.process.keeps.is_empty());
     }
 
     #[test]
@@ -492,8 +716,8 @@ mod tests {
         for id in [1, 2] {
             let shell = conduit(SHELL);
             assert!(matches!(conduit("notes").recv(), Err(Error::Closed)), "another app gets nothing");
-            shell.send(&ToSpeaker::Say { id, voice: Voice::Plain, text: text("a try") }).unwrap();
-            assert_eq!(shell.recv().unwrap(), FromSpeaker { id, said: Said::Refused });
+            shell.send(&ToSpeaker::Say { id, what: what("a try") }).unwrap();
+            assert_eq!(shell.recv().unwrap(), FromSpeaker::Said { id, said: Said::NotKept });
         }
         system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         assert!(process.join().unwrap().is_ok());
