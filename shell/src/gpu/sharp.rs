@@ -135,6 +135,11 @@ impl Covers {
         Some(Covers { ends, planes })
     }
 
+    /// How much of what the eye sees that is, of 1.
+    pub fn share(&self) -> f32 {
+        self.ends.iter().map(|[from, to]| (to - from) / 2.0).product()
+    }
+
     /// The pixels that it is on, of the eye's part of a screen, which begins there and has this width and height.
     pub fn on(&self, [left, width, height]: [u32; 3]) -> vk::Rect2D {
         let along = |[from, to]: [f32; 2], size: u32| {
@@ -196,6 +201,7 @@ mod tests {
         let vk::Rect2D { offset, extent } = covers.on([1000, 1000, 500]);
         assert_eq!([offset.x, offset.y], [1555, 214]);
         assert_eq!([extent.width, extent.height], [160, 72]);
+        assert!((covers.share() - 160.0 * 72.0 / 500_000.0).abs() < 1e-3);
         // One further up is nearer the top.
         assert_eq!(of(0.5, [1.0, 1.0, -4.0]).unwrap().on([0, 1000, 500]).offset.y, 142);
         // To the edge of what is seen, and past it.
