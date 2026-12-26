@@ -233,9 +233,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   smaller levels keep thin lines calm, also as they are seen aslant.
 - **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
   ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. What is in the sky
-  stays. All rests under a finger, while the world goes elsewhere, and with the shell's floor in the world; and if the
-  user wants no motion, as the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
+  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse. Where no view can be read,
+  it does so about a picture on a screen: the one in view that looks largest as the world comes to rest, and that one
+  until it is gone or looks small, also as the app gives it another picture. What is in the sky stays. All rests under a
+  finger, while the world goes elsewhere, and with the shell's floor in the world; and if the user wants no motion, as
+  the system says, or `Settings::sways`. In glasses the eyes see it, and nothing sways.
 - **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
   origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
   by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
@@ -853,12 +855,19 @@ once it has let us in: a wrong one is never kept. A request that fails says why.
 is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
-**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3 alone; one that
-offers WPA2 too is joined with that. Whoever records a handshake of WPA2 can try passwords on it for
-as long as they like. With the exchange each try takes one with us or the access point. It makes the
-handshake's key, new each time. The access point's orders, such as to leave, are proven with a key of
-their own then. It needs a driver that leaves the exchange to us, and an access point with the newer
-way to use the password (hash to element): how long the older one takes tells of the password.
+**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has
+WPA2 too and the radio can't do WPA3, it is joined with that. If the exchange fails, WPA2 isn't tried
+at that access point, and the log says so: whoever records a handshake of WPA2 can try passwords on it
+for as long as they like. With the exchange each try takes one with us or the access point. It makes
+the handshake's key, new each time. The access point's orders, such as to leave, are proven with a key
+of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
+access point with the newer way to use the password (hash to element): how long the older one takes
+tells of the password.
+
+An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
+and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
+Query). If five questions in a second get no answer, the connection has ended. If it does know us, such
+goodbyes change nothing for 10 s.
 
 **The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
 makes the keys. Until it is done the kernel lets nothing else through, and the link counts as

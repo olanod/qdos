@@ -24,7 +24,7 @@ use rustix::{
 use tokio::{
     io::unix::AsyncFd,
     sync::{OwnedMutexGuard, mpsc, oneshot},
-    task::spawn_blocking,
+    task::{JoinSet, spawn_blocking},
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
@@ -54,6 +54,9 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 const SENT: Duration = Duration::from_millis(200);
 /// How long the kernel may take to end a connection.
 const DISCONNECT: Duration = Duration::from_secs(2);
+/// How long goodbyes without proof change nothing, once the access point has shown that it still
+/// knows us: anyone can send them, as often as they like.
+const KNOWN: Duration = Duration::from_secs(10);
 /// How long the process may take for a frame.
 const REPLY: Duration = Duration::from_secs(5);
 /// What it did if it answers something else.
@@ -114,6 +117,9 @@ async fn stay(
 ) -> io::Result<Infallible> {
     let (ours, theirs) = (parse_mac(&info.mac)?, to.address);
     let nl80211 = Nl80211::of(info.index).await?;
+    if way(&network) == Way::Wpa3 && !nl80211.has_wpa3().await? {
+        return Err(io::Error::new(ErrorKind::Unsupported, "its radio can't do WPA3, or not as we do"));
+    }
     // It was taken down after another network, and a socket of an interface that is down fails.
     set_link_up(info.index).await?;
     // Both before we connect, so that nothing is missed.
@@ -198,14 +204,47 @@ impl Connection<'_> {
         self.nl80211.connect(&self.network.name, &to, way(&self.network)).await?;
         timeout(CONNECT, self.connected()).await.map_err(|_| silent())??;
         let deadline = Instant::now() + HANDSHAKE;
+        // Asks the access point whether it still knows us, one at a time.
+        let (mut asks, mut asked) = (JoinSet::new(), false);
         loop {
             tokio::select! {
-                change = self.changes.next() => return Err(self.ended(change?)),
+                change = self.changes.next() => match change? {
+                    Change::Unproven if asks.is_empty() => {
+                        asks.spawn(self.ask_whether_known(asked));
+                        asked = true;
+                    }
+                    Change::Unproven => {}
+                    change => return Err(self.ended(change)),
+                },
+                Some(known) = asks.join_next() => {
+                    if !known.map_err(io::Error::other)? {
+                        return Err(io::Error::other("the access point does not know us any more"));
+                    }
+                }
                 frame = receive(&self.frames, &self.ours, &self.theirs) => self.answer(frame?).await?,
                 () = sleep_until(deadline), if self.since.is_none() => {
                     return Err(unfinished(way(&self.network), "the handshake took too long"));
                 }
             }
+        }
+    }
+
+    /// Whether the access point still knows us, after a goodbye without proof. If it does, that is
+    /// told after `KNOWN`. The log says it once, not when it was `asked` before.
+    fn ask_whether_known(&self, asked: bool) -> impl Future<Output = bool> + use<> {
+        let (nl80211, interface, ours, theirs) = (self.nl80211.clone(), self.info.name.clone(), self.ours, self.theirs);
+        async move {
+            let what = match nl80211.is_known_to(&theirs, &ours).await {
+                Ok(false) => return false,
+                Ok(true) => "but the access point still knows us".to_owned(),
+                Err(e) => format!("and the access point can't be asked: {e}"),
+            };
+            match asked {
+                false => info!("{interface}: a goodbye came without proof, {what}"),
+                true => debug!("{interface}: a goodbye came without proof again, {what}"),
+            }
+            sleep(KNOWN).await;
+            true
         }
     }
 
@@ -244,7 +283,7 @@ impl Connection<'_> {
                 match self.changes.next().await? {
                     Change::Exchanged(frame) => break Joining::Exchange(frame),
                     // One before this one.
-                    Change::Ended(_) => {}
+                    Change::Ended(_) | Change::Unproven => {}
                     Change::Refused(None) if message.starts_with(&CONFIRM.to_le_bytes()) => {
                         let why = "the access point does not answer the last message of WPA3's exchange";
                         return Err(io::Error::other(format!("{why}: the password may be wrong")));
@@ -278,7 +317,7 @@ impl Connection<'_> {
                 Change::Refused(Some(status)) => io::Error::other(format!("the access point refused it (status {status})")),
                 Change::Refused(None) => silent(),
                 // One before this one.
-                Change::Ended(_) | Change::Exchanged(_) => continue,
+                Change::Ended(_) | Change::Exchanged(_) | Change::Unproven => continue,
             });
         }
     }
