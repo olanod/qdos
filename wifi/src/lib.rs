@@ -90,8 +90,9 @@ pub struct Join {
 impl Join {
     /// None if the elements don't say how the network is secured.
     pub fn handshake(self) -> Option<Handshake> {
-        let mut rsn = elements(&self.elements).filter(|(kind, _)| *kind == RSN);
-        let announced = rsn.next().map(|(kind, body)| [&[kind, body.len() as u8], body].concat())?;
+        let first = |wanted| elements(&self.elements).find(|(kind, _)| *kind == wanted);
+        let whole = |(kind, body): (u8, &[u8])| [&[kind, body.len() as u8], body].concat();
+        let announced = [first(RSN).map(whole)?, first(RSNX).map(whole).unwrap_or_default()].concat();
         Some(Handshake::new(self.key, self.ours, self.theirs, announced, self.nonce))
     }
 }
@@ -100,8 +101,8 @@ impl Join {
 pub const FRAME_MAX: usize = 2 << 10;
 
 impl Message for Joining {
-    /// The kind, and the longer one: the key, two addresses, the elements and a nonce.
-    const MAX_LEN: usize = 1 + 32 + 2 * size_of::<Address>() + 2 + ELEMENTS_MAX + size_of::<Nonce>();
+    /// The kind, and the longer one: the key and its way, two addresses, the elements and a nonce.
+    const MAX_LEN: usize = 1 + 32 + 1 + 2 * size_of::<Address>() + 2 + ELEMENTS_MAX + size_of::<Nonce>();
 }
 
 /// What to do about a frame, or why it isn't taken.
@@ -109,13 +110,15 @@ impl Message for Joining {
 pub struct Reply(pub Result<Step, Refused>);
 
 impl Message for Reply {
-    /// Which it is, the answer, whose length takes a byte, and both keys, if there are any.
-    const MAX_LEN: usize = 1 + 1 + wpa2::ANSWER_MAX + 1 + size_of::<Key>() + 1 + size_of::<GroupKey>();
+    /// Which it is, the answer, whose length takes up to 2 bytes, and the keys, if there are any.
+    const MAX_LEN: usize = 1 + 2 + wpa2::ANSWER_MAX + 1 + size_of::<Key>() + 2 * (1 + size_of::<GroupKey>());
 }
 
 /// The kinds of the elements that are read.
 const SSID: u8 = 0;
 const RSN: u8 = 48;
+/// More of how it is secured: whether WPA3 can take the newer way from the password to a point.
+const RSNX: u8 = 244;
 
 /// In the RSN element: AES-CCMP, and a password as WPA2 has it.
 const CCMP: [u8; 4] = [0x00, 0x0f, 0xac, 4];

@@ -8,7 +8,7 @@ use tokio::{
     time::timeout,
 };
 use wifi::{Entry, Name};
-use wpa2::{Address, GroupKey, Key, RSN};
+use wpa2::{Address, GroupKey, Key, Way};
 
 use crate::{
     hw::{link, recv},
@@ -69,7 +69,7 @@ const BSS_SIGNAL: u16 = 7;
 /// The bit of the capabilities that says that no frame goes in the clear.
 const PRIVACY: u16 = 1 << 4;
 
-/// What we join with: WPA2, AES-CCMP and a password, as `wpa2::RSN` tells the access point.
+/// What we join with: WPA2, AES-CCMP and a password, as `Way::elements` tells the access point.
 const WPA2: u32 = 2;
 const CCMP: u32 = 0x000f_ac04;
 const PSK: u32 = 0x000f_ac02;
@@ -160,7 +160,7 @@ impl Nl80211 {
             attr(SSID, name.as_ref()),
             attr(MAC, &to.address),
             attr(WIPHY_FREQ, &to.frequency.to_ne_bytes()),
-            attr(IE, &RSN),
+            attr(IE, Way::Wpa2.elements()),
             attr(PRIVATE, &[]),
             attr(CONTROL_PORT, &[]),
             attr(WPA_VERSIONS, &WPA2.to_ne_bytes()),

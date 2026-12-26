@@ -1,5 +1,7 @@
 use std::os::fd::AsFd;
 
+use wpa2::Way;
+
 use super::*;
 
 /// The RSN element's body of an access point that offers the ciphers `to_all` and `to_one`
@@ -163,7 +165,8 @@ fn an_answer_with_no_name_of_a_network_is_refused() {
     }
 }
 
-/// The longest messages are as long as they may be, and the handshake gets the RSN element whole.
+/// The longest messages are as long as they may be, and the handshake gets the elements that tell
+/// how the network is secured whole.
 #[test]
 fn what_joining_needs_fits_its_messages() {
     let (system, joiner) = SystemJoinEnd::pair().unwrap();
@@ -176,8 +179,8 @@ fn what_joining_needs_fits_its_messages() {
     system.send(&Joining::Frame { frame: vec![0xff; FRAME_MAX], nonce: [0xff; 32] }).unwrap();
     assert!(matches!(joiner.recv().unwrap(), Joining::Frame { frame, .. } if frame.len() == FRAME_MAX));
 
-    let group = GroupKey { index: 3, key: [0xff; 16], count: [0xff; 6] };
-    let keys = wpa2::Keys { pair: Some([0xff; 16]), group: Some(group) };
+    let group = || Some(GroupKey { index: 3, key: [0xff; 16], count: [0xff; 6] });
+    let keys = wpa2::Keys { pair: Some([0xff; 16]), group: group(), orders: group() };
     let step = Step { answer: vec![0xff; wpa2::ANSWER_MAX], keys };
     joiner.send(&Reply(Ok(step))).unwrap();
     assert!(system.recv().unwrap().0.unwrap().keys.pair.is_some());
@@ -187,5 +190,5 @@ fn what_joining_needs_fits_its_messages() {
     let mut first = [0; 99];
     first[..7].copy_from_slice(&[2, 3, 0, 95, 2, 0, 0x8a]);
     let answer = network(elements).handshake().unwrap().receive(&first, [0; 32]).unwrap().answer;
-    assert_eq!(answer.len(), wpa2::ANSWER_MAX);
+    assert!(answer.ends_with(Way::Wpa2.elements()));
 }
