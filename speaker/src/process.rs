@@ -7,6 +7,7 @@ use std::{
     io::{self, ErrorKind},
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
+    process::ExitCode,
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
@@ -55,9 +56,10 @@ pub enum Through {
 }
 
 /// Runs until the system stops, over `connection`, which the system gave the app, or the window of a desktop
-/// in its place. The model is in the folder `models`. Fails as the connection does, or the conduit of a shell
-/// that runs.
-pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<(), qdos::Error> {
+/// in its place. The model is in the folder `models`. Once the shell closes its conduit, as it does when it ends or
+/// takes this for hanging, it asks to be started afresh ([`qdos::RESTART`]): only then is there another conduit for
+/// sure. Fails as the connection does, or the conduit of a shell that runs.
+pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<ExitCode, qdos::Error> {
     let system = System::connect(connection)?;
     system.ready()?;
     let (open, on_a_device): (Open, bool) = match through {
@@ -77,11 +79,15 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<(),
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
             if matches!(update, Update::Event(Event::System(system::Event::Stopping))) {
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             process.update(update);
         }
-        process.go_on()?;
+        match process.go_on() {
+            Ok(()) => {}
+            Err(Error::Closed) => return Ok(ExitCode::from(qdos::RESTART)),
+            Err(error) => return Err(io::Error::other(format!("the shell's conduit: {error}")).into()),
+        }
     }
 }
 
@@ -188,33 +194,22 @@ impl Process {
             // They all come again. One that plays goes on.
             Update::Lagged => self.streams.clear(),
             Update::Conduit { app, socket, .. } if &*app == SHELL => {
-                self.leave();
+                // What the one before wanted goes with it.
+                (self.speech, self.making) = (None, None);
+                self.keeps.clear();
+                self.maker.forget();
                 self.shell = SpeakerEnd::try_from(socket).inspect_err(|error| eprintln!("the conduit: {error}")).ok();
             }
             _ => {}
         }
     }
 
-    /// Does all there is to do for the shell. Fails if its conduit does while the shell runs: there is
-    /// another only once this process starts anew.
-    fn go_on(&mut self) -> io::Result<()> {
+    /// Does all there is to do for the shell. Fails as its conduit does.
+    fn go_on(&mut self) -> Result<(), Error> {
         self.maker.seen();
-        match self.asked().and_then(|()| self.speak()).and_then(|()| self.keep()) {
-            Ok(()) => Ok(()),
-            // The next one comes with a conduit of its own.
-            Err(Error::Closed) => {
-                self.leave();
-                Ok(())
-            }
-            Err(error) => Err(io::Error::other(format!("the shell's conduit: {error}"))),
-        }
-    }
-
-    /// The shell has gone.
-    fn leave(&mut self) {
-        (self.speech, self.shell, self.making) = (None, None, None);
-        self.keeps.clear();
-        self.maker.forget();
+        self.asked()?;
+        self.speak()?;
+        self.keep()
     }
 
     /// Takes what the shell asked.
@@ -549,12 +544,23 @@ mod tests {
         test.shell.send(&ToSpeaker::Stop).unwrap();
         test.process.go_on().unwrap();
         assert_eq!(test.shell.try_recv().unwrap(), None, "each has one end");
-        // The shell goes, and what it had said ends with it.
-        test.say(3, "one two three");
+    }
+
+    /// Another shell has none of what the one before wanted.
+    #[test]
+    fn what_a_shell_wanted_goes_with_it() {
+        let mut test = Test::new();
+        test.say(1, "one two three");
+        test.keep(2, "six");
+        test.keep(3, "seven");
         test.plays(10);
-        test.shell = ShellEnd::pair().unwrap().0;
+        let (shell, socket) = sockets();
+        let app = Name::try_from(SHELL.to_owned()).unwrap();
+        test.process.update(Update::Conduit { app, world: false, says: false, socket });
+        test.shell = shell.try_into().unwrap();
         test.process.go_on().unwrap();
-        assert!(test.process.speech.is_none() && test.process.shell.is_none());
+        assert!(test.process.speech.is_none() && test.process.making.is_none() && test.process.keeps.is_empty());
+        assert_eq!(test.shell.try_recv().unwrap(), None);
     }
 
     /// On a device only what is kept is said, there after a restart, too. None is known before the storage is.
@@ -630,12 +636,6 @@ mod tests {
         test.process.waits = None;
         test.process.go_on().unwrap();
         (0..KEEPS as u32).for_each(|id| assert_eq!(test.kept(), (id, Kept::Yes)));
-        // The shell goes with one on its way, which nobody waits for then.
-        test.keep(6, "six");
-        test.process.go_on().unwrap();
-        test.shell = ShellEnd::pair().unwrap().0;
-        test.process.go_on().unwrap();
-        assert!(test.process.making.is_none() && test.process.keeps.is_empty());
     }
 
     #[test]
@@ -700,26 +700,32 @@ mod tests {
     }
 
     #[test]
-    fn it_serves_each_shell_until_the_system_stops() {
-        let (system, app) = sockets();
-        let system = SystemEnd::try_from(system).unwrap();
-        let process = thread::spawn(move || run(app, PathBuf::new(), Through::System));
-        assert_eq!(system.recv().unwrap(), FromUser::Hello { version: VERSION });
-        system.send(&ToUser::Hello { version: VERSION }).unwrap();
-        assert_eq!(system.recv().unwrap(), FromUser::Ready);
-        let conduit = |app: &str| {
-            let (shell, socket) = sockets();
-            let app = Name::try_from(app.to_owned()).unwrap();
-            system.send(&ToUser::Update(Update::Conduit { app, world: false, says: false, socket })).unwrap();
-            ShellEnd::try_from(shell).unwrap()
-        };
-        for id in [1, 2] {
+    fn it_serves_a_shell_until_that_goes_or_the_system_stops() {
+        for stops in [true, false] {
+            let (system, app) = sockets();
+            let system = SystemEnd::try_from(system).unwrap();
+            let process = thread::spawn(move || run(app, PathBuf::new(), Through::System));
+            assert_eq!(system.recv().unwrap(), FromUser::Hello { version: VERSION });
+            system.send(&ToUser::Hello { version: VERSION }).unwrap();
+            assert_eq!(system.recv().unwrap(), FromUser::Ready);
+            let conduit = |app: &str| {
+                let (shell, socket) = sockets();
+                let app = Name::try_from(app.to_owned()).unwrap();
+                system.send(&ToUser::Update(Update::Conduit { app, world: false, says: false, socket })).unwrap();
+                ShellEnd::try_from(shell).unwrap()
+            };
             let shell = conduit(SHELL);
             assert!(matches!(conduit("notes").recv(), Err(Error::Closed)), "another app gets nothing");
-            shell.send(&ToSpeaker::Say { id, what: what("a try") }).unwrap();
-            assert_eq!(shell.recv().unwrap(), FromSpeaker::Said { id, said: Said::NotKept });
+            shell.send(&ToSpeaker::Say { id: 1, what: what("a try") }).unwrap();
+            assert_eq!(shell.recv().unwrap(), FromSpeaker::Said { id: 1, said: Said::NotKept });
+            let ends = if stops {
+                system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
+                ExitCode::SUCCESS
+            } else {
+                drop(shell);
+                ExitCode::from(qdos::RESTART)
+            };
+            assert_eq!(process.join().unwrap().unwrap(), ends);
         }
-        system.send(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
-        assert!(process.join().unwrap().is_ok());
     }
 }
