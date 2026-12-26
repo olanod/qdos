@@ -157,6 +157,11 @@ impl Window {
         self.backdrop.as_ref().filter(|_| self.has_world)?.again()
     }
 
+    /// Whether the world sways, as [`Backdrop::sways`] says.
+    pub fn sways(&self) -> bool {
+        self.backdrop.as_ref().is_some_and(|backdrop| self.has_world && backdrop.sways())
+    }
+
     /// Where who looks from a place in the world this way looks on what a screen in it shows ([`Backdrop::looked_on`]).
     pub fn looked_on(&self, look: [[f32; 3]; 2]) -> Option<Looked> {
         Some(self.backdrop.as_ref().filter(|_| self.has_world)?.looked_on(look)?.0)
