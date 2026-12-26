@@ -427,12 +427,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   glasses alone, the keys on the panel have one to speak, where the system can hear and not
   in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
   which stays so for all fields. While they can't speak, as nothing hears any more, these keys
-  keep their place and only have the marker say why. Another takes the text back while there
+  keep their place, and mute it, as Ctrl+Space does then: the marker says so. Another takes the text back while there
   is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
   microphone. From the ask on, until that process says it is closed, the shell shows a marker
   over all else, which also says so for some seconds if the listening ends by anything but the
   user. Where the marker can't be seen, with the display gone, or the window hidden or not in
-  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). No
+  front, nothing listens; the field does again once it can ([voice.rs](../shell/src/voice.rs)). If the
+  process that hears ends, no field listens to the next one until the user picks it anew, and a mute holds. No
   app is told that the user speaks, and nothing said is logged. In a window the same process
   hears, if the window's `Settings` name it. It is started with `desktop` then, and takes the
   microphone that the user chose for their desktop from its sound server, PulseAudio or PipeWire
