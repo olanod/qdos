@@ -34,8 +34,9 @@ pub(super) struct Wifi {
     /// Those told last, first the one that a radio is in, and whether the radio listens for more.
     networks: Vec<Network>,
     listens: bool,
-    /// The one that is being joined; and what to ask for once it is forgotten, if it is joined anew.
-    joins: Option<Name>,
+    /// Each `Join` that is not answered yet: the last is under way, as it has the system end those before. And one to
+    /// ask for once its network is forgotten, which is to replace them.
+    joins: Vec<Asked>,
     then: Option<Asked>,
     /// What shows in place of the menu's first page.
     at: Option<Page>,
@@ -178,7 +179,7 @@ fn says_why(why: Option<Failure>) -> &'static str {
 impl Wifi {
     pub(super) fn new(asks: Sender<Request>) -> Self {
         let (networks, listens) = (Vec::new(), false);
-        Wifi { asks, radios: BTreeMap::new(), networks, listens, joins: None, then: None, at: None, failed: None }
+        Wifi { asks, radios: BTreeMap::new(), networks, listens, joins: Vec::new(), then: None, at: None, failed: None }
     }
 
     /// The radio that the page is about: the first that is connected, or else in a network, or else there.
@@ -262,16 +263,37 @@ impl Wifi {
         self.asks(Asked::List);
     }
 
-    /// Has this one joined, once it is forgotten if it `changed`.
+    /// The `Join` that the user chose last, until it is answered.
+    fn chosen(&self) -> Option<&Asked> {
+        self.then.as_ref().or(self.joins.last())
+    }
+
+    /// The network that is being joined.
+    fn joining(&self) -> Option<&Name> {
+        if let Asked::Join { name, .. } = self.chosen()? { Some(name) } else { None }
+    }
+
+    /// Has this one joined in place of any other, once it is forgotten if it `changed`. The same again does nothing.
     fn joins(&mut self, name: Name, password: Option<Password>, hidden: bool, changed: bool) {
-        self.joins = Some(name.clone());
         let join = Asked::Join { name: name.clone(), password, hidden };
-        if changed {
-            self.then = Some(join);
-            self.asks(Asked::Forget(name));
-        } else {
-            self.asks(join);
+        if self.chosen() == Some(&join) {
+            return;
         }
+        if changed {
+            let before = self.then.replace(join);
+            // Else it is being forgotten already.
+            if !matches!(before, Some(Asked::Join { name: of, .. }) if of == name) {
+                self.asks(Asked::Forget(name));
+            }
+        } else {
+            self.then = None;
+            self.asks_to_join(join);
+        }
+    }
+
+    fn asks_to_join(&mut self, join: Asked) {
+        self.joins.push(join.clone());
+        self.asks(join);
     }
 
     /// Does what the user says; whether another page shows then.
@@ -304,7 +326,7 @@ impl Wifi {
                 Some(Page::Changed(form)) => self.at = Some(Page::Joins(form)),
                 at => self.at = at,
             },
-            Message::Rejoin(name) if self.joins.is_none() => self.joins(name, None, false, false),
+            Message::Rejoin(name) => self.joins(name, None, false, false),
             Message::Forget(name) => self.asks(Asked::Forget(name)),
             Message::StartOver => self.asks(Asked::StartOver),
             typed => {
@@ -322,8 +344,7 @@ impl Wifi {
             Message::Password(password) => form.password = password,
             Message::Shows(shows) => form.shows = shows,
             Message::Hides(hides) => form.hides = hides,
-            // Until the one before is answered.
-            Message::Join if self.joins.is_none() => {
+            Message::Join => {
                 let (hides, changed) = (form.hides, form.changed);
                 match form.typed() {
                     Ok((name, password)) => self.joins(name, Some(password), hides, changed),
@@ -344,22 +365,25 @@ impl Wifi {
             self.networks.iter_mut().filter(|network| network.name == *name).for_each(|network| network.known = false);
             self.networks.retain(|of| of.known || of.strength.is_some() || joined.as_ref() == Some(&of.name));
         }
+        let at = self.joins.iter().position(|join| *join == asked);
+        if let Some(at) = at {
+            self.joins.remove(at);
+        }
         let name = match asked {
             Asked::List => {
                 self.listens = false;
                 None
             }
-            Asked::Join { name, .. } => {
-                self.joins = None;
-                Some(name)
-            }
+            // The user chose another since.
+            Asked::Join { .. } if self.then.is_some() || at.is_some_and(|at| at < self.joins.len()) => return false,
+            Asked::Join { name, .. } => Some(name),
             Asked::Forget(name) => {
-                if let Some(join) = self.then.take_if(|_| self.joins.as_ref() == Some(&name)) {
-                    if matches!(reply, Reply::Ok) {
-                        self.asks(join);
-                        return false;
-                    }
-                    self.joins = None;
+                let is_of = |join: &mut Asked| matches!(join, Asked::Join { name: of, .. } if *of == name);
+                if let Some(join) = self.then.take_if(is_of)
+                    && matches!(reply, Reply::Ok)
+                {
+                    self.asks_to_join(join);
+                    return false;
                 }
                 Some(name)
             }
@@ -425,7 +449,7 @@ impl Wifi {
     /// The menu's row for it, if there is a radio.
     pub(super) fn row(&self) -> Option<Built> {
         let connected = self.is_connected()?;
-        let status = match (&self.joins, self.joined()) {
+        let status = match (self.joining(), self.joined()) {
             (Some(name), _) => format!("Joining {}", shown(name)),
             (None, Some(name)) if connected => shown(name),
             (None, None) if !connected => "Not connected".into(),
@@ -483,7 +507,7 @@ impl Wifi {
         };
         let has_password = has_password(*security);
         let about = match security {
-            _ if self.joins.as_ref() == Some(name) => "Joining …".into(),
+            _ if self.joining() == Some(name) => "Joining …".into(),
             _ if joined => self.says_joined().into(),
             _ if *known => format!("{heard}, saved"),
             Security::Open => "Open: can't be joined yet".into(),
@@ -539,7 +563,7 @@ impl Wifi {
 
     /// `page`, and under it what is on its way, or what went wrong, and the way out of that.
     fn why(&self, page: NodeBuilder<super::Message>) -> NodeBuilder<super::Message> {
-        let page = match &self.joins {
+        let page = match self.joining() {
             Some(name) => page.child(muted(format!("Joining {} …", shown(name)))),
             None => page,
         };
@@ -628,7 +652,7 @@ mod tests {
         for (typed, reply) in [("seven brown hens", Reply::Wifi(Failure::WrongPassword)), ("seven red hens", Reply::Ok)]
         {
             told(&mut page, Message::Password(typed.into()));
-            // The second before the first is answered is none.
+            // The same again before the first is answered is none.
             told(&mut page, Message::Join);
             told(&mut page, Message::Join);
             let join = join("Upstairs", Some(typed), false);
@@ -723,6 +747,49 @@ mod tests {
             assert!(matches!(&page.wifi.at, Some(Page::Joins(form)) if form.password == "seven"));
             assert_eq!(page.wifi.failed.is_some_and(|(_, text)| text.starts_with("Upstairs: ")), failed);
         }
+    }
+
+    /// Another network can be chosen while one is joined, and then the first again. What comes of one that was
+    /// replaced shows nowhere, but that of the last does. The same twice is asked for once.
+    #[test]
+    fn another_network_is_joined_in_place_of_the_one_before() {
+        let (mut page, asks) = listed(["Upstairs", "Workshop"].map(|name| network(name, Security::Wpa2, true)).to_vec());
+        let [upstairs, workshop] = ["Upstairs", "Workshop"].map(|name| join(name, None, false));
+        for name in ["Upstairs", "Upstairs", "Workshop", "Upstairs"] {
+            told(&mut page, Message::Picks(named(name)));
+            told(&mut page, Message::Rejoin(named(name)));
+        }
+        assert_eq!(asked(&asks), [upstairs.clone(), workshop.clone(), upstairs.clone()]);
+        for replaced in [upstairs.clone(), workshop] {
+            replied(&mut page, replaced, Reply::Refused);
+            assert_eq!((page.wifi.joining(), page.wifi.failed.is_none()), (Some(&named("Upstairs")), true));
+        }
+        replied(&mut page, upstairs, Reply::Wifi(Failure::NoAnswer));
+        assert_eq!((page.wifi.joining(), page.wifi.failed.is_some()), (None, true));
+    }
+
+    /// One that is forgotten first takes the place of another at once, and is not joined after that if another took its
+    /// own meanwhile. Joined again with another password it is still forgotten once.
+    #[test]
+    fn a_network_that_is_forgotten_first_is_replaced_too() {
+        let (mut page, asks) = listed(["Upstairs", "Workshop"].map(|name| network(name, Security::Wpa2, true)).to_vec());
+        let (upstairs, forget) = (join("Upstairs", None, false), Asked::Forget(named("Workshop")));
+        told(&mut page, Message::Rejoin(named("Upstairs")));
+        page.wifi.at = Some(Page::Joins(Form { changed: true, ..Form::of(named("Workshop")) }));
+        for typed in ["seven brown hens", "seven red hens"] {
+            told(&mut page, Message::Password(typed.into()));
+            told(&mut page, Message::Join);
+            told(&mut page, Message::Join);
+        }
+        assert_eq!(asked(&asks), [upstairs.clone(), forget.clone()]);
+        replied(&mut page, upstairs.clone(), Reply::Wifi(Failure::NoAnswer));
+        assert_eq!((page.wifi.joining(), page.wifi.failed.is_none()), (Some(&named("Workshop")), true));
+        told(&mut page, Message::Rejoin(named("Upstairs")));
+        assert_eq!(asked(&asks), [upstairs]);
+        replied(&mut page, forget, Reply::Ok);
+        assert_eq!((page.wifi.joining(), page.wifi.failed.is_none()), (Some(&named("Upstairs")), true));
+        // The networks anew, and nothing else.
+        assert_eq!(asked(&asks), [Asked::List]);
     }
 
     /// What brings a page is not pressed on it, too, by its second press: Forget stands where the network did. Going
@@ -884,7 +951,7 @@ mod tests {
                 ];
                 for at in ats {
                     page.wifi.at = Some(at);
-                    page.wifi.joins = joins.then(|| named(&long));
+                    page.wifi.joins = joins.then(|| join(&long, None, false)).into_iter().collect();
                     // As `told` has it: that is about no one network.
                     let of = if why == Failure::Damaged { String::new() } else { format!("{long}: ") };
                     page.wifi.failed = Some((Some(why), format!("{of}{}", says_why(Some(why)))));

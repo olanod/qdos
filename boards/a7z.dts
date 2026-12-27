@@ -224,6 +224,18 @@
 	status = "okay";
 };
 
+/* The header's pins 3 and 5, with pull-ups on the board, where a PiSugar 3 sits if the board is on one. */
+&i2c7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7_pj_pins>;
+	status = "okay";
+
+	battery@57 {
+		compatible = "pisugar,pisugar3";
+		reg = <0x57>;
+	};
+};
+
 &mixer0 {
 	status = "okay";
 };

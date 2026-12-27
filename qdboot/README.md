@@ -144,7 +144,7 @@ optional = true
 An app's name is up to 32 of `a-z`, `0-9` and `-`, from a letter. The grants are a
 fixed set (`qdos::apps::Grant`): `display`, the displays' events and a lease of
 each card; `input`, the input events and a descriptor of each device; `power`, Shutdown
-and Reboot; `network`, the system's network: an app has none without it;
+and Reboot, and how the battery is; `network`, the system's network: an app has none without it;
 `gpu`, the GPUs' render nodes; `glasses`, a file of each glasses' USB
 device; `microphone` and `speaker`, the files of the sound streams that record, and of
 those that play; `world`, to show a 3D world behind the panels: the shell draws it for the

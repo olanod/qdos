@@ -33,7 +33,7 @@ use std::{collections::BTreeMap, mem, ops::Range};
 use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, Weight, glyph, height,
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Swipe, Target, Way, Weight, glyph, height,
     kinds::{IN_HAND, OVER},
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
@@ -133,6 +133,8 @@ pub struct Level {
     /// Where scrolls show, each after the one it is in, and of one that goes across whether it has more to its
     /// left and to its right.
     scrolls: Vec<(Rect, NodeId, Option<[bool; 2]>)>,
+    /// Where nodes show that are told of swipes, and of which, each after those it is in.
+    swipes: Vec<(Rect, NodeId, Vec<Swipe>)>,
 }
 
 impl Level {
@@ -144,6 +146,11 @@ impl Level {
     /// Where its scrolls across show, and whether each has more to its left and to its right.
     pub fn across(&self) -> impl Iterator<Item = (Rect, [bool; 2])> {
         self.scrolls.iter().filter_map(|&(rect, _, more)| Some((rect, more?)))
+    }
+
+    /// Where the app is told of swipes, and of which.
+    pub fn swipes(&self) -> impl Iterator<Item = (Rect, &[Swipe])> {
+        self.swipes.iter().map(|(rect, _, swipes)| (*rect, &swipes[..]))
     }
 }
 
@@ -249,6 +256,13 @@ impl View {
         };
         let scroll = self.levels.iter().rev().find_map(|level| level.scrolls.iter().rfind(goes));
         scroll.map(|&(_, node, _)| node)
+    }
+
+    /// The innermost node that is told of this `swipe` of those `at` this point of the panel.
+    pub(crate) fn swiped(&self, at: [f32; 2], swipe: Swipe) -> Option<NodeId> {
+        let is_told = |(rect, _, swipes): &&(Rect, NodeId, Vec<Swipe>)| contains(rect, at) && swipes.contains(&swipe);
+        let node = self.levels.iter().rev().find_map(|level| level.swipes.iter().rfind(is_told));
+        node.map(|&(_, node, _)| node)
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
@@ -859,10 +873,14 @@ impl Drawing<'_> {
         if !stand.answers() {
             level.hits.clear();
             level.scrolls.clear();
+            level.swipes.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
         } else if matches!(stand.over, Some(Over::Beside(_))) {
             // It would stay open, unseen, once what it is beside is scrolled away.
-            self.view.levels.iter_mut().for_each(|under| under.scrolls.clear());
+            for under in &mut self.view.levels {
+                under.scrolls.clear();
+                under.swipes.clear();
+            }
         }
         self.view.levels.push(level);
     }
@@ -1007,6 +1025,11 @@ impl Drawing<'_> {
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             // Nothing in it can be pressed.
             let shows = shown.filter(|_| peeks.is_none());
+            if let Some((node, swipes)) = item.node.and_then(|node| layout.swipes.get_key_value(&node))
+                && let Some(rect) = shows
+            {
+                self.pen.level.swipes.push((rect, *node, swipes.clone()));
+            }
             let holds = target.is_some() || covers;
             if let Some(rect) = shown.filter(|_| holds || item.disabled) {
                 self.pen.level.hits.push((rect, within.target));
