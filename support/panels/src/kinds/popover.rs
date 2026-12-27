@@ -1,6 +1,6 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
-//! take it away; and a tooltip's while the focus is on the trigger. The × is beside the first
+//! take it away, as a press beside it does; and a tooltip's while the focus is on the trigger. The × is beside the first
 //! of what a column has in it, and the rest is as wide as the popover. One with tabs has none (`tabbed`).
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
@@ -157,6 +157,22 @@ mod tests {
             app.kept.focus_on(around(&app.layout, on).target());
             assert_eq!(app.key(Key::Escape), Some(dismissed), "{on}");
         }
+    }
+
+    /// A press beside a popover dismisses it, but not one on it where nothing is to press, nor one while a menu is open,
+    /// which that closes.
+    #[test]
+    fn a_press_beside_dismisses_it() {
+        let menu = || view::menu("Tools", vec![MenuItem::item("Plane")], |_| Did::Mend);
+        let mut app = Used::new(|| view::column().child(page(popover(true))).child(menu()));
+        let corner = [WIDTH, HEIGHT].map(|side| side - 2.0);
+        let on = rect_of(&app.layout, "It is loose.")[0];
+        assert_eq!((app.beside(corner), app.beside(on)), (Some(Did::Close), None));
+        app.select(around(&app.layout, "Tools").target());
+        assert_eq!(app.beside(corner), None);
+        app.select(None);
+        assert_eq!(app.beside(corner), Some(Did::Close));
+        assert_eq!(Used::new(|| page(popover(false))).beside(corner), None);
     }
 
     /// A tooltip shows while the focus is on its trigger, and the gaze goes through it.

@@ -233,6 +233,11 @@ impl View {
         hit.and_then(|&(_, target)| target)
     }
 
+    /// Whether anything over the panel is `at` this point of it, as an open popover.
+    pub(crate) fn is_over(&self, at: [f32; 2]) -> bool {
+        self.levels.iter().skip(1).any(|level| level.hits.iter().any(|(rect, _)| contains(rect, at)))
+    }
+
     /// Whether `target` shows as more than a pill does: as all that is seen of a page at its scroll's side.
     pub fn is_page(&self, target: Target) -> bool {
         self.pages.contains(&target)

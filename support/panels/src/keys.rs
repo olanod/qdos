@@ -346,6 +346,17 @@ impl Layout {
         self.key(view, kept, Key::Select)
     }
 
+    /// What a press `at` this point of the panel, where nothing is to press, sends the app if it is beside the popover that
+    /// shows there: that it is to be taken away. If something of the view's own is open it only closes that ([`select`](Layout::select)).
+    pub fn beside(&self, view: &View, kept: &Kept, at: [f32; 2]) -> Option<UiEvent> {
+        if kept.holds_line() || kept.any_opened() || view.is_over(at) {
+            return None;
+        }
+        let live = self.live(&self.stands(kept).0);
+        let popover = live.into_iter().rev().find(|(_, item)| item.over == Some(Over::Beside(While::There)))?;
+        Press::new(popover.1.node?, Part::Whole, Does::Dismiss).event(None)
+    }
+
     /// Whether an Escape does anything: whether there is something to end, to close or to go back from.
     pub fn goes_back(&self, view: &View, kept: &Kept) -> bool {
         kept.holds_line() || kept.is_at_work() || kept.any_opened() || self.back(view, kept).is_some()
