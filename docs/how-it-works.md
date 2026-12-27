@@ -466,11 +466,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
   An app that may have a world can give the menu a place in its own main menu
-  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign, which the shell draws, and a press there
-  opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its app says
-  opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the user for
-  2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a place
-  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
+  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, which the shell draws, and a press
+  there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
+  app says opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the
+  user for 2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a
+  place showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
   sound is muted, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
