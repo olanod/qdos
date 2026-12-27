@@ -225,10 +225,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   a clip is a way along which a user pushes something. One clip goes over into the next in 0.3 s, and one named
   meanwhile waits for that. What repeats begins at another moment for each thing. No world is made for it: the GPU
   has the corners of each part in the part's own frame, and each frame's buffer has where the parts are, an instance
-  for each. As its place or its body changes,
-  and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
-  as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
-  its shade, is as it rests, but how far it reaches is by all its clips.
+  for each. As its place or its body changes, and with that the world, a thing goes on from where it is, by its node.
+  What it is to play in another body begins as that is whole: until then the last one goes on in what it played. What
+  is reckoned of a thing, its detail and its shade, is as it rests, but how far it reaches is by all its clips.
 - **A thing's screen shows a small view** if its app names one with the thing, in the same document
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them

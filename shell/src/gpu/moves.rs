@@ -170,6 +170,8 @@ impl Moves {
         // How long the last is over, as far as it is.
         let over = last.and_then(|last| match last.of(model) {
             Some(clip) if clip.repeats || last.through < 1.0 => None,
+            // Let go past its end it is over only now.
+            Some(_) if last.held.is_some() => Some(Duration::ZERO),
             Some(clip) => Some(length(clip).mul_f64(last.through - 1.0)),
             None => Some(Duration::ZERO),
         });
@@ -492,7 +494,7 @@ pub(crate) mod tests {
         assert_eq!(moves.layers.len(), 2);
     }
 
-    /// Held at a place it is there from the first, and at rest. It goes to the next softly in its time, forwards or back,
+    /// Held at a place it is there from the first, at rest. It goes to the next softly in its time, forwards or back,
     /// and what is before the start of a clip or after its end is at that.
     #[test]
     fn it_goes_to_a_place_in_its_clip() {
@@ -586,6 +588,24 @@ pub(crate) mod tests {
             assert!(moves.layers.len() == 1 && moves.layers[0].clip.as_deref() == Some(clip));
         }
         assert!(!moves.goes_on(&model));
+    }
+
+    /// Let go before its start a clip plays from there, and past its end what is after it begins, both without a jump
+    /// however long it was held.
+    #[test]
+    fn what_is_held_past_an_end_is_let_go_at_that() {
+        for (place, then, rights) in [(-3.0, "", [0.0, 0.2, 0.4]), (1.2, "none such", [2.0, 1.8660254, 1.5])] {
+            let (model, mut moves) = (model(), Moves::default());
+            let both = |at| Plays { at, ..plays("bow", then, 0) };
+            for seconds in [0.0, 1.0] {
+                right(&mut moves, &model, &both(Some((place, Duration::ZERO))), seconds);
+            }
+            assert!(!moves.goes_on(&model));
+            for (after, expected) in [0.0, 0.05, 0.1].into_iter().zip(rights) {
+                let right = right(&mut moves, &model, &both(None), 60.0 + after);
+                assert!(near(right, expected), "{place} {after}: {right}");
+            }
+        }
     }
 
     /// Things that play the same are not all at the same moment of it.

@@ -388,14 +388,15 @@ impl<M> Thing<M> {
     }
 
     /// It doesn't play its clip, but goes to this `place` in it and stays there: 0 is the clip's start, and 1 its end.
-    /// It goes softly, forwards or back, and takes so long. If another place is named meanwhile, it goes on to that from
-    /// where it is, as fast as it was; and where it is too fast to stop there in time, it is there sooner. Without any
-    /// time it follows: it is there in a few frames, as under the finger of a user who [`pulled`] at it. As it first
-    /// shows it is there at once.
+    /// It goes softly, forwards or back, and takes so long, up to the most of [`TIMES`]. If another place is named
+    /// meanwhile, it goes on to that from where it is, as fast as it was: so it may first go on the other way for a
+    /// moment, and where it is too fast to stop there in time, it is there sooner. Without any time it follows: it is
+    /// there in a few frames, as under the finger of who [`pulled`] at it. As it first shows it is there at once.
     ///
     /// So it moves without another pose, for which its world would be made anew. A clip that repeats is a ring: 1.25 is
     /// where 0.25 is, but a whole round further on. A thing that played goes the shorter way round to its first place,
-    /// and once none is named it plays on from where it is. What is to come [`then`](Thing::then) waits for that.
+    /// and once none is named, or one that is no number, it plays on from where it is. What is to come
+    /// [`then`](Thing::then) waits for that.
     ///
     /// ```
     /// use std::time::Duration;
@@ -582,7 +583,7 @@ fn named(node: &WidgetInstance) -> Named {
 
 fn held(at: &[Value]) -> Option<(f64, Duration)> {
     let &[Value::Float(place), Value::Integer(Integer::Unsigned(millis))] = at else { return None };
-    Some((place.get().clamp(-FAR, FAR), Duration::from_millis(millis)))
+    Some((place.get().clamp(-FAR, FAR), Duration::from_millis(millis).min(*TIMES.end())))
 }
 
 fn name(file: &Value) -> Option<Name> {
