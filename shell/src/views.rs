@@ -314,6 +314,7 @@ struct Pulls {
     /// What the app has yet to take, in order: it may have been told of the first already.
     waits: VecDeque<Pull>,
     /// How many of these were there before the thread last took its inputs, and with these all that was pressed before.
+    /// Only an end has to wait for that: a pull that goes on keeps the turn of the one it is told in place of.
     due: usize,
 }
 
@@ -327,7 +328,9 @@ impl Pulls {
         match self.waits.back_mut() {
             Some(last) if last.speed.is_none() || is_full => {
                 *last = pull;
-                self.due = self.due.min(self.waits.len() - 1);
+                if pull.speed.is_some() {
+                    self.due = self.due.min(self.waits.len() - 1);
+                }
             }
             _ => self.waits.push_back(pull),
         }
@@ -3481,6 +3484,17 @@ pub(crate) mod tests {
         (5..40).for_each(|nth| _ = goes(true, ends(nth as f32)));
         let all = goes(true, ends(40.0));
         assert_eq!((all.len(), all[0], all[PULLS - 1]), (PULLS, ends(3.0), ends(40.0)));
+    }
+
+    /// The end of a pull is not told before what was pressed before it. One that goes on is told in its turn,
+    /// or an app would hear of none while its view is slow.
+    #[test]
+    fn only_the_end_of_a_pull_waits_for_a_press() {
+        let mut waits = Pulls { goes_on: true, waits: [pulls(1.0)].into(), due: 1 };
+        waits.goes(pulls(2.0));
+        assert_eq!((&waits.waits[0], waits.due), (&pulls(2.0), 1));
+        waits.goes(ends(3.0));
+        assert_eq!((&waits.waits[0], waits.due), (&ends(3.0), 0));
     }
 
     /// One that asks anew in the midst of a pull hears of the next only.
