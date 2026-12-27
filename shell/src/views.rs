@@ -874,8 +874,8 @@ impl Views {
         }
     }
 
-    /// Tells the menu what the system tells, which takes what is about the networks and the sound: nothing is so any
-    /// more if that is `None`, and comes anew.
+    /// Tells the menu what the system tells, which takes what is about the networks, the sound and the battery: nothing
+    /// is so any more if that is `None`, and comes anew.
     pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
             own.menu.says(event.map_or(Told::Lagged, Told::Event));
