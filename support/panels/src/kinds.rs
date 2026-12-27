@@ -65,7 +65,7 @@ mod status_bar;
 mod stepper;
 mod steps;
 mod system;
-pub use system::System;
+pub use system::{System, opens_main_menu};
 mod table;
 mod tabs;
 mod toast;

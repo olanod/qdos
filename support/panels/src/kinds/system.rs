@@ -2,12 +2,12 @@
 //! of what is so of the system ([`System`]), of which the app isn't told. And the dot on the button that opens the
 //! app's main menu, as something there needs notice.
 
-use s4_protocol::{Icon, WidgetInstance};
+use s4_protocol::{Icon, UiEvent, WidgetInstance};
 use taffy::{Dimension, JustifyContent, LengthPercentageAuto, Position, Style};
 
 use super::{icons, looks::*};
 use crate::{
-    Layout, Part, Rect, Role,
+    Part, Role, View,
     layout::{At, Item, Surface, Tree, What},
     press::{Does, Press},
 };
@@ -28,9 +28,9 @@ pub struct System {
     pub needs_notice: bool,
 }
 
-/// Whether a press of `node` opens the app's main menu.
-fn opens_main_menu(node: &WidgetInstance) -> bool {
-    node.interaction.invoke.as_ref().is_some_and(|command| command.as_str() == MAIN_MENU)
+/// Whether `event` is a press of the button that opens the app's main menu.
+pub fn opens_main_menu(event: &UiEvent) -> bool {
+    matches!(event, UiEvent::Invoke { command, .. } if command.as_str() == MAIN_MENU)
 }
 
 impl Tree {
@@ -51,7 +51,8 @@ impl Tree {
     /// Adds the dot to `node`, whose first item is `item`, if it is the button of the main menu and something needs
     /// notice.
     pub(super) fn notice(&mut self, node: &WidgetInstance, item: usize, at: At) -> Option<()> {
-        if !self.system.is_some_and(|system| system.needs_notice) || !opens_main_menu(node) || item >= self.items() {
+        let opens = node.interaction.invoke.as_ref().is_some_and(|command| command.as_str() == MAIN_MENU);
+        if !self.system.is_some_and(|system| system.needs_notice) || !opens || item >= self.items() {
             return Some(());
         }
         let [side, inset] = [DOT, INSET].map(|lines| lines * self.metrics.line);
@@ -67,14 +68,21 @@ impl Tree {
     }
 }
 
-impl Layout {
-    /// Whether a button that opens the app's main menu is there to press, though something may be over it.
+impl View {
+    /// Takes it that what `does` this shows.
+    pub(crate) fn has(&mut self, does: &Does) {
+        self.main_menu |= matches!(does, Does::Run { command, .. } if command.as_str() == MAIN_MENU);
+        self.system |= *does == Does::System;
+    }
+
+    /// Whether the button that opens the app's main menu shows, though something may be over it.
     pub fn has_main_menu(&self) -> bool {
-        let [[left, top], [right, bottom]] = self.panel;
-        let is_there = |[from, to]: Rect| from[0] < right && from[1] < bottom && to[0] > left && to[1] > top;
-        let opens = |does: &Does| matches!(does, Does::Run { command, .. } if command.as_str() == MAIN_MENU);
-        let mut buttons = self.items.iter().filter(|item| item.press.as_ref().is_some_and(|press| opens(&press.does)));
-        buttons.any(|item| !item.starved && is_there(item.rect))
+        self.main_menu
+    }
+
+    /// Whether the place for the shell's own menu does.
+    pub fn has_system(&self) -> bool {
+        self.system
     }
 }
 
@@ -84,7 +92,7 @@ mod tests {
     use s4_rui::{Command, Node, extension, view};
 
     use super::*;
-    use crate::{Kept, Key, view::testing::*};
+    use crate::{Kept, Key, Layout, view::testing::*};
 
     const SIGNS: [Option<Icon>; 3] = [Some(Icon::WifiOff), None, Some(Icon::MicrophoneOff)];
 
@@ -118,9 +126,11 @@ mod tests {
         let [(target, Some(_))] = view.targets()[..] else { panic!("{:?}", view.targets()) };
         let shows = [Icon::WifiOff, Icon::SoundOff, Icon::MicrophoneOff].map(|sign| icons::named(sign.name()).unwrap());
         assert_eq!(shows.map(|sign| icons(&view, sign).len()), [1, 0, 1]);
+        assert!(view.has_system());
         assert_eq!(kept.asks_system(), None);
         for by_key in [true, false] {
             kept.focus_on(Some(target));
+            assert_eq!(kept.report(), None, "the app isn't told that they are on it");
             let sent = match by_key {
                 true => layout.key(&view, &mut kept, Key::Enter),
                 false => layout.select(&view, &mut kept, Some(target)),
@@ -129,7 +139,8 @@ mod tests {
         }
         let (layout, mut kept) = of(page(), None);
         let view = layout.draw(&mut kept);
-        assert!(view.targets().is_empty() && shows.iter().all(|&sign| icons(&view, sign).is_empty()));
+        assert!(view.targets().is_empty() && !view.has_system());
+        assert!(shows.iter().all(|&sign| icons(&view, sign).is_empty()));
     }
 
     /// The place is as large as the app says, or else as a button. It is laid out again as something else is so.
@@ -168,14 +179,19 @@ mod tests {
         assert_eq!(view.target([0, 1].map(|n| (dot[0][n] + dot[1][n]) / 2.0)), Some(menu));
     }
 
-    /// The button is there while it can be pressed, also under a dialog.
+    /// The button is there while it can be pressed, also under a dialog, and not as it is scrolled away.
     #[test]
     fn the_main_menus_button_is_there_or_not() {
-        let has = |root: Node<()>| of(root, None).0.has_main_menu();
+        let has = |root: Node<()>| {
+            let (layout, mut kept) = of(root, None);
+            layout.draw(&mut kept).has_main_menu()
+        };
         let page = |disabled| view::column().text("Beans").child(button(disabled));
         let dialog = view::dialog().header(view::text("Sure?")).body(view::text("It can't be undone."));
         assert!(has(page(false).into()) && has(page(false).child(dialog.build()).into()));
         assert!(!has(page(true).into()) && !has(view::column().button("Garden", ()).into()));
-        assert!(!has(view::column().child(more_lines(view::column(), 40)).child(button(false)).into()));
+        let scroll = |lines| view::scroll().child(lines).height_units(10.0).into();
+        assert!(has(scroll(more_lines(view::column().child(button(false)), 40))));
+        assert!(!has(scroll(more_lines(view::column(), 40).child(button(false)))));
     }
 }

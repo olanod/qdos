@@ -166,8 +166,8 @@ const REDRAW: Duration = Duration::from_millis(17);
 /// usual size first. No app is told another before: one that goes by its size in where it wants to stand
 /// answers each with the other place, for ever.
 const ANSWERS: Duration = Duration::from_millis(250);
-/// How long an app may take to answer what the user did in it until the shell takes it to hang, and has its own sign
-/// back.
+/// How long an app may take to answer what the user did in it, and to show the place for the shell's own menu once they
+/// pressed what opens its main menu, until the shell has its own sign back.
 const HANGS: Duration = Duration::from_secs(2);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
@@ -256,9 +256,9 @@ struct Shared {
     world: Mutex<Option<Things>>,
     rests: Mutex<Option<Pose>>,
     pulls: Mutex<Option<Pulls>>,
-    /// Whether the app hangs; and how far left the place is there that the user pressed for the shell's own menu, until
-    /// that opens.
-    hangs: AtomicBool,
+    /// Whether the shell's own sign is to be there, whatever the app shows: it took longer than `HANGS`. And how far left
+    /// the place is there that the user pressed for the shell's own menu, until that opens.
+    needs_sign: AtomicBool,
     asks_menu: Mutex<Option<f32>>,
     cpu: AtomicU64,
 }
@@ -379,8 +379,9 @@ struct Own {
     asks: Receiver<Request>,
     asked: Vec<(u32, Request)>,
     view: AppView,
-    /// Where it stands, as it was told last; how far left the place is that it opened from, if that is an app's; and
-    /// whether the microphone may listen, if there is any.
+    /// The panel ahead; where it stands, as it was told last; how far left the place is that it opened from, if that is
+    /// an app's; and whether the microphone may listen, if there is any.
+    ahead: usize,
     stand: Stand,
     over: Option<f32>,
     listens: Option<bool>,
@@ -723,7 +724,8 @@ impl Views {
             let stand = Stand::of_menu(0, None);
             let viewer =
                 Viewer { sizes, voice, menu: Some((menu.clone(), stand)), ..Viewer::new(PANELS, MENU, "menu") };
-            Ok(Own { menu, asks, asked: Vec::new(), view: viewer.begin(socket)?, stand, over: None, listens: None })
+            let (view, asked) = (viewer.begin(socket)?, Vec::new());
+            Ok(Own { menu, asks, asked, view, ahead: 0, stand, over: None, listens: None })
         });
         match begun {
             Ok(own) => self.menu = Some(own),
@@ -731,12 +733,15 @@ impl Views {
         }
     }
 
-    /// What the menu shows, once it does; but not its sign alone while an app's main menu has a place for it.
+    /// What the menu shows, once it does; but not its sign alone while the main menu of the app ahead has a place for
+    /// it.
     pub fn menu(&self) -> Option<Shown> {
-        let handover = lock(&self.menu.as_ref()?.view.shared);
+        let own = self.menu.as_ref()?;
+        let handover = lock(&own.view.shared);
         let has_place = || {
-            let answers = |view: &&AppView| !view.shared.hangs.load(Ordering::Relaxed);
-            self.worlds().filter(answers).any(|view| lock(&view.shared).shown.has_main_menu)
+            let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| !view.ended());
+            let shared = ahead.map(|view| &view.shared).filter(|shared| !shared.needs_sign.load(Ordering::Relaxed));
+            shared.is_some_and(|shared| lock(shared).shown.has_main_menu)
         };
         let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !has_place());
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
@@ -796,7 +801,10 @@ impl Views {
                 view.told_system = Some(system);
             }
         }
-        let stand = Stand::of_menu(ahead, own.over.filter(|_| own.is_open()));
+        own.ahead = ahead;
+        // As it closes it stays there until its page is gone.
+        let shows = own.is_open() || lock(&own.view.shared).shown.goes_back;
+        let stand = Stand::of_menu(ahead, own.over.filter(|_| shows));
         if own.stand != stand && own.view.inputs.give(Input::Stands(stand)) {
             own.stand = stand;
         }
@@ -1146,8 +1154,10 @@ struct Viewer {
     told_size: Viewport,
     answers: Option<u64>,
     answers_by: Instant,
-    /// The first event of the user's that the app has not answered, and when it was sent.
+    /// The first event of the user's that the app has not answered, and when it was sent; and since when no place for
+    /// the shell's own menu has shown, though they pressed what opens the app's main menu.
     sent: Option<(u64, Instant)>,
+    lacks: Option<Instant>,
     /// The sizes of the panels that stand elsewhere, and whether the app is named there.
     sizes: Sizes,
     named: bool,
@@ -1163,7 +1173,7 @@ struct Viewer {
     ends: Option<Rect>,
     may: May,
     app: String,
-    /// If it is the shell's own menu, that, and the panel that it stands beside.
+    /// If it is the shell's own menu, that, and where it stands.
     menu: Option<(Arc<Menu>, Stand)>,
     /// Whether the app may have a place for that.
     has_system: bool,
@@ -1259,6 +1269,7 @@ impl Viewer {
             answers: None,
             answers_by: Instant::now(),
             sent: None,
+            lacks: None,
             sizes: Sizes::default(),
             named: false,
             place: None,
@@ -1279,7 +1290,7 @@ impl Viewer {
                 world: Mutex::default(),
                 rests: Mutex::default(),
                 pulls: Mutex::default(),
-                hangs: AtomicBool::new(false),
+                needs_sign: AtomicBool::new(false),
                 asks_menu: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
@@ -1382,10 +1393,10 @@ impl Viewer {
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
-            let hangs = self.sent.map(|(_, at)| at + HANGS).filter(|_| !self.shared.hangs.load(Ordering::Relaxed));
+            let sign = self.sign_at().filter(|_| !self.shared.needs_sign.load(Ordering::Relaxed));
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
             let (lays, up, pills) = (self.lays_out_at(), self.comes_up, self.pills.goes());
-            let due = [lays, draw, dwells, up, behind, pills, again, speech, hangs].into_iter().flatten().min();
+            let due = [lays, draw, dwells, up, behind, pills, again, speech, sign].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -1407,7 +1418,8 @@ impl Viewer {
             self.kept(&mut client)?;
             let now = Instant::now();
             self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
-            self.shared.hangs.store(self.sent.is_some_and(|(_, at)| now >= at + HANGS), Ordering::Relaxed);
+            self.lacks.take_if(|_| self.shown.as_ref().is_some_and(|shown| shown.view.has_system()));
+            self.shared.needs_sign.store(self.sign_at().is_some_and(|at| now >= at), Ordering::Relaxed);
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -1906,7 +1918,8 @@ impl Viewer {
                     drawn = true;
                 }
             }
-            Input::System(system) => self.kept.shows_system(system),
+            Input::System(system) if self.has_system => self.kept.shows_system(system),
+            Input::System(_) => {}
         }
         Ok(drawn)
     }
@@ -2499,12 +2512,21 @@ impl Viewer {
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.sent.get_or_insert((sequence, Instant::now()));
+                if panels::opens_main_menu(&event) && !shown.view.has_system() {
+                    self.lacks.get_or_insert_with(Instant::now);
+                }
                 self.kept.sent(&event, sequence, &shown.layout);
                 Ok(true)
             }
             Ok(None) | Err(Error::Stale) => Ok(false),
             Err(e) => Err(ended(&e)),
         }
+    }
+
+    /// When the shell's own sign is to be there, whatever the app shows, unless it answers and has a place for it.
+    fn sign_at(&self) -> Option<Instant> {
+        let since = [self.sent.map(|(_, at)| at), self.lacks];
+        since.into_iter().flatten().min().map(|since| since + HANGS)
     }
 
     /// Asks the app to close, if it still has something to settle and there is room to.
@@ -2571,7 +2593,7 @@ impl Viewer {
                     place: self.place,
                     holds_line: self.kept.holds_line(),
                     goes_back: !ended && layout.goes_back(view, &self.kept),
-                    has_main_menu: !ended && self.has_system && layout.has_main_menu(),
+                    has_main_menu: !ended && self.has_system && view.has_main_menu(),
                 }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
@@ -6370,25 +6392,30 @@ pub(crate) mod tests {
         assert!(!two.views.select_menu(None, None));
     }
 
-    /// An app whose main menu, if open, has a place for the shell's own.
-    struct Garden(bool);
+    /// An app whose main menu, if open, has a place for the shell's own: but not the first time, if it `forgets` that.
+    #[derive(Default)]
+    struct Garden {
+        presses: u32,
+        forgets: bool,
+    }
 
     impl App for Garden {
         type Message = ();
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().child(panel::main_menu(view::button("Menu", ()), ()).unwrap());
-            s4_rui::View::new(if self.0 { page.child(panel::system().unwrap()) } else { page })
+            let has_place = self.presses % 2 == 1 && !(self.forgets && self.presses == 1);
+            s4_rui::View::new(if has_place { page.child(panel::system().unwrap()) } else { page })
         }
 
         fn update(&mut self, _menu: (), _cx: &mut Cx<()>) {
-            self.0 = !self.0;
+            self.presses += 1;
         }
     }
 
-    /// While an app that may have a world shows the button of its main menu, the menu's sign is not there; and a press
-    /// of the place in that opens the menu there. The sign is back once the app hangs or ends; and another app's button
-    /// changes nothing.
+    /// While an app that may have a world shows the button of its main menu on the panel ahead, the menu's sign is not
+    /// there; and a press of the place in that opens the menu there, where it stays until it is closed. The sign is back
+    /// once the app hangs or ends; and another app's button changes nothing.
     #[test]
     fn the_menu_opens_from_its_place_in_an_app() {
         let has_sign = |views: &Views| views.menu().is_some();
@@ -6398,13 +6425,16 @@ pub(crate) mod tests {
             until(&views, &mut [], |_| has_sign(&views));
             let (shell, view) = pair(SocketType::SEQPACKET);
             views.connect("garden", shell, May { have_world, ..May::default() });
-            let mut server = Server::new(view, Garden(false)).unwrap();
+            let mut server = Server::new(view, Garden::default()).unwrap();
             until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
             assert_eq!(has_sign(&views), !have_world);
             if !have_world {
                 continue;
             }
-            views.gaze_menu(0, None);
+            for ahead in [1, 0] {
+                views.gaze_menu(ahead, None);
+                assert_eq!(has_sign(&views), ahead == 1, "it is there beside a panel without the button");
+            }
             [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
             let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
             let closed = raised(&views.shown());
@@ -6420,7 +6450,13 @@ pub(crate) mod tests {
             let stand = views.menu.as_ref().unwrap().stand;
             assert!(stand != Stand::of_menu(0, None), "it opens over its place");
             views.typed(0, Typed::Menu);
-            until(&views, &mut [&mut server], |_| !has_sign(&views));
+            let closes = Instant::now();
+            loop {
+                views.gaze_menu(0, None);
+                let Some(shown) = views.menu() else { break };
+                assert!(shown.levels[0].panel == stand, "it goes elsewhere as it closes");
+                assert!(closes.elapsed() < Duration::from_secs(5), "it doesn't close");
+            }
             // The app takes no more: once the user does something there, they have the sign again.
             views.key(0, Key::BackTab, false);
             let hangs = Instant::now();
@@ -6430,6 +6466,42 @@ pub(crate) mod tests {
             views.app_ended("garden");
             assert!(has_sign(&views));
         }
+    }
+
+    /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s
+    /// later, until there is one.
+    #[test]
+    fn the_menus_sign_is_back_if_an_app_has_no_place_for_it() {
+        let mut views = Views::default();
+        views.have_menu();
+        let (shell, view) = pair(SocketType::SEQPACKET);
+        views.connect("garden", shell, May { have_world: true, ..May::default() });
+        let mut server = Server::new(view, Garden { forgets: true, ..Garden::default() }).unwrap();
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.key(0, Key::Tab, false);
+        let has_sign = |views: &Views| views.menu().is_some();
+        let presses = Instant::now();
+        views.key(0, Key::Enter, false);
+        until(&views, &mut [&mut server], |_| has_sign(&views));
+        assert!(presses.elapsed() >= HANGS);
+        // The second closes that menu, and the third opens it with a place.
+        views.key(0, Key::Enter, false);
+        views.key(0, Key::Enter, false);
+        until(&views, &mut [&mut server], |_| !has_sign(&views));
+    }
+
+    /// Only an app that may have a place for the menu has the dot on the button of its main menu.
+    #[test]
+    fn only_an_app_that_may_have_a_place_has_the_dot() {
+        let [with, without] = [true, false].map(|has_system| {
+            let mut steps = Steps::connected(Garden::default());
+            steps.viewer.has_system = has_system;
+            let system = Input::System(System { needs_notice: true, ..System::default() });
+            steps.viewer.input(&mut steps.client, [system], Instant::now()).unwrap();
+            steps.lay_out();
+            steps.viewer.shown.unwrap().view.levels()[0].solid.len()
+        });
+        assert_eq!(with, without + 1);
     }
 
     /// The menu goes with the panel ahead, open or not.
