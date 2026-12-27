@@ -1144,9 +1144,14 @@ impl Views {
     /// Tells the app of the view on the panel `ahead` of this `swipe`, which began at the `gaze`, if that is on something
     /// that is told of it.
     pub fn swiped(&mut self, ahead: usize, gaze: [f32; 2], swipe: Swipe) {
-        if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
-            view.inputs.give(Input::Swiped { gaze, swipe });
+        if let Some(view) = self.views.get_mut(ahead).and_then(Option::as_mut) {
+            view.give(Input::Swiped { gaze, swipe });
         }
+    }
+
+    /// Whether there is a view on this `panel` whose app hasn't ended.
+    pub fn is_there(&self, panel: usize) -> bool {
+        self.views.get(panel).and_then(Option::as_ref).is_some_and(|view| !view.ended())
     }
 
     /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer

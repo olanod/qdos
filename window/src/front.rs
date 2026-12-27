@@ -357,6 +357,13 @@ impl Front {
             }
             TouchPhase::Moved => self.moved(id, at, scale),
             TouchPhase::Ended | TouchPhase::Cancelled => {
+                // One that the phone takes for a gesture of its own is no swipe.
+                if phase == TouchPhase::Cancelled
+                    && let Some(finger) = self.fingers.iter_mut().find(|finger| finger.id == id)
+                    && matches!(finger.does, Does::Swipes(_))
+                {
+                    finger.does = Does::Nothing;
+                }
                 self.moved(id, at, scale);
                 self.lifted(id, phase == TouchPhase::Ended);
             }
@@ -416,8 +423,9 @@ impl Front {
             return;
         }
         self.fingers.iter_mut().for_each(|finger| finger.does = Does::Nothing);
-        let is_swiped =
-            |(panel, gaze): (usize, _)| self.open[panel].as_ref().is_some_and(|shown| shown.is_swiped(gaze, swipe));
+        let is_swiped = |(panel, gaze): (usize, _)| {
+            self.views.is_there(panel) && self.open[panel].as_ref().is_some_and(|shown| shown.is_swiped(gaze, swipe))
+        };
         if does == Does::Presses && !holds && self.panel_at(from).is_some_and(is_swiped) {
             self.fingers[nth].does = Does::Swipes(swipe);
             return;
@@ -1161,12 +1169,13 @@ pub(crate) mod tests {
         let mut told = |at, [right, down]: [f32; 2], last| {
             let [x, y] = seen(&front.look, SIZE, 0, VIEWPORT, at);
             front.touch(1, Started, [x, y], 1.0);
-            for step in 1..=5 {
+            for step in 1..5 {
                 front.touch(1, Moved, [x + right * step as f32 / 5.0, y + down * step as f32 / 5.0], 1.0);
             }
             front.touch(1, last, [x + right, y + down], 1.0);
             assert!(front.held <= Instant::now(), "it turns the ring");
             rest(&mut front, &woken);
+            assert!(front.field().is_ready(), "nothing waits");
             pressed.try_iter().collect::<Vec<_>>()
         };
         assert_eq!(told(below, [-150.0, 20.0], Ended), [10]);
@@ -1174,7 +1183,8 @@ pub(crate) mod tests {
         assert_eq!(told(button, [0.0, -60.0], Ended), [11]);
         assert_eq!(told(below, [0.0, -30.0], Ended), [], "it is short");
         assert_eq!(told(below, [-70.0, -60.0], Ended), [], "it goes both ways");
-        assert_eq!(told(below, [0.0, 0.0], Cancelled), []);
+        assert_eq!(told(below, [0.0, -45.0], Ended), [11]);
+        assert_eq!(told(below, [0.0, -45.0], Cancelled), [], "it is far enough as it ends, but the phone took it");
         assert_eq!(told(button, [0.0, 0.0], Ended), [0]);
         assert_eq!(told(button, [-150.0, 0.0], Ended), []);
         assert_eq!(told(button, [0.0, 0.0], Ended), [1], "the next card");
