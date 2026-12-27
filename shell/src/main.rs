@@ -44,7 +44,7 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
-    scene::{self, Aim, PANELS, Reticle, Scene, Shown},
+    scene::{self, Aim, Nearer, PANELS, Reticle, Scene, Shown},
     views::{May, Views},
 };
 use rustix::{
@@ -188,7 +188,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     let mut ahead = 0;
     // Whether the head was tracked at the last turn.
     let mut tracked_before = false;
-    let mut reticle = Reticle::default();
+    let (mut reticle, mut nearer) = (Reticle::default(), Nearer::default());
     views.have_menu();
     // The world behind the panels, from when an app first has one, and kept from then on, for when it
     // has one again.
@@ -212,12 +212,14 @@ fn run(connection: OwnedFd) -> Result<End> {
             if alone {
                 frame.leaves_menu();
             }
+            frame.apart = nearer.apart(frame.time, backdrop.as_mut().is_some_and(Backdrop::is_near));
             // On no panel, but on a screen in the world.
             let past = backdrop.as_ref().filter(|_| head.is_some() && on_menu.or(gaze).is_none());
             let (behind, far) = past.and_then(|backdrop: &Backdrop| backdrop.looked_on(frame.look())).unzip();
             views.looks_behind(behind);
             let looked_on = if on_menu.is_some() { menu.as_ref() } else { shown[ahead].as_ref() };
-            frame.reticle = Some(reticle.at(&frame, looked_on, far));
+            // It is as far apart as the panels, though it isn't on one.
+            frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
             // The frame committed last is shown now: the GPU drew it.

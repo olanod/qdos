@@ -66,6 +66,10 @@ const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 pub(crate) const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
 /// How far a panel's middle is from the eye that faces it, 2.42 m.
 const FAR: f32 = RADIUS + NECK.to_eye[2];
+/// How near a panel's middle comes to the eye before what else would be before it, in metres, and how long it takes: an
+/// app has nothing of its world nearer than that.
+const NEAREST: f32 = 1.35;
+const COMES: Duration = Duration::from_millis(700);
 /// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
 /// panel (`panels`' `height.rs`).
 const EYES: f32 = NECK.ipd / PIXEL;
@@ -853,6 +857,8 @@ pub struct Scene<'a> {
     /// straight ahead shows, as a lens shifts it: of the panels, and of the world behind them.
     pub shift: [f32; 2],
     pub shift_behind: [f32; 2],
+    /// How many times as far apart the two eyes are for the panels, and for what is on the head, as `Nearer` has it.
+    pub apart: f32,
     /// How who looks at it leans, for the world to sway, if it is to: not in glasses, where the eyes see how deep it is.
     pub leans: Option<Leans>,
     /// What each panel that shows anything shows.
@@ -876,6 +882,33 @@ pub enum Leans {
     To([f32; 2]),
     /// As they do: what is under a finger stays there.
     Holds,
+}
+
+/// Whether the panels are at `NEAREST` in glasses, so that nothing of the world behind them is nearer than they are, or
+/// on their way there or back. Only the two eyes see it, as they are taken to be further apart for the panels: each
+/// panel is as large as before, and the look is on the same place of it.
+#[derive(Default)]
+pub struct Nearer {
+    is: bool,
+    /// Since when, and how much of the way there it was then.
+    since: Duration,
+    from: f32,
+}
+
+impl Nearer {
+    /// How many times as far apart the eyes are at `time`, as the panels are to be near, if `is`, or not.
+    pub fn apart(&mut self, time: Duration, is: bool) -> f32 {
+        if self.is != is {
+            *self = Nearer { is, since: time, from: self.part(time) };
+        }
+        1.0 + (FAR / NEAREST - 1.0) * self.part(time)
+    }
+
+    /// How much of the way there it is: it begins and ends slowly.
+    fn part(&self, time: Duration) -> f32 {
+        let gone = time.saturating_sub(self.since).div_duration_f32(COMES).min(1.0);
+        self.from + (f32::from(u8::from(self.is)) - self.from) * gone * gone * (3.0 - 2.0 * gone)
+    }
 }
 
 /// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
@@ -963,6 +996,7 @@ impl<'a> Scene<'a> {
             stereo,
             shift: [0.0; 2],
             shift_behind: [0.0; 2],
+            apart: 1.0,
             leans: None,
             world,
             menu: &[],
@@ -1023,9 +1057,9 @@ impl Scene<'_> {
         let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
-            let clips = self.clips(aside, width as f32 / height as f32);
-            let [world, on_head] = clips.map(|clip| shifted(clip, self.shift));
-            let world_behind = shifted(clips[0], self.shift_behind);
+            let clips = |aside| self.clips(aside, width as f32 / height as f32);
+            let [world, on_head] = clips(self.apart * aside).map(|clip| shifted(clip, self.shift));
+            let world_behind = shifted(clips(aside)[0], self.shift_behind);
             let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
             Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, world_behind, on_head }
         });
@@ -1784,12 +1818,44 @@ pub(crate) mod tests {
         }
     }
 
-    /// The menu is in sight while the head faces the panel ahead, all but its sign's outer end, and not over the middle
-    /// of that. Wherever the user looks on it, the panel that it is beside stays ahead, whatever stands beside that.
+    /// Panels come nearer softly, and turn back on their way without a jump. They end at `NEAREST`, where the two eyes
+    /// meet on them, and the head's own eye sees them as before. The world stays where it is, and one eye sees no
+    /// difference.
+    #[test]
+    fn panels_come_nearer_for_two_eyes() {
+        let mut nearer = Nearer::default();
+        let full = FAR / NEAREST;
+        let mut at = |ms, is| nearer.apart(Duration::from_millis(ms), is);
+        assert_eq!([at(5000, false), at(6000, true), at(6700, true), at(9000, true)], [1.0, 1.0, full, full]);
+        assert_eq!([at(9000, false), at(9700, false), at(10_000, true)], [full, 1.0, 1.0]);
+        let on_the_way = [at(10_200, true), at(10_200, false), at(10_210, false), at(10_890, false), at(10_900, false)];
+        assert!(on_the_way[0] == on_the_way[1] && on_the_way[1..].is_sorted_by(|a, b| a > b), "{on_the_way:?}");
+        assert!(on_the_way[4] == 1.0 && on_the_way[1] - on_the_way[2] < 0.001, "{on_the_way:?}");
+
+        let head = Quat::from_rotation_vector([0.1, -0.2, 0.0]);
+        let (plain, apart) = (looking(head), Scene { apart: full, ..looking(head) });
+        let on_panel = [0.5, 0.3, -FAR];
+        let x = |clip: &Matrix| shown(clip, on_panel).0[0];
+        let [(left, right), (left_near, right_near)] = [&plain, &apart].map(|scene| {
+            let eyes = scene.eyes(STEREO);
+            (x(&eyes[0].on_head), x(&eyes[1].on_head))
+        });
+        assert!((left + right - left_near - right_near).abs() < 1e-5);
+        assert!(((left_near - right_near) / (left - right) - full).abs() < 1e-4);
+        for (plain, apart) in plain.eyes(STEREO).iter().zip(apart.eyes(STEREO)) {
+            assert_eq!((plain.world_behind, plain.at), (apart.world_behind, apart.at));
+        }
+        assert_eq!(plain.eyes(MONO)[0].world, apart.eyes(MONO)[0].world);
+    }
+
+    /// The menu is in sight while the head faces the panel ahead, however near the panels are, all but its sign's outer
+    /// end, and not over the middle of that. Wherever the user looks on it, the panel that it is beside stays ahead,
+    /// whatever stands beside that.
     #[test]
     fn the_menu_is_beside_the_panel_ahead() {
         let on_menu = |nth, at| super::on_panel(Stand::of_menu(nth), MENU, at);
-        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+        let scenes = [1.0, FAR / NEAREST].map(|apart| Scene { apart, ..looking(Quat::IDENTITY) });
+        for eye in scenes.iter().flat_map(|scene| scene.eyes(STEREO)) {
             let ([x, y, _], front) = shown(&eye.world, on_menu(0, [58.0, 32.0]));
             assert!(front && (-1.0..0.0).contains(&x) && (0.0..1.0).contains(&y), "{x} {y}");
         }

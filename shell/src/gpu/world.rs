@@ -8,7 +8,7 @@ use std::{
     mem,
     ops::{Deref, Range},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
@@ -28,6 +28,7 @@ use spatial::Matrix;
 use super::{
     Binding, Draws, Gpu, Images, Mesh, Pipeline, STAGES, Shader, Staging, bytes, images, linear, mesh,
     moves::{Moves, Place},
+    near,
     picture::{PART, lock},
     pipeline,
     screen::{Filled, Fills, Hung, Looked, On, Opening, Pane, Small},
@@ -271,12 +272,19 @@ pub struct Backdrop {
     /// What is in the world made last, or in the next.
     things: Things,
     watch: Watch,
+    /// Whether something of it is before the panels, as the thread found last; of which things, and from where they
+    /// are seen; and whether the panels are to be nearer.
+    found: Arc<AtomicBool>,
+    looked: Option<(Weak<[Thing]>, Pose)>,
+    is_near: bool,
 }
 
 /// What the maker's thread is asked.
 enum Asked {
     /// To make a world of these things, and where it is to go.
     Make(Things, Sender<World>),
+    /// To find whether some of these things are before the panels, with their world seen from there.
+    Near(Things, Pose),
     /// To free what is done with: so much at once would hold a frame up.
     Free(Box<dyn Send>),
     /// To have the log say how far the world gives way; or nothing more of the last world, as that is gone.
@@ -293,6 +301,8 @@ impl Backdrop {
         let of_picture = gpu.texture_layout;
         let ((ask, asked), (next, made)) = (mpsc::channel(), mpsc::channel());
         let _ = ask.send(Asked::Make(things.clone(), next));
+        let found = Arc::new(AtomicBool::new(false));
+        let finds = found.clone();
         let makes = move || {
             cores::leave();
             // SAFETY: the GPU's own, which is valid for good.
@@ -307,10 +317,11 @@ impl Backdrop {
                 let after = log.iter().filter_map(|line| line.after(now)).min();
                 let Ok(first) = rare::next(&asked, after) else { return };
                 // Only the one asked for last is waited for.
-                let mut last = None;
+                let (mut last, mut near) = (None, None);
                 for one in first.into_iter().chain(asked.try_iter()) {
                     match one {
                         Asked::Make(things, next) => last = Some((things, next)),
+                        Asked::Near(things, seen) => near = Some((things, seen)),
                         Asked::Free(done) => drop(done),
                         Asked::Says(line) => log[1].says(Some(line)),
                         Asked::Plays(line) => log[2].says(line),
@@ -319,6 +330,9 @@ impl Backdrop {
                             log.iter_mut().for_each(|line| line.says(None));
                         }
                     }
+                }
+                if let Some((things, seen)) = near {
+                    finds.store(near::is_near(&things, &seen), Ordering::Relaxed);
                 }
                 if let Some((things, next)) = last {
                     let (world, faults) = World::new(ground.clone(), &things);
@@ -331,7 +345,22 @@ impl Backdrop {
         let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
         let thread = thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed);
         let maker = thread.ok().map(|thread| (ask, thread));
-        Backdrop { world: None, made: Some(made), maker, things: things.clone(), watch: Watch::new(0) }
+        let (things, watch) = (things.clone(), Watch::new(0));
+        Backdrop { world: None, made: Some(made), maker, things, watch, found, looked: None, is_near: false }
+    }
+
+    /// Whether the panels are to be nearer in glasses, as something of it would be before them: from when it sets out
+    /// to where that is so, until it rests where it isn't.
+    pub fn is_near(&mut self) -> bool {
+        let to = self.things.seen.as_ref().and_then(|seen| seen.way.last()).map_or(Pose::IDENTITY, |&(to, _)| to);
+        let looked = Some((Arc::downgrade(&self.things.each), to));
+        if !self.looked.as_ref().zip(looked.as_ref()).is_some_and(|(a, b)| a.0.ptr_eq(&b.0) && a.1 == b.1) {
+            self.looked = looked;
+            self.asks(Asked::Near(self.things.clone(), to));
+        }
+        let goes = self.world.as_ref().is_some_and(|world| lock(&world.ground.sight).goes_on());
+        self.is_near = self.found.load(Ordering::Relaxed) || self.is_near && goes;
+        self.is_near
     }
 
     /// How long after a frame with it the next is due: at once as long as each copies a part of it, and while a
@@ -1645,7 +1674,7 @@ pub(crate) mod tests {
         drawn.flat_map(|drawn| &drawn.parts).map(|&(instance, _)| instance).collect()
     }
 
-    fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
+    pub fn thing(model: &Model, groups: &[&Group], pose: Pose) -> Thing {
         let groups = groups.iter().map(|&group| Arc::new(group.clone())).collect();
         Thing { node: 0, nth: 0, model: Arc::new(model.clone()), groups, pose, in_sky: false }
     }
