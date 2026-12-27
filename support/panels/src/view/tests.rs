@@ -38,6 +38,13 @@ fn words_are_as_high_as_their_width_makes_them() {
         rect_of(&laid_out(&document(view::row().child(page))), "Under")[0][1]
     };
     assert_eq!(under(20.0), under(19.0));
+
+    // And where they are in half of a box, whose own width would be their answer.
+    let half = view::column().text("One two three").build().width_fraction(0.5);
+    let root = view::column().child(view::row().child(view::column().child(half))).text("Under");
+    let layout = laid_out(&document(root));
+    let [words, under] = ["One two three", "Under"].map(|says| rect_of(&layout, says));
+    assert_eq!(words[1][1], under[0][1]);
 }
 
 /// The focus's ring is within its target's box, with a gap between it and the target's
