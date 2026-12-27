@@ -20,17 +20,21 @@ const TENTHS: [u16; 9] = [4160, 4080, 3980, 3900, 3840, 3800, 3770, 3740, 3700];
 /// It is low from here on, 7 minutes before the end of that run, until it is at `NOT_LOW` or on the charger.
 const LOW: u16 = 3650;
 const NOT_LOW: u16 = 3750;
-/// It is empty here: with nothing running, that battery had some 2 to 3 minutes left.
-const EMPTY: u16 = 3400;
+/// It is empty from here on, until it is above `NOT_EMPTY` or on the charger: with nothing running, that battery had
+/// some 3 minutes left. How long it has under load wasn't tried.
+const EMPTY: u16 = 3450;
+const NOT_EMPTY: u16 = 3500;
 /// As the load gets lighter the voltage rises: only by more than this is more left.
 const RISES: u16 = 50;
 
 /// What a battery can have.
 const POSSIBLE: std::ops::RangeInclusive<u16> = 2500..=4500;
 
-/// The registers: whether power comes in, in bit 7, and the voltage's high and low byte.
+/// The registers: whether power comes in, in bit 7, and goes out to the board, in bit 5; and the voltage's high and low
+/// byte.
 const CONTROL: u8 = 0x02;
 const CHARGER: u8 = 1 << 7;
+const OUTPUT: u8 = 1 << 5;
 const VOLTAGE: [u8; 2] = [0x22, 0x23];
 
 /// How often a register is asked for until it is read, with a pause after each failure.
@@ -54,7 +58,7 @@ pub enum State {
     OnCharger,
     /// About so many percent of the time that a full one lasts are left, in tens, never 0; and whether that is `low`.
     Left { percent: u8, low: bool },
-    /// It is nearly empty, and stays so until it is on the charger.
+    /// It is nearly empty.
     Empty,
 }
 
@@ -62,6 +66,8 @@ pub enum State {
 struct Reading {
     millivolts: u16,
     on_charger: bool,
+    /// Whether the board is on it. If not, it is on other power, and nothing that the battery says matters.
+    feeds: bool,
 }
 
 /// The battery, whose registers `ask` reads: none if that failed.
@@ -78,7 +84,8 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
         Self { ask, last: VecDeque::new(), silent: 0, state: None }
     }
 
-    /// Reads it, and says how it is; none before the first readings, or as it doesn't answer any more.
+    /// Reads it, and says how it is; none before the first readings, or as it doesn't answer any more, or doesn't feed
+    /// the board.
     pub fn look(&mut self) -> Option<State> {
         if let Some(reading) = self.read() {
             self.silent = 0;
@@ -96,14 +103,15 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
     }
 
     fn judge(&self) -> Option<State> {
-        if self.last.len() < FEW {
+        let most = |is: fn(&&Reading) -> bool| self.last.iter().take(FEW).filter(is).count() > FEW / 2;
+        if self.last.len() < FEW || !most(|reading| reading.feeds) {
             return None;
         }
-        if self.last.iter().take(FEW).filter(|reading| reading.on_charger).count() > FEW / 2 {
+        if most(|reading| reading.on_charger) {
             return Some(State::OnCharger);
         }
         let (now, lately) = (self.middle(FEW)?, self.middle(MANY)?);
-        if now <= EMPTY || self.state == Some(State::Empty) {
+        if now <= EMPTY || self.state == Some(State::Empty) && now <= NOT_EMPTY {
             return Some(State::Empty);
         }
         let (percent, low) = match self.state {
@@ -123,6 +131,11 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
         voltages.get(voltages.len() / 2).copied()
     }
 
+    /// Whether the last reading has it on the charger. It alone may be wrong.
+    pub fn may_charge(&self) -> bool {
+        self.last.front().is_some_and(|reading| reading.on_charger)
+    }
+
     /// Whether the last look gave no reading.
     pub fn failed(&self) -> bool {
         self.silent > 0
@@ -134,10 +147,11 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
     }
 
     fn read(&mut self) -> Option<Reading> {
-        let on_charger = self.register(CONTROL)? & CHARGER != 0;
+        let control = self.register(CONTROL)?;
+        let (on_charger, feeds) = (control & CHARGER != 0, control & OUTPUT != 0);
         let [high, low] = VOLTAGE;
         let millivolts = u16::from_be_bytes([self.register(high)?, self.register(low)?]);
-        POSSIBLE.contains(&millivolts).then_some(Reading { millivolts, on_charger })
+        POSSIBLE.contains(&millivolts).then_some(Reading { millivolts, on_charger, feeds })
     }
 
     fn register(&mut self, register: u8) -> Option<u8> {
@@ -228,11 +242,25 @@ mod tests {
     }
 
     #[test]
-    fn it_is_empty_until_it_is_on_the_charger() {
-        let steps = [(3600, false), (3400, false), (3500, false), (3500, true), (3500, false)];
-        let states = looks(steps.into_iter().flat_map(|step| [step; FEW]));
-        let expected = [None, at(10, true), Some(State::Empty), Some(State::OnCharger), at(10, true)];
-        assert_eq!(changes(states), expected);
+    fn it_is_empty_until_it_is_clearly_higher_or_on_the_charger() {
+        let empty = Some(State::Empty);
+        for (step, after) in [((3501, false), at(10, true)), ((3400, true), Some(State::OnCharger))] {
+            let steps = [(3600, false), (3450, false), (3500, false), step];
+            let states = looks(steps.into_iter().flat_map(|step| [step; FEW]));
+            assert_eq!(changes(states), [None, at(10, true), empty, after]);
+        }
+    }
+
+    /// The board is on other power, with a drained battery that is switched off beside it.
+    #[test]
+    fn one_that_does_not_feed_the_board_says_nothing() {
+        let feeds = std::cell::Cell::new(false);
+        let mut battery = Battery::new(|register| {
+            answer(register, (3300, false)).map(|value| if register == CONTROL && !feeds.get() { 0x5c } else { value })
+        });
+        assert!((0..2 * MANY).all(|_| battery.look().is_none()) && !battery.is_silent());
+        feeds.set(true);
+        assert_eq!((0..FEW).map(|_| battery.look()).last(), Some(Some(State::Empty)));
     }
 
     #[test]

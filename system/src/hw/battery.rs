@@ -26,8 +26,8 @@ const DEVICES: &str = "/sys/bus/i2c/devices";
 
 /// How often it is looked at while it doesn't answer, as one that isn't there.
 const SILENT: Duration = Duration::from_secs(60);
-/// How often once it is empty, and after how many such looks the device is switched off: half a minute, in which the
-/// charger is seen.
+/// How often once it is empty, and after how many such looks the device is switched off: half a minute, as long as none
+/// sees a charger.
 const EMPTY: Duration = Duration::from_secs(5);
 const GRACE: usize = 6;
 
@@ -64,7 +64,12 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
             tell(bus, state);
             told = state;
         }
-        empty = if state == Some(State::Empty) { empty + 1 } else { 0 };
+        empty = match state {
+            // Until it is sure that the charger is there.
+            Some(State::Empty) if battery.may_charge() => empty,
+            Some(State::Empty) => empty + 1,
+            _ => 0,
+        };
         if empty > GRACE {
             warn!("The battery is empty: the device is switched off");
             // Full only if a stop was asked for already.
@@ -181,9 +186,9 @@ mod tests {
         let (mut events, (power, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
         let read = |register| {
             let (millivolts, control) = match now.get().as_secs() {
-                0..150 => (3600_u16, 0),
-                190..300 => (3600, 1 << 7),
-                _ => (3390, 0),
+                0..150 => (3600_u16, 1 << 5),
+                205..300 => (3600, 1 << 7 | 1 << 5),
+                _ => (3390, 1 << 5),
             };
             let [high, low] = millivolts.to_be_bytes();
             Ok(match register {
