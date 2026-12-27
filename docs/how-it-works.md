@@ -913,8 +913,8 @@ the device is. That app is also told the name of the network that a radio is in,
 in, also if the system joined it by itself, until we are out of it. To join a network ends the
 connection before it. The password goes to the store
 once it has let us in: a wrong one is never kept. A request that fails says why: that the password is wrong
-only if at least half of the access points that were tried show it. If the store is damaged that is told
-too, and the app can ask to begin anew: the damaged file is put aside
+only if the strongest of the access points that were tried shows it, or at least half do. If the store is damaged that
+is told too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
 **WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has

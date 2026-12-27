@@ -242,8 +242,7 @@ impl Attendant {
     async fn attend(mut self) {
         let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
         let mut choice = None;
-        // When an access point last failed to let us in, by its address.
-        let mut failed = HashMap::new();
+        let mut failed = Failed::new();
         loop {
             let known = known().await.unwrap_or_else(|e| {
                 warn!("No Wi-Fi network is known: {e}");
@@ -324,9 +323,9 @@ impl Attendant {
         &mut self,
         mut heard: Vec<Heard>,
         mut choice: Option<Choice>,
-        failed: &mut HashMap<Address, Instant>,
+        failed: &mut Failed,
     ) -> (Duration, Option<Choice>) {
-        failed.retain(|address, _| heard.iter().any(|heard| heard.access_point.address == *address));
+        failed.retain(|key, _| heard.iter().any(|heard| heard.access_point.key() == *key));
         in_order(&mut heard, failed);
         let mut whys = Vec::new();
         let mut once_wpa3 = None;
@@ -368,12 +367,12 @@ impl Attendant {
                 let _ = answer.send(Reply::Ok);
             }
             if lasted >= SETTLED {
-                failed.remove(&access_point.address);
+                failed.remove(&access_point.key());
             }
             if ends || lasted >= SETTLED {
                 return (lasted, next.join);
             }
-            failed.insert(access_point.address, Instant::now());
+            failed.insert(access_point.key(), Instant::now());
         }
         if let Some(choice) = choice {
             choice.failed(likeliest(&whys));
@@ -645,16 +644,20 @@ fn leave_out_wpa2(heard: &mut Vec<Heard>, once_wpa3: &[Name]) -> Vec<Name> {
     only_wpa2
 }
 
+/// When each access point last failed to let us in, by its key.
+type Failed = HashMap<(Address, u32), Instant>;
+
 /// Leaves `TRIES` of each network, in the order that they are tried in: name by name, and of each name those
 /// with WPA3 before those with WPA2. First the strongest, then one of each other band, and then the rest.
 /// Those that haven't `failed` go before those that have, the last to fail at the end; but the strongest is always first,
 /// as the password may have been wrong.
-fn in_order(known: &mut Vec<Heard>, failed: &HashMap<Address, Instant>) {
+fn in_order(known: &mut Vec<Heard>, failed: &Failed) {
     // Where the first of each name is, and the strongest of each network.
     let places: HashMap<_, _> = known.iter().enumerate().rev().map(|(place, heard)| (heard.network.name.clone(), place)).collect();
-    let strongest: HashMap<_, _> = known.iter().rev().map(|heard| (heard.network.clone(), heard.access_point.address)).collect();
+    let strongest: HashMap<_, _> = known.iter().rev().map(|heard| (heard.network.clone(), heard.access_point.key())).collect();
     known.sort_by_key(|Heard { network, access_point, .. }| {
-        (strongest.get(network) != Some(&access_point.address), failed.get(&access_point.address).copied())
+        let key = access_point.key();
+        (strongest.get(network) != Some(&key), failed.get(&key).copied())
     });
     let mut bands = HashSet::new();
     let (mut tried, rest): (Vec<_>, Vec<_>) =
@@ -679,16 +682,17 @@ fn band(frequency: u32) -> u8 {
     }
 }
 
-/// Why none of the access points that were tried has let us in, by what each did. The password is the likeliest reason
-/// only if at least half show it: one of several may be another's, or have lost our answer.
+/// Why none of the access points that were tried has let us in, by what each did, the strongest first. The password is
+/// the likeliest reason if that one shows it, or at least half do. A weak one may be silent for being far away, and
+/// one of several may be another's, or have lost our answer.
 fn likeliest(whys: &[io::Error]) -> Failure {
-    let count = |is: fn(&io::Error) -> bool| whys.iter().filter(|why| is(why)).count();
-    // Those with WPA3, if the radio can't do it, or not as we do: they weren't asked.
-    let asked = whys.len() - count(|why| why.kind() == ErrorKind::Unsupported);
-    match count(is_of_password) * 2 >= asked.max(1) {
-        true => Failure::WrongPassword,
-        false if asked == 0 && !whys.is_empty() => Failure::Unsupported,
-        false => Failure::NoAnswer,
+    // Not those with WPA3, if the radio can't do it, or not as we do: they weren't asked.
+    let asked: Vec<_> = whys.iter().filter(|why| why.kind() != ErrorKind::Unsupported).collect();
+    let shown = asked.iter().filter(|why| is_of_password(why)).count();
+    match asked.first() {
+        Some(strongest) if is_of_password(strongest) || shown * 2 >= asked.len() => Failure::WrongPassword,
+        None if !whys.is_empty() => Failure::Unsupported,
+        _ => Failure::NoAnswer,
     }
 }
 
@@ -1148,9 +1152,13 @@ mod tests {
         Heard { network, wpa2_too: false, access_point }
     }
 
-    /// Which of those `heard` are tried, by their addresses.
-    fn tried(mut heard: Vec<Heard>, failed: &HashMap<Address, Instant>) -> Vec<u8> {
+    /// Which of those `heard` are tried, by their addresses. All of them fail, one after the other.
+    fn tried(mut heard: Vec<Heard>, failed: &mut Failed) -> Vec<u8> {
         in_order(&mut heard, failed);
+        for heard in &heard {
+            let now = failed.values().max().map_or_else(Instant::now, |last| *last + Duration::from_secs(1));
+            failed.insert(heard.access_point.key(), now);
+        }
         heard.iter().map(|heard| heard.access_point.address[0]).collect()
     }
 
@@ -1161,7 +1169,7 @@ mod tests {
         use Security::{Wpa2, Wpa3};
         let ones = (0..5).map(|n| of(b"one", Wpa2, n, 2437, -i32::from(n)));
         let known = ones.chain([of(b"two", Wpa3, 5, 2437, -5), of(b"one", Wpa3, 6, 2437, -6)]).collect();
-        assert_eq!(tried(known, &HashMap::new()), [6, 0, 1, 2, 5]);
+        assert_eq!(tried(known, &mut Failed::new()), [6, 0, 1, 2, 5]);
     }
 
     /// Of five on 5 GHz and two weaker ones on 2.4 GHz each try has the strongest, one at least of either band, and what
@@ -1172,26 +1180,54 @@ mod tests {
             let of = |n: u8| of(b"one", Security::Wpa2, n, if n < 5 { 5180 } else { 2437 }, -i32::from(n));
             (0..7).map(of).collect::<Vec<_>>()
         };
-        let (mut failed, start) = (HashMap::new(), Instant::now());
-        let mut times = (0..).map(|second| start + Duration::from_secs(second));
+        let mut failed = Failed::new();
         for wanted in [[0, 5, 1], [0, 6, 2], [0, 5, 3], [0, 6, 4], [0, 5, 1]] {
-            let tried = tried(heard(), &failed);
-            assert_eq!(tried, wanted);
-            failed.extend(tried.iter().map(|address| [*address; 6]).zip(&mut times));
+            assert_eq!(tried(heard(), &mut failed), wanted);
         }
     }
 
+    /// Copies of an access point, stronger and on other channels, have its address. They take its turn once, not each time.
     #[test]
-    fn the_password_is_the_reason_if_half_of_them_show_it() {
+    fn copies_of_an_access_point_do_not_keep_us_from_it() {
+        let heard = || {
+            let of = |(frequency, signal)| of(b"one", Security::Wpa2, 1, frequency, signal);
+            [(2412, 0), (2417, -1), (2422, -2), (2427, -3), (2437, -4)].map(of).into()
+        };
+        let (mut failed, mut second) = (Failed::new(), heard());
+        assert_eq!(tried(heard(), &mut failed).len(), TRIES);
+        in_order(&mut second, &failed);
+        let frequencies: Vec<_> = second.iter().map(|heard| heard.access_point.frequency).collect();
+        assert_eq!(frequencies, [2412, 2427, 2437]);
+    }
+
+    /// A wrong password at three access points with both bands, of which only the nearest is near enough to answer: each
+    /// try says that it is wrong, whichever of the silent ones have their turn.
+    #[test]
+    fn a_wrong_password_is_told_each_time() {
+        let mut failed = Failed::new();
+        for _ in 0..6 {
+            let of = |n: u8| of(b"one", Security::Wpa2, n, if n % 2 == 0 { 5180 } else { 2437 }, -i32::from(n));
+            let tried = tried((0..6).map(of).collect(), &mut failed);
+            let why = |n: &u8| if *n < 2 { ErrorKind::PermissionDenied.into() } else { silent() };
+            assert_eq!(likeliest(&tried.iter().map(why).collect::<Vec<_>>()), Failure::WrongPassword, "{tried:?}");
+        }
+    }
+
+    fn silent() -> io::Error {
+        io::Error::other("the access point does not answer")
+    }
+
+    #[test]
+    fn the_password_is_the_reason_if_the_strongest_or_half_show_it() {
         let password = || ErrorKind::PermissionDenied.into();
-        let silent = || io::Error::other("the access point does not answer");
         let no_wpa3 = || ErrorKind::Unsupported.into();
         for (whys, wanted) in [
             (vec![password()], Failure::WrongPassword),
             (vec![silent()], Failure::NoAnswer),
             (vec![silent(), password()], Failure::WrongPassword),
-            (vec![password(), silent(), silent()], Failure::NoAnswer),
-            (vec![no_wpa3(), password()], Failure::WrongPassword),
+            (vec![password(), silent(), silent()], Failure::WrongPassword),
+            (vec![silent(), silent(), password()], Failure::NoAnswer),
+            (vec![no_wpa3(), password(), silent(), silent()], Failure::WrongPassword),
             (vec![no_wpa3(), silent()], Failure::NoAnswer),
             (vec![no_wpa3()], Failure::Unsupported),
         ] {
