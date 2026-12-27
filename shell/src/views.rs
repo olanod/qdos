@@ -2997,9 +2997,8 @@ pub(crate) mod tests {
 
     /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
     /// "Back", which goes with the second press of the other, and one that is called something else after its third.
-    /// And how often it hears of a pull: its world goes on by as much.
-    #[derive(Default)]
-    struct Sign([usize; 3]);
+    /// And how often it hears of a pull: its world goes on by as much. So many characters go across the screen.
+    struct Sign([usize; 3], u32);
 
     impl App for Sign {
         type Message = usize;
@@ -3015,7 +3014,7 @@ pub(crate) mod tests {
                 .child(view::switch("Hose", false, |_| 9))
                 .text(format!("{} of 5, {back} back", next % 3))
                 .child(if next < 2 { row.button("Back", 0) } else { row });
-            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
+            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign).columns(self.1);
             let world = goes(without_floor().unwrap(), &[(right(pulls as f32), Duration::ZERO)]);
             let world = pulled(world, |_| 2).unwrap().child(thing);
             s4_rui::View::new(view::column().button("Next", 0).child(world))
@@ -3032,7 +3031,11 @@ pub(crate) mod tests {
     /// and changes without another world.
     #[test]
     fn a_screen_in_the_world_is_pressed() {
-        let mut steps = Steps::connecting(0, Sign::default());
+        s4_conduit::world::ACROSS.step_by(18).for_each(is_pressed);
+    }
+
+    fn is_pressed(columns: u32) {
+        let mut steps = Steps::connecting(0, Sign([0; 3], columns));
         while !steps.viewer.changed {
             assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
             steps.viewer.receive(&mut steps.client).unwrap();
@@ -3129,7 +3132,7 @@ pub(crate) mod tests {
     /// anew where it is.
     #[test]
     fn a_screen_is_pressed_in_a_world_that_is_held() {
-        let mut steps = Steps::connecting(0, Sign::default());
+        let mut steps = Steps::connecting(0, Sign([0; 3], 36));
         steps.settle();
         steps.lay_out();
         steps.settle();

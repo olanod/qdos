@@ -23,6 +23,8 @@ const POSE: &str = "pose";
 const IN_SKY: &str = "in-sky";
 /// The name of the screen of its model that its child shows on.
 const SCREEN: &str = "screen";
+/// How many characters of text go across that.
+const COLUMNS: &str = "columns";
 /// The clip that it plays, and the one after that, by their names; and a number, which changes for the clip to
 /// play again.
 const CLIP: &str = "clip";
@@ -59,6 +61,9 @@ pub const TIMES: RangeInclusive<Duration> = Duration::from_millis(300)..=Duratio
 
 /// How many times the length of its clip a thing may be from the start of that at the most, either way.
 const FAR: f64 = 1e6;
+
+/// How many characters of text may go across a view on the screen of a thing: the fewest if its app says nothing.
+pub const ACROSS: RangeInclusive<u32> = 18..=36;
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
 /// floor and sky, and on it each [`thing`] that is its child. It takes no room in the view.
@@ -332,10 +337,10 @@ impl<M> Thing<M> {
     /// it came, and if the shell can't show it, the model's own screen shows. Any number of things may have one, and
     /// all of them count to the room that a view has for pictures ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
     ///
-    /// Any other view fills it, cut by its outline, with some 18 characters across, and stands in its middle, up and
-    /// down; if it is too high for that, its end is cut off. How large a screen is for a view of some size,
-    /// [`models::screen_around`] says. The user reads it only from near by: from further off, or
-    /// far aside, and while the world goes elsewhere, the model's own screen shows.
+    /// Any other view fills it, cut by its outline, with some 18 characters across or as many as
+    /// [`columns`](Thing::columns) says, and stands in its middle, up and down; if it is too high for that, its end is
+    /// cut off. How large a screen is for a view of some size, [`models::screen_around`] says. The user reads it only
+    /// from near by: from further off, or far aside, and while the world goes elsewhere, the model's own screen shows.
     ///
     /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind
     /// the text, but the text itself is drawn over it.
@@ -363,6 +368,12 @@ impl<M> Thing<M> {
     /// ```
     pub fn screen(self, name: &str, view: impl Into<Node<M>>) -> Self {
         Self(self.0.prop(SCREEN, Value::Text(name.into())).child(view))
+    }
+
+    /// The view on its [`screen`](Thing::screen) has so many characters of text across, within [`ACROSS`], and
+    /// all of it is as much smaller: so there is room for a page on a thing that is large or near.
+    pub fn columns(self, number: u32) -> Self {
+        self.says(COLUMNS, Value::Integer(number.into()))
     }
 
     /// It plays the clip of this name, from when it first shows. One that repeats goes on, and begins
@@ -479,6 +490,8 @@ pub struct Named {
     pub plays: Plays,
     /// The name of the screen that shows a view, and that.
     pub screen: Option<(String, WidgetInstance)>,
+    /// How many characters of text go across that.
+    pub columns: u32,
 }
 
 /// What a [`Thing`] plays: the names of its clip and of the one after that, and the number that changes for
@@ -573,12 +586,17 @@ fn named(node: &WidgetInstance) -> Named {
     // Of a name that is too long for a clip there is so much that it is still none's.
     let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
-    let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
+    let number = |name| match node.props.get(name) {
+        Some(&Value::Integer(Integer::Unsigned(number))) => number,
+        _ => 0,
+    };
+    let [fewest, most] = [ACROSS.start(), ACROSS.end()].map(|&end| end.into());
+    let columns = number(COLUMNS).clamp(fewest, most) as u32;
     let at = if let Some(Value::Array(at)) = node.props.get(AT) { held(at) } else { None };
-    let plays = Plays { clip: text(CLIP), then: text(THEN), again, at };
+    let plays = Plays { clip: text(CLIP), then: text(THEN), again: number(AGAIN), at };
     let screen = text(SCREEN).zip(node.children.first().cloned());
     let (pose, in_sky) = (node.props.get(POSE).and_then(pose), asks(node, IN_SKY));
-    Named { node: node.id, files: files(node), pose, in_sky, plays, screen }
+    Named { node: node.id, files: files(node), pose, in_sky, plays, screen, columns }
 }
 
 fn held(at: &[Value]) -> Option<(f64, Duration)> {
