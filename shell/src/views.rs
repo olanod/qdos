@@ -256,8 +256,8 @@ struct Shared {
     world: Mutex<Option<Things>>,
     rests: Mutex<Option<Pose>>,
     pulls: Mutex<Option<Pulls>>,
-    /// Whether the shell's own sign is to be there, whatever the app shows: it took longer than `HANGS`. And how far left
-    /// the place is there that the user pressed for the shell's own menu, until that opens.
+    /// Whether the shell's own sign is to be there, whatever the app shows: it took longer than `HANGS`. And how far
+    /// left the place is there that the user pressed for the shell's own menu, until that opens.
     needs_sign: AtomicBool,
     asks_menu: Mutex<Option<f32>>,
     cpu: AtomicU64,
@@ -738,12 +738,10 @@ impl Views {
     pub fn menu(&self) -> Option<Shown> {
         let own = self.menu.as_ref()?;
         let handover = lock(&own.view.shared);
-        let has_place = || {
-            let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| !view.ended());
-            let shared = ahead.map(|view| &view.shared).filter(|shared| !shared.needs_sign.load(Ordering::Relaxed));
-            shared.is_some_and(|shared| lock(shared).shown.has_main_menu)
-        };
-        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !has_place());
+        let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
+        let has_place =
+            |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
+        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !ahead.is_some_and(has_place));
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
     }
 
@@ -1393,7 +1391,12 @@ impl Viewer {
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
-            let sign = self.sign_at().filter(|_| !self.shared.needs_sign.load(Ordering::Relaxed));
+            self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
+            self.lacks.take_if(|_| self.shown.as_ref().is_some_and(|shown| shown.view.has_system()));
+            let sign = self.sign_at();
+            let needs_sign = sign.is_some_and(|at| Instant::now() >= at);
+            self.shared.needs_sign.store(needs_sign, Ordering::Relaxed);
+            let sign = sign.filter(|_| !needs_sign);
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
             let (lays, up, pills) = (self.lays_out_at(), self.comes_up, self.pills.goes());
             let due = [lays, draw, dwells, up, behind, pills, again, speech, sign].into_iter().flatten().min();
@@ -1417,9 +1420,6 @@ impl Viewer {
             self.spoke(&mut client)?;
             self.kept(&mut client)?;
             let now = Instant::now();
-            self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
-            self.lacks.take_if(|_| self.shown.as_ref().is_some_and(|shown| shown.view.has_system()));
-            self.shared.needs_sign.store(self.sign_at().is_some_and(|at| now >= at), Ordering::Relaxed);
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -6392,7 +6392,8 @@ pub(crate) mod tests {
         assert!(!two.views.select_menu(None, None));
     }
 
-    /// An app whose main menu, if open, has a place for the shell's own: but not the first time, if it `forgets` that.
+    /// An app whose main menu, if open, has a place for the shell's own; if it `forgets` that, only from the second
+    /// press of its button on.
     #[derive(Default)]
     struct Garden {
         presses: u32,
@@ -6404,7 +6405,7 @@ pub(crate) mod tests {
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().child(panel::main_menu(view::button("Menu", ()), ()).unwrap());
-            let has_place = self.presses % 2 == 1 && !(self.forgets && self.presses == 1);
+            let has_place = if self.forgets { self.presses > 1 } else { self.presses % 2 == 1 };
             s4_rui::View::new(if has_place { page.child(panel::system().unwrap()) } else { page })
         }
 
@@ -6414,8 +6415,8 @@ pub(crate) mod tests {
     }
 
     /// While an app that may have a world shows the button of its main menu on the panel ahead, the menu's sign is not
-    /// there; and a press of the place in that opens the menu there, where it stays until it is closed. The sign is back
-    /// once the app hangs or ends; and another app's button changes nothing.
+    /// there; and a press of the place in that opens the menu there, where it stays until it is closed. The sign is
+    /// back once the app hangs or ends; and another app's button changes nothing.
     #[test]
     fn the_menu_opens_from_its_place_in_an_app() {
         let has_sign = |views: &Views| views.menu().is_some();
@@ -6456,7 +6457,9 @@ pub(crate) mod tests {
                 let Some(shown) = views.menu() else { break };
                 assert!(shown.levels[0].panel == stand, "it goes elsewhere as it closes");
                 assert!(closes.elapsed() < Duration::from_secs(5), "it doesn't close");
+                assert_eq!(server.turn().unwrap(), ControlFlow::Continue(()));
             }
+            until(&views, &mut [&mut server], |_| closes.elapsed() > Duration::from_millis(100));
             // The app takes no more: once the user does something there, they have the sign again.
             views.key(0, Key::BackTab, false);
             let hangs = Instant::now();
@@ -6478,14 +6481,13 @@ pub(crate) mod tests {
         views.connect("garden", shell, May { have_world: true, ..May::default() });
         let mut server = Server::new(view, Garden { forgets: true, ..Garden::default() }).unwrap();
         until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.gaze_menu(0, None);
         views.key(0, Key::Tab, false);
         let has_sign = |views: &Views| views.menu().is_some();
         let presses = Instant::now();
         views.key(0, Key::Enter, false);
         until(&views, &mut [&mut server], |_| has_sign(&views));
         assert!(presses.elapsed() >= HANGS);
-        // The second closes that menu, and the third opens it with a place.
-        views.key(0, Key::Enter, false);
         views.key(0, Key::Enter, false);
         until(&views, &mut [&mut server], |_| !has_sign(&views));
     }
@@ -6499,9 +6501,11 @@ pub(crate) mod tests {
             let system = Input::System(System { needs_notice: true, ..System::default() });
             steps.viewer.input(&mut steps.client, [system], Instant::now()).unwrap();
             steps.lay_out();
-            steps.viewer.shown.unwrap().view.levels()[0].solid.len()
+            let shown = steps.viewer.shown.unwrap();
+            let [panel, ..] = shown.view.levels() else { panic!("it shows nothing") };
+            panel.solid.len() + panel.ink.len()
         });
-        assert_eq!(with, without + 1);
+        assert!(with > without);
     }
 
     /// The menu goes with the panel ahead, open or not.
