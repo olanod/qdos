@@ -90,7 +90,7 @@ impl Sight {
     pub fn goes(&mut self, time: Duration) {
         let past = self.at.replace(time).map_or(Duration::ZERO, |at| time.saturating_sub(at));
         let part = past.div_duration_f32(CALMS);
-        let stirs = self.goes_on() && !self.follows;
+        let stirs = self.flies();
         self.stirs = (self.stirs + if stirs { part } else { -part }).clamp(0.0, 1.0);
         let Some(way) = &mut self.way else { return };
         way.goes(past, &mut self.after);
@@ -108,6 +108,11 @@ impl Sight {
     /// Whether the next frame has it elsewhere, or in another haze.
     pub fn goes_on(&self) -> bool {
         self.way.as_ref().is_some_and(|way| !way.is_over()) || self.then.is_some() || self.haze > 0.0
+    }
+
+    /// Whether it is on its way by itself, and doesn't only follow what the user does.
+    pub fn flies(&self) -> bool {
+        self.goes_on() && !self.follows
     }
 
     /// How calm it is, from 0 to 1: that begins as it `rests`, or only follows, and is all a moment later. What is

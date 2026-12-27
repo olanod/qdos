@@ -268,15 +268,19 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
   the world: its place and its size are from the eye.
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
-  the GPU takes for each of its frames. Once half of the last eight took over 12 ms, or three within a
+  the GPU takes for each of its frames. Once half of the last eight took over 13.5 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: that what shows a view or a picture is as sharp as the panels, high detail but for the nearest thing,
-  the shades, the view on a thing's screen, the nearest's detail too, then thing by thing, the heaviest first,
-  and what is under the viewer's feet, such as an app's own ground, after the others; in a world seen from
-  elsewhere that is only what has the world's origin in it, not a piece of ground that lies on this. The thing
-  that has the view goes last of all. Floor and sky stay.
-  With room again it takes a step back every 5 s at the most, and waits longer each time that
-  it was too soon. The log says how far it gives way, which thing is gone, and why.
+  seen least: that what shows a view or a picture is as sharp as the panels, the high detail of others but the
+  nearest thing, the shades, then thing by thing, what is in the sky first and then what looks smallest.
+  What one looks at is never left out: the last two things with a view, those with pictures, the nearest, what is as
+  near as it is large, and what is under the viewer's feet. Nor are floor and sky. If the rest isn't enough, frames
+  come late. What is left out stays so in the app's next world if it is in that too, and what is new there is drawn.
+  While the world goes somewhere by itself no step is taken, but in a flight of over 5 s.
+  With room again for 5 s, all is back that is missing and that there is room for, by what the GPU saved as it went;
+  and what there seems to be none for is tried, each once a minute and all together twice at the most. After that
+  comes sharpness. It waits longer each time that this was too soon: up to 5 minutes for sharpness, and half a
+  minute for all else.
+  The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
   ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the
   shell's log slowly, and a full pipe would hold the panels up.
