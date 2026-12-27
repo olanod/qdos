@@ -49,8 +49,10 @@ pub async fn run() -> Outcome {
     // The device task reports network interfaces to the network task, which outlives it.
     let (net_tx, net_rx) = mpsc::channel(16);
     let network = tokio::spawn(network::run(net_rx, bus.clone()));
+    // Requests to stop, of the apps and as the battery is empty. One is enough, so the queue holds one.
+    let (power, mut to_stop) = mpsc::channel(1);
     // Mounts /dev, /proc, /sys and /run, and loads the drivers needed first.
-    let (devices, companion) = match hw::start(bus.clone(), net_tx).await {
+    let (devices, companion) = match hw::start(bus.clone(), net_tx, power.clone()).await {
         Ok(devices) => devices,
         Err(e) => {
             error!("Hardware init failed: {e}");
@@ -59,9 +61,8 @@ pub async fn run() -> Outcome {
     };
     // Once its driver is loaded, before the services start.
     let watchdog = hw::watchdog::open();
-    // Requests of the apps. To stop, one is enough, so the queue holds one.
-    let ((power, mut to_stop), (wifi, about_wifi)) = (mpsc::channel(1), mpsc::channel(4));
-    let (sound, about_sound) = mpsc::channel(4);
+    // Requests of the apps.
+    let ((wifi, about_wifi), (sound, about_sound)) = (mpsc::channel(4), mpsc::channel(4));
     // Before the devices run, which commit a trial once the essential apps are ready.
     let (apps, essential) = app::start(bus.clone(), Requests { power, wifi, sound }, hw::app_cgroup);
     let devices = tokio::spawn(devices.run(essential, about_wifi, about_sound));

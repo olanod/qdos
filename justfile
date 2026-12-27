@@ -104,6 +104,7 @@ test:
     cargo clippy -p panels -F taffy/default -- -D warnings
     cargo clippy -p portal -- -D warnings
     cargo clippy -p pinned -- -D warnings
+    cargo clippy -p pisugar -- -D warnings
     cargo clippy -p pulse -- -D warnings
     cargo clippy -p sntp -- -D warnings
     cargo clippy -p spatial -- -D warnings

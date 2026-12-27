@@ -222,6 +222,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
+            frame.is_battery_empty = views.is_battery_empty();
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));
@@ -396,7 +397,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     _ => {}
                 },
                 Update::Reply { id, reply } => views.replied(id, reply),
-                Update::Event(event @ (Event::Network(_) | Event::Sound(_) | Event::Wifi(_))) => {
+                Update::Event(event @ (Event::Network(_) | Event::Sound(_) | Event::Wifi(_) | Event::Battery(_))) => {
                     views.hears(Some(event))
                 }
                 Update::Lagged => views.hears(None),

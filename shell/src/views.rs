@@ -122,7 +122,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way, Written};
+use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, Swipe, System, Target, View, Way, Written};
 use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -524,6 +524,8 @@ enum Input {
     Seen(bool),
     /// What goes across there is to go on that way (`Views::swipe`).
     Swipe { gaze: [f32; 2], way: Way, pressed: bool },
+    /// The app is told of one there (`Views::swiped`).
+    Swiped { gaze: [f32; 2], swipe: Swipe },
     /// Where the user looks on the view that shows on a screen in its world; none once they left.
     Behind(Option<Looked>),
     /// A press of what they look at there.
@@ -773,15 +775,21 @@ impl Views {
     }
 
     /// What the menu shows, once it does; but not its sign alone while the main menu of the app ahead has a place for
-    /// it.
+    /// it, unless that says that the battery is nearly empty.
     pub fn menu(&self) -> Option<Shown> {
         let own = self.menu.as_ref()?;
         let handover = lock(&own.view.shared);
         let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
         let has_place =
             |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
-        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !ahead.is_some_and(has_place));
+        let shows_sign = self.is_battery_empty() || !ahead.is_some_and(has_place);
+        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || shows_sign);
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
+    }
+
+    /// Whether the battery is nearly empty, as the menu's sign says then.
+    pub fn is_battery_empty(&self) -> bool {
+        self.menu.as_ref().is_some_and(|own| own.menu.is_battery_empty())
     }
 
     /// Whether nothing else is to show, as the user types a password in the menu.
@@ -872,8 +880,8 @@ impl Views {
         }
     }
 
-    /// Tells the menu what the system tells, which takes what is about the networks and the sound: nothing is so any
-    /// more if that is `None`, and comes anew.
+    /// Tells the menu what the system tells, which takes what is about the networks, the sound and the battery: nothing
+    /// is so any more if that is `None`, and comes anew.
     pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
             own.menu.says(event.map_or(Told::Lagged, Told::Event));
@@ -1148,6 +1156,19 @@ impl Views {
         if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
             view.inputs.give(Input::Swipe { gaze, way, pressed });
         }
+    }
+
+    /// Tells the app of the view on the panel `ahead` of this `swipe`, which began at the `gaze`, if that is on something
+    /// that is told of it.
+    pub fn swiped(&mut self, ahead: usize, gaze: [f32; 2], swipe: Swipe) {
+        if let Some(view) = self.views.get_mut(ahead).and_then(Option::as_mut) {
+            view.give(Input::Swiped { gaze, swipe });
+        }
+    }
+
+    /// Whether there is a view on this `panel` whose app hasn't ended.
+    pub fn is_there(&self, panel: usize) -> bool {
+        self.views.get(panel).and_then(Option::as_ref).is_some_and(|view| !view.ended())
     }
 
     /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer
@@ -1967,6 +1988,10 @@ impl Viewer {
                     layout.swipe(view, &mut self.kept, gaze, way);
                 }
                 drawn |= self.draw();
+            }
+            Input::Swiped { gaze, swipe } => {
+                drawn |=
+                    self.does(client, now, false, |Laid { layout, view, .. }, _| layout.swiped(view, gaze, swipe))?;
             }
             Input::Behind(at) => {
                 if let Some(screen) = &mut self.on_screen {
@@ -3158,7 +3183,8 @@ pub(crate) mod tests {
         assert!(view.cut());
         let small = panels::max_quads(crate::gpu::MOST) + 1;
         let menu = panels::max_quads(MENU) + CHROME_QUADS;
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + crate::voice::MARKER_QUADS);
+        let markers = 2 * crate::voice::MARKER_QUADS;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + markers);
 
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
@@ -3480,7 +3506,8 @@ pub(crate) mod tests {
         let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
         let none =
             ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
-        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>| {
+        // It has heard so `often` by then: each time shows as a dot, of one quad.
+        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>, often: usize| {
             if let Some((to, follows)) = to {
                 tell.send((to, follows)).unwrap();
                 let goes = || views.world()?.seen?.way.last().copied();
@@ -3488,19 +3515,25 @@ pub(crate) mod tests {
                 until(&views, &mut [&mut demo], |_| goes().is_some_and(is));
             }
             views.rests(rests.map(right));
+            let heard = |shown: &Frame| (ink(shown) - none) / 6;
+            until(&views, &mut [&mut demo], |shown| heard(shown) == often);
             // Long enough for a second word to come.
             let until_then = Instant::now() + Duration::from_millis(300);
-            ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
+            assert_eq!(heard(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)), often);
         };
-        assert_eq!(goes(Some((2.0, true)), Some(2.0)), 0, "it only follows");
-        let mut hears = |to: Option<f32>, rests| goes(to.map(|to| (to, false)), rests);
-        assert_eq!(hears(Some(0.0), None), 0);
-        let dot = hears(None, Some(0.0));
-        assert!(dot > 0);
-        assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
-        assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
-        assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
-        assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
+        // It only follows.
+        goes(Some((2.0, true)), Some(2.0), 0);
+        let mut hears = |to: Option<f32>, rests, often| goes(to.map(|to| (to, false)), rests, often);
+        hears(Some(0.0), None, 0);
+        hears(None, Some(0.0), 1);
+        // It goes nowhere else since.
+        hears(None, None, 1);
+        hears(None, Some(0.0), 1);
+        // It is not there yet, and goes back before it set out.
+        hears(Some(1.0), Some(0.0), 1);
+        hears(Some(0.0), Some(0.0), 2);
+        hears(Some(1.0), None, 2);
+        hears(None, Some(1.0), 3);
     }
 
     /// Whose world is pulled at, whom it tells how, whether it asks to be told, and how long it shows: it goes
@@ -6474,13 +6507,15 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
         for percent in [50, 55, 60] {
             two.keys(0, &[Key::Enter]);
-            waits(&mut two);
-            let mut asked = Vec::new();
-            let asks = two.views.asks(|request| {
-                asked.push(request);
-                Ok::<_, ()>(1)
-            });
-            asks.unwrap();
+            let (mut asked, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+            while asked.is_empty() && Instant::now() < deadline {
+                waits(&mut two);
+                let asks = two.views.asks(|request| {
+                    asked.push(request);
+                    Ok::<_, ()>(1)
+                });
+                asks.unwrap();
+            }
             let [Request::Sound(sound::Request::Loudness { card: 2, to })] = asked[..] else { panic!("{asked:?}") };
             assert_eq!(u8::from(to), percent);
             two.views.hears(output(percent));
@@ -6664,6 +6699,33 @@ pub(crate) mod tests {
             views.app_ended("garden");
             assert!(has_sign(&views));
         }
+    }
+
+    /// As the battery is nearly empty the menu's sign shows over an app that has a place for it too, until it is on the
+    /// charger; the menu stays closed, and the keys are for the app.
+    #[test]
+    fn the_menus_sign_shows_over_an_app_as_the_battery_is_empty() {
+        use qdos::battery::Event;
+        let mut views = Views::default();
+        views.have_menu();
+        let (shell, view) = pair(SocketType::SEQPACKET);
+        views.connect("garden", shell, May { have_world: true, ..May::default() });
+        let mut server = Server::new(view, Garden::default()).unwrap();
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.gaze_menu(0, None);
+        let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
+        let closed = raised(&views.shown());
+        views.hears(Some(Event::Left { percent: 10, low: true }.into()));
+        until(&views, &mut [&mut server], |_| views.menu.as_ref().unwrap().menu.system().needs_notice);
+        assert!(views.menu().is_none() && !views.is_battery_empty(), "it is only low");
+        views.hears(Some(Event::Empty.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_some());
+        assert!(views.is_battery_empty() && views.open_menu().is_none());
+        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        until(&views, &mut [&mut server], |shown| raised(shown) > closed);
+        assert!(views.menu().is_some_and(|shown| !shown.goes_back && !has_focus(&shown)));
+        views.hears(Some(Event::OnCharger.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_none() && !views.is_battery_empty());
     }
 
     /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s
