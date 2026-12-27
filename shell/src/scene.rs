@@ -152,7 +152,7 @@ pub(crate) const PAD: Viewport = {
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
-/// is behind that, the reticle, and the microphone's marker. About 290,000, 7.0 MB of each display buffer's
+/// is behind that, the reticle, and the microphone's marker. About 305,500, 7.3 MB of each display buffer's
 /// vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)

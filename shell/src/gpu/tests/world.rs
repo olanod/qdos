@@ -282,7 +282,7 @@ fn no_world_is_made_past_its_end() {
 
 /// A view for the screen of a `board`, the thing of the node 0.
 fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
-    let glass = Glass::of(model, groups, "front").unwrap();
+    let glass = Glass::of(model, groups, "front", 18).unwrap();
     let page = view::column()
         .gap(0.5)
         .justify(MainAlign::Center)

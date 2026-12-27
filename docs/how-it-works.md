@@ -232,11 +232,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Its ground is drawn with the world, over the model's
-  own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
-  to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
-  no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows such a view.
+  screen, so that each eye sees another part of it past the edge. Its text is as large as 18 characters across make
+  it, or smaller if the app says so. Its ground is drawn with the world, over the model's own screen, but nothing in
+  the world is before its text: so it shows only from near by, and goes while the world does, to come back as that
+  rests, which the app may be told too. The look and a press come to its buttons where they are on no panel, as the
+  last frame had it; the press is dropped if that showed other buttons than there are now. One screen in a world shows
+  such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
   it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
