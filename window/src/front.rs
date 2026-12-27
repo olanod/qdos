@@ -356,17 +356,12 @@ impl Front {
                 self.put_down(id, at);
             }
             TouchPhase::Moved => self.moved(id, at, scale),
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                // One that the phone takes for a gesture of its own is no swipe.
-                if phase == TouchPhase::Cancelled
-                    && let Some(finger) = self.fingers.iter_mut().find(|finger| finger.id == id)
-                    && matches!(finger.does, Does::Swipes(_))
-                {
-                    finger.does = Does::Nothing;
-                }
+            TouchPhase::Ended => {
                 self.moved(id, at, scale);
-                self.lifted(id, phase == TouchPhase::Ended);
+                self.lifted(id, true);
             }
+            // The phone took it, and its last step with it.
+            TouchPhase::Cancelled => self.lifted(id, false),
         }
         self.points(if self.fingers.is_empty() { self.mouse } else { self.fingers.iter().find_map(Finger::points) });
     }
