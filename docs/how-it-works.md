@@ -872,8 +872,10 @@ time through a restart, until an honest answer.
 The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
 there are none, no radio listens unless an app asks for a list. Then each wireless interface
 listens on every channel that the rules for the radio leave open, until a known network is
-heard, with a wait between two looks of 1 s and up to 32 s. It tries the strongest three access
-points of each known network, and is configured as an Ethernet interface is once one let it in.
+heard, with a wait between two looks of 1 s and up to 32 s. It tries three access points of each known
+network: the strongest, then the strongest of each other band that has it, and then the next. After another
+look, or when an app asks again, those that have just failed let the others go first, all but the strongest. It is
+configured as an Ethernet interface is once one let it in.
 When a connection ends, it joins the same access point again at once, and keeps its addresses
 if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
 may be another network behind the access point by now, a server is asked whether the lease
@@ -910,8 +912,9 @@ what one look hears, and the known networks; only the app that asks gets it, as 
 the device is. That app is also told the name of the network that a radio is in, from when that let us
 in, also if the system joined it by itself, until we are out of it. To join a network ends the
 connection before it. The password goes to the store
-once it has let us in: a wrong one is never kept. A request that fails says why. If the store
-is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
+once it has let us in: a wrong one is never kept. A request that fails says why: that the password is wrong
+only if at least half of the access points that were tried show it. If the store is damaged that is told
+too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
 
 **WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has

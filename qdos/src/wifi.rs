@@ -58,9 +58,10 @@ pub enum Failure {
     OnlyWpa2,
     /// None was given, and none is kept.
     NoPassword,
-    /// The access point didn't take it, or lacks it itself.
+    /// At least half of the access points that were tried didn't take it, or lack it themselves.
     WrongPassword,
-    /// The access point doesn't answer, or refuses us.
+    /// No access point has let us in: they don't answer, or refuse us. Of three or more one may not have
+    /// taken the password, which says little.
     NoAnswer,
     /// What is kept can't be read, as it is damaged: [`Request::StartOver`] is the way out.
     Damaged,

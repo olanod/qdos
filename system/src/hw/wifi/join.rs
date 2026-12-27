@@ -143,6 +143,7 @@ async fn stay(
         since,
         entrance: Some(entrance),
         connected: false,
+        begun: false,
     };
     let ended = tokio::select! {
         ended = connection.run(to, secret) => ended,
@@ -196,6 +197,8 @@ struct Connection<'a> {
     entrance: Option<Entrance>,
     /// Whether the kernel has a connection.
     connected: bool,
+    /// Whether the access point has begun the handshake.
+    begun: bool,
 }
 
 impl Connection<'_> {
@@ -223,7 +226,7 @@ impl Connection<'_> {
                 }
                 frame = receive(&self.frames, &self.ours, &self.theirs) => self.answer(frame?).await?,
                 () = sleep_until(deadline), if self.since.is_none() => {
-                    return Err(unfinished(way(&self.network), "the handshake took too long"));
+                    return Err(self.unfinished("the handshake took too long"));
                 }
             }
         }
@@ -335,14 +338,21 @@ impl Connection<'_> {
         };
         match self.since {
             Some(_) => io::Error::other(why),
-            None => unfinished(way(&self.network), &why),
+            None => self.unfinished(&why),
         }
+    }
+
+    fn unfinished(&self, why: &str) -> io::Error {
+        unfinished(way(&self.network), self.begun, why)
     }
 
     /// Does what the process says about a frame of the access point.
     async fn answer(&mut self, frame: Vec<u8>) -> io::Result<()> {
         let Step { answer, keys } = match self.tell(Joining::Handshake { frame, nonce: random()? }).await? {
-            Reply::Handshake(Ok(step)) => step,
+            Reply::Handshake(Ok(step)) => {
+                self.begun = true;
+                step
+            }
             Reply::Handshake(Err(refused @ Refused::Downgraded)) => {
                 return Err(io::Error::other(format!("the access point {refused}")));
             }
@@ -399,10 +409,11 @@ impl Connection<'_> {
     }
 }
 
-/// The handshake failed. The password may be wrong then, but not with WPA3: its exchange proved it.
-fn unfinished(way: Way, why: &str) -> io::Error {
+/// The handshake failed. The password may be wrong then, if it was `begun`, but not with WPA3: its exchange proved it.
+fn unfinished(way: Way, begun: bool, why: &str) -> io::Error {
     match way {
-        Way::Wpa2 => io::Error::new(ErrorKind::PermissionDenied, format!("{why}, as with a wrong password")),
+        Way::Wpa2 if begun => io::Error::new(ErrorKind::PermissionDenied, format!("{why}, as with a wrong password")),
+        Way::Wpa2 => io::Error::other(format!("{why}, and it had not begun")),
         Way::Wpa3 => io::Error::other(format!("{why}, after WPA3's exchange")),
     }
 }
@@ -472,8 +483,9 @@ mod tests {
         assert!(is_of_password(&io::Error::new(ErrorKind::PermissionDenied, "as with a wrong password")));
         assert!(!is_of_password(&rustix::io::Errno::PERM.into()));
         assert!(!is_of_password(&io::Error::other("the access point does not answer")));
-        assert!(is_of_password(&unfinished(Way::Wpa2, "it took too long")));
-        assert!(!is_of_password(&unfinished(Way::Wpa3, "it took too long")));
+        assert!(is_of_password(&unfinished(Way::Wpa2, true, "it took too long")));
+        assert!(!is_of_password(&unfinished(Way::Wpa2, false, "it took too long")));
+        assert!(!is_of_password(&unfinished(Way::Wpa3, true, "it took too long")));
     }
 
     /// Only what the access point sends to us is read. What it sends to all, another's, and what

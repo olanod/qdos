@@ -169,7 +169,7 @@ fn says_why(why: Option<Failure>) -> &'static str {
         Some(Failure::OnlyWpa2) => "It was safer when it was joined before.",
         Some(Failure::NoPassword) => "It needs its password.",
         Some(Failure::WrongPassword) => "That didn't work. The password may be wrong.",
-        Some(Failure::NoAnswer) => "It doesn't answer.",
+        Some(Failure::NoAnswer) => "That didn't work. Go closer and try again.",
         Some(Failure::Damaged) => "The saved passwords can't be read.",
         Some(Failure::Store) => "The passwords can't be read or saved.",
     }

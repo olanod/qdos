@@ -33,7 +33,7 @@ use tokio::{
     io::unix::AsyncFd,
     sync::{Mutex, mpsc, oneshot, watch},
     task::{AbortHandle, spawn_blocking},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use tracing::{debug, info, warn};
 use wifi::{Answer, ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
@@ -72,8 +72,8 @@ const READ: Duration = Duration::from_secs(5);
 /// How many entries of a scan are read, the strongest: the kernel keeps up to 1000.
 const ENTRIES_MAX: usize = 512;
 
-/// How many access points of each network that we know are tried after one look, the strongest:
-/// anyone can take the name, and each takes up to 20 s to fail.
+/// How many access points of each network that we know are tried after one look: anyone can take the
+/// name, and each takes up to 20 s to fail. No less than there are bands.
 const TRIES: usize = 3;
 
 /// After a connection at least this long, the waits between looks start over. A shorter one counts as
@@ -242,6 +242,8 @@ impl Attendant {
     async fn attend(mut self) {
         let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
         let mut choice = None;
+        // When an access point last failed to let us in, by its address.
+        let mut failed = HashMap::new();
         loop {
             let known = known().await.unwrap_or_else(|e| {
                 warn!("No Wi-Fi network is known: {e}");
@@ -278,7 +280,7 @@ impl Attendant {
                     match joinable.is_empty() {
                         true if only_wpa2.contains(&chosen.name) => chosen.failed(Failure::OnlyWpa2),
                         true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
-                        false => (lasted, choice) = self.join_one(joinable, Some(chosen)).await,
+                        false => (lasted, choice) = self.join_one(joinable, Some(chosen), &mut failed).await,
                     }
                     backoff = Backoff::default();
                 }
@@ -300,7 +302,7 @@ impl Attendant {
                         None => {}
                     }
                     told = Some(networks);
-                    (lasted, choice) = self.join_one(known, None).await;
+                    (lasted, choice) = self.join_one(known, None, &mut failed).await;
                 }
                 (Err(e), chosen) => {
                     warn!("{interface}: no networks heard: {e}");
@@ -318,9 +320,15 @@ impl Attendant {
     /// Joins the first of the networks, those of `choice` if there is one, that keeps us for
     /// `SETTLED`. Returns once we are out of it, or a request ended any, with how long we were in it and
     /// what the user chose instead. The time is zero if all were shorter and ended by themselves.
-    async fn join_one(&mut self, mut heard: Vec<Heard>, mut choice: Option<Choice>) -> (Duration, Option<Choice>) {
-        in_order(&mut heard);
-        let mut failure = Failure::NoAnswer;
+    async fn join_one(
+        &mut self,
+        mut heard: Vec<Heard>,
+        mut choice: Option<Choice>,
+        failed: &mut HashMap<Address, Instant>,
+    ) -> (Duration, Option<Choice>) {
+        failed.retain(|address, _| heard.iter().any(|heard| heard.access_point.address == *address));
+        in_order(&mut heard, failed);
+        let mut whys = Vec::new();
         let mut once_wpa3 = None;
         for Heard { network, wpa2_too, access_point } in heard {
             if network.security == Security::Wpa2 && once_wpa3.as_ref() == Some(&network.name) {
@@ -332,12 +340,7 @@ impl Attendant {
                 if after.is_zero() {
                     let too = if wpa2_too { "; it has WPA2 too, which isn't tried" } else { "" };
                     warn!("{}: a known network is not joined: {why}{too}", self.info.name);
-                    if is_of_password(&why) {
-                        failure = Failure::WrongPassword;
-                    } else if why.kind() == ErrorKind::Unsupported {
-                        // The radio can't do WPA3, or not as we do.
-                        failure = Failure::Unsupported;
-                    }
+                    whys.push(why);
                     break next;
                 }
                 warn!("{}: out of the network after {} s: {why}", self.info.name, after.as_secs());
@@ -364,12 +367,16 @@ impl Attendant {
             for answer in next.forgotten {
                 let _ = answer.send(Reply::Ok);
             }
+            if lasted >= SETTLED {
+                failed.remove(&access_point.address);
+            }
             if ends || lasted >= SETTLED {
                 return (lasted, next.join);
             }
+            failed.insert(access_point.address, Instant::now());
         }
         if let Some(choice) = choice {
-            choice.failed(failure);
+            choice.failed(likeliest(&whys));
         }
         (Duration::ZERO, None)
     }
@@ -638,18 +645,51 @@ fn leave_out_wpa2(heard: &mut Vec<Heard>, once_wpa3: &[Name]) -> Vec<Name> {
     only_wpa2
 }
 
-/// Leaves the first `TRIES` of each network, in the order that they are tried in: name by name, and of
-/// each name those with WPA3 before those with WPA2.
-fn in_order(known: &mut Vec<Heard>) {
-    // Where the first of each name is.
+/// Leaves `TRIES` of each network, in the order that they are tried in: name by name, and of each name those
+/// with WPA3 before those with WPA2. First the strongest, then one of each other band, and then the rest.
+/// Those that haven't `failed` go before those that have, the last to fail at the end; but the strongest is always first,
+/// as the password may have been wrong.
+fn in_order(known: &mut Vec<Heard>, failed: &HashMap<Address, Instant>) {
+    // Where the first of each name is, and the strongest of each network.
     let places: HashMap<_, _> = known.iter().enumerate().rev().map(|(place, heard)| (heard.network.name.clone(), place)).collect();
-    known.sort_by_key(|heard| (places.get(&heard.network.name).copied(), heard.network.security != Security::Wpa3));
+    let strongest: HashMap<_, _> = known.iter().rev().map(|heard| (heard.network.clone(), heard.access_point.address)).collect();
+    known.sort_by_key(|Heard { network, access_point, .. }| {
+        (strongest.get(network) != Some(&access_point.address), failed.get(&access_point.address).copied())
+    });
+    let mut bands = HashSet::new();
+    let (mut tried, rest): (Vec<_>, Vec<_>) =
+        known.drain(..).partition(|heard| bands.insert((heard.network.clone(), band(heard.access_point.frequency))));
+    tried.extend(rest);
+    tried.sort_by_key(|heard| (places.get(&heard.network.name).copied(), heard.network.security != Security::Wpa3));
     let mut tries = HashMap::new();
-    known.retain(|heard| {
+    tried.retain(|heard| {
         let tries = tries.entry(heard.network.clone()).or_insert(0);
         *tries += 1;
         *tries <= TRIES
     });
+    *known = tried;
+}
+
+/// The band of a frequency in MHz, by where it begins in GHz.
+fn band(frequency: u32) -> u8 {
+    match frequency {
+        ..5000 => 2,
+        ..5925 => 5,
+        _ => 6,
+    }
+}
+
+/// Why none of the access points that were tried has let us in, by what each did. The password is the likeliest reason
+/// only if at least half show it: one of several may be another's, or have lost our answer.
+fn likeliest(whys: &[io::Error]) -> Failure {
+    let count = |is: fn(&io::Error) -> bool| whys.iter().filter(|why| is(why)).count();
+    // Those with WPA3, if the radio can't do it, or not as we do: they weren't asked.
+    let asked = whys.len() - count(|why| why.kind() == ErrorKind::Unsupported);
+    match count(is_of_password) * 2 >= asked.max(1) {
+        true => Failure::WrongPassword,
+        false if asked == 0 && !whys.is_empty() => Failure::Unsupported,
+        false => Failure::NoAnswer,
+    }
 }
 
 /// An access point that was heard, and its network.
@@ -1101,19 +1141,62 @@ mod tests {
         }
     }
 
+    /// One that is heard.
+    fn of(name: &[u8], security: Security, address: u8, frequency: u32, signal: i32) -> Heard {
+        let network = Network { name: Name::try_from(name.to_vec()).unwrap(), security };
+        let access_point = AccessPoint { address: [address; 6], frequency, ..heard(vec![], signal) };
+        Heard { network, wpa2_too: false, access_point }
+    }
+
+    /// Which of those `heard` are tried, by their addresses.
+    fn tried(mut heard: Vec<Heard>, failed: &HashMap<Address, Instant>) -> Vec<u8> {
+        in_order(&mut heard, failed);
+        heard.iter().map(|heard| heard.access_point.address[0]).collect()
+    }
+
     /// Many of one name leave the others their chance, and one that pretends to be a network with WPA3
     /// comes after that.
     #[test]
     fn a_few_access_points_of_each_network_are_tried() {
         use Security::{Wpa2, Wpa3};
-        let of = |name: &[u8], security, signal| {
-            let network = Network { name: Name::try_from(name.to_vec()).unwrap(), security };
-            Heard { network, wpa2_too: false, access_point: heard(vec![], signal) }
+        let ones = (0..5).map(|n| of(b"one", Wpa2, n, 2437, -i32::from(n)));
+        let known = ones.chain([of(b"two", Wpa3, 5, 2437, -5), of(b"one", Wpa3, 6, 2437, -6)]).collect();
+        assert_eq!(tried(known, &HashMap::new()), [6, 0, 1, 2, 5]);
+    }
+
+    /// Of five on 5 GHz and two weaker ones on 2.4 GHz each try has the strongest, one at least of either band, and what
+    /// hasn't failed yet, for as long as there is any.
+    #[test]
+    fn each_band_is_tried_and_not_the_same_again() {
+        let heard = || {
+            let of = |n: u8| of(b"one", Security::Wpa2, n, if n < 5 { 5180 } else { 2437 }, -i32::from(n));
+            (0..7).map(of).collect::<Vec<_>>()
         };
-        let mut known: Vec<_> = (0..5).map(|n| of(b"one", Wpa2, -n)).chain([of(b"two", Wpa3, -5), of(b"one", Wpa3, -6)]).collect();
-        in_order(&mut known);
-        let signals: Vec<_> = known.iter().map(|heard| heard.access_point.signal).collect();
-        assert_eq!(signals, [-6, 0, -1, -2, -5]);
+        let (mut failed, start) = (HashMap::new(), Instant::now());
+        let mut times = (0..).map(|second| start + Duration::from_secs(second));
+        for wanted in [[0, 5, 1], [0, 6, 2], [0, 5, 3], [0, 6, 4], [0, 5, 1]] {
+            let tried = tried(heard(), &failed);
+            assert_eq!(tried, wanted);
+            failed.extend(tried.iter().map(|address| [*address; 6]).zip(&mut times));
+        }
+    }
+
+    #[test]
+    fn the_password_is_the_reason_if_half_of_them_show_it() {
+        let password = || ErrorKind::PermissionDenied.into();
+        let silent = || io::Error::other("the access point does not answer");
+        let no_wpa3 = || ErrorKind::Unsupported.into();
+        for (whys, wanted) in [
+            (vec![password()], Failure::WrongPassword),
+            (vec![silent()], Failure::NoAnswer),
+            (vec![silent(), password()], Failure::WrongPassword),
+            (vec![password(), silent(), silent()], Failure::NoAnswer),
+            (vec![no_wpa3(), password()], Failure::WrongPassword),
+            (vec![no_wpa3(), silent()], Failure::NoAnswer),
+            (vec![no_wpa3()], Failure::Unsupported),
+        ] {
+            assert_eq!(likeliest(&whys), wanted, "{whys:?}");
+        }
     }
 
     #[test]
