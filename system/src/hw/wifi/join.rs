@@ -25,7 +25,7 @@ use tokio::{
     io::unix::AsyncFd,
     sync::{OwnedMutexGuard, mpsc, oneshot},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tracing::{debug, info, warn};
 use wifi::{CONFIRM, FRAME_MAX, JOIN, Join, Joining, Network, Reply, Secret, Security, SystemJoinEnd};
@@ -82,6 +82,11 @@ pub struct Ended {
 /// the same kind of error, but gives a number with it.
 pub fn is_of_password(why: &io::Error) -> bool {
     why.kind() == ErrorKind::PermissionDenied && why.raw_os_error().is_none()
+}
+
+/// Whether we didn't get in as the access point didn't answer.
+pub fn is_silent(why: &io::Error) -> bool {
+    why.kind() == ErrorKind::TimedOut
 }
 
 /// What is done once we are in: `told` is, and then others may use the radio again.
@@ -203,7 +208,7 @@ struct Connection<'a> {
 
 impl Connection<'_> {
     async fn run(&mut self, to: AccessPoint, secret: Secret) -> io::Result<Infallible> {
-        timeout(EXCHANGE, self.exchange(&to, secret)).await.map_err(|_| silent())??;
+        self.exchange(&to, secret).await?;
         self.nl80211.connect(&self.network.name, &to, way(&self.network)).await?;
         timeout(CONNECT, self.connected()).await.map_err(|_| silent())??;
         let deadline = Instant::now() + HANDSHAKE;
@@ -269,6 +274,7 @@ impl Connection<'_> {
     /// Tells the process of the network, and passes the messages of WPA3's exchange between it and
     /// the access point `to`. There are none with WPA2.
     async fn exchange(&mut self, to: &AccessPoint, secret: Secret) -> io::Result<()> {
+        let deadline = Instant::now() + EXCHANGE;
         let elements = to.entry.elements.clone();
         let mut told = Joining::Network(Join { secret, ours: self.ours, theirs: self.theirs, elements, nonce: random()? });
         loop {
@@ -282,15 +288,19 @@ impl Connection<'_> {
                 Reply::Handshake(_) => return Err(self.process.fault(OUT_OF_TURN).await),
             };
             self.nl80211.exchange(&self.network.name, to, &message).await?;
+            // Whoever got the last message has what tests one password: then it doesn't count as silent, to get no other.
+            let silent = || match message.starts_with(&CONFIRM.to_le_bytes()) {
+                true => {
+                    let why = "the access point does not answer the last message of WPA3's exchange";
+                    io::Error::other(format!("{why}: the password may be wrong"))
+                }
+                false => silent(),
+            };
             told = loop {
-                match self.changes.next().await? {
+                match timeout_at(deadline, self.changes.next()).await.map_err(|_| silent())?? {
                     Change::Exchanged(frame) => break Joining::Exchange(frame),
                     // One before this one.
                     Change::Ended(_) | Change::Unproven => {}
-                    Change::Refused(None) if message.starts_with(&CONFIRM.to_le_bytes()) => {
-                        let why = "the access point does not answer the last message of WPA3's exchange";
-                        return Err(io::Error::other(format!("{why}: the password may be wrong")));
-                    }
                     Change::Connected(_) | Change::Refused(_) => return Err(silent()),
                 }
             };
@@ -319,7 +329,8 @@ impl Connection<'_> {
                 Change::Connected(_) => io::Error::other("it was connected to another access point"),
                 // "Unspecified": the A7Z's chip seems to say it too if no answer came.
                 Change::Refused(Some(1)) => {
-                    io::Error::other("the access point does not answer, or refuses us without a reason (status 1)")
+                    let why = "the access point does not answer, or refuses us without a reason (status 1)";
+                    io::Error::new(ErrorKind::TimedOut, why)
                 }
                 Change::Refused(Some(status)) => io::Error::other(format!("the access point refused it (status {status})")),
                 Change::Refused(None) => silent(),
@@ -419,7 +430,7 @@ fn unfinished(way: Way, begun: bool, why: &str) -> io::Error {
 }
 
 fn silent() -> io::Error {
-    io::Error::other("the access point does not answer")
+    io::Error::new(ErrorKind::TimedOut, "the access point does not answer")
 }
 
 /// Has the link count as one, or waits until the one there was is gone.

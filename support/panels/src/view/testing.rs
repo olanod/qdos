@@ -134,6 +134,13 @@ impl<M: Clone + 'static> Used<M> {
         self.told(event)
     }
 
+    /// Swipes so `at` this point of the panel: what the app is told.
+    pub fn swipe(&mut self, at: [f32; 2], swipe: Swipe) -> Option<M> {
+        let view = self.view();
+        let event = self.layout.swiped(&view, at, swipe)?;
+        self.told(event)
+    }
+
     /// Presses its target at `index`, in the order of the tree, and has no focus then: what the
     /// app is told, as by a key.
     pub fn press(&mut self, index: usize) -> Option<M> {

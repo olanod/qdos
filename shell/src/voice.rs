@@ -786,6 +786,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
         // If it fails there may be nothing to read yet, which is seen below.
         let _ = poll(&mut [PollFd::new(conduit, PollFlags::IN), PollFd::new(timer, PollFlags::IN)], None);
         let Some(voice) = state.upgrade().map(Voice) else { return };
+        let mut has_news = false;
         for sent in (0..AT_ONCE).map(|_| conduit.try_recv()) {
             let mut state = voice.lock();
             // Another may have taken its place, and is not to be mistaken for it.
@@ -801,6 +802,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
                 // That message alone is none.
                 _ => {}
             }
+            has_news = true;
         }
         // The time is over, unless it has answered. What it said by now is taken.
         if read_fd(timer, &mut [0; 8]).is_ok() {
@@ -811,7 +813,9 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
         }
         // Not kept while it waits: the last of the shell's ends it.
         drop(voice);
-        wakes();
+        if has_news {
+            wakes();
+        }
         thread::sleep(READS);
     }
 }
@@ -1483,7 +1487,9 @@ pub(crate) mod tests {
         played.dictation.as_ref().unwrap().finish();
         assert!(matches!(played.ear.asked(), Ok(ToVoice::Finish { .. })));
         played.ear.hears(Heard::Closed);
+        played.woken.recv_timeout(SOON).unwrap();
         thread::sleep(CLOSES + 3 * READS);
+        assert!(played.woken.try_recv().is_err(), "the shell is woken by what is new, not by the time");
         assert_eq!(played.marker(), Some(Marker::Writes { then: false }));
         // Its time is its own, not that of the last.
         played.ear.hears(Heard::Ended(Ok(())));

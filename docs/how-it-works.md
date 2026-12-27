@@ -607,7 +607,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  what is under it goes along, or its app is told of the swipe, if it asks for that there
+  (`panel::swiped`); and a field that it presses has keys on the screen. While it stays another
   may press too, as two thumbs type. A phone has the finger feel what goes down under it, if its
   user wants that; and its own keyboard comes there in place of the keys, and the view keeps clear of it
   ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
@@ -921,7 +922,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and the next access point is tried; after the last one it listens again. A connection after
 such a quick return that lasts less than a minute is given up in the same way, as an access point may
 keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over.
+start over. While the user waits to get into the network that they chose, the access points that don't
+answer are tried once more, after another look: they may only have been slow, and the choice is not tried
+again by itself, as the password is kept only once one has let us in.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
 is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
 A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
