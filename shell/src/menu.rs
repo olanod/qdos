@@ -46,8 +46,8 @@ type Built = std::result::Result<Node<Message>, BuildError>;
 
 /// How wide what is on a page is, in `ch`: as a slider is.
 const WIDE: f64 = 33.5;
-/// How high all of a page is inside of an app's main menu, in lines.
-pub(crate) const INSIDE: f32 = 19.5;
+/// The room that a page has inside of an app's main menu: how wide at least, in `ch`, and how high, in lines.
+pub(crate) const INSIDE: [f32; 2] = [24.5, 19.5];
 /// The sign while it is open.
 const CLOSES: &str = "closes";
 
@@ -396,7 +396,7 @@ impl Page {
         Ok(match self.inside {
             true if self.wifi.is_typed_in() => {
                 // Alone it has its own edge, and some room to that.
-                let shows = view::scroll().child(shows).build().height_units(f64::from(INSIDE) - 1.5);
+                let shows = view::scroll().child(shows).build().height_units(f64::from(INSIDE[1]) - 1.5);
                 page.child(view::card().body(shows))
             }
             true => page.child(view::scroll().child(shows)),
@@ -552,7 +552,7 @@ mod tests {
         let mut kept = Kept::default();
         // The room that the narrowest menu of an app has.
         let [ch, line] = [MENU.pixel_width / MENU.columns, MENU.pixel_height / MENU.rows].map(|size| size as f32);
-        kept.stands_within(page.inside.then_some([[50.0; 2], [50.0 + 24.5 * ch, 50.0 + INSIDE * line]]));
+        kept.stands_within(page.inside.then_some([[50.0; 2], [50.0 + INSIDE[0] * ch, 50.0 + INSIDE[1] * line]]));
         let view = Layout::kept(&document, MENU, &kept).clear().draw(&mut kept);
         assert!(!view.cut());
         view.targets().to_vec()

@@ -474,10 +474,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, or a tab
   at the edge of that menu with the sign alone, which the shell draws. A press on the tile opens the shell's menu before
   the app's; one on the tab opens it inside of that, in the place of the app's page, beside the tabs: another tab closes
-  it, an Escape goes back to the page, and a press beside closes both. If the app takes that away or moves it, the menu
-  has its usual place again. While a password is typed it shows there alone, with an edge of its own, and
-  Meta+S always opens the real one. The app is told of neither. While the panel ahead shows the button that its
-  app says opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once
+  it, an Escape goes back to the page, and a press beside closes both. If the app takes that away, moves it or
+  has too little room there, the menu has its usual place again. While a password is typed it shows there alone, with
+  an edge of its own, and Meta+S always opens the real one. The app is told of neither. While the panel ahead shows the
+  button that its app says opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once
   the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such place shows 2 s later,
   until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
   dot once there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.

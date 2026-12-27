@@ -4,7 +4,7 @@
 //! the place of the shell's own menu may be among them. There is no × then: an Escape still has the app take it away.
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
-use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentageAuto, Position, Style};
+use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentageAuto, Position, Size, Style};
 
 use super::{Props, looks::*, popover, system::SYSTEM};
 use crate::{
@@ -52,11 +52,11 @@ impl Tree {
         self.by_system = self.items().checked_sub(1).filter(|_| has_system).or(self.by_system);
         let room = self.system_room().filter(|_| has_system);
         match room {
-            Some(lines) => {
-                // As wide as the page that it is there for.
+            Some([wide, high]) => {
+                // As wide as the page that it is there for, if that says so: nothing is in it that could.
                 let mut style = self.style(page.layout, around);
-                style.size.height = Dimension::length(lines * line);
-                style.min_size.height = Dimension::length(0.0);
+                style.size.height = Dimension::length(high * line);
+                style.min_size = Size { width: Dimension::length(wide * ch), height: Dimension::length(0.0) };
                 self.add(Item::new(None, ROOM), style, around)?;
             }
             None => self.node(page, around.look(1.0, Role::Text))?,
@@ -105,11 +105,14 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Icon as Sign, UiEvent};
+    use s4_protocol::{Icon as Sign, UiEvent, Viewport};
     use s4_rui::{Node, NodeBuilder, extension, view};
 
     use super::{
-        super::system::{System, tests::of},
+        super::system::{
+            System,
+            tests::{in_panel, of},
+        },
         *,
     };
     use crate::{Icon, Kept, Key, Layout, Rect, view::testing::*};
@@ -122,11 +125,14 @@ mod tests {
 
     /// A popover under a line, whose page is so large, with two tabs, the first the open one, and the system's place.
     fn popover([wide, high]: [f64; 2]) -> Node<()> {
+        with_page(view::column().text("Beans").build().width_units(wide).height_units(high))
+    }
+
+    fn with_page(page: Node<()>) -> Node<()> {
         let tab = |icon, is_open| {
             view::column().child(view::text("").icon(icon)).on_press("Tab", ()).selected(is_open).build()
         };
         let tabs = view::column().child(tab(Sign::Map, true)).child(tab(Sign::Person, false)).child(word(SYSTEM));
-        let page = view::column().text("Beans").build().width_units(wide).height_units(high);
         let content = view::row().child(page).child(tabs).child(word(TABBED));
         let popover = view::popover(view::text("Garden")).content(content).on_dismiss(());
         view::column().child(popover.build()).into()
@@ -211,7 +217,7 @@ mod tests {
     #[test]
     fn the_shells_menu_has_a_room_beside_the_tabs() {
         let (_, page, _, tabs) = rects(&laid([20.0, 5.0], SIGNS).0);
-        let system = System { signs: SIGNS, room: Some(8.0), ..System::default() };
+        let system = System { signs: SIGNS, room: Some([12.0, 8.0]), ..System::default() };
         let (layout, mut kept) = of(popover([20.0, 5.0]), Some(system));
         let view = layout.draw(&mut kept);
         let room = view.room().unwrap();
@@ -227,6 +233,19 @@ mod tests {
             _ => None,
         });
         assert!(icons.eq([Role::Accent; 3]));
+        // It is wide enough, also where what is in the page makes that wide; but there is none where it can't be.
+        let pages = [|| view::text("Beans"), || view::row().text("Beans").build().width_fraction(1.0)];
+        for page in pages {
+            let [room, none] = [VIEWPORT.columns, 12].map(|columns| {
+                let size = Viewport { columns, pixel_width: columns * CH as u32, ..VIEWPORT };
+                let (layout, mut kept) = in_panel(size, with_page(page()), Some(system));
+                layout.draw(&mut kept).room()
+            });
+            assert!(
+                room.is_some_and(|room| near(room[1][0] - room[0][0], 12.0 * CH)) && none.is_none(),
+                "{room:?} {none:?}"
+            );
+        }
         // Without such tabs there is none.
         let (without, mut kept) = of(view::column().child(word(SYSTEM)), Some(system));
         assert_eq!(without.draw(&mut kept).room(), None);

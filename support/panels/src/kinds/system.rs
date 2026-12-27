@@ -33,9 +33,9 @@ pub struct System {
     pub signs: [Option<Icon>; 3],
     /// Whether something of it needs notice.
     pub needs_notice: bool,
-    /// How many lines high a room it has, while it is open: beside the tabs that its place is among, instead of the
-    /// app's page.
-    pub room: Option<f32>,
+    /// The room it has while it is open, beside the tabs that its place is among, instead of the app's page: how
+    /// wide at least, in `ch`, and how high, in lines.
+    pub room: Option<[f32; 2]>,
 }
 
 /// Whether `event` is a press of the button that opens the app's main menu.
@@ -87,8 +87,8 @@ impl Tree {
         signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, role), side * em, inside))
     }
 
-    /// How high a room the shell's own menu is to have, in lines, if it is open.
-    pub(super) fn system_room(&self) -> Option<f32> {
+    /// How wide and how high a room the shell's own menu is to have, if it is open.
+    pub(super) fn system_room(&self) -> Option<[f32; 2]> {
         self.system?.room
     }
 
@@ -137,7 +137,7 @@ impl View {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use s4_protocol::{Document, Route};
+    use s4_protocol::{Document, Route, Viewport};
     use s4_rui::{Command, Node, extension, view};
 
     use super::*;
@@ -157,12 +157,17 @@ pub(super) mod tests {
 
     /// `root` laid out as the system is so.
     pub(crate) fn of(root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
+        in_panel(VIEWPORT, root, system)
+    }
+
+    /// The same in a panel of this size.
+    pub(crate) fn in_panel(size: Viewport, root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
         let mut kept = Kept::default();
         system.into_iter().for_each(|system| kept.shows_system(system));
         // Without S4's look at it, which takes the place only from an app that it is offered.
         let (route, root) = (Route::root(), Box::new(s4_rui::View::new(root).into_protocol()));
         let document = Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None };
-        (Layout::kept(&document, VIEWPORT, &kept), kept)
+        (Layout::kept(&document, size, &kept), kept)
     }
 
     /// The place shows the signs and its name, and a press of it says so to the shell and sends nothing. It is not

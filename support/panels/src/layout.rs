@@ -94,7 +94,8 @@ const MOST: f32 = 2.0 / 3.0;
 /// How many times as fast as a volume or a picture what is beside it gives way. That has no small
 /// `flex_shrink` itself, as where those of a row sum to less than 1 they give way only in part.
 const YIELDS: f32 = 1e6;
-/// The widest a word is, in ems, for which a text asks for room enough not to break it.
+/// The widest a word is, in ems, for which a text asks for room enough not to break it. A longer one, as the name of a
+/// network may be, leaves room for a button beside it where a popover is only so wide.
 const LONG_WORD: f32 = 10.0;
 
 /// An app's document laid out in a panel, once for each revision of it and each share the user

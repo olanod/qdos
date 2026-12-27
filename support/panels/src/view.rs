@@ -223,7 +223,8 @@ impl View {
         &self.targets
     }
 
-    /// Where the room for the shell's own menu is, while that is open and has one ([`Layout::has_room`]).
+    /// Where the room for the shell's own menu is, while that is open and has one ([`Layout::has_room`]) that is as wide
+    /// as it is to be.
     pub fn room(&self) -> Option<Rect> {
         self.room
     }
@@ -1004,7 +1005,10 @@ impl Drawing<'_> {
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 if layout.is_room(i) {
-                    self.view.room = Some(content);
+                    // What is in it is as wide as it is to be at least.
+                    let [from, to] = intersect(content, clip);
+                    let is_wide = |[[left, _], [right, _]]: Rect| right - left <= to[0] - from[0] + ROUNDING;
+                    self.view.room = layout.items.get(i + 1).filter(|item| is_wide(item.rect)).map(|_| content);
                 }
                 (self.pen.clip, self.pen.plated, self.pen.bare) = (clip, within.plated, within.bare);
                 let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);

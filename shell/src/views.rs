@@ -419,12 +419,12 @@ struct Own {
     asked: Vec<(u32, Request)>,
     view: AppView,
     /// The panel ahead; where it stands, as it was told last; how far left the place is that it opened from, if that is
-    /// an app's; since when it is to be in a room there, if it is; and whether the microphone may listen, if there is
-    /// any.
+    /// an app's; whose room there it is to be in, if it is, and since when; and whether the microphone may listen, if
+    /// there is any.
     ahead: usize,
     spot: Spot,
     over: Option<f32>,
-    inside: Option<Instant>,
+    inside: Option<(Arc<Shared>, Instant)>,
     listens: Option<bool>,
 }
 
@@ -803,9 +803,11 @@ impl Views {
         self.menu.as_ref().is_some_and(|own| own.is_open() && own.menu.is_alone())
     }
 
-    /// The room that an app's main menu has for the menu, while that is open there.
+    /// The room for the menu in the app's main menu that it opened from, while that has one.
     fn room(&self) -> Option<Spot> {
-        self.worlds().find_map(|view| lock(&view.shared).shown.room)
+        let (inside, _) = self.menu.as_ref()?.inside.as_ref()?;
+        let view = self.worlds().find(|view| Arc::ptr_eq(&view.shared, inside))?;
+        lock(&view.shared).shown.room
     }
 
     /// The menu, while it is open: it alone is for the user then.
@@ -813,13 +815,12 @@ impl Views {
         self.menu.as_mut().filter(|own| own.is_open())
     }
 
-    /// Opens the menu, if there is one, `over` a place so far left, if it is an app's, in the room beside that if there
-    /// is one. The next keys are for it, and none is for the view that the user typed in.
-    fn opens_menu(&mut self, over: Option<(f32, bool)>) {
+    /// Opens the menu, if there is one, `over` a place so far left, if it is an app's, in the room `inside` of that
+    /// one's main menu if there is one. The next keys are for it, and none is for the view that the user typed in.
+    fn opens_menu(&mut self, over: Option<f32>, inside: Option<Arc<Shared>>) {
         let Some(own) = &mut self.menu else { return };
-        let inside = over.is_some_and(|(_, has_room)| has_room);
-        (own.over, own.inside) = (over.map(|(left, _)| left), inside.then(Instant::now));
-        own.menu.opens_over(over.is_some(), inside);
+        own.menu.opens_over(over.is_some(), inside.is_some());
+        (own.over, own.inside) = (over, inside.map(|shared| (shared, Instant::now())));
         self.lost = false;
         let Some(last) = self.last.take() else { return };
         for view in self.views.iter_mut().flatten().filter(|view| Arc::ptr_eq(&last, &view.shared)) {
@@ -841,7 +842,7 @@ impl Views {
                 return is_only_for_it;
             }
             // It is only its sign.
-            (None, Some(_)) => self.opens_menu(None),
+            (None, Some(_)) => self.opens_menu(None, None),
             (None, None) => return false,
         }
         true
@@ -852,24 +853,22 @@ impl Views {
     /// told what is so.
     pub fn gaze_menu(&mut self, ahead: usize, aim: Option<Aim>) {
         let listens = self.voice.can_hear().then(|| !self.voice.is_muted());
-        let over = self.worlds().find_map(|view| view.shared.asks_menu().take());
-        if over.is_some() {
-            self.opens_menu(over);
+        let asks = self.worlds().find_map(|view| view.shared.asks_menu().take().zip(Some(view.shared.clone())));
+        if let Some(((left, has_room), shared)) = asks {
+            self.opens_menu(Some(left), Some(shared).filter(|_| has_room));
         }
         let room = self.room();
         let Some(own) = &mut self.menu else { return };
         own.inside.take_if(|_| !own.menu.is_open());
-        // It has a place of its own after all if the room that it is in goes or moves, or if none came soon.
-        let has_none = |since: Instant| match own.spot.room {
-            Some(_) => room != Some(own.spot),
-            None => room.is_none() && since.elapsed() >= TWICE,
-        };
-        if own.inside.take_if(|since| has_none(*since)).is_some() {
+        // It has a place of its own after all if none came soon, or if the room that it is in goes or moves then.
+        if own.inside.take_if(|(_, since)| room != Some(own.spot) && since.elapsed() >= TWICE).is_some() {
             own.menu.opens_over(true, false);
         }
-        let system = System { room: own.inside.map(|_| INSIDE), ..own.menu.system() };
-        for view in self.views.iter_mut().flatten().filter(|view| view.told_system != Some(system)) {
-            if view.inputs.give(Input::System(system)) {
+        let system = own.menu.system();
+        for view in self.views.iter_mut().flatten() {
+            let has_menu = own.inside.as_ref().is_some_and(|(shared, _)| Arc::ptr_eq(shared, &view.shared));
+            let system = System { room: has_menu.then_some(INSIDE), ..system };
+            if view.told_system != Some(system) && view.inputs.give(Input::System(system)) {
                 view.told_system = Some(system);
             }
         }
@@ -1020,7 +1019,7 @@ impl Views {
             Typed::Speak(language) => self.speak(ahead, language),
             Typed::Menu => match self.open_menu() {
                 Some(own) => own.menu.opens(false),
-                None => self.opens_menu(None),
+                None => self.opens_menu(None, None),
             },
             Typed::Sound(turn) => self.menu.iter().for_each(|own| own.menu.says(Told::Turn(turn))),
         }
@@ -6783,8 +6782,8 @@ pub(crate) mod tests {
             let over = self.0.into_iter().fold(over, |over, open| {
                 let tab = |at: bool, name| panel::tab(view::text(name), name, open == at, Some(at));
                 let tabs = [tab(false, "Beds"), tab(true, "Tools"), panel::system().unwrap().into()];
-                let page = view::column().text(if open { "A saw" } else { "Beans" }).build();
-                over.content(panel::tabbed(page.width_units(24.5).height_units(9.0), tabs).unwrap())
+                // No wider than what is in it.
+                over.content(panel::tabbed(view::text(if open { "A saw" } else { "Beans" }), tabs).unwrap())
             });
             let page = view::column().justify(MainAlign::End).child(stands(panel::Place::Bottom).unwrap());
             s4_rui::View::new(page.child(over).build())
@@ -6796,23 +6795,29 @@ pub(crate) mod tests {
     }
 
     /// Where an app's main menu has tabs, the shell's own opens inside of it, in place of the page and at the same
-    /// depth. An Escape there leads back to the page, and a select beside it is for the app too. It has a card of its
+    /// depth, whatever another app has open. An Escape there leads back to the page, and a select beside it is for the app too. It has a card of its
     /// own once the app has no more room for it.
     #[test]
     fn the_menu_opens_inside_of_an_apps() {
         let mut views = Views::default();
         views.have_menu();
-        let (shell, view) = pair(SocketType::SEQPACKET);
-        views.connect("shed", shell, May { have_world: true, ..May::default() });
-        let mut server = Server::new(view, Shed::default()).unwrap();
-        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|shown| shown.has_main_menu));
-        let server = RefCell::new(server);
+        let [mut other, mut server] = ["barn", "shed"].map(|name| {
+            let (shell, view) = pair(SocketType::SEQPACKET);
+            views.connect(name, shell, May { have_world: true, ..May::default() });
+            Server::new(view, Shed::default()).unwrap()
+        });
+        let has_menu = |shown: &Option<Shown>| shown.as_ref().is_some_and(|shown| shown.has_main_menu);
+        until(&views, &mut [&mut other, &mut server], |shown| shown[..2].iter().all(has_menu));
+        let servers = RefCell::new([other, server]);
         let wait = |views: &mut Views, done: &dyn Fn(&Views, &Shown) -> bool| {
             let since = Instant::now();
             loop {
-                views.gaze_menu(0, None);
-                assert_eq!(server.borrow_mut().turn().unwrap(), ControlFlow::Continue(()));
-                let shown = views.shown()[0].clone().unwrap();
+                views.gaze_menu(1, None);
+                for server in servers.borrow_mut().iter_mut() {
+                    assert_eq!(server.turn().unwrap(), ControlFlow::Continue(()));
+                }
+                let [Some(other), Some(shown), ..] = views.shown() else { panic!("both show") };
+                assert!(other.room.is_none(), "it is not for the menu of the other app");
                 if done(views, &shown) {
                     return shown;
                 }
@@ -6821,12 +6826,18 @@ pub(crate) mod tests {
             }
         };
         let is_over = |shown: &Shown| shown.levels.len() > 1;
-        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        // That of the other app is open all the time.
+        let gives = |views: &Views, panel: usize, key| {
+            assert!(views.views[panel].as_ref().unwrap().inputs.give(Input::Key { key, faced: true, repeat: false }));
+        };
+        for (panel, key) in [(0, Key::Tab), (0, Key::Enter), (1, Key::Tab), (1, Key::Enter)] {
+            gives(&views, panel, key);
+        }
         let is_inside = |views: &Views| views.menu().is_some_and(|menu| menu.room.is_some());
         let opens = |views: &mut Views| {
             // Its place is the last tab, in the corner.
             let [right, bottom] = wait(views, &|_, shown| is_over(shown)).levels.last().unwrap().surfaces[0].0[1];
-            views.select(0, [right - 40.0, bottom - 40.0].into(), None);
+            views.select(1, [right - 40.0, bottom - 40.0].into(), None);
             let shown = wait(views, &|views, _| is_inside(views));
             let menu = views.menu().unwrap();
             assert!(menu.room == shown.room && menu.size() == shown.size());
@@ -6836,7 +6847,7 @@ pub(crate) mod tests {
             assert!(height == its_height && (0..2).all(|n| over[0][n] < room[0][n] && room[1][n] < over[1][n]));
         };
         let closes: [&dyn Fn(&mut Views); 2] =
-            [&|views| views.key(0, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
+            [&|views| views.key(1, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
         for close in closes {
             opens(&mut views);
             close(&mut views);
@@ -6846,13 +6857,12 @@ pub(crate) mod tests {
         }
         opens(&mut views);
         // Beside both, as the shell gives a press there.
-        assert!(!views.select_menu(None, None) && views.closes(0));
+        assert!(!views.select_menu(None, None) && views.closes(1));
         wait(&mut views, &|views, shown| views.menu().is_none() && !is_over(shown));
-        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(1, key, false));
         opens(&mut views);
         // The app closes its own.
-        let closes = Input::Key { key: Key::Escape, faced: true, repeat: false };
-        assert!(views.views[0].as_ref().unwrap().inputs.give(closes));
+        gives(&views, 1, Key::Escape);
         let shown = wait(&mut views, &|views, _| views.menu().is_some_and(|menu| menu.room.is_none()));
         assert!(!is_over(&shown) && views.open_menu().is_some());
     }
