@@ -3,11 +3,14 @@
 use std::{
     array,
     f32::consts::{FRAC_PI_2, PI},
-    iter, thread,
+    iter,
+    ops::Range,
+    thread,
     time::Instant,
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
+use panels::{Kept, Layout};
 use s4_conduit::{
     Bytes,
     s4_protocol::MainAlign,
@@ -37,6 +40,7 @@ use crate::{
         tests::{at_rest, stopped},
     },
     voice::{Marker, Why},
+    watch::{Gives, Step},
 };
 
 /// A window's size, and its field of view, which shows a panel and a little around it.
@@ -283,6 +287,12 @@ fn no_world_is_made_past_its_end() {
 /// A view for the screen of a `board`, the thing of the node 0.
 fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
     let glass = Glass::of(model, groups, "front", 18).unwrap();
+    let view = a_page(&glass).draw(&mut Kept::default());
+    Arc::new(Small::new(0, glass, 0, view.levels()))
+}
+
+/// The page that this has on that screen.
+fn a_page(glass: &Glass) -> Layout {
     let page = view::column()
         .gap(0.5)
         .justify(MainAlign::Center)
@@ -291,11 +301,17 @@ fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
         .button("The plan", ());
     let root = Box::new(View::new(page).into_protocol());
     let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-    let page = panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default());
-    Arc::new(Small::new(0, glass, 0, page.levels()))
+    Layout::new(&document, glass.room()).clear()
 }
 
-/// A thing that had a view is the last to go in the next world too, which is made as none shows. And a view needs its
+/// Has the world leave out the first of the steps that it gives, so many: which these are.
+fn gives_way(world: &World, steps: usize) -> Vec<Step> {
+    let gives = world.gives();
+    world.leaves(gives.steps[..steps].to_vec(), None, &gives);
+    gives.steps
+}
+
+/// A thing that had a view is not left out in the next world either, which is made as none shows. And a view needs its
 /// screen in the detail that its thing is drawn in.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
@@ -313,9 +329,8 @@ fn a_view_goes_with_its_screen() {
     let first = made(&mut backdrop, &with);
     let then = next(&mut backdrop, &without, &first);
     for world in [&first, &then] {
-        let steps: Vec<_> = (1..9).map_while(|step| world.gives_way(step, Duration::ZERO)).collect();
-        let [_, _, view, .., last] = &steps[..] else { panic!("{steps:?}") };
-        assert!(view.ends_with("no thing's screen has a view") && last.contains("thing 0 is gone"), "{steps:?}");
+        let Gives { steps, kept, .. } = world.gives();
+        assert_eq!((steps, kept), (vec![Step::Shades, Step::Thing(1)], vec![0]));
     }
     // Near by it is drawn in high detail, and its screen is there in low only.
     model.groups[1].detail = Detail::Low;
@@ -372,11 +387,81 @@ fn a_view_shows_on_a_things_screen() {
             assert!((moved / first - 1.0).abs() < 0.01, "{name}, {up} {right}: {moved}, not {first}");
         }
         write(name, SIZE, shown(&card, &gpu, &scene(0.0, 0.0), Some(&world)));
-        // It gives way to the panels after the thing's sharpness and the shade, and the thing stays.
-        let [.., view] = [1, 2, 3].map(|step| world.gives_way(step, Duration::ZERO).unwrap());
-        assert!(view.ends_with("no thing's screen has a view"), "{name}: {view}");
-        assert_eq!(ink(&scene(0.0, 0.0)), 0.0, "{name}");
     }
+}
+
+/// However far a world gives way, the thing with the view is drawn as before, also far behind others and with a screen
+/// that is in high detail only, and who looks at its button and presses that does so at each step. So is the nearest
+/// there, and one with a picture.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn what_one_looks_at_stays() {
+    let (card, gpu) = open();
+    let (mut model, groups) = board();
+    let mut groups = groups.map(Arc::new).to_vec();
+    model.groups.push(Placed { detail: Detail::Low, ..model.groups[0] });
+    groups.push(groups[0].clone());
+    stays_and_is_pressed(&card, &gpu, model, groups);
+    // A glass alone, with nothing around it.
+    let (mut model, [_, glass]) = board();
+    model.groups.remove(0);
+    stays_and_is_pressed(&card, &gpu, model, vec![Arc::new(glass)]);
+}
+
+/// That, with the view on the screen of this model.
+fn stays_and_is_pressed(card: &OwnedFd, gpu: &Gpu, model: Model, groups: Vec<Arc<Group>>) {
+    let small = a_view(&model, &groups);
+    let pose = |at, size| Pose { at, scale: [size; 3], ..Pose::IDENTITY };
+    let with_view =
+        Thing { node: 0, nth: 0, model: Arc::new(model), groups, pose: pose([0.0, -1.0, -3.6], 1.0), in_sky: false };
+    let (mut both, group) = cube(Material::Glows, Detail::High);
+    both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
+    let (both, group) = (Arc::new(both), Arc::new(group));
+    let of_both = |node: u64, at, size| {
+        let groups = vec![group.clone(); 2];
+        Thing { node, nth: node as usize, model: both.clone(), groups, pose: pose(at, size), in_sky: false }
+    };
+    let all = [
+        with_view,
+        of_both(1, [-0.6, -0.8, -2.0], 0.4),
+        of_both(2, [1.1, -0.9, -3.0], 0.7),
+        of_both(3, [1.6, -0.9, -4.5], 0.3),
+        frame(4, [-1.6, 0.0, -4.0], 0.2),
+        Thing { in_sky: true, ..of_both(5, [0.0, 1.8, -5.0], 0.4) },
+    ];
+    let mut things = Things::new(true, all);
+    things.small = Some(small);
+    things.pictures = [fills(4, &painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]))].into();
+    let mut backdrop = Backdrop::begin(gpu, &things);
+    let world = there(card, gpu, made(&mut backdrop, &things));
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    hung(card, gpu, &scene, &world);
+    let looks = || {
+        let pixel = shown(card, gpu, &scene, Some(&world));
+        // The view's thing, the nearest, and the picture.
+        let parts = [(400..880, 260..540), (100..200, 620..720), (0..40, 300..500)];
+        let part =
+            |(x, y): (Range<u32>, Range<u32>)| y.flat_map(|y| x.clone().map(move |x| (x, y))).collect::<Vec<_>>();
+        parts.map(|of| part(of).into_iter().map(|(x, y)| pixel(x, y)).collect::<Vec<_>>())
+    };
+    // Down at the button, whose place in the view a press goes by.
+    let down = Quat::from_rotation_vector([-0.055, 0.0, 0.0]);
+    let down = Scene::new(Duration::ZERO, down, FOV, None, &nothing);
+    let page = a_page(&things.small.as_ref().unwrap().glass);
+    let view = page.draw(&mut Kept::default());
+    write("gives-way-0", SIZE, shown(card, gpu, &scene, Some(&world)));
+    let before = looks();
+    let steps = world.gives().steps;
+    assert_eq!(steps[..2], [Step::Detail, Step::Shades]);
+    assert_eq!(steps[2..], [5, 3, 2].map(Step::Thing));
+    for step in 0..=steps.len() {
+        gives_way(&world, step);
+        assert!(looks() == before, "{step}");
+        let on = backdrop.looked_on(down.look()).and_then(|(on, _)| view.target(on.at));
+        assert!(on.is_some_and(|on| page.select(&view, &mut Kept::default(), Some(on)).is_some()), "{step}");
+    }
+    write("gives-way", SIZE, shown(card, gpu, &scene, Some(&world)));
 }
 
 /// In a window a world sways about the screen that shows a view or a picture, once as that comes, and as the user
@@ -734,13 +819,17 @@ fn the_world_is_drawn_as_pictures() {
     }
 }
 
-/// A world that has to give way draws less with each step, until no thing is left: floor and sky stay.
+/// A world that has to give way draws less with each step, until only the nearest thing is left, with floor and sky.
 /// And as there is room again, all is back.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn a_world_gives_way_to_the_panels() {
     let (card, gpu) = open();
-    let [world, bare] = [with_a_cube(&card, &gpu), world(&card, &gpu)];
+    // Behind the cube, and seen under it.
+    let pose = Pose { at: [-1.6, -1.15, -3.0], scale: [0.3; 3], ..Pose::IDENTITY };
+    let behind = Thing { node: 1, nth: 1, pose, ..a_cube() };
+    let [world, near, bare] =
+        [vec![a_cube(), behind], vec![a_cube()], vec![]].map(|things| begun(&card, &gpu, &Things::new(true, things)));
     let nothing = Panels::default();
     // Down at the floor under the cube.
     let down = turned(0.5) * Quat::from_rotation_vector([-0.4, 0.0, 0.0]);
@@ -754,15 +843,16 @@ fn a_world_gives_way_to_the_panels() {
             .collect::<Vec<_>>()
     };
     let (all, none) = (shows(&world), shows(&bare));
-    // Its shade, and then the cube.
-    let differs = |from: &[[u8; 3]], shows: &[[u8; 3]]| from.iter().zip(shows).filter(|(a, b)| a != b).count();
+    // The shades, and then the one behind.
+    let differs = |shows: &[[u8; 3]]| none.iter().zip(shows).filter(|(a, b)| a != b).count();
     let steps = [1, 2, 0].map(|step| {
-        world.gives_way(step, Duration::ZERO);
+        assert_eq!(gives_way(&world, step), [Step::Shades, Step::Thing(1)]);
         shows(&world)
     });
-    let left = steps.each_ref().map(|shows| differs(&none, shows));
-    assert!(differs(&none, &all) > left[0] && left[0] > 100 && left[1] == 0, "{left:?}");
-    assert!(steps[2] == all);
+    let left = steps.each_ref().map(|shows| differs(shows));
+    assert!(differs(&all) > left[0] && left[0] > left[1] && left[1] > 100, "{left:?}");
+    assert_eq!(gives_way(&near, 1), [Step::Shades]);
+    assert!(steps[1] == shows(&near) && steps[2] == all);
 }
 
 /// A world's things change without a frame that shows no world: the last one shows until the next is made,
@@ -1014,8 +1104,8 @@ fn a_thing_moves_in_its_world() {
         assert_eq!(backdrop.again(), moves);
     }
     // What its world leaves out for the panels' sake isn't reckoned.
-    for (step, moves) in [(2, slow), (0, soon)] {
-        world.gives_way(step, Duration::ZERO);
+    for (steps, moves) in [(vec![Step::Thing(0)], slow), (vec![], soon)] {
+        world.leaves(steps.clone(), None, &Gives { steps, ..Gives::default() });
         at(206.2);
         assert_eq!(backdrop.again(), moves);
     }
@@ -1335,7 +1425,7 @@ fn the_sharp_one_shows_as_in_one_frame() {
     // Behind the panels it is missing, until the world gives way.
     let wrong = || in_apart().zip(&whole).filter(|&((x, y), one)| far(rgb(behind(x / 2, y / 2)), *one)).count();
     let before = wrong();
-    world.gives_way(1, Duration::ZERO);
+    assert_eq!(gives_way(&world, 1)[0], Step::Sharp);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let after = wrong();
     assert!(after + 15_000 < before, "{after}, {before}");
@@ -1371,7 +1461,7 @@ fn pictures_are_sharp_without_a_view() {
         drawn(gpu.draw(&mut target, &from(fov), Some(&world)).unwrap());
         assert_eq!(are_sharp(), sharp, "{fov}");
     }
-    assert!(world.gives_way(1, Duration::ZERO).unwrap().ends_with("no sharper than the others"));
+    assert_eq!(gives_way(&world, 1)[0], Step::Sharp);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     assert!(in_apart().all(|(x, y)| shows(x, y)[3] == 0));
 }
