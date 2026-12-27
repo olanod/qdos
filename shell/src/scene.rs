@@ -761,6 +761,8 @@ pub struct Shown {
     pub holds_line: bool,
     /// Whether an Escape there does anything ([`panels::Layout::goes_back`]).
     pub goes_back: bool,
+    /// Whether a press beside all that shows there closes anything ([`panels::Layout::closes`]).
+    pub closes: bool,
     /// Whether what opens the app's main menu is there, which has a place for the shell's own.
     pub has_main_menu: bool,
 }
@@ -782,13 +784,14 @@ impl Shown {
     /// the user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
-        !self.has_no_surface() || self.is_open() || self.holds_line || on.any(|(rect, _)| within(*rect, at))
+        let is_open = self.levels.len() > 1;
+        !self.has_no_surface() || is_open || self.holds_line || on.any(|(rect, _)| within(*rect, at))
     }
 
     /// Whether something is open there that a press beside it closes wherever that is, also beside its panel: nobody
     /// sees where one with no surface of its own ends.
     pub fn is_open(&self) -> bool {
-        self.has_no_surface() && self.levels.len() > 1
+        self.has_no_surface() && self.closes
     }
 
     fn has_no_surface(&self) -> bool {
