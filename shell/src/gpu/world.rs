@@ -81,7 +81,8 @@ const SMALL: f32 = 0.17;
 /// and fro.
 const FILLS: [f32; 2] = [0.28, 0.25];
 /// The same of the things with pictures, all of them together, which come before that one. In a room of an app 0.12 took
-/// that GPU 1.5 ms more and 0.345 2.6, with 11.5 for all of the frame: close to the most that it has.
+/// that GPU 1.5 ms more than with none of them sharp; and 0.345, seen from nearer, 2.6 more than the 8.7 of the same view
+/// with none, with 11.5 for all of the frame: close to the most that it has.
 const PICTURES_FILL: [f32; 2] = [0.35, 0.3];
 /// How much of it any of them takes up at the least, and to become so: what is smaller is not what one looks at.
 const LOOKS: [f32; 2] = [0.01, 0.015];
