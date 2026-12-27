@@ -1,6 +1,6 @@
-//! How the things of a world move: each plays clips of its model, one going over into the next softly.
-//! What it plays goes by the clips' names, and how far it is in each by their length, so that it goes on
-//! in another model.
+//! How the things of a world move: each plays clips of its model, one going over into the next softly, or goes to a
+//! place in one. What it plays goes by the clips' names, and how far it is in each by their length, so that it
+//! goes on in another model.
 
 use std::{f64::consts::PI, mem, time::Duration};
 
@@ -9,7 +9,7 @@ use glasses::Quat;
 use models::{Clip, Key, Model, Part, Pose, TICKS};
 use s4_conduit::{s4_protocol::NodeId, world::Plays};
 
-use super::Binding;
+use super::{Binding, sight::FOLLOWS};
 
 /// How long one clip takes to go over into the next.
 const SOFT: Duration = Duration::from_millis(300);
@@ -35,8 +35,51 @@ struct Layer {
     clip: Option<String>,
     /// How far in it, by its length: past 1 it is over, unless it repeats.
     through: f64,
+    /// Where it goes to in place of playing. One that repeats is then as many rounds on as it went.
+    held: Option<Held>,
     /// How much of it shows, but for the first, of which nothing is before.
     shows: f32,
+}
+
+/// The way to a place in a clip, all by the length of that and in seconds.
+struct Held {
+    /// The place, and the time to come there, as the app named them.
+    at: (f64, Duration),
+    from: f64,
+    /// How fast it was there.
+    speed: f64,
+    /// How long it takes, and has taken.
+    time: f64,
+    past: f64,
+}
+
+impl Held {
+    fn new(at: (f64, Duration), from: f64, speed: f64) -> Held {
+        let (way, time) = (at.0 - from, at.1.max(FOLLOWS).as_secs_f64());
+        // Any faster, or for any longer, it would go past the place and come back.
+        let time = if way * speed > 0.0 { time.min(3.0 * way / speed) } else { time };
+        Held { at, from, speed, time, past: 0.0 }
+    }
+
+    /// There already.
+    fn there(at: (f64, Duration)) -> Held {
+        Held { at, from: at.0, speed: 0.0, time: 0.0, past: 0.0 }
+    }
+
+    fn is_there(&self) -> bool {
+        self.past >= self.time
+    }
+
+    /// Where it is, and how fast it goes: as fast as it was at first, and at rest in the end.
+    fn now(&self) -> (f64, f64) {
+        if self.is_there() {
+            return (self.at.0, 0.0);
+        }
+        let (part, way) = (self.past / self.time, self.at.0 - self.from);
+        let left = 1.0 - part;
+        let through = self.from + way * part * part * (3.0 - 2.0 * part) + self.speed * self.past * left * left;
+        (through, 6.0 * way * part * left / self.time + self.speed * left * (1.0 - 3.0 * part))
+    }
 }
 
 impl Layer {
@@ -48,12 +91,47 @@ impl Layer {
     fn poses(&self, model: &Model) -> Vec<Pose> {
         let mut poses: Vec<_> = model.parts.iter().map(|part| part.rest).collect();
         if let Some(clip) = self.of(model) {
-            let tick = self.through * f64::from(clip.length);
+            let through = if clip.repeats { self.through.rem_euclid(1.0) } else { self.through };
+            let tick = through * f64::from(clip.length);
             for track in &clip.tracks {
                 poses[usize::from(track.part)] = pose(&track.keys, clip, tick);
             }
         }
         poses
+    }
+
+    /// Goes on for so long.
+    fn goes(&mut self, model: &Model, past: Duration) {
+        if let Some(held) = &mut self.held {
+            held.past += past.as_secs_f64();
+            (self.through, _) = held.now();
+        } else if let Some(clip) = self.of(model) {
+            let through = self.through + past.div_duration_f64(length(clip));
+            self.through = if clip.repeats { through % 1.0 } else { through };
+        }
+        self.shows += past.div_duration_f32(SOFT);
+    }
+
+    /// Goes to this place from now on, or without one plays on.
+    fn holds(&mut self, model: &Model, at: Option<(f64, Duration)>) {
+        if self.held.as_ref().map(|held| held.at) == at {
+            return;
+        }
+        let Some(at) = at else {
+            // What was before its start is there.
+            let repeats = self.of(model).is_some_and(|clip| clip.repeats);
+            self.through = if repeats { self.through.rem_euclid(1.0) } else { self.through.max(0.0) };
+            return self.held = None;
+        };
+        let (from, speed) = match (&self.held, self.of(model)) {
+            (Some(held), _) => held.now(),
+            (None, Some(clip)) if clip.repeats || self.through < 1.0 => {
+                let rounds = if clip.repeats { (at.0 - self.through).round() } else { 0.0 };
+                (self.through + rounds, length(clip).as_secs_f64().recip())
+            }
+            (None, _) => (1.0, 0.0),
+        };
+        self.held = Some(Held::new(at, from, speed));
     }
 }
 
@@ -63,19 +141,16 @@ impl Moves {
     pub fn poses(&mut self, node: NodeId, model: &Model, plays: &Plays, time: Duration) -> Vec<Pose> {
         let past = time.saturating_sub(mem::replace(&mut self.at, time));
         for layer in &mut self.layers {
-            if let Some(clip) = layer.of(model) {
-                layer.through += past.div_duration_f64(length(clip));
-                if clip.repeats {
-                    layer.through %= 1.0;
-                }
-            }
-            layer.shows += past.div_duration_f32(SOFT);
+            layer.goes(model, past);
         }
         // What is all gone over is over.
         let gone = self.layers.iter().rposition(|layer| layer.shows >= 1.0).unwrap_or_default();
         self.layers.drain(..gone);
         if self.layers.len() < MOST {
             self.begins(node, model, plays, past);
+        }
+        if let Some(last) = self.layers.last_mut().filter(|last| last.clip == plays.clip) {
+            last.holds(model, plays.at);
         }
         let mut layers = self.layers.iter();
         let first = layers.next().map_or_else(Vec::new, |layer| layer.poses(model));
@@ -98,8 +173,9 @@ impl Moves {
             Some(clip) => Some(length(clip).mul_f64(last.through - 1.0)),
             None => Some(Duration::ZERO),
         });
-        let then = plays.then.as_ref();
-        let (next, late) = if anew || plays.clip != self.plays.clip {
+        let then = plays.then.as_ref().filter(|_| plays.at.is_none());
+        let back = self.after && plays.at.is_some();
+        let (next, late) = if anew || back || plays.clip != self.plays.clip {
             self.after = false;
             ((anew || !is_last(&plays.clip)).then_some(&plays.clip), Duration::ZERO)
         } else if self.after {
@@ -111,12 +187,14 @@ impl Moves {
         if let Some(clip) = next.cloned() {
             // What repeats begins at another place in it for each thing, however alike their numbers are.
             let own = node.wrapping_mul(0x9e37_79b9_7f4a_7c15) as f64 / u64::MAX as f64;
-            let through = match clip.as_deref().and_then(|clip| model.clip(clip)) {
-                Some(clip) if clip.repeats => (own + late.div_duration_f64(length(clip))) % 1.0,
-                Some(clip) => late.div_duration_f64(length(clip)),
-                None => 0.0,
+            let held = plays.at.map(Held::there);
+            let through = match (plays.at, clip.as_deref().and_then(|clip| model.clip(clip))) {
+                (Some((place, _)), _) => place,
+                (None, Some(clip)) if clip.repeats => (own + late.div_duration_f64(length(clip))) % 1.0,
+                (None, Some(clip)) => late.div_duration_f64(length(clip)),
+                (None, None) => 0.0,
             };
-            self.layers.push(Layer { clip, through, shows: late.div_duration_f32(SOFT) });
+            self.layers.push(Layer { clip, through, held, shows: late.div_duration_f32(SOFT) });
         }
         if self.plays != *plays {
             self.plays = plays.clone();
@@ -125,8 +203,12 @@ impl Moves {
 
     /// Whether another moment has other poses of the `model`, unless the app says something else.
     pub fn goes_on(&self, model: &Model) -> bool {
-        let last = self.layers.last().and_then(|last| last.of(model).map(|clip| clip.repeats || last.through < 1.0));
-        self.layers.len() > 1 || last == Some(true)
+        let goes_on = |last: &Layer| match (&last.held, last.of(model)) {
+            (Some(held), Some(_)) => !held.is_there(),
+            (None, Some(clip)) => clip.repeats || last.through < 1.0,
+            (_, None) => false,
+        };
+        self.layers.len() > 1 || self.layers.last().is_some_and(goes_on)
     }
 }
 
@@ -256,7 +338,12 @@ pub(crate) mod tests {
 
     fn plays(clip: &str, then: &str, again: u64) -> Plays {
         let [clip, then] = [clip, then].map(|name| (!name.is_empty()).then(|| name.to_owned()));
-        Plays { clip, then, again }
+        Plays { clip, then, again, at: None }
+    }
+
+    /// Held so far through a clip, there after so many milliseconds.
+    fn held(clip: &str, place: f64, millis: u64) -> Plays {
+        Plays { at: Some((place, Duration::from_millis(millis))), ..plays(clip, "", 0) }
     }
 
     /// How far to the right part 1 is after so many `seconds`.
@@ -363,7 +450,9 @@ pub(crate) mod tests {
                 state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             }
             let name = |at: u32| names[(state >> at) as usize % names.len()];
-            let now = right(&mut moves, &model, &plays(name(33), name(45), state >> 60), frame as f64 / 200.0);
+            let at = (state >> 20 & 1 == 0).then(|| (((state >> 21) % 8) as f64 / 4.0 - 0.5, SOFT * 2));
+            let plays = Plays { at, ..plays(name(33), name(45), state >> 60) };
+            let now = right(&mut moves, &model, &plays, frame as f64 / 200.0);
             assert!((now - last).abs() < 0.13, "{frame}: {last} {now}");
             assert!(moves.layers.len() <= MOST);
             last = now;
@@ -401,6 +490,102 @@ pub(crate) mod tests {
         assert_eq!(moves.layers.len(), 1);
         right(&mut moves, &model, &plays("sway", "bow", 1), 2.04);
         assert_eq!(moves.layers.len(), 2);
+    }
+
+    /// Held at a place it is there from the first, and at rest. It goes to the next softly in its time, forwards or back,
+    /// and what is before the start of a clip or after its end is at that.
+    #[test]
+    fn it_goes_to_a_place_in_its_clip() {
+        let (model, mut moves) = (model(), Moves::default());
+        let mut at = |place, millis, seconds| {
+            let right = right(&mut moves, &model, &held("sway", place, millis), seconds);
+            (right, moves.goes_on(&model))
+        };
+        assert_eq!(at(0.25, 400, 5.0), (0.0, false));
+        for (place, begins, [from, to]) in [(0.75, 6.0, [0.0, 1.0]), (0.25, 7.0, [1.0, 0.0])] {
+            for (past, part) in [(0.0, 0.0), (0.1, 0.15625), (0.2, 0.5), (0.3, 0.84375)] {
+                let (right, goes_on) = at(place, 400, begins + past);
+                assert!(near(right, from + part * (to - from)) && goes_on, "{place} {past}: {right}");
+            }
+            assert_eq!(at(place, 400, begins + 0.4), (to, false));
+        }
+        let mut moves = Moves::default();
+        for (place, seconds, all) in [(1e6, 0.0, 2.0), (-1e6, 1.0, 2.0), (-1e6, 2.0, 0.0)] {
+            assert_eq!(right(&mut moves, &model, &held("bow", place, 0), seconds), all);
+        }
+    }
+
+    /// How far through its clip it is after so many `seconds`, if it is in one.
+    fn through(moves: &mut Moves, plays: &Plays, seconds: f64) -> f64 {
+        right(moves, &model(), plays, seconds);
+        assert_eq!(moves.layers.len(), 1);
+        moves.layers[0].through
+    }
+
+    /// Whole rounds of a ring are gone too. Named another place on its way, it goes on as fast as it was; and one that
+    /// is too fast for a near place is there sooner, and never past it.
+    #[test]
+    fn it_goes_on_as_fast_to_the_next_place() {
+        const FRAME: f64 = 1.0 / 60.0;
+        let mut moves = Moves::default();
+        through(&mut moves, &held("sway", 0.0, 0), 0.0);
+        let (mut was, mut speed, mut back) = (0.0, 0.0, 0.0f64);
+        for frame in 1..=240 {
+            let (place, millis) = match frame {
+                ..=20 => (3.5, 600),
+                21..=40 => (5.0, 600),
+                41..=60 => (5.02, 600),
+                _ => (2.0, 900),
+            };
+            let now = through(&mut moves, &held("sway", place, millis), f64::from(frame) * FRAME);
+            let next = (now - was) / FRAME;
+            assert!((next - speed).abs() < 2.5, "{frame}: {speed} {next}");
+            assert!(now < 5.02 + 1e-9);
+            back = back.min(next);
+            (was, speed) = (now, next);
+        }
+        assert!(was == 2.0 && back < -3.0);
+        // A finger that comes to rest goes past nothing either, and what follows it is close behind.
+        for frame in 1..=60 {
+            let finger = 2.0 + 0.02 * f64::from(frame.min(40));
+            let now = through(&mut moves, &held("sway", finger, 0), 4.0 + f64::from(frame) * FRAME);
+            assert!(now >= was && now <= finger && finger - now < 0.08, "{frame}: {finger} {now}");
+            was = now;
+        }
+        assert_eq!(was, 2.8);
+    }
+
+    /// Out of what it plays it goes the shorter way round, without a jump, and plays on from where it is held.
+    #[test]
+    fn what_plays_is_held_and_plays_on() {
+        let mut moves = Moves::default();
+        let began = through(&mut moves, &plays("sway", "", 0), 0.0);
+        let place = (began + 0.7) % 1.0 + 40.0;
+        let mut was = through(&mut moves, &held("sway", place, 500), 0.0);
+        for frame in 1..=60 {
+            let now = through(&mut moves, &held("sway", place, 500), f64::from(frame) / 100.0);
+            // Whole rounds are none to see.
+            let by = (now - was + 0.5).rem_euclid(1.0) - 0.5;
+            assert!(by.abs() < 0.02, "{frame}: {was} {now}");
+            was = now;
+        }
+        assert_eq!(was, place);
+        assert!((through(&mut moves, &plays("sway", "", 0), 0.6) - place % 1.0).abs() < 1e-6);
+        assert!((through(&mut moves, &plays("sway", "", 0), 0.7) - (place + 0.1) % 1.0).abs() < 1e-6);
+        // What is after a clip waits as long as that is held, and also goes back to it.
+        let (model, mut moves) = (model(), Moves::default());
+        let both = |at| Plays { at, ..plays("bow", "sway", 0) };
+        let held = both(Some((1.0, Duration::ZERO)));
+        for seconds in 0..5 {
+            assert_eq!(right(&mut moves, &model, &held, f64::from(seconds)), 2.0);
+        }
+        for (plays, clip) in [(&both(None), "sway"), (&held, "bow")] {
+            for nth in 1..=2 {
+                right(&mut moves, &model, plays, if clip == "sway" { 5.0 } else { 7.0 } + f64::from(nth));
+            }
+            assert!(moves.layers.len() == 1 && moves.layers[0].clip.as_deref() == Some(clip));
+        }
+        assert!(!moves.goes_on(&model));
     }
 
     /// Things that play the same are not all at the same moment of it.

@@ -221,9 +221,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the worst that it lets through takes the A733's GPU more than a frame has.
 - **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
   one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
-  the time. One clip goes over into the next in 0.3 s, and one named meanwhile waits for that. What repeats begins
-  at another moment for each thing. No world is made for it: the GPU has the corners of each part in the part's own
-  frame, and each frame's buffer has where the parts are, an instance for each. As its place or its body changes,
+  the time. Or it names a place in the clip, in place of playing that, and how long the thing takes to come there: so
+  a clip is a way along which a user pushes something. One clip goes over into the next in 0.3 s, and one named
+  meanwhile waits for that. What repeats begins at another moment for each thing. No world is made for it: the GPU
+  has the corners of each part in the part's own frame, and each frame's buffer has where the parts are, an instance
+  for each. As its place or its body changes,
   and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
   as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
   its shade, is as it rests, but how far it reaches is by all its clips.
