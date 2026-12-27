@@ -874,7 +874,7 @@ enum AtReady {
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
 /// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`. As `hidden` says there they hide
-/// their name: by `1` an empty one, by `2` zeros. With `high` there is another impostor, on 5 GHz. Returns why it
+/// their name: by `1` an empty one, by `2` zeros. With `high` there are as many more impostors on 5 GHz. Returns why it
 /// failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
@@ -896,7 +896,13 @@ fn first() -> std::io::Error {
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
-    let high = impostor.replace("wlan1", "wlan5").replace("hw_mode=g", "hw_mode=a").replace("channel=6", "channel=36");
+    let mut high = impostor.replace("wlan1", "wlan5").replace("hw_mode=g", "hw_mode=a").replace("channel=6", "channel=36");
+    // What is of the network, not of the radio, which the others need too.
+    let own = |line: &&str| ["ctrl", "ssid", "wpa", "rsn", "ieee80211w", "sae", "ignore"].iter().any(|own| line.starts_with(own));
+    let own = high.lines().filter(own).collect::<Vec<_>>().join("\n");
+    for n in 1..std::env::var("high").map_or(1, |high| high.parse().unwrap_or(1)) {
+        high += &format!("\nbss=wlan5-{n}\nbssid=02:00:00:00:05:0{n}\n{own}\n");
+    }
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
         .and_then(|()| fs::write("/high.conf", high))

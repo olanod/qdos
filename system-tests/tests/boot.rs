@@ -541,6 +541,34 @@ fn sound_is_as_loud_as_it_was_set() {
     }
 }
 
+/// Three impostors on 5 GHz, all stronger than the network and one more on 2.4 GHz, don't keep the system out of it: of
+/// the three that it tries after a look one is on 2.4 GHz, and after the next look only the strongest is tried again.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn wifi_tries_each_band() {
+    let test = "wifi_tries_each_band";
+    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    // In the first boot the system gets to know the network.
+    for (boot, (word, wanted)) in
+        [("", "wlan2: AP-ENABLED"), ("high=3", "wlan0: joined a known network")].into_iter().enumerate()
+    {
+        let words = format!("rdinit=/apps/granted {word}");
+        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
+        if vm.booted() {
+            vm.wait_until(Duration::from_secs(120), |log| log.contains(wanted));
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&[wanted], &[]);
+        let log = vm.log();
+        let (before, _) = log.split_once(wanted).unwrap();
+        assert_eq!(before.matches("wlan0: a known network is not joined: ").count(), [0, 4][boot]);
+        assert_no_password(&log);
+    }
+}
+
 /// Of access points with one name the system tries those with WPA3 first. Once one let it in, it tries
 /// none of that name that has only WPA2, nor when an app has it join the network and gives the password,
 /// until that has it forget the network. Then it joins it by WPA2, and by itself after a restart.
