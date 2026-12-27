@@ -29,7 +29,8 @@ use s4_conduit::{
     panel::{Place, goes_back, stands},
     s4_protocol::{CrossAlign, Icon},
     s4_rui::{
-        App, BuildError, ButtonVariant, Command, Cx, Id, Node, Subscriptions, TextVariant, View, ViewContext, view,
+        App, BuildError, ButtonVariant, Command, Cx, Id, Node, NodeBuilder, Subscriptions, TextVariant, View,
+        ViewContext, view,
     },
     woken,
 };
@@ -45,6 +46,8 @@ type Built = std::result::Result<Node<Message>, BuildError>;
 
 /// How wide what is on a page is, in `ch`: as a slider is.
 const WIDE: f64 = 33.5;
+/// How high all of a page is inside of an app's main menu, in lines.
+pub(crate) const INSIDE: f32 = 16.5;
 /// The sign while it is open.
 const CLOSES: &str = "closes";
 
@@ -65,6 +68,8 @@ pub(crate) struct Menu {
     closed: AtomicBool,
     /// Whether it opened over a place in an app's main menu, where the user pressed.
     over_place: AtomicBool,
+    /// Whether it is inside of that main menu, which has the ground, the edge and the sign then.
+    inside: AtomicBool,
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
     alone: AtomicBool,
@@ -93,14 +98,16 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, over_place, alone, is_empty] = [false; 5].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
+        let [open, closed, over_place, inside, alone, is_empty] = [false; 6].map(AtomicBool::new);
+        let system = Mutex::default();
+        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
         let (stood, off) = (Stands::default(), Off::default());
-        let (open, came, battery) = (false, None, None);
-        let mut page = Page { menu: menu_too, said, voice, asks, open, came, stood, wifi, sound, battery, power, off };
+        let ([open, inside], came, battery) = ([false; 2], None, None);
+        let mut page =
+            Page { menu: menu_too, said, voice, asks, open, inside, came, stood, wifi, sound, battery, power, off };
         // An app's main menu may be open before the first word of the system.
         page.shows_system();
         let server = Server::new(theirs, page)?;
@@ -151,9 +158,10 @@ impl Menu {
         *self.system.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens it, over a place in an app's main menu or not.
-    pub(crate) fn opens_over(&self, place: bool) {
+    /// Opens it, over a place in an app's main menu or not, and `inside` of that or not.
+    pub(crate) fn opens_over(&self, place: bool, inside: bool) {
         self.over_place.store(place, Ordering::Relaxed);
+        self.inside.store(inside, Ordering::Relaxed);
         self.opens(true);
     }
 
@@ -182,8 +190,10 @@ struct Page {
     said: Receiver<Told>,
     voice: Voice,
     asks: Sender<Request>,
-    /// Whether it shows open, and since when the page is there that shows, if something else was there to press before.
+    /// Whether it shows open, and inside of an app's main menu, and since when the page is there that shows, if
+    /// something else was there to press before.
     open: bool,
+    inside: bool,
     came: Option<Instant>,
     stood: Stands,
     wifi: Wifi,
@@ -316,7 +326,7 @@ impl Page {
     fn shows_system(&mut self) {
         let (connected, muted) = (self.wifi.is_connected(), self.sound.is_muted());
         let needs_notice = self.off.needs_notice(connected, muted, self.is_low(), self.open);
-        let system = System { signs: self.signs(), needs_notice };
+        let system = System { signs: self.signs(), needs_notice, room: None };
         *self.menu.system.lock().unwrap_or_else(PoisonError::into_inner) = system;
     }
 
@@ -357,29 +367,45 @@ impl Page {
         if let Some(battery) = self.battery() {
             parts = parts.child(battery).child(view::separator());
         }
-        // Each as wide whatever it says, so that none goes from where the user looks.
-        let wide = (WIDE - 1.0) / 2.0;
         let button = |power, icon, [asks, does]: [&str; 2]| {
             let (says, variant) = match self.power {
                 Asks::Once(pressed, _) if pressed == power => ("Press again", ButtonVariant::Danger),
                 Asks::Twice(pressed) if pressed == power => (does, ButtonVariant::Secondary),
                 _ => (asks, ButtonVariant::Secondary),
             };
-            view::button(says, Message::Press(power)).icon(icon).variant(variant).build().width_units(wide)
+            let button = view::button(says, Message::Press(power)).variant(variant);
+            // Inside of an app's main menu there is no room for its sign, nor for the other one while it asks.
+            let steps_aside = self.inside && matches!(self.power, Asks::Once(pressed, _) if pressed != power);
+            let button = if self.inside { button } else { button.icon(icon) };
+            // Each as wide whatever it says, so that none goes from where the user looks.
+            (!steps_aside).then(|| view::keyed(asks, button.build().width_units(0.0).grow(1.0)))
         };
         let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Restarting"]);
-        let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Switching off"]);
-        let parts = parts.row(|row| row.gap(1.0).child(restart).child(off));
-        let parts = if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts };
-        Ok(view::card().body(parts.build().width_units(WIDE)).build())
+        let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Stopping"]);
+        let power = restart.into_iter().chain(off).fold(view::row().gap(1.0), NodeBuilder::child);
+        let parts = parts.child(power);
+        Ok(if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts }.build())
     }
 
     fn page(&self) -> Built {
-        let page = view::column().gap(0.5).align(CrossAlign::Start).child(stands(Place::Top)?).child(self.sign()?);
+        let page = view::column().gap(0.5).child(stands(Place::Top)?);
         if !self.open {
-            return Ok(page.build());
+            return Ok(page.align(CrossAlign::Start).child(self.sign()?).build());
         }
-        Ok(page.child(self.wifi.page().unwrap_or_else(|| self.parts())?).build())
+        let shows = self.wifi.page().unwrap_or_else(|| self.parts())?;
+        Ok(match self.inside {
+            true if self.wifi.is_typed_in() => {
+                // Alone it has its own edge, and some room to that.
+                let shows = view::scroll().child(shows).build().height_units(f64::from(INSIDE) - 1.5);
+                page.child(view::card().body(shows))
+            }
+            true => page.child(view::scroll().child(shows)),
+            false => {
+                let shows = view::card().body(shows.width_units(WIDE));
+                page.align(CrossAlign::Start).child(self.sign()?).child(shows)
+            }
+        }
+        .build())
     }
 
     /// Does what the user says of the sound, the microphone or the power, or whether it is open.
@@ -439,7 +465,9 @@ impl App for Page {
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
+                let inside = self.menu.inside.load(Ordering::Relaxed);
                 let mut turns = mem::replace(&mut self.open, open) != open;
+                turns |= mem::replace(&mut self.inside, inside) != inside;
                 while let Ok(said) = self.said.try_recv() {
                     turns |= self.told(said);
                 }
@@ -468,9 +496,10 @@ impl App for Page {
             self.came = had_others.then(Instant::now);
         }
         self.stood = stands;
-        if turns {
-            // On the sign an Enter too many only closes it again, as one on what goes back only does that.
-            cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
+        // On the sign an Enter too many only closes it again, as one on what goes back only does that. Inside of an
+        // app's main menu there is no sign.
+        if turns && let Some(first) = self.wifi.first().or((!self.inside).then_some(CLOSES)) {
+            cx.focus(Id::root(first));
         }
         self.menu.alone.store(self.wifi.is_typed_in(), Ordering::Relaxed);
         self.menu.is_empty.store(self.is_empty(), Ordering::Relaxed);
@@ -503,11 +532,13 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [open, closed, over_place, alone, is_empty] = [true, false, false, false, false].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
+        let [closed, over_place, inside, alone, is_empty] = [false; 5].map(AtomicBool::new);
+        let (open, system) = (AtomicBool::new(true), Mutex::default());
+        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
-        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, battery, power, off }, asked)
+        let (open, inside, came) = (true, false, None);
+        (Page { menu, said, voice, asks, open, inside, came, stood, wifi, sound, battery, power, off }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {
@@ -518,7 +549,11 @@ mod tests {
     pub(super) fn shown(page: &Page) -> Vec<(Target, Option<Rect>)> {
         let root = Box::new(View::new(page.page().unwrap()).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let view = Layout::new(&document, MENU).clear().draw(&mut Kept::default());
+        let mut kept = Kept::default();
+        // The room that the narrowest menu of an app has.
+        let [ch, line] = [MENU.pixel_width / MENU.columns, MENU.pixel_height / MENU.rows].map(|size| size as f32);
+        kept.stands_within(page.inside.then_some([[50.0; 2], [50.0 + 24.5 * ch, 50.0 + INSIDE * line]]));
+        let view = Layout::kept(&document, MENU, &kept).clear().draw(&mut kept);
         assert!(!view.cut());
         view.targets().to_vec()
     }
@@ -565,7 +600,7 @@ mod tests {
             event.into_iter().for_each(|event| page.menu.says(Told::Event(event)));
             told(&mut page, Message::Look);
             told(&mut page, message);
-            let System { signs, needs_notice } = page.menu.system();
+            let System { signs, needs_notice, .. } = page.menu.system();
             (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Power)), needs_notice)
         };
         let muted = |is| Some(qdos::sound::Event::Muted(is).into());
@@ -688,13 +723,18 @@ mod tests {
         }
     }
 
-    /// All of it shows on its panel, whatever it says; and what the user picks for the microphone is so.
+    /// All of it shows on its panel, and inside of an app's main menu, whatever it says; and what the user picks for
+    /// the microphone is so.
     #[test]
     fn the_menu_has_room_for_all_it_says() {
-        let voice = Voice::default();
-        for hears in [false, true] {
+        for (hears, inside) in [(false, false), (true, false), (false, true), (true, true)] {
+            let voice = Voice::default();
             let _ear = hears.then(|| Ear::new(&voice, || ()));
             let (mut page, _asked) = page(voice.clone());
+            page.menu.says(Told::Event(battery::Event::Left { percent: 10, low: true }.into()));
+            page.menu.opens_over(inside, inside);
+            told(&mut page, Message::Look);
+            page.came = None;
             for listens in [true, false] {
                 told(&mut page, Message::Listens(listens));
                 assert_eq!(page.listens(), hears.then_some(listens));

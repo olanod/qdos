@@ -47,8 +47,20 @@ impl Tree {
         let mut style = Style { flex_grow: 1.0, padding: padding(around, around), ..Style::default() };
         style.min_size.width = Dimension::length(0.0);
         style.max_size.width = Dimension::length(popover::WIDE * ch + 2.0 * around);
-        let room = self.group(style, inside)?;
-        self.node(page, room.look(1.0, Role::Text))?;
+        let around = self.group(style, inside)?;
+        let has_system = tabs.children.iter().any(|tab| tab.kind.as_str() == SYSTEM);
+        self.by_system = self.items().checked_sub(1).filter(|_| has_system).or(self.by_system);
+        let room = self.system_room().filter(|_| has_system);
+        match room {
+            Some(lines) => {
+                // As wide as the page that it is there for.
+                let mut style = self.style(page.layout, around);
+                style.size.height = Dimension::length(lines * line);
+                style.min_size.height = Dimension::length(0.0);
+                self.add(Item::new(None, ROOM), style, around)?;
+            }
+            None => self.node(page, around.look(1.0, Role::Text))?,
+        }
 
         let dark = |radius| What::Box(Surface { fill: Some(Role::Panel), radius, ..Surface::NONE });
         let mut style = Style {
@@ -65,11 +77,14 @@ impl Tree {
         inset.right = LengthPercentageAuto::length(radius);
         self.add(Item::new(None, dark(0.0)), Style { position: Position::Absolute, inset, ..Style::default() }, strip)?;
         strip.group = Some(tabs.id);
-        tabs.children.iter().try_for_each(|tab| self.tab(tab, strip))
+        tabs.children.iter().try_for_each(|tab| self.tab(tab, room.is_some(), strip))
     }
 
-    fn tab(&mut self, tab: &WidgetInstance, at: At) -> Option<()> {
-        let is_open = tab.flag("selected") == Some(true);
+    /// Adds a `tab`: the open one is that of the shell's own menu while that `shows_system`, and else the one that says
+    /// so.
+    fn tab(&mut self, tab: &WidgetInstance, shows_system: bool, at: At) -> Option<()> {
+        let is_system = tab.kind.as_str() == SYSTEM;
+        let is_open = if shows_system { is_system } else { tab.flag("selected") == Some(true) };
         let mut style = Style {
             align_items: Some(AlignItems::CENTER),
             justify_content: Some(JustifyContent::CENTER),
@@ -77,13 +92,14 @@ impl Tree {
         };
         style.size.height = Dimension::length(TAB[1] * self.metrics.line);
         style.min_size.height = Dimension::length(LEAST * self.metrics.line);
-        if tab.kind.as_str() == SYSTEM {
-            return self.system_in_strip(tab, style, at);
+        let what = What::Box(Surface { fill: is_open.then_some(Role::Surface), ..Surface::NONE });
+        let role = if is_open { Role::Accent } else { Role::Muted };
+        if is_system {
+            return self.system_in_strip(tab, (what, style, role), at);
         }
-        let surface = Surface { fill: is_open.then_some(Role::Surface), ..Surface::NONE };
         let press = Press::new(tab.id, Part::Whole, Does::Activate).selected(is_open);
-        let tab_at = self.add(Item { press: Some(press), ..Item::new(Some(tab.id), What::Box(surface)) }, style, at)?;
-        self.children(tab, tab_at.look(HEADING, if is_open { Role::Accent } else { Role::Muted }))
+        let tab_at = self.add(Item { press: Some(press), ..Item::new(Some(tab.id), what) }, style, at)?;
+        self.children(tab, tab_at.look(HEADING, role))
     }
 }
 
@@ -117,7 +133,7 @@ mod tests {
     }
 
     fn laid(page: [f64; 2], signs: [Option<Sign>; 3]) -> (Layout, Kept) {
-        of(popover(page), Some(System { signs, needs_notice: false }))
+        of(popover(page), Some(System { signs, ..System::default() }))
     }
 
     /// Where the popover is, its page, the strip, and each tab.
@@ -187,6 +203,34 @@ mod tests {
             assert!(icons.clone().count() >= 2 && icons.clone().all(|icon| is_in(icon.rect, tabs[2])), "{signs:?}");
         }
         assert_eq!(rects(&of(popover([20.0, 8.0]), None).0).3.len(), 2);
+    }
+
+    /// While the shell's own menu is open it has a room as wide as the page was, in its place, and its tab is the open
+    /// one, which nothing presses; the others are still pressed. What is to stand in that room does, on another panel
+    /// of the size.
+    #[test]
+    fn the_shells_menu_has_a_room_beside_the_tabs() {
+        let (_, page, _, tabs) = rects(&laid([20.0, 5.0], SIGNS).0);
+        let system = System { signs: SIGNS, room: Some(8.0), ..System::default() };
+        let (layout, _) = of(popover([20.0, 5.0]), Some(system));
+        let room = layout.room().unwrap();
+        let wide = |at: Rect| [at[0][0], at[1][0]];
+        assert!(wide(room) == wide(page) && near(room[1][1] - room[0][1], 8.0 * LINE), "{room:?}");
+        let presses: Vec<_> = layout.items.iter().filter_map(|item| item.press.as_ref()).collect();
+        assert!(presses.len() == tabs.len() - 1 && presses.iter().all(|press| press.does != Does::System));
+        assert!(!marks(&layout).iter().any(|mark| matches!(mark, Mark::Text("Beans", ..))));
+        let icons = layout.items.iter().filter_map(|item| match item.what {
+            What::Icon(_, role) => Some(role),
+            _ => None,
+        });
+        assert!(icons.eq([Role::Accent; 3]));
+        // Without such tabs there is none.
+        assert_eq!(of(view::column().child(word(SYSTEM)), Some(system)).0.room(), None);
+
+        let mut kept = Kept::default();
+        kept.stands_within(Some(room));
+        let document = document(view::column().child(view::text("Peas").grow(1.0)));
+        assert_eq!(rect_of(&Layout::kept(&document, VIEWPORT, &kept), "Peas"), room);
     }
 
     /// Elsewhere than in a popover it is a row, as where the word isn't known.
