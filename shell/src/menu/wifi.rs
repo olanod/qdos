@@ -192,7 +192,7 @@ impl Wifi {
     }
 
     /// The network that the radio is in.
-    fn joined(&self) -> Option<&Name> {
+    pub(super) fn joined(&self) -> Option<&Name> {
         self.radio()?.network.as_ref()
     }
 
@@ -336,9 +336,13 @@ impl Wifi {
 
     /// Takes the system's `reply` to what was `asked`; whether another page shows then.
     pub(super) fn told(&mut self, asked: Asked, reply: Reply) -> bool {
-        if let (Asked::Forget(name), Reply::Ok) = (&asked, &reply) {
+        // It may be in the network all the same if the password could not be saved.
+        if let (Asked::Forget(name), Reply::Ok)
+        | (Asked::Join { name, password: Some(_), .. }, Reply::Wifi(Failure::Store)) = (&asked, &reply)
+        {
+            let joined = self.joined().cloned();
             self.networks.iter_mut().filter(|network| network.name == *name).for_each(|network| network.known = false);
-            self.networks.retain(|network| network.known || network.strength.is_some());
+            self.networks.retain(|of| of.known || of.strength.is_some() || joined.as_ref() == Some(&of.name));
         }
         let name = match asked {
             Asked::List => {
@@ -781,6 +785,37 @@ mod tests {
         assert_eq!(page.wifi.networks.len(), 4);
         replied(&mut page, Asked::Forget(named("Garden House")), Reply::Ok);
         assert_eq!(page.wifi.networks.len(), 3);
+    }
+
+    /// As the radio gets into a network or out of it, the buttons on that one's page and the rows of the list move: what
+    /// is pressed right behind that does nothing.
+    #[test]
+    fn a_press_as_the_radio_joins_is_not_for_what_moved() {
+        let (mut page, asks) = listed(vec![network("Upstairs", Security::Wpa2, true)]);
+        let interface = || "wlan0".to_string();
+        tell(&mut page, up("wlan0", InterfaceKind::Wifi));
+        told(&mut page, Message::Picks(named("Upstairs")));
+        let forget = || Message::Forget(named("Upstairs"));
+        let joined = wifi::Event::Joined { interface: interface(), name: named("Upstairs") };
+        for moves in [joined, wifi::Event::Left { interface: interface() }] {
+            page.came = None;
+            tell(&mut page, moves);
+            says_to(&mut page, says(forget()));
+            assert_eq!(asked(&asks), []);
+        }
+        told(&mut page, forget());
+        assert_eq!(asked(&asks), [Asked::Forget(named("Upstairs"))]);
+    }
+
+    /// One whose password could not be saved isn't said to be, though the radio is in it.
+    #[test]
+    fn a_network_that_was_not_saved_is_not_shown_as_saved() {
+        let (mut page, _asks) = listed(vec![]);
+        tell(&mut page, up("wlan0", InterfaceKind::Wifi));
+        tell(&mut page, wifi::Event::Joined { interface: "wlan0".into(), name: named("Garden House") });
+        replied(&mut page, join("Garden House", Some("seven brown hens"), true), Reply::Wifi(Failure::Store));
+        let [network] = &page.wifi.networks[..] else { panic!("{:?}", page.wifi.networks) };
+        assert!(page.wifi.is_joined(network) && !network.known);
     }
 
     /// As the menu closes, what was typed is gone, though it is open again at once; and what is pressed right behind

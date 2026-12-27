@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use qdos::{Event, Power, Reply, Request};
+use qdos::{Event, Power, Reply, Request, wifi::Name};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -87,7 +87,8 @@ impl Menu {
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
-        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, wifi, sound, power };
+        let stood = Stands::default();
+        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power };
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -155,10 +156,15 @@ struct Page {
     /// Whether it shows open, and since when the page is there that shows, if another was open before.
     open: bool,
     came: Option<Instant>,
+    stood: Stands,
     wifi: Wifi,
     sound: Sound,
     power: Asks,
 }
+
+/// What moves something on a page as it changes: whether there is a radio, the network that it is in, the sound's cards
+/// in their order, and whether there is a microphone.
+type Stands = (bool, Option<Name>, Option<Vec<(u32, bool)>>, bool);
 
 /// How far the user is with a restart, or switching off.
 enum Asks {
@@ -214,10 +220,9 @@ impl Page {
         self.voice.can_hear().then(|| !self.voice.is_muted())
     }
 
-    /// What the first page has over its last buttons, in this order: whether a radio, the sound's cards, and whether a
-    /// microphone.
-    fn stands(&self) -> (bool, Option<Vec<(u32, bool)>>, bool) {
-        (self.wifi.is_connected().is_some(), self.sound.order(), self.listens().is_some())
+    fn stands(&self) -> Stands {
+        let has_radio = self.wifi.is_connected().is_some();
+        (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some())
     }
 
     fn sign(&self) -> Built {
@@ -333,7 +338,6 @@ impl App for Page {
         }
         let was_open = self.open;
         let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
-        let stood = self.stands();
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -345,18 +349,23 @@ impl App for Page {
             }
             // What came right behind the Escape that closed it.
             Message::Wifi(_) | Message::Sound(_) | Message::Listens(_) | Message::Press(_) if !self.menu.is_open() => {
-                return;
+                false
             }
             // What was pressed twice was not chosen on the page that came by the first. To mute is never wrong.
-            Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => return,
-            Message::Wifi(message) if message.is_press() && just_came => return,
+            Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => false,
+            Message::Wifi(message) if message.is_press() && just_came => false,
             Message::Wifi(message) => self.wifi.update(message),
-            message => return self.does(message),
+            message => {
+                self.does(message);
+                false
+            }
         };
-        // As a part comes or goes, something else can come under what the user looks at.
-        if turns || self.stands() != stood {
+        // As something moves, something else can come under what the user looks at.
+        let stands = self.stands();
+        if turns || stands != self.stood {
             self.came = was_open.then(Instant::now);
         }
+        self.stood = stands;
         if turns {
             // On the sign an Enter too many only closes it again, as one on what goes back only does that.
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
@@ -390,7 +399,8 @@ mod tests {
         let [open, closed, alone] = [true, false, false].map(AtomicBool::new);
         let menu = Arc::new(Menu { open, closed, alone, says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
-        (Page { menu, said, voice, asks, open: true, came: None, wifi, sound, power: Asks::Nothing }, asked)
+        let (stood, power) = (Stands::default(), Asks::Nothing);
+        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, power }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {
@@ -463,6 +473,28 @@ mod tests {
             assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(power)]);
             page.menu.says(Told::Reply(Request::Power(power), Reply::Refused));
             told(&mut page, Message::Look);
+        }
+    }
+
+    /// The microphone's switch comes over the buttons that were there, whatever the page shows it by: what is pressed
+    /// right behind that doesn't open the microphone. To mute it counts at once.
+    #[test]
+    fn a_press_as_the_microphone_comes_does_not_open_it() {
+        for shows_it in [Message::Look, Message::Press(Power::Reboot)] {
+            let voice = Voice::default();
+            let (mut page, _asked) = page(voice.clone());
+            voice.mute(true);
+            told(&mut page, Message::Look);
+            let _ear = Ear::new(&voice, || ());
+            told(&mut page, shows_it);
+            told(&mut page, Message::Listens(true));
+            assert_eq!(page.listens(), Some(false));
+            page.came = page.came.map(|came| came - TWICE);
+            told(&mut page, Message::Listens(true));
+            assert_eq!(page.listens(), Some(true));
+            page.came = Some(Instant::now());
+            told(&mut page, Message::Listens(false));
+            assert_eq!(page.listens(), Some(false));
         }
     }
 
