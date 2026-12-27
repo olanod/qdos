@@ -527,6 +527,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
         }
         Event::Sound(_) => Some(Grant::Loudness),
         Event::Wifi(_) => Some(Grant::Wifi),
+        Event::Battery(_) => Some(Grant::Power),
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
@@ -567,7 +568,7 @@ mod tests {
     };
 
     use conduits::{DecodeError, Message, encode};
-    use qdos::{AppEnd, Power, apps, sound::Way, wifi};
+    use qdos::{AppEnd, Power, apps, battery, sound::Way, wifi};
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -857,6 +858,7 @@ mod tests {
             Update::Event(Event::Wifi(wifi::Event::Joined { .. })) => "in a network".into(),
             Update::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
             Update::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
+            Update::Event(Event::Battery(event)) => format!("{event:?}"),
             Update::Event(event) => format!("{event:?}"),
         }
     }
@@ -1056,7 +1058,15 @@ mod tests {
     async fn an_app_gets_only_what_it_was_granted() {
         let cases: [(&[Grant], [&[&str]; 3], usize); 8] = [
             (&[], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
-            (&[Grant::Power], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
+            (
+                &[Grant::Power],
+                [
+                    &["hello", "running ui", "OnCharger", "Ready"],
+                    &["Gone", "ended ui"],
+                    &["lagged", "ended ui", "Ready"],
+                ],
+                0,
+            ),
             (
                 &[Grant::Input],
                 [
@@ -1122,6 +1132,7 @@ mod tests {
             sounds(&t.bus, stream(0, Way::Speaker));
             system_ready(&t.bus);
             in_network(&t.bus);
+            t.bus.lock().retain("battery", battery::Event::OnCharger);
             running(&t.bus, "ui");
             t.peer.hello();
             assert_eq!(t.peer.all().await, initial, "{granted:?}");
@@ -1135,6 +1146,7 @@ mod tests {
             silent(&t.bus, stream(0, Way::Microphone));
             silent(&t.bus, stream(0, Way::Speaker));
             lost(&t.bus, "card0");
+            t.bus.lock().forget("battery", battery::Event::Gone);
             ended(&t.bus, "ui");
             assert_eq!(t.peer.all().await, live, "{granted:?}");
             changed(&t.bus, 20);
