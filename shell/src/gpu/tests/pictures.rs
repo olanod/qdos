@@ -258,14 +258,19 @@ fn pages_are_drawn_as_pictures() {
     }
 }
 
-/// The same thing behind a bar at the top, with a card further down in front of it, and with a menu open.
+/// The same thing behind a bar at the top, or the bottom, with a card in front of it, and with a menu open.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
-fn a_bar_at_the_top_is_drawn_as_pictures() {
+fn a_bar_at_an_edge_is_drawn_as_pictures() {
     let (card, gpu) = open();
     let thing = [cuboid([0.0, 0.0, -3.0], Quat::IDENTITY, [0.7; 3], [230, 150, 40])];
-    for (name, pressed) in [("top-menu", 0), ("top-card", 1)] {
-        let shown = bar(pressed);
+    for (name, place, pressed) in [
+        ("top-menu", panel::Place::Top, 0),
+        ("top-card", panel::Place::Top, 1),
+        ("bottom-menu", panel::Place::Bottom, 0),
+        ("bottom-card", panel::Place::Bottom, 1),
+    ] {
+        let shown = bar(place, pressed);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         seen_with(&card, &gpu, name, Quat::IDENTITY, &panels, &[&thing]);
     }

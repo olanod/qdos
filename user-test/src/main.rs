@@ -1022,7 +1022,11 @@ unsafe impl SocketAddrArg for Interface {
 fn announce_router() -> std::io::Result<()> {
     // For a second or two after it joined, the system asks whether another has its address, and nothing reaches it there.
     let is_its_own = |line: &str| line.starts_with("fe80") && line.ends_with(" 80    wlan0");
+    let end = Instant::now() + Duration::from_secs(10);
     while !fs::read_to_string("/proc/1/net/if_inet6")?.lines().any(is_its_own) {
+        if Instant::now() > end {
+            return Err(std::io::Error::other("the system has no IPv6 address of its own on wlan0 after 10 s"));
+        }
         thread::sleep(Duration::from_millis(50));
     }
     // The kind, no checksum yet, 64 hops, and for how long: half an hour. Then the prefix: its
