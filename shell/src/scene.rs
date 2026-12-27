@@ -67,10 +67,12 @@ const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 pub(crate) const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
 /// How far a panel's middle is from the eye that faces it, 2.42 m.
 const FAR: f32 = RADIUS + NECK.to_eye[2];
-/// How near a panel's middle comes to the eye before what else would be before it, in metres, and how long it takes: an
-/// app has nothing of its world nearer than that.
+/// How near a panel's middle comes to the eye before what else would be before it, in metres, and how long it takes. It
+/// is assumed that an app has nothing of its world nearer than that: nothing checks it.
 const NEAREST: f32 = 1.35;
 const COMES: Duration = Duration::from_millis(700);
+/// How long it stays there once nothing is near, as something may soon be again.
+const STAYS: Duration = Duration::from_millis(1500);
 /// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
 /// panel (`panels`' `height.rs`).
 const EYES: f32 = NECK.ipd / PIXEL;
@@ -893,16 +895,22 @@ pub enum Leans {
 #[derive(Default)]
 pub struct Nearer {
     is: bool,
+    /// When something was near last.
+    last: Duration,
     /// Since when, and how much of the way there it was then.
     since: Duration,
     from: f32,
 }
 
 impl Nearer {
-    /// How many times as far apart the eyes are at `time`, as the panels are to be near, if `is`, or not.
-    pub fn apart(&mut self, time: Duration, is: bool) -> f32 {
+    /// How many times as far apart the eyes are at `time`, as something `is_near` or not.
+    pub fn apart(&mut self, time: Duration, is_near: bool) -> f32 {
+        if is_near {
+            self.last = time;
+        }
+        let is = is_near || self.is && time.saturating_sub(self.last) < STAYS;
         if self.is != is {
-            *self = Nearer { is, since: time, from: self.part(time) };
+            *self = Nearer { is, since: time, from: self.part(time), ..*self };
         }
         1.0 + (FAR / NEAREST - 1.0) * self.part(time)
     }
@@ -1823,19 +1831,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// Panels come nearer softly, and turn back on their way without a jump. They end at `NEAREST`, where the two eyes
-    /// meet on them, and the head's own eye sees them as before. The world stays where it is, and one eye sees no
-    /// difference.
+    /// Panels come nearer softly, go back a while after nothing is near any more, and turn on their way without a jump.
+    /// They end at `NEAREST`, where the two eyes meet on them, and the head's own eye sees them as before. The world
+    /// stays where it is, and one eye sees no difference.
     #[test]
     fn panels_come_nearer_for_two_eyes() {
         let mut nearer = Nearer::default();
         let full = FAR / NEAREST;
         let mut at = |ms, is| nearer.apart(Duration::from_millis(ms), is);
         assert_eq!([at(5000, false), at(6000, true), at(6700, true), at(9000, true)], [1.0, 1.0, full, full]);
-        assert_eq!([at(9000, false), at(9700, false), at(10_000, true)], [full, 1.0, 1.0]);
-        let on_the_way = [at(10_200, true), at(10_200, false), at(10_210, false), at(10_890, false), at(10_900, false)];
-        assert!(on_the_way[0] == on_the_way[1] && on_the_way[1..].is_sorted_by(|a, b| a > b), "{on_the_way:?}");
-        assert!(on_the_way[4] == 1.0 && on_the_way[1] - on_the_way[2] < 0.001, "{on_the_way:?}");
+        assert_eq!([at(10_499, false), at(10_500, true), at(11_999, false), at(12_000, false)], [full; 4]);
+        let back = [at(12_200, false), at(12_200, true), at(12_210, true), at(12_890, true), at(12_900, true)];
+        assert!(back[0] < full && back[0] == back[1] && back[1..].is_sorted_by(|a, b| a < b), "{back:?}");
+        assert!(back[4] == full && back[2] - back[1] < 0.001, "{back:?}");
+        assert_eq!([at(14_400, false), at(15_100, false)], [full, 1.0]);
 
         let head = Quat::from_rotation_vector([0.1, -0.2, 0.0]);
         let (plain, apart) = (looking(head), Scene { apart: full, ..looking(head) });

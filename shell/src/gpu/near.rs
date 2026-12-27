@@ -1,7 +1,7 @@
 //! Whether something of a world is nearer than the panels. These are drawn over all of it, however near that is, which
 //! two eyes can't make sense of: so the panels come nearer then ([`Nearer`](crate::scene::Nearer)).
 
-use models::Pose;
+use models::{Detail, Pose};
 
 use super::{moves::Place, world::Thing};
 use crate::scene::RADIUS;
@@ -18,7 +18,9 @@ pub fn is_near(things: &[Thing], seen: &Pose) -> bool {
         let from = Place::new(if thing.in_sky { &Pose::IDENTITY } else { seen });
         let parts = &thing.model.parts;
         let places = from.all(&thing.pose, parts, parts.iter().map(|part| part.rest));
-        thing.model.groups.iter().zip(&thing.groups).any(|(placed, group)| {
+        // In low detail it is about as large, and sooner looked through.
+        let detail = if thing.groups_in(Detail::Low).next().is_some() { Detail::Low } else { Detail::High };
+        thing.groups_in(detail).any(|(placed, group)| {
             let place = places[usize::from(placed.part)];
             let corners: Vec<_> = group.corners.iter().map(|corner| place.at(corner.at)).collect();
             group.triangles.iter().any(|triangle| is_before(triangle.map(|corner| corners[usize::from(corner)])))
@@ -56,7 +58,7 @@ fn is_before(triangle: [[f32; 3]; 3]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use models::{Detail, Material};
+    use models::Material;
 
     use super::*;
     use crate::gpu::world::tests::{cube, thing};
@@ -85,6 +87,18 @@ mod tests {
         }
         assert!(is([0.0, 0.0, -4.0], [0.0, 0.0, 2.0], false) && !is([0.0, 0.0, -4.0], [0.0, 0.0, 2.0], true));
         assert!(!is([0.0, 0.0, -2.0], [0.0, 0.0, -2.0], false));
+    }
+
+    /// Of a thing that has both details the low one counts.
+    #[test]
+    fn a_thing_counts_in_low_detail() {
+        let (mut model, group) = cube(Material::Satin, Detail::High);
+        model.groups.push(models::Placed { detail: Detail::Low, ..model.groups[0] });
+        let none = models::Group { triangles: vec![], ..group.clone() };
+        for (groups, near) in [([&group, &none], false), ([&none, &group], true)] {
+            let one = thing(&model, &groups, Pose { at: [0.0, -1.0, -2.0], ..Pose::IDENTITY });
+            assert_eq!(is_near(&[one], &Pose::IDENTITY), near);
+        }
     }
 
     /// A triangle larger than the view counts by what of it is in view: a wall does, and the ground under the feet

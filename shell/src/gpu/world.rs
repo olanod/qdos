@@ -1501,7 +1501,7 @@ impl Thing {
     }
 
     /// The groups that it has in this detail, and how its model places each.
-    fn groups_in(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
+    pub(super) fn groups_in(&self, detail: Detail) -> impl Iterator<Item = (&Placed, &Group)> {
         let groups = self.model.groups.iter().zip(self.groups.iter().map(|group| &**group));
         groups.filter(move |(placed, _)| placed.detail == detail)
     }
