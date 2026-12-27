@@ -4,7 +4,9 @@
 //! of what a column has in it, and the rest is as wide as the popover.
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
-use taffy::{Dimension, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style};
+use taffy::{
+    AlignSelf, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style,
+};
 
 use super::{Props, looks::*};
 use crate::{
@@ -47,31 +49,30 @@ impl Tree {
         };
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
         let room = self.group(style, inside)?;
-        let content = self.items();
-        self.slot(node, "content", 1.0, Role::Text, room)?;
         if is_read {
-            return Some(());
+            return self.slot(node, "content", 1.0, Role::Text, room);
         }
-        let cross = self.items();
-        self.dismiss(node, inside)?;
-        let is_column = |content: &WidgetInstance| {
-            CoreWidget::from_type(&content.kind) == Some(CoreWidget::Column) && content.children.len() > 1
+        let is_column = |content: &&WidgetInstance| CoreWidget::from_type(&content.kind) == Some(CoreWidget::Column);
+        let column = node.child_in("content").filter(is_column);
+        let Some((column, [first, _, ..])) = column.map(|column| (column, column.children.as_slice())) else {
+            self.slot(node, "content", 1.0, Role::Text, room)?;
+            return self.dismiss(node, inside);
         };
-        if node.child_in("content").is_some_and(is_column) {
-            let line = self.metrics.line;
-            let side = CONTROL_LINES * line;
-            // The first of it is the next after it.
-            if let Some(first) = self.placing(content + 1) {
-                first.margin.right = LengthPercentageAuto::length(side + gap);
-                first.min_size.height = Dimension::length(side);
-            }
-            if let Some(cross) = self.placing(cross) {
-                let edge = LengthPercentageAuto::length(padding * line);
-                cross.position = Position::Absolute;
-                (cross.inset.top, cross.inset.right) = (edge, edge);
-            }
-        }
-        Some(())
+        let (side, edge) = (CONTROL_LINES * self.metrics.line, padding * self.metrics.line);
+        let mut style = Style {
+            flex_direction: FlexDirection::Column,
+            align_self: Some(AlignSelf::STRETCH),
+            align_items: self.style(column.layout, room).align_items,
+            ..self.style(LayoutSpec::default(), room)
+        };
+        style.margin.right = LengthPercentageAuto::length(side + gap);
+        style.min_size.height = Dimension::length(side);
+        self.boxed = Some((first.id, style));
+        self.slot(node, "content", 1.0, Role::Text, room)?;
+        let mut style = Style { position: Position::Absolute, ..Style::default() };
+        (style.inset.top, style.inset.right) = (LengthPercentageAuto::length(edge), LengthPercentageAuto::length(edge));
+        let corner = self.group(style, inside)?;
+        self.dismiss(node, corner)
     }
 }
 
@@ -126,14 +127,18 @@ mod tests {
     #[test]
     fn only_the_first_is_beside_the_cross() {
         let long = "The handle of the long saw by the window is loose again".repeat(2);
-        for (first, columns) in [("Saw", 40), (&long, 40), (&long, 24), ("Saw", 24)] {
-            let content = view::column().text(first).button("Mend it", ());
+        let text = |says: &str| view::text(says);
+        // As wide as all, with something at its end.
+        let row = |_: &str| view::row().width_fraction(1.0).child(view::row().grow(1.0)).text("Saw").build();
+        let firsts: [(_, &dyn Fn(&str) -> Node<()>); 3] = [("Saw", &text), (&long, &text), ("Saw", &row)];
+        for (columns, (says, first)) in [40, 24].into_iter().flat_map(|columns| firsts.map(|first| (columns, first))) {
+            let content = view::column().child(first(says)).button("Mend it", ());
             let popover = view::popover(view::button("Handle", ())).content(content).build();
             let layout = Layout::new(&document(view::column().child(popover)), Viewport { columns, ..VIEWPORT });
             let mut presses = layout.items.iter().filter(|item| item.press.is_some());
             let cross = presses.find(|item| item.press.as_ref().unwrap().does == Does::Dismiss).unwrap().rect;
-            let [text, below] = [rect_of(&layout, first), around(&layout, "Mend it").rect];
-            assert!(text[1][0] < cross[0][0] && text[0][1] == cross[0][1], "{columns}: {text:?}, {cross:?}");
+            let [first, below] = [rect_of(&layout, says), around(&layout, "Mend it").rect];
+            assert!(first[1][0] < cross[0][0] && first[0][1] == cross[0][1], "{columns}: {first:?}, {cross:?}");
             assert!(below[1][0] == cross[1][0] && below[0][1] >= cross[1][1], "{columns}: {below:?}, {cross:?}");
         }
     }

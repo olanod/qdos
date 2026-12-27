@@ -189,6 +189,7 @@ impl Layout {
             given: kept.shares(),
             shares: Vec::new(),
             system: kept.system,
+            boxed: None,
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -993,6 +994,8 @@ pub(crate) struct Tree {
     pub given: BTreeMap<NodeId, f64>,
     pub shares: Vec<(NodeId, f64, f64)>,
     pub system: Option<System>,
+    /// A node that is not yet added and goes in a box of its own, and the style of that.
+    pub boxed: Option<(NodeId, Style)>,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,
@@ -1030,11 +1033,6 @@ impl Tree {
     /// How many items there are.
     pub fn items(&self) -> usize {
         self.items.len()
-    }
-
-    /// The style of the item `at` its index, to change once more is known.
-    pub fn placing(&mut self, at: usize) -> Option<&mut Style> {
-        self.nodes.get_mut(at).map(|node| &mut node.style)
     }
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
