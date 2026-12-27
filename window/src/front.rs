@@ -298,10 +298,10 @@ impl Front {
         }
     }
 
-    /// From where and which way it is into the world `at` there in the window, unless a panel is there, or the pointer
-    /// pulls the ring.
+    /// From where and which way it is into the world `at` there in the window, unless a panel is there or something is
+    /// open on one, or the pointer pulls the ring.
     fn looks_past(&self, at: [f32; 2]) -> Option<[[f32; 3]; 2]> {
-        (!self.pulls && self.panel_at(at).is_none()).then(|| self.look.past(at))
+        (!self.pulls && !self.is_open() && self.panel_at(at).is_none()).then(|| self.look.past(at))
     }
 
     /// Asks where on what a screen in the world `shows` the pointer is, and where each finger was put down, if on that.
@@ -341,7 +341,12 @@ impl Front {
 
     /// Whether what is put down there can pull the world.
     fn may_pull(&self, at: [f32; 2]) -> bool {
-        self.panel_at(at).is_none() && self.views.is_pulled()
+        self.panel_at(at).is_none() && !self.is_open() && self.views.is_pulled()
+    }
+
+    /// Whether something is open on the panel before the user, which a press anywhere beside it only closes.
+    fn is_open(&self) -> bool {
+        self.open[self.look.panel].as_ref().is_some_and(Shown::is_open)
     }
 
     /// The finger `id` was put `at` there on the window, moved, or was lifted. The first that has something to press or
@@ -531,6 +536,7 @@ impl Front {
                 self.views.select(panel, gaze.into(), keymap);
                 self.pressed = self.pointer.map(|[from, _]| (panel, gaze, from));
             }
+            None if self.views.closes(self.look.panel) => {}
             None => {
                 self.views.put_back();
                 // It cuts what is said, with nothing there too.
@@ -920,10 +926,15 @@ pub(crate) mod tests {
                 _ => view::list(rows, std::convert::identity).build(),
             };
             s4_rui::View::new(match self.place.map(|place| stands(place).unwrap()) {
-                // With nothing in the last two lines.
+                // With nothing in the last two lines, and something open over it after the second row; then a toast.
                 Some(stands) if self.place == Some(Place::Bottom) => {
                     let rows = (0..4).map(|row| ListItem::new(format!("row {row}"))).collect();
                     let rows = view::list(rows, std::convert::identity);
+                    let rows = match self.pressed.last() {
+                        Some(1) => view::popover(rows).content(view::text("Moss")).on_dismiss(8).build(),
+                        Some(8) => view::column().child(rows).child(view::toast(view::text("It is gone."))).build(),
+                        _ => rows.build(),
+                    };
                     view::column().child(view::column().grow(1.0)).child(rows).child(stands).build()
                 }
                 Some(stands) => {
@@ -1418,6 +1429,28 @@ pub(crate) mod tests {
                 assert_eq!(pressed.recv_timeout(if said.is_some() { SOON } else { QUIET }).ok(), said);
             }
         }
+    }
+
+    /// What an app over the world has open is closed by a click beside its panel, which does nothing else.
+    #[test]
+    fn a_click_beside_all_closes_what_is_open() {
+        let (mut front, woken, _apps, [pressed]) = rows(["bottom"], WIDE);
+        let panel = front.look.sizes().top;
+        // The second of four rows.
+        let at = [row(1.0)[0], pixels(panel)[1] - row(2.0)[1]];
+        for [x, y] in [seen(&front.look, WIDE, 0, panel, at), [5.0; 2]] {
+            front.point(Some([x, y]));
+            let is_beside = front.panel_at([x, y]).is_none();
+            assert_eq!(is_beside, front.is_open());
+            front.press();
+            assert_eq!(pressed.recv_timeout(SOON), Ok(if is_beside { 8 } else { 1 }));
+            assert!(!front.pulls);
+            front.release();
+            until(&mut front, &woken, |front| front.is_open() != is_beside);
+        }
+        assert!(front.open[0].as_ref().unwrap().levels.len() > 1);
+        front.press();
+        assert!(front.pulls, "a toast stays, and the click turns the ring");
     }
 
     /// An app that wants to be at the side is clicked there, and below once the window is high, in

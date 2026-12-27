@@ -67,7 +67,7 @@ pub const MARGIN: f32 = 24.0;
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 /// The same of one that is over another: that of what opens over the rest.
 const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
-const BORDER: f32 = 2.0;
+pub(crate) const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
 /// The radius from which on a ring is filled, whatever is behind it: its corners are in any case, up to their curve,
@@ -231,6 +231,12 @@ impl View {
     pub fn target(&self, at: [f32; 2]) -> Option<Target> {
         let hit = self.levels.iter().rev().find_map(|level| level.hits.iter().rfind(|(rect, _)| contains(rect, at)));
         hit.and_then(|&(_, target)| target)
+    }
+
+    /// Whether the open `popover`, or what is over that, is `at` this point of the panel.
+    pub(crate) fn is_on(&self, popover: NodeId, at: [f32; 2]) -> bool {
+        let mut on = self.levels.iter().skip_while(|level| level.node != Some(popover)).flat_map(|level| &level.hits);
+        on.any(|(rect, _)| contains(rect, at))
     }
 
     /// Whether `target` shows as more than a pill does: as all that is seen of a page at its scroll's side.

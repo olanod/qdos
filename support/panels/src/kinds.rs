@@ -66,6 +66,7 @@ mod stepper;
 mod steps;
 mod system;
 pub use system::{System, opens_main_menu};
+mod tabbed;
 mod table;
 mod tabs;
 mod toast;
