@@ -50,7 +50,7 @@ use rustix::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType,
         addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque},
         connect, ipproto, listen,
-        netdevice::name_to_index, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
+        netdevice::name_to_index, netlink, recv, send, sendto, socket, sockopt::set_ipv6_unicast_hops,
     },
     process::{Pid, Signal, getpid, kill_process},
     thread::{UnshareFlags, move_into_link_name_space, unshare_unsafe},
@@ -874,7 +874,8 @@ enum AtReady {
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
 /// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`. As `hidden` says there they hide
-/// their name: by `1` an empty one, by `2` zeros. Returns why it failed.
+/// their name: by `1` an empty one, by `2` zeros. With `high` there is another impostor, on 5 GHz. Returns why it
+/// failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
@@ -895,8 +896,10 @@ fn first() -> std::io::Error {
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
+    let high = impostor.replace("wlan1", "wlan5").replace("hw_mode=g", "hw_mode=a").replace("channel=6", "channel=36");
     let written = fs::write("/access-point.conf", access_point)
         .and_then(|()| fs::write("/impostor.conf", impostor))
+        .and_then(|()| fs::write("/high.conf", high))
         .and_then(|()| {
             [0, 1].into_iter().try_for_each(|network| {
                 let conf = include_str!("dhcp-server.conf").replace("NETWORK", &network.to_string());
@@ -928,6 +931,9 @@ fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
     open("/impostor.conf")?;
+    if std::env::var_os("high").is_some() {
+        open("/high.conf")?;
+    }
     let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
     let moves = std::env::var_os("moves").is_some();
     let away = if moves { 2 } else { 7 };
@@ -1075,7 +1081,7 @@ fn serve_addresses(network: u8) -> std::io::Result<(Child, Lines<BufReader<Child
 }
 
 /// Gets a network namespace of its own, moves the radio of `wlan1` there, and gives it a second
-/// interface, `wlan2`.
+/// interface, `wlan2`. With `high` on the kernel command line there is another radio there, with `wlan5`.
 fn move_radio() -> std::io::Result<()> {
     // `/sys` and `/proc` are mounted, and the radios' driver loaded, by the system.
     let radio = loop {
@@ -1084,20 +1090,82 @@ fn move_radio() -> std::io::Result<()> {
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     };
+    let high = if std::env::var_os("high").is_some() { Some(make_radio("high")?) } else { None };
     let old = fs::File::open("/proc/self/ns/net")?;
     // SAFETY: the process has one thread.
     unsafe { unshare_unsafe(UnshareFlags::NEWNET)? };
-    let mut iw = Command::new("/usr/sbin/iw");
-    iw.args(["phy", radio.trim(), "set", "netns", &std::process::id().to_string()]);
-    // SAFETY: a system call alone.
-    unsafe { iw.pre_exec(move || Ok(move_into_link_name_space(old.as_fd(), None)?)) };
-    let moved = iw.status()?;
-    if !moved.success() {
-        return Err(std::io::Error::other(format!("iw: {moved}")));
+    let namespace = std::process::id().to_string();
+    for radio in [Some(radio.trim()), high.as_ref().map(|_| "high")].into_iter().flatten() {
+        let old = old.try_clone()?;
+        let mut command = Command::new("/usr/sbin/iw");
+        command.args(["phy", radio, "set", "netns", &namespace]);
+        // SAFETY: a system call alone.
+        unsafe { command.pre_exec(move || Ok(move_into_link_name_space(old.as_fd(), None)?)) };
+        succeeds(command)?;
     }
-    let add = ["dev", "wlan1", "interface", "add", "wlan2", "type", "managed", "addr", "02:00:00:00:02:00"];
-    let added = Command::new("/usr/sbin/iw").args(add).status()?;
-    if added.success() { Ok(()) } else { Err(std::io::Error::other(format!("iw: {added}"))) }
+    let add = ["interface", "add", "wlan2", "type", "managed", "addr", "02:00:00:00:02:00"];
+    succeeds(iw(&["dev", "wlan1"], &add))?;
+    if let Some(high) = high {
+        let add = ["interface", "add", "wlan5", "type", "managed", "addr", "02:00:00:00:05:00"];
+        succeeds(iw(&[&high], &add))?;
+    }
+    Ok(())
+}
+
+fn iw(of: &[&str], args: &[&str]) -> Command {
+    let mut iw = Command::new("/usr/sbin/iw");
+    iw.args(of).args(args);
+    iw
+}
+
+fn succeeds(mut command: Command) -> std::io::Result<()> {
+    let ended = command.status()?;
+    if ended.success() { Ok(()) } else { Err(std::io::Error::other(format!("{command:?}: {ended}"))) }
+}
+
+/// Makes one more simulated radio, `name`, without an interface, and returns what `iw` calls it in another network
+/// namespace. Its own rules let it be an access point on 5 GHz, where the kernel's have the system's radio only listen.
+/// It is made in the namespace of the others, as only those of one hear each other.
+fn make_radio(name: &str) -> std::io::Result<String> {
+    // Generic netlink's own family, its question for another by name, and what it answers.
+    const CONTROL: u16 = 16;
+    const GET_FAMILY: u8 = 3;
+    const FAMILY_ID: u16 = 1;
+    const FAMILY_NAME: u16 = 2;
+    // `mac80211_hwsim.h`: a new radio, its rules by their number, its name, and that it has no interface.
+    const NEW_RADIO: u8 = 4;
+    const RULES: u16 = 12;
+    const RADIO_NAME: u16 = 17;
+    const NO_INTERFACE: u16 = 18;
+
+    let attr = |kind: u16, body: &[u8]| {
+        let mut attr = [&(4 + body.len() as u16).to_ne_bytes()[..], &kind.to_ne_bytes(), body].concat();
+        attr.resize(attr.len().next_multiple_of(4), 0);
+        attr
+    };
+    // The answer after its header: an error, or the command and attributes.
+    let ask = |family: u16, command: u8, attrs: &[Vec<u8>]| -> std::io::Result<Vec<u8>> {
+        let body = [&[command, 1, 0, 0][..], &attrs.concat()].concat();
+        // Its length and kind, that it is a request to be acknowledged, and no number of it or of ours.
+        let len = 16 + body.len() as u32;
+        let request = [&len.to_ne_bytes()[..], &family.to_ne_bytes(), &5u16.to_ne_bytes(), &[0; 8], &body].concat();
+        let socket = socket(AddressFamily::NETLINK, SocketType::RAW, Some(netlink::GENERIC))?;
+        sendto(&socket, &request, SendFlags::empty(), &netlink::SocketAddrNetlink::new(0, 0))?;
+        let mut answer = vec![0; 8192];
+        let (len, _) = recv(&socket, &mut answer[..], RecvFlags::empty())?;
+        Ok(answer[16..len].to_vec())
+    };
+    let family_name = attr(FAMILY_NAME, b"MAC80211_HWSIM\0");
+    let family = ask(CONTROL, GET_FAMILY, std::slice::from_ref(&family_name))?;
+    // Its number comes after its name.
+    let id = family.get(4 + family_name.len()..).filter(|rest| rest.starts_with(&attr(FAMILY_ID, &[0; 2])[..4]));
+    let id = id.and_then(|id| id[4..].first_chunk()).ok_or_else(|| std::io::Error::other("no simulated radios"))?;
+    let radio = [attr(RULES, &0u32.to_ne_bytes()), attr(RADIO_NAME, name.as_bytes()), attr(NO_INTERFACE, &[])];
+    let made = i32::from_ne_bytes(*ask(u16::from_ne_bytes(*id), NEW_RADIO, &radio)?.first_chunk().unwrap());
+    if made < 0 {
+        return Err(std::io::Error::from_raw_os_error(-made));
+    }
+    Ok(format!("phy#{}", fs::read_to_string(format!("/sys/class/ieee80211/{name}/index"))?.trim()))
 }
 
 /// Has the system know the network from its next boot on: writes its file of the passwords, with

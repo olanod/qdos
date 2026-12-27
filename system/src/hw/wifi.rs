@@ -681,7 +681,7 @@ fn has_password(security: Security) -> bool {
 
 /// Listens once on every channel, and has a process read what the kernel has heard then, and
 /// in the 30 s before: the strongest first. If some hide their name, it asks there for each network
-/// of `hidden`, as they may be of one.
+/// of `hidden`, as they may be of one, if the rules let it send there now.
 async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Vec<Heard>> {
     set_link_up(index).await?;
     let nl80211 = Nl80211::of(index).await?;
@@ -690,8 +690,18 @@ async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Ve
     if hidden.is_empty() || nameless.is_empty() {
         return Ok(heard);
     }
-    let frequencies = nameless.into_values().collect::<BTreeSet<_>>();
-    debug!("{interface}: asks for {} hidden network(s) on {} channel(s)", hidden.len(), frequencies.len());
+    // The access points that were just heard may have opened some.
+    let open = nl80211.open_channels().await?;
+    let (frequencies, closed): (BTreeSet<_>, BTreeSet<_>) = nameless.into_values().partition(|frequency| open.contains(frequency));
+    debug!(
+        "{interface}: asks for {} hidden network(s) on {} channel(s), and not on {} where it may only listen",
+        hidden.len(),
+        frequencies.len(),
+        closed.len(),
+    );
+    if frequencies.is_empty() {
+        return Ok(heard);
+    }
     for name in &hidden {
         if let Err(e) = nl80211.ask_for(name, &frequencies).await {
             warn!("{interface}: a hidden network is not asked for: {e}");

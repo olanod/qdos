@@ -58,13 +58,14 @@ const SEND_FRAME: u8 = 59;
 const UNPROT_DEAUTHENTICATE: u8 = 70;
 const UNPROT_DISASSOCIATE: u8 = 71;
 
-/// Its attributes, and those within `BSS`.
+/// Its attributes, and those within `BSS`, a band, and a channel of that.
 const IFINDEX: u16 = 3;
 const MAC: u16 = 6;
 const KEY_DATA: u16 = 7;
 const KEY_IDX: u16 = 8;
 const KEY_CIPHER: u16 = 9;
 const KEY_SEQ: u16 = 10;
+const WIPHY_BANDS: u16 = 22;
 const WIPHY_FREQ: u16 = 38;
 const IE: u16 = 42;
 const SCAN_FREQUENCIES: u16 = 44;
@@ -96,6 +97,12 @@ const BSS_FREQUENCY: u16 = 2;
 const BSS_CAPABILITY: u16 = 5;
 const BSS_ELEMENTS: u16 = 6;
 const BSS_SIGNAL: u16 = 7;
+const BAND_CHANNELS: u16 = 1;
+const CHANNEL_FREQUENCY: u16 = 1;
+const CHANNEL_DISABLED: u16 = 2;
+/// Nothing is to be sent there before an access point is heard.
+const CHANNEL_NO_IR: u16 = 3;
+const CHANNEL_RADAR: u16 = 5;
 
 /// The bit of the capabilities that says that no frame goes in the clear.
 const PRIVACY: u16 = 1 << 4;
@@ -175,9 +182,14 @@ impl Nl80211 {
         self.scan(&[]).await
     }
 
+    /// The channels, by their frequencies in MHz, on which the rules let the radio ask for a network as they
+    /// are now: without a known country the kernel lets it send on many only once an access point was heard there.
+    pub async fn open_channels(&self) -> io::Result<BTreeSet<u32>> {
+        Ok(open_channels(&self.ask(GET_WIPHY, DUMP, &[attr(SPLIT_WIPHY_DUMP, &[])]).await?))
+    }
+
     /// Has the interface ask aloud for the network `name` on the channels of these `frequencies`, in
-    /// MHz, and waits until it has. Where the rules only let it listen the driver is to send nothing: the
-    /// kernel's own part for radios doesn't, but one that leaves scans to its chip has to see to it.
+    /// MHz, and waits until it has. They are to be [`Self::open_channels`], as not every driver sees to that.
     pub async fn ask_for(&self, name: &Name, frequencies: &BTreeSet<u32>) -> io::Result<()> {
         let frequencies = frequencies.iter().zip(1..).flat_map(|(frequency, at)| attr(at, &frequency.to_ne_bytes()));
         let frequencies = attr(SCAN_FREQUENCIES, &frequencies.collect::<Vec<_>>());
@@ -428,6 +440,17 @@ fn knows(bytes: &[u8], index: u32, of: &Address, number: [u8; 2]) -> Option<io::
     answers.then_some(Ok(()))
 }
 
+/// The frequencies of the channels where a radio may ask, by the answers to `GET_WIPHY`. Not where there may be
+/// radar, though the kernel doesn't always say that it is only to listen there.
+fn open_channels(answers: &[Vec<u8>]) -> BTreeSet<u32> {
+    let bands = answers.iter().filter_map(|answer| find(answer.get(4..)?, WIPHY_BANDS)).flat_map(attrs);
+    let channels = bands.filter_map(|(_, band)| find(band, BAND_CHANNELS)).flat_map(attrs);
+    let open = channels.filter(|(_, channel)| {
+        [CHANNEL_DISABLED, CHANNEL_NO_IR, CHANNEL_RADAR].iter().all(|closed| find(channel, *closed).is_none())
+    });
+    open.filter_map(|(_, channel)| Some(u32::from_ne_bytes(*find(channel, CHANNEL_FREQUENCY)?.first_chunk()?))).collect()
+}
+
 /// Whether a radio, by the answers to `GET_WIPHY`, can join by WPA3 as we do. It must do the exchange,
 /// and leave it to us: a driver without `AUTHENTICATE` starts it itself, and asks for the messages.
 /// And it must take the key that proves the orders to all, which some can't.
@@ -473,6 +496,25 @@ mod tests {
         assert_eq!((heard.address, heard.frequency, heard.signal), ([2, 0, 0, 0, 0, 2], 2437, -4200));
         assert_eq!((heard.entry.private, heard.entry.wpa3, &heard.entry.elements[..]), (true, true, &b"\0\x03one"[..]));
         assert!(access_point(&message(NEW_SCAN_RESULTS, &[]), true).is_none());
+    }
+
+    /// Each channel is in a part of its own of the kernel's answer.
+    #[test]
+    fn only_open_channels_are_asked_on() {
+        let channel = |frequency: u32, closed: &[u16]| {
+            let closed = closed.iter().flat_map(|closed| attr(*closed, &[]));
+            let channel = [attr(CHANNEL_FREQUENCY, &frequency.to_ne_bytes()), closed.collect()].concat();
+            message(3, &attr(WIPHY_BANDS, &attr(1, &attr(BAND_CHANNELS, &attr(0, &channel)))))
+        };
+        let answers = [
+            message(3, &attr(FEATURE_FLAGS, &[0; 4])),
+            channel(2437, &[]),
+            channel(2472, &[CHANNEL_NO_IR]),
+            channel(2484, &[CHANNEL_DISABLED]),
+            channel(5180, &[]),
+            channel(5500, &[CHANNEL_RADAR]),
+        ];
+        assert_eq!(open_channels(&answers), [2437, 5180].into());
     }
 
     /// The kernel's answer is in several parts.

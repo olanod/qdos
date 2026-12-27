@@ -891,7 +891,9 @@ network, as that would tell where the device is.
 find it. The user has to type its name, and say that it is hidden, which is kept with the password.
 If a look hears an access point that hides its name and has a password, the radio asks for the network
 by its name on that channel, if the rules let it send there; and again after each look, unless that
-access point has told its name. Where no access point hides its name nothing is asked, nor while we
+access point has told its name. Without a known country the kernel opens the channels 12 and 13 and those of
+5 GHz only once an access point is heard there, and those shared with radar never: a hidden network that is
+only there isn't found. Where no access point hides its name nothing is asked, nor while we
 are in a network, nor for a list.
 
 This gives away more than an open name does. Whoever puts up an access point without a name, or is near
