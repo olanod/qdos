@@ -691,7 +691,13 @@ async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Ve
         return Ok(heard);
     }
     // The access points that were just heard may have opened some.
-    let open = nl80211.open_channels().await?;
+    let open = match nl80211.open_channels().await {
+        Ok(open) => open,
+        Err(e) => {
+            warn!("{interface}: no hidden network is asked for, as the rules can't be read: {e}");
+            return Ok(heard);
+        }
+    };
     let (frequencies, closed): (BTreeSet<_>, BTreeSet<_>) = nameless.into_values().partition(|frequency| open.contains(frequency));
     debug!(
         "{interface}: asks for {} hidden network(s) on {} channel(s), and not on {} where it may only listen",
