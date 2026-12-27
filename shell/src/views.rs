@@ -1210,6 +1210,8 @@ struct Viewer {
     /// the shell's own menu has shown, though they pressed what opens the app's main menu.
     sent: Option<(u64, Instant)>,
     lacks: Option<Instant>,
+    /// Whether such a place showed since they last pressed that: the next press may close the app's menu.
+    had_place: bool,
     /// The sizes of the panels that stand elsewhere, and whether the app is named there.
     sizes: Sizes,
     named: bool,
@@ -1322,6 +1324,7 @@ impl Viewer {
             answers_by: Instant::now(),
             sent: None,
             lacks: None,
+            had_place: false,
             sizes: Sizes::default(),
             named: false,
             place: None,
@@ -1448,7 +1451,9 @@ impl Viewer {
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
             self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
-            self.lacks.take_if(|_| self.shown.as_ref().is_some_and(|shown| shown.view.has_system()));
+            if self.shown.as_ref().is_some_and(|shown| shown.view.has_system()) {
+                (self.lacks, self.had_place) = (None, true);
+            }
             let sign = self.sign_at();
             let needs_sign = sign.is_some_and(|at| Instant::now() >= at);
             self.shared.needs_sign.store(needs_sign, Ordering::Relaxed);
@@ -2591,8 +2596,9 @@ impl Viewer {
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.sent.get_or_insert((sequence, Instant::now()));
-                if panels::opens_main_menu(&event) && !shown.view.has_system() {
-                    self.lacks.get_or_insert_with(Instant::now);
+                if panels::opens_main_menu(&event) {
+                    let had_place = mem::take(&mut self.had_place) || shown.view.has_system();
+                    self.lacks = self.lacks.or_else(|| (!had_place).then(Instant::now));
                 }
                 self.kept.sent(&event, sequence, &shown.layout);
                 Ok(true)
@@ -6476,8 +6482,8 @@ pub(crate) mod tests {
         assert!(!two.views.select_menu(None, None));
     }
 
-    /// An app whose main menu, if open, has a place for the shell's own; if it `forgets` that, only from the second
-    /// press of its button on.
+    /// An app whose main menu, if open, has a place for the shell's own, unless its other button was pressed there; if
+    /// it `forgets` that, only from the second press on.
     #[derive(Default)]
     struct Garden {
         presses: u32,
@@ -6489,8 +6495,9 @@ pub(crate) mod tests {
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let page = view::column().child(panel::main_menu(view::button("Menu", ()), ()).unwrap());
-            let has_place = if self.forgets { self.presses > 1 } else { self.presses % 2 == 1 };
-            s4_rui::View::new(if has_place { page.child(panel::system().unwrap()) } else { page })
+            let has_place = if self.forgets { self.presses > 1 } else { self.presses % 3 == 1 };
+            let page = if has_place { page.child(panel::system().unwrap()) } else { page };
+            s4_rui::View::new(page.child(view::button("Find", ())))
         }
 
         fn update(&mut self, _menu: (), _cx: &mut Cx<()>) {
@@ -6574,6 +6581,37 @@ pub(crate) mod tests {
         assert!(presses.elapsed() >= HANGS);
         views.key(0, Key::Enter, false);
         until(&views, &mut [&mut server], |_| !has_sign(&views));
+    }
+
+    /// What an app shows in its main menu may take the place away again: the press that closes that main menu then
+    /// doesn't bring the sign back.
+    #[test]
+    fn the_menus_sign_stays_away_as_an_app_closes_its_own() {
+        let mut views = Views::default();
+        views.have_menu();
+        let (shell, view) = pair(SocketType::SEQPACKET);
+        views.connect("garden", shell, May { have_world: true, ..May::default() });
+        let mut server = Server::new(view, Garden::default()).unwrap();
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.gaze_menu(0, None);
+        let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
+        let closed = raised(&views.shown());
+        let mut press = |to: &[Key], has_place: bool| {
+            to.iter().chain([&Key::Enter]).for_each(|&key| views.key(0, key, false));
+            until(&views, &mut [&mut server], |shown| (raised(shown) > closed) == has_place);
+        };
+        press(&[Key::Tab], true);
+        press(&[Key::Tab, Key::Tab], false);
+        // The keys start afresh, as the button pressed went with the place.
+        press(&[Key::Tab], false);
+        let closes = Instant::now();
+        until(&views, &mut [&mut server], |_| {
+            assert!(views.menu().is_none(), "the sign is back");
+            closes.elapsed() > HANGS + Duration::from_millis(500)
+        });
+        // It was closed: the next press opens it.
+        views.key(0, Key::Enter, false);
+        until(&views, &mut [&mut server], |shown| raised(shown) > closed);
     }
 
     /// Only an app that may have a place for the menu has the dot on the button of its main menu.
