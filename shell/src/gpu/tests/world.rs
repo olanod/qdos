@@ -1403,3 +1403,32 @@ fn of_two_alike_one_stays_sharp() {
         assert_eq!(are_sharp(turn), first, "{turn}");
     }
 }
+
+/// A picture is sharp rather than the thing with the view. Where one of the two is a sliver at the edge of sight, which
+/// comes and goes as the head trembles, the other stays sharp.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_sliver_leaves_the_other_sharp() {
+    let (card, gpu) = open();
+    let (model, groups) = board();
+    let (model, groups) = (Arc::new(model), groups.map(Arc::new).to_vec());
+    let pink = painted([90, 60], |_| [1.0, 0.0, 1.0, 1.0]);
+    let nothing = Panels::default();
+    for (view, picture, side, picture_is) in [(-0.6, 0.7, 1.0, true), (-2.1, 0.0, 1.0, true), (0.0, 2.1, -1.0, false)] {
+        let thing = Thing { model: model.clone(), groups: groups.clone(), ..frame(0, [view, -0.4, -3.1], 0.0) };
+        let mut things = Things::new(false, [thing, frame(1, [picture, -0.4, -3.1], 0.0)]);
+        (things.small, things.pictures) = (Some(a_view(&model, &groups)), [fills(1, &pink)].into());
+        let world = begun(&card, &gpu, &things);
+        let by =
+            |turn| Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(turn), 0.91, Some(APART), &nothing) };
+        hung(&card, &gpu, &by(0.0), &world);
+        let (mut target, [shows, _], _) = as_in_one(&card, &gpu, &by(0.0), &world, "sliver");
+        for turn in (0..=8).chain((0..=8).rev()) {
+            drawn(gpu.draw(&mut target, &by(side * 0.01 * turn as f32), Some(&world)).unwrap());
+            let on = in_apart().map(|(x, y)| shows(x, y)).filter(|on| on[3] == 255);
+            let (pinks, others): (Vec<_>, Vec<_>) = on.partition(|on| near(rgb(*on), [255, 0, 255]));
+            let sharp = [others.len() > 300_000, pinks.len() > 200_000];
+            assert_eq!(sharp, [!picture_is, picture_is], "{view} {picture} {turn}");
+        }
+    }
+}
