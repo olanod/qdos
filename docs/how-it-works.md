@@ -584,6 +584,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
+  A panel is drawn over the whole world, so while something of that straight ahead is nearer
+  than the panels, wherever the head looks, all of these come to 1.35 m from the eye: the eyes are
+  further apart for them, which leaves each as large as it is, and the gaze on it where it is
+  (`Nearer` in scene.rs, [near.rs](../shell/src/gpu/near.rs)).
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system

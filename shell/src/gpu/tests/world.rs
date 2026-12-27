@@ -4,6 +4,7 @@ use std::{
     array,
     f32::consts::{FRAC_PI_2, PI},
     iter, thread,
+    time::Instant,
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
@@ -1195,6 +1196,26 @@ fn a_world_is_seen_from_elsewhere() {
     let last = backdrop.world(Some(&goes(&two, &[globe], false))).unwrap().clone();
     let world = next(&mut backdrop, &goes(&two, &[globe], false), &last);
     assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
+    // The panels are nearer from when it sets out to where the cube is before them, until it rests elsewhere.
+    let near_by = Pose { at: [0.0, -25.1, 0.7], ..Pose::IDENTITY };
+    let finds = |backdrop: &mut Backdrop, is_near| {
+        let from = Instant::now();
+        while backdrop.is_near() != is_near {
+            assert!(from.elapsed() < millis(10_000), "it is not found");
+            thread::sleep(millis(1));
+        }
+    };
+    assert!(!backdrop.is_near());
+    for (to, is_near) in [(near_by, true), (globe, false)] {
+        backdrop.world(Some(&goes(&two, &[to], false)));
+        finds(&mut backdrop, true);
+        assert!(backdrop.rests().is_none());
+        time += 10_000;
+        shows(&world, 100_000 + time);
+        shows(&world, 102_000 + time);
+        assert_eq!(backdrop.rests(), Some(to));
+        finds(&mut backdrop, is_near);
+    }
 }
 
 /// The size of a screen for two eyes, whose world has a plane of its own.
