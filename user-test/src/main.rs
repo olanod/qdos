@@ -946,11 +946,11 @@ fn open_access_point() -> std::io::Result<()> {
         if !line.contains("sending ACK") || last.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
             continue;
         }
-        last = Some(Instant::now());
         leases += 1;
         if leases < away {
             announce_router()?;
         }
+        last = Some(Instant::now());
         if leases == away {
             if moves {
                 server.kill()?;
@@ -1014,6 +1014,11 @@ unsafe impl SocketAddrArg for Interface {
 
 /// Tells the system of a router with the prefix 2001:db8::/64, of which it makes itself an address.
 fn announce_router() -> std::io::Result<()> {
+    // For a second or two after it joined, the system asks whether another has its address, and nothing reaches it there.
+    let is_its_own = |line: &str| line.starts_with("fe80") && line.ends_with(" 80    wlan0");
+    while !fs::read_to_string("/proc/1/net/if_inet6")?.lines().any(is_its_own) {
+        thread::sleep(Duration::from_millis(50));
+    }
     // The kind, no checksum yet, 64 hops, and for how long: half an hour. Then the prefix: its
     // kind and length, 64 bits, that it is here and for addresses, and for how long, a day each.
     let router = [134, 0, 0, 0, 64, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
