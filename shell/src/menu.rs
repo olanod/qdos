@@ -304,7 +304,7 @@ impl Page {
             battery::Event::OnCharger => muted("On the charger"),
             battery::Event::Left { percent, low: false } => muted(format!("About {percent} %")),
             battery::Event::Left { percent, low: true } => view::text(format!("Low, about {percent} %")),
-            battery::Event::Empty => view::text("Empty, switches off soon"),
+            battery::Event::Empty => view::text("Empty, off soon"),
             battery::Event::Gone => return None,
         };
         let label = view::text("Battery").icon(Icon::Battery).grow(1.0);
@@ -684,7 +684,7 @@ mod tests {
         for (told, says) in [
             (Told::Event(battery::Event::Left { percent: 40, low: false }.into()), Some("About 40 %")),
             (Told::Event(battery::Event::Left { percent: 10, low: true }.into()), Some("Low, about 10 %")),
-            (Told::Event(battery::Event::Empty.into()), Some("Empty, switches off soon")),
+            (Told::Event(battery::Event::Empty.into()), Some("Empty, off soon")),
             (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
             (Told::Event(battery::Event::Gone.into()), None),
             (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
@@ -696,7 +696,7 @@ mod tests {
             assert_eq!(shows.is_some(), says.is_some());
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
             let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
-            let is_empty = says == Some("Empty, switches off soon");
+            let is_empty = says == Some("Empty, off soon");
             assert_eq!(sign.contains(BATTERY_EMPTY), is_empty);
         }
     }
@@ -731,7 +731,7 @@ mod tests {
             let voice = Voice::default();
             let _ear = hears.then(|| Ear::new(&voice, || ()));
             let (mut page, _asked) = page(voice.clone());
-            page.menu.says(Told::Event(battery::Event::Left { percent: 10, low: true }.into()));
+            page.menu.says(Told::Event(battery::Event::Empty.into()));
             page.menu.opens_over(inside, inside);
             told(&mut page, Message::Look);
             page.came = None;
