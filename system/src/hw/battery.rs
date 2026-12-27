@@ -1,7 +1,7 @@
 //! The battery, a PiSugar 3, if the board's device tree has one on an I2C bus: how it is goes to the apps. It is only
 //! read: all that is ever sent to it is the number of a register. If the bus is disturbed just as that turns into
-//! reading, it could in principle take that for more, but it refuses to change a register until its write protection
-//! is off, which nothing here does.
+//! reading, it could in principle take that for more, but by its documentation it refuses to change a register until
+//! its write protection is off, which nothing here does.
 
 use std::{
     cell::Cell,
@@ -72,12 +72,13 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
             return;
         }
         // One line for each look that failed, and one for all once there may be none.
-        let why = error.take().filter(|_| battery.failed() && !silent);
+        let is_new = battery.failed() && !silent;
         silent = battery.is_silent();
-        match why {
-            Some(e) if silent => info!("The battery doesn't answer, if there is one: {e}"),
-            Some(e) => debug!("The battery is not read: {e}"),
-            None => {}
+        let why = error.take().map_or("it says what no battery has".into(), |e| e.to_string());
+        match is_new {
+            true if silent => info!("The battery doesn't answer, if there is one: {why}"),
+            true => debug!("The battery is not read: {why}"),
+            false => {}
         }
         sleep(match state {
             _ if silent => SILENT,

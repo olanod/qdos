@@ -109,7 +109,7 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
         let (percent, low) = match self.state {
             Some(State::Left { percent, low }) => {
                 let risen = left(lately.saturating_sub(RISES));
-                (percent.max(risen).min(left(lately)), low && lately < NOT_LOW)
+                (percent.max(risen).min(left(lately)), low && now.min(lately) < NOT_LOW)
             }
             _ => (left(lately), false),
         };
@@ -222,6 +222,9 @@ mod tests {
     fn low_comes_after_three_readings() {
         let states = looks([(3780, false); MANY].into_iter().chain([(3640, false); FEW]));
         assert_eq!(states[MANY + 1..MANY + 3], [at(40, false), at(40, true)]);
+        // Nor does the next one that isn't so low end that.
+        let states = looks([(3780, false); MANY].into_iter().chain([(3640, false); 3]).chain([(3700, false)]));
+        assert_eq!(states.last(), Some(&at(40, true)));
     }
 
     #[test]
