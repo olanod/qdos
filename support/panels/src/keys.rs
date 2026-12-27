@@ -70,7 +70,7 @@ use crate::{
     layout::{Field, Holds, Item, first},
     over::Over,
     press::{Does, Press},
-    typing::Said,
+    typing::{Said, Written},
 };
 
 /// How far an arrow scrolls, in lines: about a row.
@@ -257,6 +257,16 @@ impl Layout {
             && let Some(text) = text()
         {
             kept.paste(node, field, self.version, &text);
+        }
+    }
+
+    /// Has the field that the user is typing in hold what is `written`, which a keyboard that keeps a text of its own
+    /// made of what `was` in that; or if ours has another by now, puts in it what is new in that.
+    pub fn write(&self, kept: &mut Kept, was: &str, written: &Written) {
+        if let Some(on) = kept.focus().filter(|_| kept.typing())
+            && let Some(field) = self.field(on)
+        {
+            kept.write(on.node, field, self.version, was, written);
         }
     }
 
@@ -548,10 +558,63 @@ mod tests {
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::{Part, layout::What, view::testing::*};
+    use crate::{Part, layout::What, typing::MAX_TYPED, view::testing::*};
 
     fn list(rows: u64) -> s4_rui::List<()> {
         view::list((0..rows).map(|row| ListItem::new(format!("row {row}"))).collect(), |_| ())
+    }
+
+    /// What a keyboard with a text of its own has written is in the field as it is, but for what that can't have; and
+    /// no part of it is told by what names it.
+    #[test]
+    fn a_text_is_written_whole() {
+        let long = "é".repeat(MAX_TYPED);
+        let most = "é".repeat(MAX_TYPED / 2);
+        for (lines, text, at, has) in [
+            (false, "Peas and 🫘s", 9, "Peas and |🫘s"),
+            (false, "Peas and 🫘s", 11, "Peas and |🫘s"),
+            (false, "Peas", 99, "Peas|"),
+            (false, "Peas\nand\u{1b}\tbeans", 5, "Peas |and beans"),
+            (true, "Peas\r\nand\n\u{1b}", 9, "Peas\nand|\n"),
+            (false, &*long, long.len(), &(most.clone() + "|")),
+            (false, &*long, 0, &("|".to_owned() + &most)),
+        ] {
+            let field = view::field("Beans", |_| ());
+            let (layout, mut kept, view) = shown(view::column().child(if lines { field.multiline() } else { field }));
+            layout.key(&view, &mut kept, Key::Tab);
+            let written = Written { text: text.into(), caret: at, selected: false };
+            layout.write(&mut kept, "Beans", &written);
+            assert_eq!(kept.written(&layout), None, "the user doesn't type there");
+            kept.set_typing(true);
+            layout.write(&mut kept, "Beans", &written);
+            let (_, Written { text, caret, .. }) = kept.written(&layout).unwrap();
+            assert!([&text[..caret], "|", &text[caret..]].concat() == has, "{at} in {text:.20}");
+            let all = Written { caret: text.len(), text, selected: true };
+            layout.write(&mut kept, &all.text, &all);
+            assert!(kept.written(&layout).unwrap().1 == all);
+        }
+        let secret = Written { text: "beans".into(), caret: 0, selected: false };
+        assert!(!format!("{secret:?}").contains("beans"));
+    }
+
+    /// Of a text that was made of another than is in the field by now, only what is new goes in, at the caret there.
+    #[test]
+    fn a_text_is_not_written_over_another() {
+        for (was, text, has) in [
+            ("1234", "12345", "né5"),
+            ("é", "éé", "néé"),
+            ("beans", "be🫘ans", "né🫘"),
+            ("beans", "bean", "né"),
+            ("beans", "", "né"),
+            ("né", "", ""),
+        ] {
+            let (layout, mut kept, view) = shown(view::column().child(view::field("né", |_| ())));
+            layout.key(&view, &mut kept, Key::Tab);
+            kept.set_typing(true);
+            layout.write(&mut kept, was, &Written { text: text.into(), caret: text.len(), selected: false });
+            let (_, Written { text: now, caret, .. }) = kept.written(&layout).unwrap();
+            assert_eq!((now.as_str(), caret), (has, has.len()), "{was} to {text}");
+        }
     }
 
     /// Tab and Shift+Tab go round the stops: a button is one, and so is a list, or a tree,
