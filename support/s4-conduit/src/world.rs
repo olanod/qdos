@@ -192,7 +192,8 @@ pub fn arrives<M>(
     world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
 }
 
-/// How the user pulls at a world, by whatever they do it with.
+/// How the user pulls at a world, by whatever they do it with. With the glasses they only press: beside all screens in
+/// the world that is a pull with no way, and on one it is for that alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pull {
     /// How far they did since they began: not at all as they take hold of it, or if they only press.
