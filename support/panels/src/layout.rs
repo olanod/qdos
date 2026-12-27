@@ -94,8 +94,9 @@ const MOST: f32 = 2.0 / 3.0;
 /// How many times as fast as a volume or a picture what is beside it gives way. That has no small
 /// `flex_shrink` itself, as where those of a row sum to less than 1 they give way only in part.
 const YIELDS: f32 = 1e6;
-/// The widest a word is, in ems, for which a text asks for room enough not to break it.
-const LONG_WORD: f32 = 12.0;
+/// The widest a word is, in ems, for which a text asks for room enough not to break it. A longer one, as the name of a
+/// network may be, leaves room for a button beside it where a popover is only so wide.
+const LONG_WORD: f32 = 10.0;
 
 /// An app's document laid out in a panel, once for each revision of it and each share the user
 /// gives a splitter's side, to be drawn ([`Layout::draw`]).
@@ -106,7 +107,7 @@ pub struct Layout {
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
     /// How far it is itself in front of the panel, if it is over another (`height.rs`).
-    pub(crate) height: f32,
+    pub height: f32,
     /// Whether the panel has no surface of its own.
     pub(crate) clear: bool,
     /// How high a line is, in pixels.
@@ -119,6 +120,8 @@ pub struct Layout {
     pub(crate) shares: Vec<(NodeId, f64, f64)>,
     /// What the place of the shell's own menu shows here, if it has one.
     pub(crate) system: Option<System>,
+    /// The item that has the page, or its room, if its place is among the tabs beside that (`kinds/tabbed.rs`).
+    pub(crate) by_system: Option<usize>,
     /// The nodes that are told of swipes, and of which.
     pub(crate) swipes: BTreeMap<NodeId, Vec<Swipe>>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
@@ -172,6 +175,17 @@ impl Layout {
             || self.shares.iter().any(|(node, said, share)| given.get(node).unwrap_or(said) != share)
     }
 
+    /// Whether there is a room here for the shell's own menu while that is open: its place is among tabs, beside a
+    /// page.
+    pub fn has_room(&self) -> bool {
+        self.by_system.is_some()
+    }
+
+    /// Whether the item `i` is that room, while it is open.
+    pub(crate) fn is_room(&self, i: usize) -> bool {
+        self.by_system == Some(i) && self.system.is_some_and(|system| system.room.is_some())
+    }
+
     /// The layout of no document in a panel of `viewport`: the panel alone.
     pub fn empty(viewport: Viewport) -> Self {
         let Some(Metrics { width, height, line, .. }) = Metrics::new(viewport) else { return Self::default() };
@@ -191,6 +205,7 @@ impl Layout {
             given: kept.shares(),
             shares: Vec::new(),
             system: kept.system,
+            by_system: None,
             boxed: None,
             swipes: BTreeMap::new(),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
@@ -217,6 +232,10 @@ impl Layout {
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
                 Size { width: Dimension::length(metrics.width), height: Dimension::length(metrics.height) };
+            if let Some([[left, top], [right, bottom]]) = kept.within {
+                let [right, bottom] = [metrics.width - right, metrics.height - bottom];
+                root.style.padding = taffy::Rect { left, right, top, bottom }.map(LengthPercentage::length);
+            }
         }
         tree.layouts_left =
             tree.items.len().saturating_mul(LAYOUTS_PER_ITEM).clamp(TREE_LAYOUTS.start, TREE_LAYOUTS.end);
@@ -224,7 +243,7 @@ impl Layout {
             Size { width: AvailableSpace::Definite(metrics.width), height: AvailableSpace::Definite(metrics.height) };
         compute_root_layout(&mut tree, taffy::NodeId::from(0usize), available);
         tree.lay_out_overs();
-        let Tree { mut items, nodes, shares, swipes, cut, work, .. } = tree;
+        let Tree { mut items, nodes, shares, by_system, swipes, cut, work, .. } = tree;
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
@@ -267,7 +286,13 @@ impl Layout {
         let cut = cut + items.iter().enumerate().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         let (system, asked) = (kept.system, document.focus);
-        (Self { items, version, asked, shares, system, swipes, cut, starved, ..Self::empty(viewport) }, work)
+        let max_quads = kept.within.map_or(usize::MAX, |[from, to]| {
+            let [columns, rows] = [(to[0] - from[0]) / metrics.ch, (to[1] - from[1]) / metrics.line].map(|n| n as u32);
+            max_quads(Viewport { columns, rows, ..viewport })
+        });
+        let empty = Self::empty(viewport);
+        let max_quads = empty.max_quads.min(max_quads);
+        (Self { items, version, asked, shares, system, by_system, swipes, cut, starved, max_quads, ..empty }, work)
     }
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
@@ -997,6 +1022,7 @@ pub(crate) struct Tree {
     pub given: BTreeMap<NodeId, f64>,
     pub shares: Vec<(NodeId, f64, f64)>,
     pub system: Option<System>,
+    pub by_system: Option<usize>,
     /// A node that is not yet added and goes in a box of its own, and the style of that.
     pub boxed: Option<(NodeId, Style)>,
     pub swipes: BTreeMap<NodeId, Vec<Swipe>>,

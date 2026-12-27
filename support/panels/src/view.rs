@@ -207,6 +207,7 @@ pub struct View {
     /// Whether the button that opens the app's main menu shows, and the place for the shell's own (`kinds/system.rs`).
     pub(crate) main_menu: bool,
     pub(crate) system: bool,
+    room: Option<Rect>,
 }
 
 impl View {
@@ -220,6 +221,12 @@ impl View {
     /// pills it has, and after the sides of a splitter its grip, while the line is not where it is laid out.
     pub fn targets(&self) -> &[(Target, Option<Rect>)] {
         &self.targets
+    }
+
+    /// Where the room for the shell's own menu is, while that is open and has one ([`Layout::has_room`]) that is as
+    /// wide as it is to be.
+    pub fn room(&self) -> Option<Rect> {
+        self.room
     }
 
     /// Whether `target` shows, in part at least.
@@ -997,6 +1004,12 @@ impl Drawing<'_> {
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
+                if layout.is_room(i) {
+                    // What is in it is as wide as it is to be at least.
+                    let [from, to] = intersect(content, clip);
+                    let is_wide = |[[left, _], [right, _]]: Rect| right - left <= to[0] - from[0] + ROUNDING;
+                    self.view.room = layout.items.get(i + 1).filter(|item| is_wide(item.rect)).map(|_| content);
+                }
                 (self.pen.clip, self.pen.plated, self.pen.bare) = (clip, within.plated, within.bare);
                 let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);
                 // One whose surface is drawn has its shade.

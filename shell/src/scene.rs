@@ -749,6 +749,22 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
     }
 }
 
+/// Where the shell's own menu is to be: on a panel of this size that stands there, in all of it if it is its own, or
+/// else in the room that an app's main menu there has for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub stand: Stand,
+    pub size: Viewport,
+    pub room: Option<Rect>,
+}
+
+impl Spot {
+    /// On its own panel, where that [`stands`](Stand::of_menu).
+    pub(crate) fn of_menu(nth: usize, over: Option<f32>) -> Spot {
+        Spot { stand: Stand::of_menu(nth, over), size: MENU, room: None }
+    }
+}
+
 /// What a panel shows, an app's view or a line of the shell's own, placed in the world:
 /// its levels, the nearest the viewer last, and the boxes of the view's volumes; and where its panel
 /// is to stand, if not as any other.
@@ -765,6 +781,8 @@ pub struct Shown {
     pub closes: bool,
     /// Whether what opens the app's main menu is there, which has a place for the shell's own.
     pub has_main_menu: bool,
+    /// The room that is there for the shell's own menu, or that this is, in it.
+    pub room: Option<Spot>,
 }
 
 impl Shown {

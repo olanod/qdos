@@ -14,7 +14,7 @@ use s4_conduit::{
     s4_rui::{ButtonVariant, Command, Id, Node, NodeBuilder, TextVariant, Tone, view},
 };
 
-use super::{Built, REFUSED, WIDE, muted, visible};
+use super::{Built, REFUSED, muted, visible};
 
 /// How high the list of networks is, in lines: about five of them.
 const LIST: f64 = 14.0;
@@ -140,14 +140,14 @@ fn pressed(row: Node<super::Message>, message: Message) -> Built {
     row.command(Command::new("pick", "Pick", says(message))?)?.invoke("pick")
 }
 
-/// What is on a page, under its `title` and what goes back from it, by the id `back`.
-fn titled(back: &'static str, title: impl Into<String>, page: NodeBuilder<super::Message>) -> Built {
+/// What is on a page, under its `title`, what goes back from it, by the id `back`, and the `status` of it.
+fn titled(back: &'static str, title: impl Into<String>, status: &str, page: NodeBuilder<super::Message>) -> Built {
     let id = Id::root(back);
     let back = view::button("Back", says(Message::Back)).icon(Icon::Back).icon_only().variant(ButtonVariant::Ghost);
     let back = goes_back(view::identified(id, back), says(Message::Back))?;
     let title = view::text(title).variant(TextVariant::Strong).grow(1.0);
-    let head = view::row().gap(0.5).align(CrossAlign::Center).child(back).child(title);
-    Ok(view::card().body(view::column().gap(0.75).child(head).child(page).build().width_units(WIDE)).build())
+    let head = view::row().gap(0.5).align(CrossAlign::Center).child(back).child(title).child(muted(status));
+    Ok(view::column().gap(0.75).child(head).child(page).build())
 }
 
 /// What to show for the `name`, which can be any bytes.
@@ -474,7 +474,7 @@ impl Wifi {
                 let changed = view::button("Its router was changed", says(Message::Changed));
                 let page = view::column().gap(0.75).child(view::alert(view::text(warns)).tone(Tone::Warn));
                 let title = form.network.as_ref().map_or(String::new(), shown);
-                titled(CHANGED, title, page.child(view::row().child(changed)))
+                titled(CHANGED, title, "", page.child(view::row().child(changed)))
             }
         })
     }
@@ -491,8 +491,8 @@ impl Wifi {
             (false, false) => "",
         };
         let another = view::button("Another network", says(Message::Another)).icon(Icon::Add);
-        let last = view::row().gap(1.0).align(CrossAlign::Center).child(another).child(muted(status));
-        titled(NETWORKS, "Wi-Fi", self.why(view::column().gap(0.75).child(list)).child(last))
+        let last = view::row().child(another.build().grow(1.0));
+        titled(NETWORKS, "Wi-Fi", status, self.why(view::column().gap(0.75).child(list)).child(last))
     }
 
     /// One in the list: to press, if it can be joined.
@@ -532,7 +532,7 @@ impl Wifi {
         let join = view::button("Join", says(Message::Rejoin(name.clone()))).variant(ButtonVariant::Primary);
         // It stays while one is joined, as the focus may be on it.
         let row = if joined { row } else { row.child(join) };
-        titled(KNOWN, shown(name), page.child(row.button("Forget", says(Message::Forget(name.clone())))))
+        titled(KNOWN, shown(name), "", page.child(row.button("Forget", says(Message::Forget(name.clone())))))
     }
 
     fn form(&self, form: &Form) -> Built {
@@ -546,9 +546,7 @@ impl Wifi {
         }
         let field = view::field(password, |password| says(Message::Password(password))).on_submit(says(Message::Join));
         let field = if *shows { field } else { field.password() };
-        let field = view::identified(Id::root(PASSWORD), field.grow(1.0));
-        let show = view::button(if *shows { "Hide" } else { "Show" }, says(Message::Shows(!shows)));
-        let field = view::row().gap(1.0).align(CrossAlign::Center).child(field).child(show);
+        let field = view::identified(Id::root(PASSWORD), field);
         page = page.child(view::form_field(field).label(view::text("Password")));
         if *changed {
             let hidden = view::text("It hides its name").grow(1.0);
@@ -556,9 +554,10 @@ impl Wifi {
             page = page.child(view::row().align(CrossAlign::Center).child(hidden).child(switch));
         }
         let join = view::button("Join", says(Message::Join)).variant(ButtonVariant::Primary);
-        page = self.why(page).child(view::row().child(join));
+        let show = if *shows { "Hide" } else { "Show" };
+        page = self.why(page).child(view::row().gap(1.0).child(join).button(show, says(Message::Shows(!shows))));
         let title = network.as_ref().map_or("Another network".into(), |name| format!("Join {}", shown(name)));
-        titled("joins", title, page)
+        titled("joins", title, "", page)
     }
 
     /// `page`, and under it what is on its way, or what went wrong, and the way out of that.
@@ -935,12 +934,15 @@ mod tests {
             [Security::Wpa3, Security::Open, Security::Other, Security::Wpa2].into_iter().enumerate().map(of).collect()
         };
         let whys = [Failure::Unsupported, Failure::WrongPassword, Failure::Damaged];
-        for why in whys {
+        for (why, inside) in whys.into_iter().flat_map(|why| [(why, false), (why, true)]) {
             for joins in [false, true] {
                 let (mut page, _asks) = listed(networks());
+                page.menu.opens_over(inside, inside);
+                says_to(&mut page, super::super::Message::Look);
                 // The button that goes back and the sign are there to press too, and that for another network.
                 let is_press = |&&(target, _): &&(Target, _)| matches!(target.part, Part::Whole | Part::Around);
-                assert_eq!(fits(&page).iter().filter(is_press).count(), 5);
+                // Inside of an app's main menu one of the names is further down.
+                assert_eq!(fits(&page).iter().filter(is_press).count(), if inside { 4 } else { 5 });
                 let form = |network, changed| Form { network, changed, ..Form::default() };
                 let ats = [
                     Page::Networks,

@@ -3,7 +3,10 @@
 //! the button that opens the app's main menu, as something there needs notice.
 
 use s4_protocol::{Icon, UiEvent, WidgetInstance};
-use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Position, Style};
+use taffy::{
+    AlignContent, AlignItems, Dimension, FlexDirection, FlexWrap, LengthPercentage, LengthPercentageAuto, Position,
+    Size, Style,
+};
 
 use super::{icons, looks::*};
 use crate::{
@@ -30,6 +33,9 @@ pub struct System {
     pub signs: [Option<Icon>; 3],
     /// Whether something of it needs notice.
     pub needs_notice: bool,
+    /// The room it has while it is open, beside the tabs that its place is among, instead of the app's page: how
+    /// wide at least, in `ch`, and how high, in lines.
+    pub room: Option<[f32; 2]>,
 }
 
 /// Whether `event` is a press of the button that opens the app's main menu.
@@ -65,19 +71,25 @@ impl Tree {
         self.part(name, inside)
     }
 
-    /// The place among the tabs of a popover (`tabbed`), set by `style`: its signs alone, as muted as theirs.
-    pub(super) fn system_in_strip(&mut self, node: &WidgetInstance, mut style: Style, at: At) -> Option<()> {
+    /// The place among the tabs of a popover (`tabbed`), a box in `style` whose signs have a `role`: they are alone
+    /// there. While its menu is open a press on it is one beside that, which closes it.
+    pub(super) fn system_in_strip(&mut self, node: &WidgetInstance, tab: (What, Style, Role), at: At) -> Option<()> {
         let Some(signs) = self.signs() else { return Some(()) };
         let em = self.metrics.em;
-        style.gap.width = LengthPercentage::length(ICON_GAP * em);
+        let (what, mut style, role) = tab;
+        style.gap = gap(ICON_GAP * em, ICON_GAP * em);
+        (style.flex_wrap, style.align_content) = (FlexWrap::Wrap, Some(AlignContent::CENTER));
         let press = Press::new(node.id, Part::Whole, Does::System);
-        let inside = self.add(Item { press: Some(press), ..Item::new(Some(node.id), ROOM) }, style, at)?;
-        let side = match signs.len() {
-            0 | 1 => HEADING,
-            2 => TITLE,
-            _ => SMALL,
-        };
-        signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, Role::Muted), side * em, inside))
+        let press = Some(press).filter(|_| self.system_room().is_none());
+        let inside = self.add(Item { press, ..Item::new(Some(node.id), what) }, style, at)?;
+        // Two are beside each other, and a third under them.
+        let side = if signs.len() > 1 { TITLE } else { HEADING };
+        signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, role), side * em, inside))
+    }
+
+    /// How wide and how high a room the shell's own menu is to have, if it is open.
+    pub(super) fn system_room(&self) -> Option<[f32; 2]> {
+        self.system?.room
     }
 
     /// The signs of what is so, if the shell has a menu of its own.
@@ -98,7 +110,7 @@ impl Tree {
         let style = Style {
             position: Position::Absolute,
             inset: taffy::Rect { left: auto, right: inset, top: inset, bottom: auto },
-            size: taffy::Size { width: Dimension::length(side), height: Dimension::length(side) },
+            size: Size { width: Dimension::length(side), height: Dimension::length(side) },
             ..Style::default()
         };
         self.add(Item::new(None, dot), style, at.on(item)).map(drop)
@@ -125,7 +137,7 @@ impl View {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use s4_protocol::{Document, Route};
+    use s4_protocol::{Document, Route, Viewport};
     use s4_rui::{Command, Node, extension, view};
 
     use super::*;
@@ -145,12 +157,17 @@ pub(super) mod tests {
 
     /// `root` laid out as the system is so.
     pub(crate) fn of(root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
+        in_panel(VIEWPORT, root, system)
+    }
+
+    /// The same in a panel of this size.
+    pub(crate) fn in_panel(size: Viewport, root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
         let mut kept = Kept::default();
         system.into_iter().for_each(|system| kept.shows_system(system));
         // Without S4's look at it, which takes the place only from an app that it is offered.
         let (route, root) = (Route::root(), Box::new(s4_rui::View::new(root).into_protocol()));
         let document = Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None };
-        (Layout::kept(&document, VIEWPORT, &kept), kept)
+        (Layout::kept(&document, size, &kept), kept)
     }
 
     /// The place shows the signs and its name, and a press of it says so to the shell and sends nothing. It is not
@@ -158,7 +175,7 @@ pub(super) mod tests {
     #[test]
     fn the_place_is_the_shells() {
         let page = || view::column().child(place());
-        let (layout, mut kept) = of(page(), Some(System { signs: SIGNS, needs_notice: false }));
+        let (layout, mut kept) = of(page(), Some(System { signs: SIGNS, ..System::default() }));
         let view = layout.draw(&mut kept);
         let [(target, Some(_))] = view.targets()[..] else { panic!("{:?}", view.targets()) };
         let shows = [Icon::WifiOff, Icon::SoundOff, Icon::MicrophoneOff].map(|sign| icons::named(sign.name()).unwrap());
@@ -186,7 +203,7 @@ pub(super) mod tests {
     /// something else is so.
     #[test]
     fn the_place_has_the_size_that_the_app_gives_it() {
-        let system = System { signs: SIGNS, needs_notice: false };
+        let system = System { signs: SIGNS, ..System::default() };
         let laid = |place: Node<()>, signs| {
             let (layout, _) = of(view::column().child(view::row().child(place)), Some(System { signs, ..system }));
             let tile = layout.items.iter().position(|item| item.press.is_some()).unwrap();
@@ -213,7 +230,7 @@ pub(super) mod tests {
     fn the_main_menus_button_has_the_dot() {
         let page = || view::column().child(view::row().child(button(false)).button("Beds", ()));
         let shown = |needs_notice| {
-            let (layout, mut kept) = of(page(), Some(System { signs: SIGNS, needs_notice }));
+            let (layout, mut kept) = of(page(), Some(System { signs: SIGNS, needs_notice, room: None }));
             let view = layout.draw(&mut kept);
             (view.targets().to_vec(), filled(&layout), view)
         };

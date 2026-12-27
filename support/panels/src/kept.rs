@@ -26,7 +26,7 @@ use std::{
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
-    Part, Target, Way,
+    Part, Rect, Target, Way,
     hand::Held,
     kinds::{RATIO, System},
     layout::{Item, Layout, Version, What, first},
@@ -80,6 +80,8 @@ pub struct Kept {
     /// asked for.
     pub(crate) system: Option<System>,
     pub(crate) asks_system: Option<Target>,
+    /// The part of the panel that the view is to be in, if not in all of it.
+    pub(crate) within: Option<Rect>,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -276,6 +278,11 @@ impl Kept {
     /// Has the view, once it is laid out again, show this where it has a place for the shell's own menu.
     pub fn shows_system(&mut self, system: System) {
         self.system = Some(system);
+    }
+
+    /// Has the view stand in this part of its panel alone, once it is laid out again, or in all of it.
+    pub fn stands_within(&mut self, part: Option<Rect>) {
+        self.within = part;
     }
 
     /// That place, if the user pressed it since this was asked last.

@@ -472,11 +472,14 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
   An app that may have a world can give the menu a place in its own main menu
   ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, or a tab
-  at the edge of that menu with the sign alone, which the shell draws, and a press
-  there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
-  app says opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once
-  the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such place shows 2 s later,
-  until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
+  at the edge of that menu with the sign alone, which the shell draws. A press on the tile opens the shell's menu before
+  the app's; one on the tab opens it inside of that, in the place of the app's page, beside the tabs: another tab closes
+  it, an Escape goes back to the page, and a press beside closes both. If the app takes that away, moves it or
+  has too little room there, the menu has its usual place again. While a password is typed it shows there alone, with
+  an edge of its own, and Meta+S always opens the real one. The app is told of neither. While the panel ahead shows the
+  button that its app says opens its main menu, the shell's own sign is not there, unless the battery is nearly
+  empty. It is back once the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such
+  place shows 2 s later, until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
   dot once there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
