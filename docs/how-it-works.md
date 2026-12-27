@@ -466,11 +466,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
   An app that may have a world can give the menu a place in its own main menu
-  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign, which the shell draws, and a press there
-  opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its app says
-  opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the user for
-  2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a place
-  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
+  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, which the shell draws, and a press
+  there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
+  app says opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the
+  user for 2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a
+  place showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
   sound is muted, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
@@ -613,7 +613,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   there: it is asked to learn nothing of that, and told which field is for a password. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
+  follows. It hears of a finger there as that is put down, to hold the world still under it. With the
+  glasses it hears of a press on no panel and on no screen in the world, as of a pull with no way. Where the
   pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
   whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
