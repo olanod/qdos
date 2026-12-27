@@ -188,7 +188,8 @@ mod tests {
         let read = |register| {
             let (millivolts, control) = match now.get().as_secs() {
                 0..150 => (3600_u16, 1 << 5),
-                175..300 => (3600, 1 << 7 | 1 << 5),
+                // As the stop would come.
+                190..300 => (3600, 1 << 7 | 1 << 5),
                 _ => (3390, 1 << 5),
             };
             let [high, low] = millivolts.to_be_bytes();
