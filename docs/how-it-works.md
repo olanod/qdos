@@ -469,10 +469,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   An app that may have a world can give the menu a place in its own main menu
   ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign, which the shell draws, and a press there
   opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its app says
-  opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the user for
-  2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a place
-  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s, the
-  sound is muted or the battery low, until the user opens the shell's menu.
+  opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once the app
+  ends or hasn't answered the user for 2 s, or if the button was pressed and no such place shows 2 s later, until one
+  does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a dot once
+  there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
@@ -865,11 +865,11 @@ a table from one run of one battery, as the PiSugar's own percentage falls much 
 and that it is low or on the charger within one; how much is left goes by 4 minutes. If four looks in a row fail there
 is no battery, and it is asked once a minute from then on. The kernel writes each error of the bus to the console.
 
-At 3450 mV the battery is nearly empty. The system tells so, the shell opens its menu, which says it, and half a minute
-later the system stops as for a Shutdown, unless a charger came or the voltage is above 3500 mV again. So nothing should
-be cut off as it is written; how long the battery lasts from there under load wasn't tried. The PiSugar's output stays
-on, as nothing is written to it: to start the device again the user switches the PiSugar off and on. One whose output is
-off doesn't feed the board, and counts as none.
+At 3450 mV the battery is nearly empty. The system tells so, the sign of the shell's menu says it over any app, and half
+a minute later the system stops as for a Shutdown, unless a charger came or the voltage is above 3500 mV again. So
+nothing should be cut off as it is written; how long the battery lasts from there under load wasn't tried. The PiSugar's
+output stays on, as nothing is written to it: to start the device again the user switches the PiSugar off and on. One
+whose output is off doesn't feed the board, and counts as none.
 
 ## The network
 

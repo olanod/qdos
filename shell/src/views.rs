@@ -123,7 +123,7 @@ use std::{
 
 use models::Pose;
 use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way, Written};
-use qdos::{Event, Reply, Request, battery};
+use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -773,14 +773,15 @@ impl Views {
     }
 
     /// What the menu shows, once it does; but not its sign alone while the main menu of the app ahead has a place for
-    /// it.
+    /// it, unless that says that the battery is nearly empty.
     pub fn menu(&self) -> Option<Shown> {
         let own = self.menu.as_ref()?;
         let handover = lock(&own.view.shared);
         let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
         let has_place =
             |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
-        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !ahead.is_some_and(has_place));
+        let shows_sign = own.menu.is_battery_empty() || !ahead.is_some_and(has_place);
+        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || shows_sign);
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
     }
 
@@ -873,11 +874,8 @@ impl Views {
     }
 
     /// Tells the menu what the system tells, which takes what is about the networks, the sound and the battery: nothing
-    /// is so any more if that is `None`, and comes anew. It opens as the battery is empty, to say so.
-    pub fn hears(&mut self, event: Option<Event>) {
-        if matches!(event, Some(Event::Battery(battery::Event::Empty))) && self.open_menu().is_none() {
-            self.opens_menu(None);
-        }
+    /// is so any more if that is `None`, and comes anew.
+    pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
             own.menu.says(event.map_or(Told::Lagged, Told::Event));
         }
@@ -6283,7 +6281,7 @@ pub(crate) mod tests {
     /// alone.
     pub(crate) fn wifi_menu(open: bool, connected: bool, keys: &[Key], why: wifi::Failure) -> (Shown, bool) {
         let (mut two, _) = with_menu();
-        has_radio(&mut two.views, connected);
+        has_radio(&two.views, connected);
         let shown = menu_of(&mut two, open, Some(true), keys, why);
         (shown, two.views.is_menu_alone())
     }
@@ -6318,16 +6316,16 @@ pub(crate) mod tests {
     }
 
     /// Tells `views` of a radio, connected or not.
-    fn has_radio(views: &mut Views, connected: bool) {
+    fn has_radio(views: &Views, connected: bool) {
         use qdos::network::{Event, InterfaceInfo, InterfaceKind, LinkState};
-        let mut hears = |event: qdos::Event| views.hears(Some(event));
+        let hears = |event: Event| views.hears(Some(event.into()));
         let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
         let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
-        hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }).into());
+        hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }));
         if connected {
             let name = b"Chestnut Lane 12".to_vec().try_into().unwrap();
-            hears(wifi::Event::Joined { interface: interface.clone(), name }.into());
-            hears(Event::Connected { interface }.into());
+            views.hears(Some(wifi::Event::Joined { interface: interface.clone(), name }.into()));
+            hears(Event::Connected { interface });
         }
     }
 
@@ -6335,7 +6333,7 @@ pub(crate) mod tests {
     pub(crate) fn sound_menu(open: bool, muted: bool, keys: &[Key]) -> Shown {
         use sound::Event::{Muted, Output};
         let (mut two, _) = with_menu();
-        has_radio(&mut two.views, true);
+        has_radio(&two.views, true);
         let glasses = Some("1-1".into());
         let cards =
             [(2, "USB Audio", None, Some(30)), (0, "HDMI", None, None), (4, "Glasses Audio", glasses, Some(45))];
@@ -6394,7 +6392,7 @@ pub(crate) mod tests {
     #[test]
     fn a_network_is_joined_by_the_keys() {
         let (mut two, _) = with_menu();
-        has_radio(&mut two.views, false);
+        has_radio(&two.views, false);
         two.views.typed(0, Typed::Menu);
         shows_menu(&mut two, true);
         settle(&mut two, wifi::Failure::WrongPassword);
@@ -6467,7 +6465,7 @@ pub(crate) mod tests {
         for by_key in [true, false] {
             let (mut two, _) = with_menu();
             let _ear = Ear::new(&two.views.voice, || ());
-            has_radio(&mut two.views, false);
+            has_radio(&two.views, false);
             two.views.typed(0, Typed::Menu);
             shows_menu(&mut two, true);
             for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
@@ -6495,20 +6493,6 @@ pub(crate) mod tests {
         let is_under = |&([[_, top], _], _): &(Rect, f32)| top > CLEAR;
         two.until(|two, _| two.views.menu().unwrap().levels[0].surfaces.iter().any(is_under) == open);
         assert_eq!(two.views.open_menu().is_some(), open);
-    }
-
-    /// The menu opens as the battery is empty, not as it is low; and it can be closed.
-    #[test]
-    fn the_menu_opens_as_the_battery_is_empty() {
-        let (mut two, _) = with_menu();
-        let mut hears = |event: battery::Event, open| {
-            two.views.hears(Some(event.into()));
-            shows_menu(&mut two, open);
-        };
-        hears(battery::Event::Left { percent: 10, low: true }, false);
-        hears(battery::Event::Empty, true);
-        two.views.typed(0, Typed::Menu);
-        shows_menu(&mut two, false);
     }
 
     /// While the menu is open the keys are for it alone. Meta+S and Escape close it, and then they are for the panel
@@ -6650,6 +6634,33 @@ pub(crate) mod tests {
             views.app_ended("garden");
             assert!(has_sign(&views));
         }
+    }
+
+    /// As the battery is nearly empty the menu's sign shows over an app that has a place for it too, until it is on the
+    /// charger; the menu stays closed, and the keys are for the app.
+    #[test]
+    fn the_menus_sign_shows_over_an_app_as_the_battery_is_empty() {
+        use qdos::battery::Event;
+        let mut views = Views::default();
+        views.have_menu();
+        let (shell, view) = pair(SocketType::SEQPACKET);
+        views.connect("garden", shell, May { have_world: true, ..May::default() });
+        let mut server = Server::new(view, Garden::default()).unwrap();
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.gaze_menu(0, None);
+        let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
+        let closed = raised(&views.shown());
+        views.hears(Some(Event::Left { percent: 10, low: true }.into()));
+        until(&views, &mut [&mut server], |_| views.menu.as_ref().unwrap().menu.system().needs_notice);
+        assert!(views.menu().is_none(), "it is only low");
+        views.hears(Some(Event::Empty.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_some());
+        assert!(views.open_menu().is_none());
+        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        until(&views, &mut [&mut server], |shown| raised(shown) > closed);
+        assert!(views.menu().is_some_and(|shown| !shown.goes_back && !has_focus(&shown)));
+        views.hears(Some(Event::OnCharger.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_none());
     }
 
     /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s
