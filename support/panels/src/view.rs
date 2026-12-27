@@ -899,6 +899,8 @@ impl Drawing<'_> {
         let (gone, room, free) = ([0.0; 2], clip, clip);
         let bare = surface == &Surface::NONE;
         let seen = clip;
+        // With no surface to end at, what stands at its edge has its shade and the focus's ring on that side too.
+        let clip = if bare { inset(clip, -MARGIN) } else { clip };
         Inside {
             gone,
             clip,

@@ -879,6 +879,11 @@ pub(crate) mod tests {
             };
             s4_rui::View::new(match self.place.map(|place| stands(place).unwrap()) {
                 // With nothing in the last two lines.
+                Some(stands) if self.place == Some(Place::Bottom) => {
+                    let rows = (0..4).map(|row| ListItem::new(format!("row {row}"))).collect();
+                    let rows = view::list(rows, std::convert::identity);
+                    view::column().child(view::column().grow(1.0)).child(rows).child(stands).build()
+                }
                 Some(stands) => {
                     view::column().child(page).child(view::column().height_units(2.0)).child(stands).build()
                 }
@@ -896,7 +901,7 @@ pub(crate) mod tests {
     const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
 
     /// This program as the app, which then `ends`, or `stays`; or which only `fails`; or which wants
-    /// to be `aside` or at the `top`, or is of `cards`.
+    /// to be `aside`, at the `top` or the `bottom`, or is of `cards`.
     pub fn app(then: &str) -> Command {
         let mut app = Command::new(env::current_exe().unwrap());
         app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
@@ -917,6 +922,7 @@ pub(crate) mod tests {
                 let place = match then.to_str() {
                     Some("aside") => Some(Place::Side),
                     Some("top") => Some(Place::Top),
+                    Some("bottom") => Some(Place::Bottom),
                     _ => None,
                 };
                 let _ = host.serve("shell", Rows { pressed: Vec::new(), place, in_cards: then == "cards" });
@@ -928,8 +934,8 @@ pub(crate) mod tests {
     }
 
     /// As many of the app as there are `names`, in a window of `size`, once they show, that named
-    /// "aside" at the side, that named "top" at the top, and that named "cards" with those; when they wake the window; and the rows that each
-    /// says are pressed.
+    /// "aside" at the side, those named "top" and "bottom" there, and that named "cards" with those; when they wake the
+    /// window; and the rows that each says are pressed.
     pub fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
         let wake = move || {
@@ -938,7 +944,7 @@ pub(crate) mod tests {
         let (mut front, mut apps) = (Front::new(size, false, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
-            let mut app = app(if ["aside", "top", "cards"].contains(&name) { name } else { "ends" });
+            let mut app = app(if ["aside", "top", "bottom", "cards"].contains(&name) { name } else { "ends" });
             app.stdout(stdout);
             front.connect(name, apps.start(name, app, wake.clone()).unwrap(), May::default());
             let (tell, told) = channel();
@@ -1263,18 +1269,22 @@ pub(crate) mod tests {
         assert_eq!(more, both.repeat(4) + &both[1..]);
     }
 
-    /// An app at the top is clicked there, and the pointer goes past it where nothing is, as in the world.
+    /// An app at the top or the bottom is clicked there, and the pointer goes past it where nothing is, as in the
+    /// world.
     #[test]
-    fn an_app_at_the_top_is_used_there() {
-        for size in [SIZE, [400, 850]] {
-            let (mut front, _woken, _apps, [pressed]) = rows(["top"], size);
-            let top = front.look.sizes().top;
-            for (at, on) in [(row(1.0), true), ([row(1.0)[0], pixels(top)[1] - 5.0], false)] {
-                front.point(Some(seen(&front.look, size, 0, top, at)));
-                assert_eq!(front.pointed().is_some(), on, "{size:?} {at:?}");
+    fn an_app_at_an_edge_is_used_there() {
+        for (place, size) in ["top", "bottom"].into_iter().flat_map(|place| [(place, SIZE), (place, [400, 850])]) {
+            let (mut front, _woken, _apps, [pressed]) = rows([place], size);
+            let panel = front.look.sizes().top;
+            // The second row at the top, the last but one of four at the bottom, and by the other edge.
+            let ([x, down], [_, high]) = (row(1.0), pixels(panel));
+            let (on, past, nth) = if place == "top" { (down, high - 5.0, 1) } else { (high - down, 5.0, 2) };
+            for (y, said) in [(on, Some(nth)), (past, None)] {
+                front.point(Some(seen(&front.look, size, 0, panel, [x, y])));
+                assert_eq!(front.pointed().is_some(), said.is_some(), "{place} {size:?} {y}");
                 front.press();
                 front.release();
-                assert_eq!(pressed.recv_timeout(if on { SOON } else { QUIET }).ok(), on.then_some(1));
+                assert_eq!(pressed.recv_timeout(if said.is_some() { SOON } else { QUIET }).ok(), said);
             }
         }
     }

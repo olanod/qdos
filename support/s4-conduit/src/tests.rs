@@ -25,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 use super::*;
 use crate::{
     panel::{Place, stands},
-    world::{Body, Move, Plays, Pull, Seen, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
+    world::{Body, Move, Plays, Pull, Seen, TIMES, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
 };
 
 mod blobs;
@@ -292,6 +292,7 @@ impl Garden {
     const POSE: Pose = Pose { at: [1.0, -1.2, -3.0], turn: [0.0, 1.0, 0.0, 0.0], scale: [0.5; 3] };
     /// From where its world is seen.
     const SEEN: Pose = Pose { at: [0.0, -2.0, 0.5], scale: [0.25; 3], ..Garden::POSE };
+    const HELD: (f64, Duration) = (-2.25, Duration::from_millis(40));
 }
 
 impl App for Garden {
@@ -303,12 +304,14 @@ impl App for Garden {
         let tree = Body::new(&model, &groups.each_ref()).unwrap();
         // It has the same groups.
         let later = ahead(&Body::new(&Garden::larger(model), &groups.each_ref()).unwrap()).unwrap();
-        // The second is nowhere, and says nothing of a clip.
+        // The second is nowhere, and held in no clip.
         let nowhere = Pose { at: [f32::NAN; 3], ..Garden::POSE };
         let [tree, nowhere] = [Garden::POSE, nowhere].map(|pose| thing(&tree, pose).unwrap());
         // No clip has a name as long as the second, which comes cut.
         let sign = view::text("the oak");
-        let things = [tree.clip("bow").then(&"sway".repeat(9)).again(7).screen("sign", sign).in_sky(), nowhere];
+        let tree = tree.clip("bow").then(&"sway".repeat(9)).again(7).screen("sign", sign).columns(40);
+        let tree = tree.at(-1e7, Duration::from_secs(9));
+        let things = [tree.in_sky(), nowhere.at(Garden::HELD.0, Garden::HELD.1)];
         View::new(if self.0 {
             // Longer than it may take.
             let world = fades(without_floor().unwrap(), Garden::SEEN, Duration::from_secs(9));
@@ -627,8 +630,8 @@ fn a_panel_stands_where_its_view_says() {
         let column = kind("s4.column", 1).unwrap();
         panel::of(&WidgetInstance { children: vec![stands], ..WidgetInstance::leaf(1, column) })
     };
-    let places = ["side", "top", "under"].map(|place| says(Value::Text(place.into())));
-    assert_eq!(places, [Some(Place::Side), Some(Place::Top), None]);
+    let places = ["side", "top", "bottom", "under"].map(|place| says(Value::Text(place.into())));
+    assert_eq!(places, [Some(Place::Side), Some(Place::Top), Some(Place::Bottom), None]);
     assert_eq!(says(Value::Bool(true)), None);
 }
 
@@ -661,7 +664,9 @@ fn a_world_is_there_if_the_app_may_have_one_and_says_so() {
                 assert!(tree.pose == Some(Garden::POSE) && nowhere.pose.is_none() && nowhere.files == tree.files);
                 assert!(tree.in_sky && !nowhere.in_sky);
                 let [clip, then] = ["bow", &("sway".repeat(8) + "s")].map(|name| Some(name.to_owned()));
-                assert_eq!([&tree.plays, &nowhere.plays], [&Plays { clip, then, again: 7 }, &Plays::default()]);
+                assert_eq!(tree.plays, Plays { clip, then, again: 7, at: Some((-1e6, *TIMES.end())) });
+                assert_eq!(nowhere.plays, Plays { at: Some(Garden::HELD), ..Plays::default() });
+                assert_eq!([tree.columns, nowhere.columns], [36, 18]);
                 let (name, sign) = tree.screen.as_ref().unwrap();
                 assert!(name == "sign" && sign.props.get("text").is_some() && nowhere.screen.is_none());
                 // In the order of the document, and each once.

@@ -57,8 +57,9 @@ pub(crate) const RADIUS: f32 = 2.5;
 /// metres away, and ends 22° right of it: with the head turned a little an eye, which sees 20° to each
 /// side, has all of both.
 const ASIDE: f32 = 1.0 / 3.0;
-/// How far further up a panel at the top is, in its pixels: it begins 10.9° above what is straight ahead, and
-/// a bar there is 10° up, within the picture, which ends at 11.8° on the Air 2 Pro.
+/// How far further up a panel at the top is, or down one at the bottom, in its pixels: it begins 10.9° above what is
+/// straight ahead, or ends as far below, and a bar there is 10° up or down, within the picture, which ends at 11.8° on
+/// the Air 2 Pro.
 const RAISED: f32 = 72.0;
 const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
@@ -66,6 +67,12 @@ const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 pub(crate) const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
 /// How far a panel's middle is from the eye that faces it, 2.42 m.
 const FAR: f32 = RADIUS + NECK.to_eye[2];
+/// How near a panel's middle comes to the eye before what else would be before it, in metres, and how long it takes. It
+/// is assumed that an app has nothing of its world nearer than that: nothing checks it.
+const NEAREST: f32 = 1.35;
+const COMES: Duration = Duration::from_millis(700);
+/// How long it stays there once nothing is near, as something may soon be again.
+const STAYS: Duration = Duration::from_millis(1500);
 /// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
 /// panel (`panels`' `height.rs`).
 const EYES: f32 = NECK.ipd / PIXEL;
@@ -80,6 +87,7 @@ pub const SIDE: Viewport = sized([600, 960]);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sizes {
     pub side: Viewport,
+    /// That of one at the top or the bottom.
     pub top: Viewport,
 }
 
@@ -95,7 +103,7 @@ impl Sizes {
         match place {
             None => VIEWPORT,
             Some(panel::Place::Side) => self.side,
-            Some(panel::Place::Top) => self.top,
+            Some(panel::Place::Top | panel::Place::Bottom) => self.top,
         }
     }
 }
@@ -144,7 +152,7 @@ pub(crate) const PAD: Viewport = {
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
-/// is behind that, the reticle, and the microphone's marker. About 290,000, 7.0 MB of each display buffer's
+/// is behind that, the reticle, and the microphone's marker. About 305,500, 7.3 MB of each display buffer's
 /// vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)
@@ -759,11 +767,12 @@ impl Shown {
         gaze(orientation, steady, level.panel, level.size).filter(|aim| self.is_on(aim.gaze))
     }
 
-    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one at
-    /// the top where nothing stands, unless something is open there, which a press beside it closes, or the
-    /// user holds a line, which goes with the look.
+    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one with no
+    /// surface of its own where nothing stands, unless something is open there, which a press beside it closes, or
+    /// the user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
-        let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1 && !self.holds_line;
+        let has_no_surface = self.place.is_some_and(panel::Place::is_clear);
+        let is_clear = has_no_surface && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))
     }
@@ -853,6 +862,8 @@ pub struct Scene<'a> {
     /// straight ahead shows, as a lens shifts it: of the panels, and of the world behind them.
     pub shift: [f32; 2],
     pub shift_behind: [f32; 2],
+    /// How many times as far apart the two eyes are for the panels, and for what is on the head, as `Nearer` has it.
+    pub apart: f32,
     /// How who looks at it leans, for the world to sway, if it is to: not in glasses, where the eyes see how deep it is.
     pub leans: Option<Leans>,
     /// What each panel that shows anything shows.
@@ -876,6 +887,39 @@ pub enum Leans {
     To([f32; 2]),
     /// As they do: what is under a finger stays there.
     Holds,
+}
+
+/// Whether the panels are at `NEAREST` in glasses, so that nothing of the world behind them is nearer than they are, or
+/// on their way there or back. Only the two eyes see it, as they are taken to be further apart for the panels: each
+/// panel is as large as before, and the look is on the same place of it.
+#[derive(Default)]
+pub struct Nearer {
+    is: bool,
+    /// When something was near last.
+    last: Duration,
+    /// Since when, and how much of the way there it was then.
+    since: Duration,
+    from: f32,
+}
+
+impl Nearer {
+    /// How many times as far apart the eyes are at `time`, as something `is_near` or not.
+    pub fn apart(&mut self, time: Duration, is_near: bool) -> f32 {
+        if is_near {
+            self.last = time;
+        }
+        let is = is_near || self.is && time.saturating_sub(self.last) < STAYS;
+        if self.is != is {
+            *self = Nearer { is, since: time, from: self.part(time), ..*self };
+        }
+        1.0 + (FAR / NEAREST - 1.0) * self.part(time)
+    }
+
+    /// How much of the way there it is: it begins and ends slowly.
+    fn part(&self, time: Duration) -> f32 {
+        let gone = time.saturating_sub(self.since).div_duration_f32(COMES).min(1.0);
+        self.from + (f32::from(u8::from(self.is)) - self.from) * gone * gone * (3.0 - 2.0 * gone)
+    }
 }
 
 /// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
@@ -963,6 +1007,7 @@ impl<'a> Scene<'a> {
             stereo,
             shift: [0.0; 2],
             shift_behind: [0.0; 2],
+            apart: 1.0,
             leans: None,
             world,
             menu: &[],
@@ -1023,9 +1068,9 @@ impl Scene<'_> {
         let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
-            let clips = self.clips(aside, width as f32 / height as f32);
-            let [world, on_head] = clips.map(|clip| shifted(clip, self.shift));
-            let world_behind = shifted(clips[0], self.shift_behind);
+            let clips = |aside| self.clips(aside, width as f32 / height as f32);
+            let [world, on_head] = clips(self.apart * aside).map(|clip| shifted(clip, self.shift));
+            let world_behind = shifted(clips(aside)[0], self.shift_behind);
             let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
             Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, world_behind, on_head }
         });
@@ -1215,12 +1260,14 @@ pub struct Stand {
 }
 
 impl Stand {
-    /// That of the `nth` panel at `place`: at the side it is to the right of its usual one, and at the top above it.
+    /// That of the `nth` panel at `place`: at the side it is to the right of its usual one, at the top above it, and at
+    /// the bottom under it.
     pub fn new(nth: usize, place: Option<panel::Place>) -> Stand {
         let (aside, up) = match place {
             None => (0.0, 0.0),
             Some(panel::Place::Side) => (ASIDE, 0.0),
             Some(panel::Place::Top) => (0.0, RAISED * PIXEL),
+            Some(panel::Place::Bottom) => (0.0, -RAISED * PIXEL),
         };
         Stand { left: (nth as f32 - aside) * TAU / PANELS as f32, up }
     }
@@ -1766,7 +1813,7 @@ pub(crate) mod tests {
     /// before another.
     #[test]
     fn a_panel_looked_at_is_ahead() {
-        let places = [None, Some(panel::Place::Side), Some(panel::Place::Top)];
+        let places = [None, Some(panel::Place::Side), Some(panel::Place::Top), Some(panel::Place::Bottom)];
         let mixes = places.into_iter().flat_map(|one| places.map(|other| [one, other]));
         for ([one, other], next) in mixes.flat_map(|mix| (1..PANELS).map(move |next| (mix, next))) {
             let mut shown = [const { None }; PANELS];
@@ -1784,17 +1831,50 @@ pub(crate) mod tests {
         }
     }
 
-    /// The menu is in sight while the head faces the panel ahead, all but its sign's outer end, and not over the middle
-    /// of that. Wherever the user looks on it, the panel that it is beside stays ahead, whatever stands beside that.
+    /// Panels come nearer softly, go back a while after nothing is near any more, and turn on their way without a jump.
+    /// They end at `NEAREST`, where the two eyes meet on them, and the head's own eye sees them as before. The world
+    /// stays where it is, and one eye sees no difference.
+    #[test]
+    fn panels_come_nearer_for_two_eyes() {
+        let mut nearer = Nearer::default();
+        let full = FAR / NEAREST;
+        let mut at = |ms, is| nearer.apart(Duration::from_millis(ms), is);
+        assert_eq!([at(5000, false), at(6000, true), at(6700, true), at(9000, true)], [1.0, 1.0, full, full]);
+        assert_eq!([at(10_499, false), at(10_500, true), at(11_999, false), at(12_000, false)], [full; 4]);
+        let back = [at(12_200, false), at(12_200, true), at(12_210, true), at(12_890, true), at(12_900, true)];
+        assert!(back[0] < full && back[0] == back[1] && back[1..].is_sorted_by(|a, b| a < b), "{back:?}");
+        assert!(back[4] == full && back[2] - back[1] < 0.001, "{back:?}");
+        assert_eq!([at(14_400, false), at(15_100, false)], [full, 1.0]);
+
+        let head = Quat::from_rotation_vector([0.1, -0.2, 0.0]);
+        let (plain, apart) = (looking(head), Scene { apart: full, ..looking(head) });
+        let on_panel = [0.5, 0.3, -FAR];
+        let x = |clip: &Matrix| shown(clip, on_panel).0[0];
+        let [(left, right), (left_near, right_near)] = [&plain, &apart].map(|scene| {
+            let eyes = scene.eyes(STEREO);
+            (x(&eyes[0].on_head), x(&eyes[1].on_head))
+        });
+        assert!((left + right - left_near - right_near).abs() < 1e-5);
+        assert!(((left_near - right_near) / (left - right) - full).abs() < 1e-4);
+        for (plain, apart) in plain.eyes(STEREO).iter().zip(apart.eyes(STEREO)) {
+            assert_eq!((plain.world_behind, plain.at), (apart.world_behind, apart.at));
+        }
+        assert_eq!(plain.eyes(MONO)[0].world, apart.eyes(MONO)[0].world);
+    }
+
+    /// The menu is in sight while the head faces the panel ahead, however near the panels are, all but its sign's outer
+    /// end, and not over the middle of that. Wherever the user looks on it, the panel that it is beside stays ahead,
+    /// whatever stands beside that.
     #[test]
     fn the_menu_is_beside_the_panel_ahead() {
         let on_menu = |nth, at| super::on_panel(Stand::of_menu(nth), MENU, at);
-        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+        let scenes = [1.0, FAR / NEAREST].map(|apart| Scene { apart, ..looking(Quat::IDENTITY) });
+        for eye in scenes.iter().flat_map(|scene| scene.eyes(STEREO)) {
             let ([x, y, _], front) = shown(&eye.world, on_menu(0, [58.0, 32.0]));
             assert!(front && (-1.0..0.0).contains(&x) && (0.0..1.0).contains(&y), "{x} {y}");
         }
         let [wide, high] = pixels(MENU);
-        for place in [None, Some(panel::Place::Side), Some(panel::Place::Top)] {
+        for place in [None, Some(panel::Place::Side), Some(panel::Place::Top), Some(panel::Place::Bottom)] {
             let shown: [_; PANELS] = std::array::from_fn(|nth| Some(full(nth, place)));
             for (nth, at) in (0..PANELS)
                 .flat_map(|nth| [[0.0, 0.0], [116.0, 64.0], [0.0, high], [wide, 0.0], [wide, high]].map(|at| (nth, at)))
@@ -1825,6 +1905,23 @@ pub(crate) mod tests {
         assert!(at_top.gaze(look, look).is_none());
         let markers = [None, Some(&full(0, None)), Some(&at_top)].map(marker_at);
         assert_eq!(markers, [MARKER_UP, MARKER_UP, -MARKER_UP].map(|up| [0.0, up]));
+    }
+
+    /// The panel at the bottom is as far down as that at the top is up: it ends in sight of either eye, with its app's
+    /// name, which is on that edge. The marker is above then.
+    #[test]
+    fn a_panel_at_the_bottom_ends_in_sight() {
+        let (place, [width, height]) = (Stand::new(0, Some(panel::Place::Bottom)), pixels(VIEWPORT));
+        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+            let ([x, y, _], front) = shown(&eye.world, super::on_panel(place, VIEWPORT, [300.0, height + 20.0]));
+            assert!(front && x.abs() < 1.0 && (-1.0..-0.9).contains(&y), "{x} {y}");
+        }
+        let up = |y| {
+            let [_, y, z] = minus(super::on_panel(place, VIEWPORT, [width / 2.0, y]), eye(Quat::IDENTITY));
+            y.atan2(-z).to_degrees()
+        };
+        assert!((up(0.0) - 7.8).abs() < 0.1 && (up(height) + 10.9).abs() < 0.1, "{} {}", up(0.0), up(height));
+        assert_eq!(marker_at(Some(&full(0, Some(panel::Place::Bottom)))), [0.0, MARKER_UP]);
     }
 
     /// The upright head, turned and pitched, whose look from the eye goes through

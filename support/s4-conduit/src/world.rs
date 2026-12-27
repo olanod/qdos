@@ -23,11 +23,15 @@ const POSE: &str = "pose";
 const IN_SKY: &str = "in-sky";
 /// The name of the screen of its model that its child shows on.
 const SCREEN: &str = "screen";
+/// How many characters of text go across that.
+const COLUMNS: &str = "columns";
 /// The clip that it plays, and the one after that, by their names; and a number, which changes for the clip to
 /// play again.
 const CLIP: &str = "clip";
 const THEN: &str = "then";
 const AGAIN: &str = "again";
+/// Where in its clip it is to be, and how many milliseconds it takes to come there.
+const AT: &str = "at";
 
 /// The world's, if it says so: whether the shell's floor is there.
 const HAS_FLOOR: &str = "floor";
@@ -54,6 +58,12 @@ pub const WAY: usize = 8;
 
 /// How long it may take to each: a shorter or a longer time is as the nearest of these, but for none at all.
 pub const TIMES: RangeInclusive<Duration> = Duration::from_millis(300)..=Duration::from_secs(5);
+
+/// How many times the length of its clip a thing may be from the start of that at the most, either way.
+const FAR: f64 = 1e6;
+
+/// How many characters of text may go across a view on the screen of a thing: the fewest if its app says nothing.
+pub const ACROSS: RangeInclusive<u32> = 18..=36;
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
 /// floor and sky, and on it each [`thing`] that is its child. It takes no room in the view.
@@ -327,10 +337,10 @@ impl<M> Thing<M> {
     /// it came, and if the shell can't show it, the model's own screen shows. Any number of things may have one, and
     /// all of them count to the room that a view has for pictures ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
     ///
-    /// Any other view fills it, cut by its outline, with some 18 characters across, and stands in its middle, up and
-    /// down; if it is too high for that, its end is cut off. How large a screen is for a view of some size,
-    /// [`models::screen_around`] says. The user reads it only from near by: from further off, or
-    /// far aside, and while the world goes elsewhere, the model's own screen shows.
+    /// Any other view fills it, cut by its outline, with some 18 characters across or as many as
+    /// [`columns`](Thing::columns) says, and stands in its middle, up and down; if it is too high for that, its end is
+    /// cut off. How large a screen is for a view of some size, [`models::screen_around`] says. The user reads it only
+    /// from near by: from further off, or far aside, and while the world goes elsewhere, the model's own screen shows.
     ///
     /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind
     /// the text, but the text itself is drawn over it.
@@ -360,6 +370,12 @@ impl<M> Thing<M> {
         Self(self.0.prop(SCREEN, Value::Text(name.into())).child(view))
     }
 
+    /// The view on its [`screen`](Thing::screen) has so many characters of text across, within [`ACROSS`], and
+    /// all of it is as much smaller: so there is room for a page on a thing that is large or near.
+    pub fn columns(self, number: u32) -> Self {
+        self.says(COLUMNS, Value::Integer(number.into()))
+    }
+
     /// It plays the clip of this name, from when it first shows. One that repeats goes on, and begins
     /// anywhere in it, so that things which play the same don't move as one; any other holds its last pose.
     /// With a name that its model doesn't have it rests, and the shell's log says so.
@@ -380,6 +396,33 @@ impl<M> Thing<M> {
     /// once, whatever the number, and without one it is 0.
     pub fn again(self, number: u32) -> Self {
         self.says(AGAIN, Value::Integer(number.into()))
+    }
+
+    /// It doesn't play its clip, but goes to this `place` in it and stays there: 0 is the clip's start, and 1 its end.
+    /// It goes softly, forwards or back, and takes so long, up to the most of [`TIMES`]. If another place is named
+    /// meanwhile, it goes on to that from where it is, as fast as it was: so it may first go on the other way for a
+    /// moment, and where it is too fast to stop there in time, it is there sooner. Without any time it follows: it is
+    /// there in a few frames, as under the finger of who [`pulled`] at it. As it first shows it is there at once.
+    ///
+    /// So it moves without another pose, for which its world would be made anew. A clip that repeats is a ring: 1.25 is
+    /// where 0.25 is, but a whole round further on. A thing that played goes the shorter way round to its first place,
+    /// and once none is named, or one that is no number, it plays on from where it is. What is to come
+    /// [`then`](Thing::then) waits for that.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use s4_conduit::world::Thing;
+    ///
+    /// /// One of six seats of a wheel, whose clip `round` takes a seat once about it.
+    /// fn seat<M>(seat: Thing<M>, nth: u8, turned: f64) -> Thing<M> {
+    ///     seat.clip("round").at(turned + f64::from(nth) / 6.0, Duration::from_millis(400))
+    /// }
+    /// ```
+    pub fn at(self, place: f64, time: Duration) -> Self {
+        let millis = Value::Integer((time.as_millis() as u64).into());
+        let place = FiniteF64::new(place).map(|place| Value::Array(vec![Value::Float(place), millis]));
+        self.says(AT, place.unwrap_or(Value::Null))
     }
 
     fn says(self, name: &str, value: Value) -> Self {
@@ -447,15 +490,18 @@ pub struct Named {
     pub plays: Plays,
     /// The name of the screen that shows a view, and that.
     pub screen: Option<(String, WidgetInstance)>,
+    /// How many characters of text go across that.
+    pub columns: u32,
 }
 
 /// What a [`Thing`] plays: the names of its clip and of the one after that, and the number that changes for
-/// the clip to play again.
+/// the clip to play again. Or where in its clip it is to be instead, and how long it takes to come there.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plays {
     pub clip: Option<String>,
     pub then: Option<String>,
     pub again: u64,
+    pub at: Option<(f64, Duration)>,
 }
 
 /// Its kinds, for both sides to say that they speak them.
@@ -540,11 +586,22 @@ fn named(node: &WidgetInstance) -> Named {
     // Of a name that is too long for a clip there is so much that it is still none's.
     let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
-    let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
-    let plays = Plays { clip: text(CLIP), then: text(THEN), again };
+    let number = |name| match node.props.get(name) {
+        Some(&Value::Integer(Integer::Unsigned(number))) => number,
+        _ => 0,
+    };
+    let [fewest, most] = [ACROSS.start(), ACROSS.end()].map(|&end| end.into());
+    let columns = number(COLUMNS).clamp(fewest, most) as u32;
+    let at = if let Some(Value::Array(at)) = node.props.get(AT) { held(at) } else { None };
+    let plays = Plays { clip: text(CLIP), then: text(THEN), again: number(AGAIN), at };
     let screen = text(SCREEN).zip(node.children.first().cloned());
     let (pose, in_sky) = (node.props.get(POSE).and_then(pose), asks(node, IN_SKY));
-    Named { node: node.id, files: files(node), pose, in_sky, plays, screen }
+    Named { node: node.id, files: files(node), pose, in_sky, plays, screen, columns }
+}
+
+fn held(at: &[Value]) -> Option<(f64, Duration)> {
+    let &[Value::Float(place), Value::Integer(Integer::Unsigned(millis))] = at else { return None };
+    Some((place.get().clamp(-FAR, FAR), Duration::from_millis(millis).min(*TIMES.end())))
 }
 
 fn name(file: &Value) -> Option<Name> {

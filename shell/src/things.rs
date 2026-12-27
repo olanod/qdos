@@ -166,7 +166,7 @@ impl Stands {
                 }
                 continue;
             }
-            self.glass = Glass::of(&thing.model, &thing.groups, name).map(|glass| (named.node, glass));
+            self.glass = Glass::of(&thing.model, &thing.groups, name, named.columns).map(|glass| (named.node, glass));
             if self.glass.is_none() {
                 refused.push(format!("thing {nth} of the world has no screen {name:?} with room for a line"));
             }
@@ -251,6 +251,7 @@ mod tests {
             in_sky: false,
             plays: Plays::default(),
             screen: None,
+            columns: *world::ACROSS.start(),
         }
     }
 
@@ -486,7 +487,7 @@ mod tests {
         let old = model.files(&[&group]).unwrap();
         let new = files(Material::Metal);
         let named = |files: &[Vec<u8>], right: f32, clip: &str, again: u64| {
-            let plays = Plays { clip: Some(clip.into()), then: None, again };
+            let plays = Plays { clip: Some(clip.into()), then: None, again, at: None };
             world(vec![Named { plays, ..thing(7, files, right) }])
         };
         let plays = |things: &Things| {

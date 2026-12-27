@@ -221,21 +221,23 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the worst that it lets through takes the A733's GPU more than a frame has.
 - **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
   one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
-  the time. One clip goes over into the next in 0.3 s, and one named meanwhile waits for that. What repeats begins
-  at another moment for each thing. No world is made for it: the GPU has the corners of each part in the part's own
-  frame, and each frame's buffer has where the parts are, an instance for each. As its place or its body changes,
-  and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
-  as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
-  its shade, is as it rests, but how far it reaches is by all its clips.
+  the time. Or it names a place in the clip, in place of playing that, and how long the thing takes to come there: so
+  a clip is a way along which a user pushes something. One clip goes over into the next in 0.3 s, and one named
+  meanwhile waits for that. What repeats begins at another moment for each thing. No world is made for it: the GPU
+  has the corners of each part in the part's own frame, and each frame's buffer has where the parts are, an instance
+  for each. As its place or its body changes, and with that the world, a thing goes on from where it is, by its node.
+  What it is to play in another body begins as that is whole: until then the last one goes on in what it played. What
+  is reckoned of a thing, its detail and its shade, is as it rests, but how far it reaches is by all its clips.
 - **A thing's screen shows a small view** if its app names one with the thing, in the same document
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Its ground is drawn with the world, over the model's
-  own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
-  to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
-  no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows such a view.
+  screen, so that each eye sees another part of it past the edge. Its text is as large as 18 characters across make
+  it, or smaller if the app says so. Its ground is drawn with the world, over the model's own screen, but nothing in
+  the world is before its text: so it shows only from near by, and goes while the world does, to come back as that
+  rests, which the app may be told too. The look and a press come to its buttons where they are on no panel, as the
+  last frame had it; the press is dropped if that showed other buttons than there are now. One screen in a world shows
+  such a view.
   Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
   the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
   it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
@@ -577,6 +579,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
+  A panel is drawn over the whole world, so while something of that straight ahead is nearer
+  than the panels, wherever the head looks, all of these come to 1.35 m from the eye: the eyes are
+  further apart for them, which leaves each as large as it is, and the gaze on it where it is
+  (`Nearer` in scene.rs, [near.rs](../shell/src/gpu/near.rs)).
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system
@@ -603,13 +609,14 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
   whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
-  top reaches down to the lower edge, as far as it may have text. The
+  top or the bottom reaches to the other edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
   in sight ([scene.rs](../shell/src/scene.rs)). A panel at the top is higher
-  up, on the glasses and in a window, and has no surface: only what stands on it shows, and the
-  look goes past it between that. The marker of the microphone is below then. Behind the panels
+  up, and one at the bottom further down, on the glasses and in a window. They have no surface: only what
+  stands on them shows, and the look goes past them between that. The marker of the microphone is below while
+  one is at the top. Behind the panels
   is a world of a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
   window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
@@ -701,8 +708,9 @@ faster.
 
 1. **Radxa's boot chain:** Allwinner's first stage, which trains DRAM, then U-Boot's
    SPL, TF-A and U-Boot. U-Boot loads `uboot.env`, which is its built-in environment
-   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and runs
-   `boot.scr` from partition 1.
+   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and with the
+   initrd's address above a word that TF-A changes later, and runs `boot.scr` from
+   partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
    Then it appends what rollback and the daemon need, after the slot's text, so that
@@ -1002,8 +1010,8 @@ or takes over 5 s, the look or the connection has failed. There are two:
   is flashed, and a new version may migrate data on `/qdos`, only after it.
 - **Signing protects the channel, not the card.** `boot.scr` and the slots are not
   verified at boot, so whoever holds the card decides what runs. The bootloader and
-  `boot.scr` are not updated in the field. A validly signed older bundle can roll a
-  device back.
+  `boot.scr` with `uboot.env` are not updated in the field. A validly signed older bundle
+  can roll a device back.
 - **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
   It reads what every access point near it sends, and binds to any USB device that has its
   ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.

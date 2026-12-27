@@ -61,6 +61,7 @@ use crate::{
     measure,
     over::{EDGE, Over},
     press::{Does, Press},
+    view::shifted,
 };
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
@@ -307,6 +308,21 @@ impl Layout {
     /// shows between that. So it is with one that is [`over`](Layout::over) the rest.
     pub fn clear(self) -> Layout {
         Layout { clear: true, ..self }
+    }
+
+    /// The same with its toasts in the upper left corner, each under the last: a bar is at the lower edge.
+    pub fn toasts_at_top(mut self) -> Layout {
+        let [_, [_, height]] = self.panel;
+        let toasts = self.items.iter().enumerate().filter(|(_, item)| item.over == Some(Over::Corner));
+        // Each is as far from that edge as it was from the other.
+        let gone = |[[_, top], [_, bottom]]: Rect| top + bottom - height;
+        let toasts: Vec<_> = toasts.map(|(at, item)| (at..item.end, gone(item.rect))).collect();
+        for (toast, up) in toasts {
+            for item in self.items.get_mut(toast).into_iter().flatten() {
+                [item.rect, item.content] = [item.rect, item.content].map(|rect| shifted(rect, [0.0, up]));
+            }
+        }
+        self
     }
 
     /// Whether what is typed with the focus on `target` goes in it.

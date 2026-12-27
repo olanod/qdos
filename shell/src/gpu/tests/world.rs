@@ -4,6 +4,7 @@ use std::{
     array,
     f32::consts::{FRAC_PI_2, PI},
     iter, thread,
+    time::Instant,
 };
 
 use models::{Detail, Group, Material, Model, Part, Placed, Pose};
@@ -281,7 +282,7 @@ fn no_world_is_made_past_its_end() {
 
 /// A view for the screen of a `board`, the thing of the node 0.
 fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
-    let glass = Glass::of(model, groups, "front").unwrap();
+    let glass = Glass::of(model, groups, "front", 18).unwrap();
     let page = view::column()
         .gap(0.5)
         .justify(MainAlign::Center)
@@ -978,7 +979,7 @@ fn a_thing_moves_in_its_world() {
         vec![clip("hop", false, 120, &[(0, 0.0), (60, 1.5)]), clip("sway", true, 240, &[(0, 0.0), (120, 0.5)])];
     with.model = Arc::new(model.clone());
     let plays = |things: &Things, clip: &str, then: Option<&str>| {
-        let plays = Plays { clip: Some(clip.to_owned()), then: then.map(str::to_owned), again: 0 };
+        let plays = Plays { clip: Some(clip.to_owned()), then: then.map(str::to_owned), ..Plays::default() };
         let mut things = things.clone();
         things.plays = [(0, plays)].into();
         things
@@ -1195,6 +1196,26 @@ fn a_world_is_seen_from_elsewhere() {
     let last = backdrop.world(Some(&goes(&two, &[globe], false))).unwrap().clone();
     let world = next(&mut backdrop, &goes(&two, &[globe], false), &last);
     assert!(near_all(&shows(&world, 95_000), &of(&globe, 2, 95_000)));
+    // The panels are nearer from when it sets out to where the cube is before them, until it rests elsewhere.
+    let near_by = Pose { at: [0.0, -25.1, 0.7], ..Pose::IDENTITY };
+    let finds = |backdrop: &mut Backdrop, is_near| {
+        let from = Instant::now();
+        while backdrop.is_near() != is_near {
+            assert!(from.elapsed() < millis(10_000), "it is not found");
+            thread::sleep(millis(1));
+        }
+    };
+    assert!(!backdrop.is_near());
+    for (to, is_near) in [(near_by, true), (globe, false)] {
+        backdrop.world(Some(&goes(&two, &[to], false)));
+        finds(&mut backdrop, true);
+        assert!(backdrop.rests().is_none());
+        time += 10_000;
+        shows(&world, 100_000 + time);
+        shows(&world, 102_000 + time);
+        assert_eq!(backdrop.rests(), Some(to));
+        finds(&mut backdrop, is_near);
+    }
 }
 
 /// The size of a screen for two eyes, whose world has a plane of its own.
