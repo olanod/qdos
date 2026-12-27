@@ -1315,17 +1315,14 @@ struct Answer {
 
 impl Answer {
     /// Whether it answers `input` too. A `text`, of this style, is as high as its width
-    /// makes it, whatever height there is, unless it has a size of its own; and one that
-    /// measured no wider in less room may have been cut in more lines than fit that width. So may
-    /// one in a box as narrow as can be, whose width is that of something else in it.
+    /// makes it, whatever height there is, unless it has a size of its own. One that had all the
+    /// room it wants is the same in a box just as wide; but one that measured no wider in less
+    /// room may have been cut in more lines than fit that width, and so may one in a box, whose
+    /// width can be that of something else in it.
     fn answers(&self, input: &LayoutInput, text: Option<&Style>) -> bool {
         let (known, available, size) = (input.known_dimensions, input.available_space, self.output.size);
         let any_height = text.is_some_and(|style| style.size == Size::auto());
-        let whole = match self.available.width {
-            AvailableSpace::MinContent => false,
-            AvailableSpace::Definite(_) => text.is_none(),
-            AvailableSpace::MaxContent => true,
-        };
+        let whole = text.is_some() && self.available.width == AvailableSpace::MaxContent;
         (known.width == self.known.width || whole && known.width == Some(size.width))
             && (known.height == self.known.height || known.height == Some(size.height))
             && (known.width.is_some() || self.available.width.is_roughly_equal(available.width))
