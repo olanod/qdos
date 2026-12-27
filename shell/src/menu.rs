@@ -651,7 +651,8 @@ mod tests {
             assert_eq!(shows.is_some(), says.is_some());
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
             let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
-            assert_eq!(sign.contains("Battery empty, switches off soon"), page.is_empty());
+            let is_empty = says == Some("Empty, switches off soon");
+            assert_eq!(sign.contains("Battery empty, switches off soon"), is_empty);
         }
     }
 
