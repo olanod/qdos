@@ -7,8 +7,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// What the app may ask for. An answer may take over a minute: the radio
-/// listens for some seconds, and each of three access points has 20 s to let us in.
+/// What the app may ask for. An answer may take minutes, some five at the worst: the radio listens for some
+/// seconds, and then each of three access points with WPA3, and of three with WPA2, has up to 30 s to let us in.
+/// Those that didn't answer are tried once more, after it has listened again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     /// Has the radio listen, for some seconds. Answered [`Networks`](crate::Reply::Networks).
@@ -16,7 +17,8 @@ pub enum Request {
     /// Leaves the network that we are in, and joins this one: with `password`, which is kept once it
     /// has let us in, or else with the one that is kept. Answered `Ok` once we are in. An address may
     /// take a moment more: [`Connected`](crate::network::Event::Connected) tells. If it fails the
-    /// known networks are joined again.
+    /// known networks are joined again. Unless it fails at once, as with [`Failure::NoPassword`],
+    /// it ends the `Join` before if that is not answered yet, which is `Refused` then.
     ///
     /// Of a network that hides its name the user has to type that: then it is `hidden`, which is kept
     /// with the password until a `Forget`: to join it again without it changes nothing. The radio asks for
