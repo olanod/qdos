@@ -301,8 +301,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn after them, at the nearest depth, and last the marker that the
-  microphone is open, if it shows: over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last, over everything, the
+  markers that the battery is nearly empty and that the microphone is open, if they show. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -583,7 +583,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the markers. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
