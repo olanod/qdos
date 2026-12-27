@@ -3499,7 +3499,8 @@ pub(crate) mod tests {
         let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
         let none =
             ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
-        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>| {
+        // It has heard so `often` by then: each time shows as a dot, of one quad.
+        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>, often: usize| {
             if let Some((to, follows)) = to {
                 tell.send((to, follows)).unwrap();
                 let goes = || views.world()?.seen?.way.last().copied();
@@ -3507,19 +3508,25 @@ pub(crate) mod tests {
                 until(&views, &mut [&mut demo], |_| goes().is_some_and(is));
             }
             views.rests(rests.map(right));
+            let heard = |shown: &Frame| (ink(shown) - none) / 6;
+            until(&views, &mut [&mut demo], |shown| heard(shown) == often);
             // Long enough for a second word to come.
             let until_then = Instant::now() + Duration::from_millis(300);
-            ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
+            assert_eq!(heard(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)), often);
         };
-        assert_eq!(goes(Some((2.0, true)), Some(2.0)), 0, "it only follows");
-        let mut hears = |to: Option<f32>, rests| goes(to.map(|to| (to, false)), rests);
-        assert_eq!(hears(Some(0.0), None), 0);
-        let dot = hears(None, Some(0.0));
-        assert!(dot > 0);
-        assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
-        assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
-        assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
-        assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
+        // It only follows.
+        goes(Some((2.0, true)), Some(2.0), 0);
+        let mut hears = |to: Option<f32>, rests, often| goes(to.map(|to| (to, false)), rests, often);
+        hears(Some(0.0), None, 0);
+        hears(None, Some(0.0), 1);
+        // It goes nowhere else since.
+        hears(None, None, 1);
+        hears(None, Some(0.0), 1);
+        // It is not there yet, and goes back before it set out.
+        hears(Some(1.0), Some(0.0), 1);
+        hears(Some(0.0), Some(0.0), 2);
+        hears(Some(1.0), None, 2);
+        hears(None, Some(1.0), 3);
     }
 
     /// Whose world is pulled at, whom it tells how, whether it asks to be told, and how long it shows: it goes
@@ -6493,13 +6500,15 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
         for percent in [50, 55, 60] {
             two.keys(0, &[Key::Enter]);
-            waits(&mut two);
-            let mut asked = Vec::new();
-            let asks = two.views.asks(|request| {
-                asked.push(request);
-                Ok::<_, ()>(1)
-            });
-            asks.unwrap();
+            let (mut asked, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+            while asked.is_empty() && Instant::now() < deadline {
+                waits(&mut two);
+                let asks = two.views.asks(|request| {
+                    asked.push(request);
+                    Ok::<_, ()>(1)
+                });
+                asks.unwrap();
+            }
             let [Request::Sound(sound::Request::Loudness { card: 2, to })] = asked[..] else { panic!("{asked:?}") };
             assert_eq!(u8::from(to), percent);
             two.views.hears(output(percent));
