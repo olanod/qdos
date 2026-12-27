@@ -192,7 +192,7 @@ pub fn arrives<M>(
     world.prop(ARRIVES, Value::Bool(true)).on_structured_action(ARRIVES, move |at| pose(&at).map(&map))
 }
 
-/// How the user pulls at a world, by whatever they do it with.
+/// How the user pulls at a world, by whatever they do it with. With the glasses they only press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pull {
     /// How far they did since they began: not at all as they take hold of it, or if they only press.
@@ -231,6 +231,9 @@ impl From<Move> for [f32; 3] {
 /// stop then until the end, as nothing is to move under a finger. So the app hears of each press beside the panels too,
 /// also of one on a [`screen`](Thing::screen), which is pressed all the same: an end with no way and no speed. That
 /// comes after the press. Add and take away nothing in answer to the first, or that press may be lost.
+///
+/// With the glasses, which can't pull, it hears of a press beside the panels by that end alone, with no first before
+/// it; and of one on a screen by nothing but the press.
 ///
 /// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
 /// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
