@@ -1,14 +1,14 @@
-//! The place that an app gives the shell's own menu in its main menu, `qdos.system`: a tile to press, with the signs
-//! of what is so of the system ([`System`]), of which the app isn't told. And the dot on the button that opens the
-//! app's main menu, as something there needs notice.
+//! The place that an app gives the shell's own menu in its main menu, `qdos.system`: a tile to press, as a card is,
+//! with the signs of what is so of the system ([`System`]), of which the app isn't told, over its name. And the dot on
+//! the button that opens the app's main menu, as something there needs notice.
 
 use s4_protocol::{Icon, UiEvent, WidgetInstance};
-use taffy::{Dimension, JustifyContent, LengthPercentageAuto, Position, Style};
+use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Position, Style};
 
 use super::{icons, looks::*};
 use crate::{
     Part, Role, View,
-    layout::{At, Item, Surface, Tree, What},
+    layout::{At, Item, Metrics, Surface, Tree, What},
     press::{Does, Press},
 };
 
@@ -16,6 +16,10 @@ use crate::{
 pub(super) const SYSTEM: &str = "qdos.system";
 /// The command that opens the app's main menu, by its id.
 const MAIN_MENU: &str = "qdos.menu";
+/// What the place is called there.
+const NAME: &str = "System";
+/// What is above and below what is in the place, in lines, which is its corners' radius too, and either side, in `ch`.
+const PADDING: [f32; 2] = [0.4, 0.5];
 /// How wide the dot is, and how far from the button's upper and right edge, in lines.
 const DOT: f32 = 0.5;
 const INSET: f32 = 0.1;
@@ -37,15 +41,29 @@ impl Tree {
     /// The place, unless the shell has no menu of its own.
     pub(super) fn place_of_system(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Some(System { signs, .. }) = self.system else { return Some(()) };
-        let mut style = self.control(node.layout, at);
-        style.justify_content = Some(JustifyContent::CENTER);
+        let Metrics { ch, line, em, .. } = self.metrics;
+        let [above, beside] = PADDING;
+        let style = Style {
+            flex_direction: FlexDirection::Column,
+            align_items: Some(AlignItems::CENTER),
+            padding: padding(beside * ch, above * line),
+            ..self.style(node.layout, at)
+        };
         let place = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::System)),
-            ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * self.metrics.line, ..BUTTON }))
+            ..Item::new(Some(node.id), What::Box(Surface { radius: above * line, ..PLATE }))
         };
         let inside = self.add(place, style, at)?;
-        let mut signs = signs.into_iter().flatten().filter_map(|sign| icons::named(sign.name()));
-        signs.try_for_each(|sign| self.icon(What::Icon(sign, Role::Text), self.metrics.em, inside))
+        let signs: Vec<_> = signs.into_iter().flatten().filter_map(|sign| icons::named(sign.name())).collect();
+        // One alone is as large as an icon that heads a card, in as high a line. More have room beside each other.
+        let side = if signs.len() > 1 { TITLE } else { HEADING } * em;
+        let mut style = Style { align_items: Some(AlignItems::CENTER), ..Style::default() };
+        style.gap.width = LengthPercentage::length(ICON_GAP * em);
+        style.min_size.height = Dimension::length(HEADING * line);
+        let row = self.group(style, inside)?;
+        signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, Role::Text), side, row))?;
+        let name = self.text(NAME, SMALL * em, Role::Muted);
+        self.part(name, inside)
     }
 
     /// Adds the dot to `node`, whose first item is `item`, if it is the button of the main menu and something needs
@@ -92,7 +110,7 @@ mod tests {
     use s4_rui::{Command, Node, extension, view};
 
     use super::*;
-    use crate::{Kept, Key, Layout, view::testing::*};
+    use crate::{Kept, Key, Layout, Rect, view::testing::*};
 
     const SIGNS: [Option<Icon>; 3] = [Some(Icon::WifiOff), None, Some(Icon::MicrophoneOff)];
 
@@ -116,8 +134,8 @@ mod tests {
         (Layout::kept(&document, VIEWPORT, &kept), kept)
     }
 
-    /// The place shows the signs, and a press of it says so to the shell and sends nothing. It is not there if the
-    /// shell has no menu.
+    /// The place shows the signs and its name, and a press of it says so to the shell and sends nothing. It is not
+    /// there if the shell has no menu.
     #[test]
     fn the_place_is_the_shells() {
         let page = || view::column().child(place());
@@ -126,6 +144,7 @@ mod tests {
         let [(target, Some(_))] = view.targets()[..] else { panic!("{:?}", view.targets()) };
         let shows = [Icon::WifiOff, Icon::SoundOff, Icon::MicrophoneOff].map(|sign| icons::named(sign.name()).unwrap());
         assert_eq!(shows.map(|sign| icons(&view, sign).len()), [1, 0, 1]);
+        assert_eq!(texts(&layout), [NAME]);
         assert!(view.has_system());
         assert_eq!(kept.asks_system(), None);
         for by_key in [true, false] {
@@ -140,20 +159,29 @@ mod tests {
         let (layout, mut kept) = of(page(), None);
         let view = layout.draw(&mut kept);
         assert!(view.targets().is_empty() && !view.has_system());
-        assert!(shows.iter().all(|&sign| icons(&view, sign).is_empty()));
+        assert!(shows.iter().all(|&sign| icons(&view, sign).is_empty()) && texts(&layout).is_empty());
     }
 
-    /// The place is as large as the app says, or else as a button. It is laid out again as something else is so.
+    /// The place is as large as the app says, or else as what is in it, which keeps its height whatever is so. In as
+    /// narrow a tile as three have beside each other on a phone, all three signs are in it. It is laid out again as
+    /// something else is so.
     #[test]
     fn the_place_has_the_size_that_the_app_gives_it() {
         let system = System { signs: SIGNS, needs_notice: false };
-        let size = |place: Node<()>| {
-            let (layout, _) = of(view::column().child(view::row().child(place)), Some(system));
-            let [from, to] = layout.items.iter().find(|item| item.press.is_some()).unwrap().rect;
-            [to[0] - from[0], to[1] - from[1]]
+        let laid = |place: Node<()>, signs| {
+            let (layout, _) = of(view::column().child(view::row().child(place)), Some(System { signs, ..system }));
+            let tile = layout.items.iter().position(|item| item.press.is_some()).unwrap();
+            layout.items[tile..].iter().map(|item| item.rect).collect::<Vec<_>>()
         };
-        assert_eq!(size(place().width_units(8.0).height_units(3.0)), [8.0 * CH, 3.0 * LINE]);
-        assert_eq!(size(place())[1], ROW);
+        let size = |[from, to]: Rect| [to[0] - from[0], to[1] - from[1]];
+        let all = [Icon::WifiOff, Icon::SoundOff, Icon::MicrophoneOff].map(Some);
+        let given = laid(place().width_units(8.0).height_units(3.0), all);
+        let [from, to] = given[0];
+        assert_eq!(size(given[0]), [8.0 * CH, 3.0 * LINE]);
+        let is_in = |[start, end]: &Rect| (0..2).all(|n| from[n] <= start[n] && end[n] <= to[n]);
+        assert!(given.len() == 6 && given.iter().all(is_in), "{given:?}");
+        let own = [all, SIGNS, [Some(Icon::Wifi), None, None]].map(|signs| size(laid(place(), signs)[0])[1]);
+        assert!(own[0] > ROW && own.iter().all(|high| *high == own[0]), "{own:?}");
         let (layout, mut kept) = of(place(), Some(system));
         assert!(!layout.is_stale(&kept));
         kept.shows_system(System { needs_notice: true, ..system });

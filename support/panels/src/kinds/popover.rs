@@ -1,9 +1,12 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
-//! take it away; and a tooltip's while the focus is on the trigger.
+//! take it away; and a tooltip's while the focus is on the trigger. The × is beside the first
+//! of what a column has in it, and the rest is as wide as the popover.
 
-use s4_protocol::{LayoutSpec, WidgetInstance};
-use taffy::{Dimension, JustifyContent, LengthPercentage, Style};
+use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
+use taffy::{
+    AlignSelf, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style,
+};
 
 use super::{Props, looks::*};
 use crate::{
@@ -33,8 +36,10 @@ impl Tree {
             return Some(());
         }
         let is_read = shows == While::Focused;
-        let (what, mut style) = self.over(if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING });
-        style.gap.width = LengthPercentage::length(BESIDE * self.metrics.ch);
+        let padding = if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING };
+        let (what, mut style) = self.over(padding);
+        let gap = BESIDE * self.metrics.ch;
+        style.gap.width = LengthPercentage::length(gap);
         let over = Item { over: Some(Over::Beside(shows)), ..Item::new(Some(node.id), what) };
         let inside = self.add(over, style, trigger)?;
         let mut style = Style {
@@ -44,16 +49,39 @@ impl Tree {
         };
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
         let room = self.group(style, inside)?;
+        if is_read {
+            return self.slot(node, "content", 1.0, Role::Text, room);
+        }
+        let is_column = |content: &&WidgetInstance| CoreWidget::from_type(&content.kind) == Some(CoreWidget::Column);
+        let column = node.child_in("content").filter(is_column);
+        let Some((column, [first, _, ..])) = column.map(|column| (column, column.children.as_slice())) else {
+            self.slot(node, "content", 1.0, Role::Text, room)?;
+            return self.dismiss(node, inside);
+        };
+        let (side, edge) = (CONTROL_LINES * self.metrics.line, padding * self.metrics.line);
+        let mut style = Style {
+            flex_direction: FlexDirection::Column,
+            align_self: Some(AlignSelf::STRETCH),
+            align_items: self.style(column.layout, room).align_items,
+            ..self.style(LayoutSpec::default(), room)
+        };
+        style.margin.right = LengthPercentageAuto::length(side + gap);
+        style.min_size.height = Dimension::length(side);
+        self.boxed = Some((first.id, style));
         self.slot(node, "content", 1.0, Role::Text, room)?;
-        if is_read { Some(()) } else { self.dismiss(node, inside) }
+        let mut style = Style { position: Position::Absolute, ..Style::default() };
+        (style.inset.top, style.inset.right) = (LengthPercentageAuto::length(edge), LengthPercentageAuto::length(edge));
+        let corner = self.group(style, inside)?;
+        self.dismiss(node, corner)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::Viewport;
     use s4_rui::{MenuItem, Node, view};
 
-    use crate::{Key, view::testing::*};
+    use crate::{Key, layout::Layout, press::Does, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -92,6 +120,27 @@ mod tests {
         let closed = Used::new(|| page(popover(false))).layout;
         closed.draw(&mut app.kept);
         assert_eq!(app.kept.focus(), around(&closed, "Handle").target());
+    }
+
+    /// The × is beside the first in a popover's column, however much that says and however large it is, and what is below
+    /// is as wide as both.
+    #[test]
+    fn only_the_first_is_beside_the_cross() {
+        let long = "The handle of the long saw by the window is loose again".repeat(2);
+        let text = |says: &str| view::text(says);
+        // As wide as all, with something at its end.
+        let row = |_: &str| view::row().width_fraction(1.0).child(view::row().grow(1.0)).text("Saw").build();
+        let firsts: [(_, &dyn Fn(&str) -> Node<()>); 3] = [("Saw", &text), (&long, &text), ("Saw", &row)];
+        for (columns, (says, first)) in [40, 24].into_iter().flat_map(|columns| firsts.map(|first| (columns, first))) {
+            let content = view::column().child(first(says)).button("Mend it", ());
+            let popover = view::popover(view::button("Handle", ())).content(content).build();
+            let layout = Layout::new(&document(view::column().child(popover)), Viewport { columns, ..VIEWPORT });
+            let mut presses = layout.items.iter().filter(|item| item.press.is_some());
+            let cross = presses.find(|item| item.press.as_ref().unwrap().does == Does::Dismiss).unwrap().rect;
+            let [first, below] = [rect_of(&layout, says), around(&layout, "Mend it").rect];
+            assert!(first[1][0] < cross[0][0] && first[0][1] == cross[0][1], "{columns}: {first:?}, {cross:?}");
+            assert!(below[1][0] == cross[1][0] && below[0][1] >= cross[1][1], "{columns}: {below:?}, {cross:?}");
+        }
     }
 
     /// Escape dismisses the popover that the focus is in, or on the trigger of, or else the

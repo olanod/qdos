@@ -7,8 +7,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// What the app may ask for. An answer may take over a minute: the radio
-/// listens for some seconds, and each of three access points has 20 s to let us in.
+/// What the app may ask for. An answer may take minutes, some five at the worst: the radio listens for some
+/// seconds, and then each of three access points with WPA3, and of three with WPA2, has up to 30 s to let us in.
+/// Those that didn't answer are tried once more, after it has listened again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     /// Has the radio listen, for some seconds. Answered [`Networks`](crate::Reply::Networks).
