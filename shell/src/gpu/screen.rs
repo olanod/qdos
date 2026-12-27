@@ -8,23 +8,31 @@ use std::{array, f32::consts::SQRT_2, sync::Arc};
 
 use models::{Group, Material, Model, Screen};
 use panels::{CH, LINE_HEIGHT, Role, SOLID};
-use s4_conduit::s4_protocol::{NodeId, Viewport};
+use s4_conduit::{
+    s4_protocol::{NodeId, Viewport},
+    world::ACROSS,
+};
 use spatial::Matrix;
 
 use super::{Picture, Told, moves::Place, sway::About, world};
 use crate::scene::{BODY, Eye, Level, PIXEL, RADIUS, Stand, Went, multiply};
 
-/// How many `ch` of body text go across a view on a screen, and how many lines down at the most. With `MARGIN`, apps
-/// go by them too: [`models::screen_around`].
-const COLUMNS: u32 = 18;
+/// How many lines of body text go down a view on a screen at the most, with the fewest characters across: with more of
+/// these there are as many more.
 const ROWS: u32 = 24;
 /// The size of the largest, in text.
-pub(crate) const MOST: Viewport = Viewport { columns: COLUMNS, rows: ROWS, pixel_width: 0, pixel_height: 0 };
+pub(crate) const MOST: Viewport =
+    Viewport { columns: *ACROSS.end(), rows: rows(*ACROSS.end()), pixel_width: 0, pixel_height: 0 };
 /// How far behind the screen the view is, in the view's pixels.
 const IN: f32 = 16.0;
-/// How far it stays from the screen's edge, in these too: seen from 30° aside, it is not in the shade of that. What
-/// fills it up and down comes nearer to the round corners.
-const MARGIN: f32 = 20.0;
+/// How far, by its width, it stays from the screen's edge: seen from 30° aside, it is not in the shade of that. What
+/// fills it up and down comes nearer to the round corners. Apps go by it too: [`models::screen_around`].
+const MARGIN: f32 = 1.0 / 14.0;
+/// How many lines there are at the most with so many `columns`.
+const fn rows(columns: u32) -> u32 {
+    ROWS * columns / *ACROSS.start()
+}
+
 /// How far out of the view something stands, to how far it would on a panel: none stands out of the screen.
 const FLAT: f32 = 1.0 / 8.0;
 /// The colour of what is behind it.
@@ -48,11 +56,14 @@ pub struct Glass {
     axes: [[f32; 3]; 3],
     size: [f32; 2],
     radius: f32,
+    /// How many `ch` of body text go across the view.
+    columns: u32,
 }
 
 impl Glass {
-    /// The screen called `name` of this `model`, whose groups these are, if it has one with room for a line.
-    pub fn of(model: &Model, groups: &[Arc<Group>], name: &str) -> Option<Glass> {
+    /// The screen called `name` of this `model`, whose groups these are, if it has one with room for a line of so many
+    /// `columns`.
+    pub fn of(model: &Model, groups: &[Arc<Group>], name: &str, columns: u32) -> Option<Glass> {
         let nth = model.screens.iter().position(|screen| screen.name == name)?;
         let screen = &model.screens[nth];
         let on = |material| matches!(material, Material::Screen(n) if usize::from(n) == nth);
@@ -70,24 +81,28 @@ impl Glass {
         let out = array::from_fn(|n| right[(n + 1) % 3] * up[(n + 2) % 3] - right[(n + 2) % 3] * up[(n + 1) % 3]);
         let middle = array::from_fn(|n| screen.corner[n] + (screen.across[n] + screen.down[n]) / 2.0);
         let (part, axes) = (on().next()?.0.part.into(), [right, up, out]);
-        let glass = Glass { screen: nth as u8, part, middle, axes, size, radius };
+        let glass = Glass { screen: nth as u8, part, middle, axes, size, radius, columns };
         (glass.room().rows > 0).then_some(glass)
     }
 
     /// How large a view is that has all the room there is.
     pub fn room(&self) -> Viewport {
-        let (pixel, line) = (self.pixel(), LINE_HEIGHT * BODY);
-        let height = self.size[1] / pixel - 2.0 * MARGIN;
-        let rows = ((height / line) as u32).min(ROWS);
-        let (width, height) = (COLUMNS as f32 * CH * BODY, height.clamp(0.0, (rows + 1) as f32 * line));
-        Viewport { columns: COLUMNS, rows, pixel_width: width as u32, pixel_height: height as u32 }
+        let (width, line) = (self.width(), LINE_HEIGHT * BODY);
+        let height = self.size[1] / self.pixel() - 2.0 * MARGIN * width;
+        let rows = ((height / line) as u32).min(rows(self.columns));
+        let height = height.clamp(0.0, (rows + 1) as f32 * line);
+        Viewport { columns: self.columns, rows, pixel_width: width as u32, pixel_height: height as u32 }
+    }
+
+    fn width(&self) -> f32 {
+        self.columns as f32 * CH * BODY
     }
 
     /// The size of a pixel of the view on it: the view goes across from where the corners at its one side, so far from
     /// the edge, are half round, to there at the other.
     fn pixel(&self) -> f32 {
         let rounds = (2.0 - SQRT_2) * self.radius;
-        (self.size[0] - rounds) / (COLUMNS as f32 * CH * BODY + SQRT_2 * MARGIN)
+        (self.size[0] - rounds) / (self.width() * (1.0 + SQRT_2 * MARGIN))
     }
 }
 
@@ -432,7 +447,7 @@ pub(crate) mod tests {
 
     fn glass() -> Glass {
         let (model, groups) = board();
-        Glass::of(&model, &groups.map(Arc::new), "front").unwrap()
+        Glass::of(&model, &groups.map(Arc::new), "front", 18).unwrap()
     }
 
     fn small() -> Arc<Small> {
@@ -506,21 +521,27 @@ pub(crate) mod tests {
         assert!(room.rows as f32 * LINE_HEIGHT * BODY <= room.pixel_height as f32);
         let (mut model, groups) = board();
         let groups = groups.map(Arc::new);
-        assert_eq!(Glass::of(&model, &groups, "back"), None);
+        assert_eq!(Glass::of(&model, &groups, "back", 18), None);
         // One with no room for a line.
         model.screens[0].down = [0.0, -0.05, 0.0];
-        assert_eq!(Glass::of(&model, &groups, "front"), None);
+        assert_eq!(Glass::of(&model, &groups, "front", 18), None);
     }
 
-    /// A view has the size that an app made the screen around, to about a pixel, up to its most height.
+    /// A view has the size that an app made the screen around, to about a pixel, however many characters go across.
+    /// Twice as many are half as large.
     #[test]
     fn a_view_is_as_large_as_its_screen_was_made_for() {
         for (view, round) in [([0.4, 0.3], 0.0), ([0.4, 0.3], 0.1), ([1.05, 0.7], 0.06), ([0.2, 0.52], 0.02)] {
-            let glass = Glass { size: screen_around(view, round), radius: round, ..glass() };
-            let (room, pixel) = (glass.room(), glass.pixel());
-            let is = [room.pixel_width, room.pixel_height].map(|side| side as f32 * pixel);
-            assert!((0..2).all(|n| (is[n] - view[n]).abs() < 1.1 * pixel), "{is:?} {view:?}");
-            assert!((IN * pixel * 17.0 / view[0] - 1.0).abs() < 0.05);
+            let of = |columns| Glass { size: screen_around(view, round), radius: round, columns, ..glass() };
+            for columns in [18, 36] {
+                let (room, pixel) = (of(columns).room(), of(columns).pixel());
+                let is = [room.pixel_width, room.pixel_height].map(|side| side as f32 * pixel);
+                let as_said = |n: usize| (is[n] - view[n]).abs() < 1.1 * pixel;
+                assert!(as_said(0) && as_said(1), "{is:?} {view:?}");
+                assert_eq!(room.columns, columns);
+            }
+            assert!((IN * of(18).pixel() * 17.0 / view[0] - 1.0).abs() < 0.05);
+            assert!((of(36).pixel() * 2.0 / of(18).pixel() - 1.0).abs() < 1e-3);
         }
     }
 
