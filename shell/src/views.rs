@@ -6795,8 +6795,8 @@ pub(crate) mod tests {
     }
 
     /// Where an app's main menu has tabs, the shell's own opens inside of it, in place of the page and at the same
-    /// depth, whatever another app has open. An Escape there leads back to the page, and a select beside it is for the app too. It has a card of its
-    /// own once the app has no more room for it.
+    /// depth, whatever another app has open. An Escape there leads back to the page, and a select beside it is for the
+    /// app too. It has a card of its own once the app has no more room for it.
     #[test]
     fn the_menu_opens_inside_of_an_apps() {
         let mut views = Views::default();

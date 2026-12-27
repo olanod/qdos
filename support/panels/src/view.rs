@@ -223,8 +223,8 @@ impl View {
         &self.targets
     }
 
-    /// Where the room for the shell's own menu is, while that is open and has one ([`Layout::has_room`]) that is as wide
-    /// as it is to be.
+    /// Where the room for the shell's own menu is, while that is open and has one ([`Layout::has_room`]) that is as
+    /// wide as it is to be.
     pub fn room(&self) -> Option<Rect> {
         self.room
     }
