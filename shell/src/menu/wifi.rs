@@ -546,9 +546,7 @@ impl Wifi {
         }
         let field = view::field(password, |password| says(Message::Password(password))).on_submit(says(Message::Join));
         let field = if *shows { field } else { field.password() };
-        let field = view::identified(Id::root(PASSWORD), field.grow(1.0));
-        let show = view::button(if *shows { "Hide" } else { "Show" }, says(Message::Shows(!shows)));
-        let field = view::row().gap(1.0).align(CrossAlign::Center).child(field).child(show);
+        let field = view::identified(Id::root(PASSWORD), field);
         page = page.child(view::form_field(field).label(view::text("Password")));
         if *changed {
             let hidden = view::text("It hides its name").grow(1.0);
@@ -556,7 +554,8 @@ impl Wifi {
             page = page.child(view::row().align(CrossAlign::Center).child(hidden).child(switch));
         }
         let join = view::button("Join", says(Message::Join)).variant(ButtonVariant::Primary);
-        page = self.why(page).child(view::row().child(join));
+        let show = if *shows { "Hide" } else { "Show" };
+        page = self.why(page).child(view::row().gap(1.0).child(join).button(show, says(Message::Shows(!shows))));
         let title = network.as_ref().map_or("Another network".into(), |name| format!("Join {}", shown(name)));
         titled("joins", title, "", page)
     }

@@ -367,21 +367,21 @@ impl Page {
         if let Some(battery) = self.battery() {
             parts = parts.child(battery).child(view::separator());
         }
-        let button = |power, icon, [asks, does]: [&str; 2]| {
+        let button = |power, icon, [asks, again, does]: [&'static str; 3]| {
             let (says, variant) = match self.power {
-                Asks::Once(pressed, _) if pressed == power => ("Press again", ButtonVariant::Danger),
+                Asks::Once(pressed, _) if pressed == power => (again, ButtonVariant::Danger),
                 Asks::Twice(pressed) if pressed == power => (does, ButtonVariant::Secondary),
                 _ => (asks, ButtonVariant::Secondary),
             };
             let button = view::button(says, Message::Press(power)).variant(variant);
-            // Inside of an app's main menu there is no room for its sign, nor for the other one while it asks.
-            let steps_aside = self.inside && matches!(self.power, Asks::Once(pressed, _) if pressed != power);
+            // Inside of an app's main menu there is no room for its sign, and nowhere for the other one while it asks.
+            let steps_aside = matches!(self.power, Asks::Once(pressed, _) if pressed != power);
             let button = if self.inside { button } else { button.icon(icon) };
             // Each as wide whatever it says, so that none goes from where the user looks.
             (!steps_aside).then(|| view::keyed(asks, button.build().width_units(0.0).grow(1.0)))
         };
-        let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Restarting"]);
-        let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Stopping"]);
+        let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Press again to restart", "Restarting"]);
+        let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Press again to switch off", "Stopping"]);
         let power = restart.into_iter().chain(off).fold(view::row().gap(1.0), NodeBuilder::child);
         let parts = parts.child(power);
         Ok(if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts }.build())

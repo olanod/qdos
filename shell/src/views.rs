@@ -6805,7 +6805,7 @@ pub(crate) mod tests {
         let (shell, view) = pair(SocketType::SEQPACKET);
         views.connect("shed", shell, May { have_world: true, ..May::default() });
         let mut server = Server::new(view, Shed::default()).unwrap();
-        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|shown| !shown.is_on([-1.0; 2])));
+        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|shown| shown.has_main_menu));
         let server = RefCell::new(server);
         let wait = |views: &mut Views, done: &dyn Fn(&Views, &Shown) -> bool| {
             let since = Instant::now();
