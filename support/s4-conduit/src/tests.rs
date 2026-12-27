@@ -627,8 +627,8 @@ fn a_panel_stands_where_its_view_says() {
         let column = kind("s4.column", 1).unwrap();
         panel::of(&WidgetInstance { children: vec![stands], ..WidgetInstance::leaf(1, column) })
     };
-    let places = ["side", "top", "under"].map(|place| says(Value::Text(place.into())));
-    assert_eq!(places, [Some(Place::Side), Some(Place::Top), None]);
+    let places = ["side", "top", "bottom", "under"].map(|place| says(Value::Text(place.into())));
+    assert_eq!(places, [Some(Place::Side), Some(Place::Top), Some(Place::Bottom), None]);
     assert_eq!(says(Value::Bool(true)), None);
 }
 
