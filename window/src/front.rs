@@ -855,6 +855,11 @@ pub(crate) mod tests {
             };
             s4_rui::View::new(match self.place.map(|place| stands(place).unwrap()) {
                 // With nothing in the last two lines.
+                Some(stands) if self.place == Some(Place::Bottom) => {
+                    let rows = (0..4).map(|row| ListItem::new(format!("row {row}"))).collect();
+                    let rows = view::list(rows, std::convert::identity);
+                    view::column().child(view::column().grow(1.0)).child(rows).child(stands).build()
+                }
                 Some(stands) => {
                     view::column().child(page).child(view::column().height_units(2.0)).child(stands).build()
                 }
@@ -1235,18 +1240,22 @@ pub(crate) mod tests {
         assert_eq!(more, both.repeat(4) + &both[1..]);
     }
 
-    /// An app at the top or the bottom is clicked there, and the pointer goes past it where nothing is, as in the world.
+    /// An app at the top or the bottom is clicked there, and the pointer goes past it where nothing is, as in the
+    /// world.
     #[test]
     fn an_app_at_an_edge_is_used_there() {
         for (place, size) in ["top", "bottom"].into_iter().flat_map(|place| [(place, SIZE), (place, [400, 850])]) {
             let (mut front, _woken, _apps, [pressed]) = rows([place], size);
-            let top = front.look.sizes().top;
-            for (at, on) in [(row(1.0), true), ([row(1.0)[0], pixels(top)[1] - 5.0], false)] {
-                front.point(Some(seen(&front.look, size, 0, top, at)));
-                assert_eq!(front.pointed().is_some(), on, "{place} {size:?} {at:?}");
+            let panel = front.look.sizes().top;
+            // The second row at the top, the last but one of four at the bottom, and by the other edge.
+            let ([x, down], [_, high]) = (row(1.0), pixels(panel));
+            let (on, past, nth) = if place == "top" { (down, high - 5.0, 1) } else { (high - down, 5.0, 2) };
+            for (y, said) in [(on, Some(nth)), (past, None)] {
+                front.point(Some(seen(&front.look, size, 0, panel, [x, y])));
+                assert_eq!(front.pointed().is_some(), said.is_some(), "{place} {size:?} {y}");
                 front.press();
                 front.release();
-                assert_eq!(pressed.recv_timeout(if on { SOON } else { QUIET }).ok(), on.then_some(1));
+                assert_eq!(pressed.recv_timeout(if said.is_some() { SOON } else { QUIET }).ok(), said);
             }
         }
     }

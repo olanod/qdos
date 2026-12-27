@@ -761,11 +761,11 @@ impl Shown {
         gaze(orientation, steady, level.panel, level.size).filter(|aim| self.is_on(aim.gaze))
     }
 
-    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one at
-    /// the top or the bottom where nothing stands, unless something is open there, which a press beside it closes, or the
-    /// user holds a line, which goes with the look.
+    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one with no
+    /// surface of its own where nothing stands, unless something is open there, which a press beside it closes, or
+    /// the user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
-        let has_no_surface = matches!(self.place, Some(panel::Place::Top | panel::Place::Bottom));
+        let has_no_surface = self.place.is_some_and(panel::Place::is_clear);
         let is_clear = has_no_surface && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))

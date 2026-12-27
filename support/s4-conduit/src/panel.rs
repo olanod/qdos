@@ -45,7 +45,16 @@ pub enum Place {
     /// - In a window the panel ends at the lower edge.
     /// - On the glasses it begins 8° above what is straight ahead, and ends 11° below that, 1° within what an eye
     ///   sees.
+    ///
+    /// A toast is at the upper left there, off the bar.
     Bottom,
+}
+
+impl Place {
+    /// Whether the panel has no surface of its own there.
+    pub fn is_clear(self) -> bool {
+        matches!(self, Place::Top | Place::Bottom)
+    }
 }
 
 /// Has the panel of the app's view stand at this `place`, while this is a child of the root of the view. It

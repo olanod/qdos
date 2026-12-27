@@ -1650,8 +1650,8 @@ impl Viewer {
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let (place, size) = self.panel_of(client);
         let layout = Layout::kept(document, size, &self.kept);
-        let has_no_surface = matches!(place, Some(panel::Place::Top | panel::Place::Bottom));
-        let layout = if has_no_surface { layout.clear() } else { layout };
+        let layout = if place.is_some_and(panel::Place::is_clear) { layout.clear() } else { layout };
+        let layout = if place == Some(panel::Place::Bottom) { layout.toasts_at_top() } else { layout };
         let layout = if self.menu.is_some() { layout.over(MENU_ON) } else { layout };
         self.input(client, inputs.take()?, Instant::now())?;
         self.goes(place, size);

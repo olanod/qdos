@@ -4,7 +4,8 @@
 //!
 //! A panel at the side stands at the right of a wide window, and below in a high one; and one at the top or the
 //! bottom at that edge of any. The eye faces it as any other, but the picture is shifted, as by a lens, and so
-//! is that of the world, whose middle is that of what is free, or of the window behind a panel at the top or the bottom.
+//! is that of the world, whose middle is that of what is free, or of the window behind a panel at the top or the
+//! bottom.
 
 use std::{
     array,
@@ -25,7 +26,8 @@ const AROUND: [f32; 2] = [32.0, 76.0];
 /// The size of the panel below in a high window, and the least of one at the top or the bottom.
 const BELOW: Viewport = sized([600, 700]);
 /// What is free around the surface of a panel at the side, or between one at the top or the bottom of a wide window and
-/// that edge, of the window's height, and around one below, of its width; and how much of the height the latter takes at most.
+/// that edge, of the window's height, and around one below, of its width; and how much of the height the latter takes
+/// at most.
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
@@ -133,7 +135,8 @@ impl Look {
     }
 
     /// Where things are to show with the panel that the eye faces: all of it with what is `AROUND` it,
-    /// in the middle, or at the edge if it is at the top or the bottom; or if it is at the side, as large as it may be there.
+    /// in the middle, or at the edge if it is at the top or the bottom; or if it is at the side, as large as it may be
+    /// there.
     fn fitted(&self) -> Fit {
         let Fit { scale, middle, world } = self.fitted_in(self.clear());
         let [left, top, ..] = self.edges;
@@ -506,8 +509,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// In a high window one at the top goes down to where the marker is, in whole lines, as far as it may have text; in one that
-    /// is hardly higher than wide it is as large as the one below.
+    /// In a high window one at the top goes down to where the marker is, in whole lines, as far as it may have text; in
+    /// one that is hardly higher than wide it is as large as the one below.
     #[test]
     fn a_panel_at_the_top_reaches_down() {
         for (size, edges, least) in [([1116, 2484], [0.0, 110.0, 0.0, 61.0], 0.9), ([600, 1200], [0.0; 4], 0.88)] {
@@ -532,7 +535,8 @@ pub(crate) mod tests {
     }
 
     /// A panel that turns out to be for the side goes there bit by bit, and the world with it, and so
-    /// does one that goes on to the top, to the bottom, or back to the middle. One that is there has a new size at once, as a window does.
+    /// does one that goes on to the top, to the bottom, or back to the middle. One that is there has a new size at
+    /// once, as a window does.
     #[test]
     fn a_panel_goes_to_the_side_as_the_eye_turns() {
         let mut look = Look::new([1280, 800]);
