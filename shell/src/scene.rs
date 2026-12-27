@@ -32,7 +32,7 @@ use std::{
 use glasses::{NECK, Quat};
 use panels::{
     CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
-    SWING, TURN, Target, Uv, Way,
+    SWING, Swipe, TURN, Target, Uv, Way,
 };
 use s4_conduit::{
     panel,
@@ -432,6 +432,8 @@ pub struct Level {
     pub surfaces: Vec<(Rect, f32)>,
     /// Where what goes across in it shows, on the panel, and whether it has more to its left and to its right.
     pub across: Vec<(Rect, [bool; 2])>,
+    /// Where the app is told of swipes, and of which.
+    pub swipes: Vec<(Rect, Vec<Swipe>)>,
     /// How it goes counter to the head, if it does.
     pub(crate) counter: Option<Counter>,
 }
@@ -454,6 +456,7 @@ impl Level {
             pictures: Vec::new(),
             rounds: Vec::new(),
             across: Vec::new(),
+            swipes: Vec::new(),
             counter: None,
         }
     }
@@ -484,7 +487,9 @@ impl Level {
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
         let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
         let (rounds, across) = (level.rounds.clone(), level.across().collect());
-        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, ..Level::empty(panel, size) }
+        let swipes = level.swipes().map(|(rect, swipes)| (rect, swipes.to_vec())).collect();
+        let empty = Level::empty(panel, size);
+        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, swipes, ..empty }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -783,6 +788,17 @@ impl Shown {
     pub fn goes_across(&self, at: [f32; 2], way: Way) -> bool {
         let more = |[left, right]: [bool; 2]| if way == Way::Up { left } else { right };
         self.levels.iter().flat_map(|level| &level.across).any(|&(rect, has)| more(has) && within(rect, at))
+    }
+
+    /// Whether the app is told of this `swipe` where it begins `at` this point of its panel. One sideways is never for
+    /// what something that goes across is in: it is for that alone, also at its end or as all of it shows, so that it
+    /// does the same wherever that is by then.
+    pub fn is_swiped(&self, at: [f32; 2], swipe: Swipe) -> bool {
+        let is_on = |level: &&Level| level.surfaces.iter().any(|(rect, _)| within(*rect, at));
+        let Some(level) = self.levels.iter().rev().find(is_on) else { return false };
+        let is_sideways = matches!(swipe, Swipe::Left | Swipe::Right);
+        let goes_across = is_sideways && level.across.iter().any(|(rect, _)| within(*rect, at));
+        !goes_across && level.swipes.iter().any(|(rect, of)| within(*rect, at) && of.contains(&swipe))
     }
 
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels
