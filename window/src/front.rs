@@ -5,8 +5,8 @@
 //! from where nothing is to press, has that go on by a page instead, once.
 //!
 //! A finger presses as it is lifted, unless it went on from where it was put down: then what is under it goes
-//! along, as by a swipe. A field that it presses has keys on the screen. While it stays another may press too, each in
-//! its turn, as two thumbs type.
+//! along, as by a swipe. A field that it presses has keys on the screen, but on a phone, which has its own. While it
+//! stays another may press too, each in its turn, as two thumbs type.
 //!
 //! If its app is told of that, the world is pulled instead: along by a finger or the button from where no panel is; and
 //! nearer by two fingers that go apart, or the wheel where no panel is, or farther off the other way. The app hears of
@@ -34,6 +34,12 @@ use qdos_shell::{
 };
 use rustix::time::ClockId;
 use winit::event::TouchPhase;
+#[cfg(any(target_os = "android", test))]
+use {
+    panels::{Target, Written},
+    qdos_shell::views::Field,
+    std::task::Poll,
+};
 
 use crate::{look::Look, pull::Pulling};
 
@@ -457,7 +463,8 @@ impl Front {
             self.points(Some(from));
             self.is_behind(behind);
         }
-        self.select(Some(Keymap::default()));
+        // A phone has a keyboard of its own.
+        self.select((!cfg!(target_os = "android")).then(Keymap::default));
         (self.pulls, self.pressed) = (false, None);
         self.fingers[nth].does = Does::Nothing;
     }
@@ -581,6 +588,23 @@ impl Front {
     /// This was `typed` on the keyboard.
     pub fn typed(&mut self, typed: Typed) {
         self.views.typed(self.look.panel, typed);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// The field that the user types in, if they do and see it, once all that was typed is in it.
+    #[cfg(any(target_os = "android", test))]
+    pub fn field(&self) -> Poll<Option<Field>> {
+        if self.hidden { Poll::Ready(None) } else { self.views.field() }
+    }
+
+    /// Has a field hold what a phone's own keyboard made of it, as [`Views::edit`] says.
+    #[cfg(any(target_os = "android", test))]
+    pub fn edit(&mut self, panel: usize, target: Target, written: Option<(String, Written)>) -> bool {
+        self.views.edit(panel, target, written)
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -804,7 +828,7 @@ pub(crate) mod tests {
     /// The longest an app takes to start, or to answer.
     pub const SOON: Duration = Duration::from_secs(20);
     /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
-    const QUIET: Duration = Duration::from_millis(400);
+    pub const QUIET: Duration = Duration::from_millis(400);
 
     /// A clipboard with nothing in it.
     struct Empty;
@@ -1194,22 +1218,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// Two thumbs that type are each faster than the other is lifted: no letter is lost, and each is in its place.
-    #[test]
-    fn two_thumbs_type() {
+    /// A window with this `app` in a thread, until the window is gone, and what tells that it woke.
+    pub fn with_app(app: impl App + Send + 'static) -> (Front, Receiver<()>) {
         let (wake, woken) = channel();
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("line", shell, May::default());
-        let (tells, told) = channel();
-        // Until the window is gone.
+        front.connect("app", shell, May::default());
         thread::spawn(move || {
-            let mut server = Server::new(view, Line(String::new(), tells)).unwrap();
+            let mut server = Server::new(view, app).unwrap();
             while server.turn().is_ok_and(|turn| turn.is_continue()) {
                 thread::sleep(Duration::from_millis(1));
             }
         });
         rest(&mut front, &woken);
+        (front, woken)
+    }
+
+    /// Two thumbs that type are each faster than the other is lifted: no letter is lost, and each is in its place.
+    #[test]
+    fn two_thumbs_type() {
+        let (tells, told) = channel();
+        let (mut front, woken) = with_app(Line(String::new(), tells));
         let line = seen(&front.look, SIZE, 0, VIEWPORT, [200.0, row(0.0)[1]]);
         front.touch(0, TouchPhase::Started, line, 1.0);
         front.touch(0, TouchPhase::Ended, line, 1.0);

@@ -10,6 +10,13 @@ use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
 pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: bool) -> Vec<Typed> {
     let typed = |key| Typed::Key { key, repeat };
     let key = match key {
+        // Android names these by what they type.
+        Pressed::Character(c) if c == "\n" => &Pressed::Named(NamedKey::Enter),
+        Pressed::Character(c) if c == "\t" => &Pressed::Named(NamedKey::Tab),
+        Pressed::Character(c) if c == " " => &Pressed::Named(NamedKey::Space),
+        key => key,
+    };
+    let key = match key {
         Pressed::Character(letter) if held == ModifiersState::CONTROL => match letter.to_lowercase().as_str() {
             "a" => Key::All,
             "c" => Key::Copy,
@@ -79,6 +86,15 @@ mod tests {
         assert_eq!(pressed(Pressed::Dead(Some('´')), None, none, false), []);
         assert_eq!(pressed(Pressed::Named(NamedKey::F1), None, none, false), []);
         assert_eq!(typed("\u{8}a\u{7f}", none), [Key::Char('a')], "no control characters");
+    }
+
+    /// Android's Enter, Tab and Space are those keys, though it names them by what they type.
+    #[test]
+    fn a_key_may_be_named_by_what_it_types() {
+        let press = |typed: &str, held| pressed(Pressed::Character(typed.into()), Some(typed), held, false);
+        let keys = ["\n", "\t", " "].map(|typed| press(typed, ModifiersState::empty()));
+        assert_eq!(keys, [[Key::Enter], [Key::Tab], [Key::Space]]);
+        assert_eq!(press("\t", ModifiersState::SHIFT), [Key::BackTab]);
     }
 
     /// Ctrl's keys for a text are those of the letters typed, with caps lock too, and with no
