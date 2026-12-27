@@ -17,7 +17,8 @@ pub enum Request {
     /// Leaves the network that we are in, and joins this one: with `password`, which is kept once it
     /// has let us in, or else with the one that is kept. Answered `Ok` once we are in. An address may
     /// take a moment more: [`Connected`](crate::network::Event::Connected) tells. If it fails the
-    /// known networks are joined again.
+    /// known networks are joined again. Unless it fails at once, as with [`Failure::NoPassword`],
+    /// it ends the `Join` before if that is not answered yet, which is `Refused` then.
     ///
     /// Of a network that hides its name the user has to type that: then it is `hidden`, which is kept
     /// with the password until a `Forget`: to join it again without it changes nothing. The radio asks for
