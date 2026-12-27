@@ -37,7 +37,7 @@ impl Seen {
 const CALMS: Duration = Duration::from_millis(250);
 
 /// How long a world that follows takes: a few frames, so that it goes softly though its places come one by one.
-const FOLLOWS: Duration = Duration::from_millis(80);
+pub(super) const FOLLOWS: Duration = Duration::from_millis(80);
 
 /// How a world is seen now.
 #[derive(Default)]

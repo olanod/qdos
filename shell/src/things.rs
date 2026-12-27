@@ -486,7 +486,7 @@ mod tests {
         let old = model.files(&[&group]).unwrap();
         let new = files(Material::Metal);
         let named = |files: &[Vec<u8>], right: f32, clip: &str, again: u64| {
-            let plays = Plays { clip: Some(clip.into()), then: None, again };
+            let plays = Plays { clip: Some(clip.into()), then: None, again, at: None };
             world(vec![Named { plays, ..thing(7, files, right) }])
         };
         let plays = |things: &Things| {
