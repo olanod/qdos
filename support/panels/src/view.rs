@@ -67,7 +67,7 @@ pub const MARGIN: f32 = 24.0;
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 /// The same of one that is over another: that of what opens over the rest.
 const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
-const BORDER: f32 = 2.0;
+pub(crate) const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
 /// The radius from which on a ring is filled, whatever is behind it: its corners are in any case, up to their curve,

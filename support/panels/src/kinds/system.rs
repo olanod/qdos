@@ -40,7 +40,7 @@ pub fn opens_main_menu(event: &UiEvent) -> bool {
 impl Tree {
     /// The place, unless the shell has no menu of its own.
     pub(super) fn place_of_system(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Some(System { signs, .. }) = self.system else { return Some(()) };
+        let Some(signs) = self.signs() else { return Some(()) };
         let Metrics { ch, line, em, .. } = self.metrics;
         let [above, beside] = PADDING;
         let style = Style {
@@ -54,7 +54,6 @@ impl Tree {
             ..Item::new(Some(node.id), What::Box(Surface { radius: above * line, ..PLATE }))
         };
         let inside = self.add(place, style, at)?;
-        let signs: Vec<_> = signs.into_iter().flatten().filter_map(|sign| icons::named(sign.name())).collect();
         // One alone is as large as an icon that heads a card, in as high a line. More have room beside each other.
         let side = if signs.len() > 1 { TITLE } else { HEADING } * em;
         let mut style = Style { align_items: Some(AlignItems::CENTER), ..Style::default() };
@@ -64,6 +63,26 @@ impl Tree {
         signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, Role::Text), side, row))?;
         let name = self.text(NAME, SMALL * em, Role::Muted);
         self.part(name, inside)
+    }
+
+    /// The place among the tabs of a popover (`tabbed`), set by `style`: its signs alone, as muted as theirs.
+    pub(super) fn system_in_strip(&mut self, node: &WidgetInstance, mut style: Style, at: At) -> Option<()> {
+        let Some(signs) = self.signs() else { return Some(()) };
+        let em = self.metrics.em;
+        style.gap.width = LengthPercentage::length(ICON_GAP * em);
+        let press = Press::new(node.id, Part::Whole, Does::System);
+        let inside = self.add(Item { press: Some(press), ..Item::new(Some(node.id), ROOM) }, style, at)?;
+        let side = match signs.len() {
+            0 | 1 => HEADING,
+            2 => TITLE,
+            _ => SMALL,
+        };
+        signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, Role::Muted), side * em, inside))
+    }
+
+    /// The signs of what is so, if the shell has a menu of its own.
+    fn signs(&self) -> Option<Vec<crate::Icon>> {
+        Some(self.system?.signs.into_iter().flatten().filter_map(|sign| icons::named(sign.name())).collect())
     }
 
     /// Adds the dot to `node`, whose first item is `item`, if it is the button of the main menu and something needs
@@ -105,7 +124,7 @@ impl View {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use s4_protocol::{Document, Route};
     use s4_rui::{Command, Node, extension, view};
 
@@ -125,7 +144,7 @@ mod tests {
     }
 
     /// `root` laid out as the system is so.
-    fn of(root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
+    pub(crate) fn of(root: impl Into<Node<()>>, system: Option<System>) -> (Layout, Kept) {
         let mut kept = Kept::default();
         system.into_iter().for_each(|system| kept.shows_system(system));
         // Without S4's look at it, which takes the place only from an app that it is offered.

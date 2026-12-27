@@ -2,6 +2,7 @@ use std::{
     iter,
     ops::ControlFlow,
     os::fd::OwnedFd,
+    slice,
     sync::mpsc::{Receiver, Sender, channel},
     thread,
     time::Duration,
@@ -24,7 +25,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 
 use super::*;
 use crate::{
-    panel::{Place, main_menu, stands, system},
+    panel::{Place, main_menu, stands, system, tab, tabbed},
     world::{Body, Move, Plays, Pull, Seen, TIMES, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
 };
 
@@ -626,7 +627,7 @@ fn a_panel_stands_where_its_view_says() {
     }
     let says = |place: Value| {
         let place = vec![("place".to_string(), place)].into();
-        let stands = WidgetInstance { props: place, ..WidgetInstance::leaf(2, panel::kind().unwrap()) };
+        let stands = WidgetInstance { props: place, ..WidgetInstance::leaf(2, kind("qdos.stands", 1).unwrap()) };
         let column = kind("s4.column", 1).unwrap();
         panel::of(&WidgetInstance { children: vec![stands], ..WidgetInstance::leaf(1, column) })
     };
@@ -643,13 +644,15 @@ impl App for Opens {
 
     fn view(&self, _context: &ViewContext) -> View<()> {
         let button = main_menu(view::button("Garden", ()), ()).unwrap();
-        View::new(view::column().child(button).child(system().unwrap()).text("Beans"))
+        let menu = tabbed(view::text("Beans"), [tab(view::text("Beds"), "Beds", true, ()), system().unwrap().into()]);
+        View::new(view::popover(button).content(menu.unwrap()))
     }
 
     fn update(&mut self, _opens: (), _cx: &mut Cx<()>) {}
 }
 
-/// The place for the shell's own menu is in the view only if the shell offers one: the rest is as it would be.
+/// The place for the shell's own menu is in the view only if the shell offers one: the rest is as it would be. Tabs are
+/// taken as such in any case.
 #[test]
 fn the_shells_menu_has_a_place_if_it_is_offered() {
     let views = [true, false].map(|system| {
@@ -661,9 +664,15 @@ fn the_shells_menu_has_a_place_if_it_is_offered() {
         client.documents().document().unwrap().root.children.clone()
     });
     let [offered, not] = &views;
-    let [button, place, text] = &offered[..] else { panic!("{offered:?}") };
+    let [[page, tabs, says], [same, fewer, says_too]] = [offered, not].map(|children| match &children[..] {
+        [_, content] => <&[WidgetInstance; 3]>::try_from(&content.children[..]).unwrap(),
+        _ => panic!("{children:?}"),
+    });
+    assert_eq!([page, says], [same, says_too]);
+    assert_eq!(says.kind, kind("qdos.tabbed", 1).unwrap());
+    let [beds, place] = &tabs.children[..] else { panic!("{tabs:?}") };
     assert_eq!(Some(&place.kind), panel::system_kind().as_ref());
-    assert_eq!(not[..], [button.clone(), text.clone()]);
+    assert_eq!(fewer.children, slice::from_ref(beds));
 }
 
 /// A world is there as an app's view says so and only if the app may have one: without it the view is as

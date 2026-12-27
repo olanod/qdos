@@ -275,7 +275,7 @@ impl Page {
         let wifi = match self.wifi.is_connected() {
             Some(false) => Icon::WifiOff,
             Some(true) => Icon::Wifi,
-            None => Icon::Settings,
+            None => Icon::Power,
         };
         let microphone = (self.listens() == Some(false)).then_some(Icon::MicrophoneOff);
         [Some(wifi), self.sound.is_muted().then_some(Icon::SoundOff), microphone]
@@ -292,7 +292,7 @@ impl Page {
         let mut signs = view::row().gap(0.75).align(CrossAlign::Center);
         for icon in self.signs().into_iter().flatten() {
             let sign = view::text("").icon(icon);
-            let is_well = matches!(icon, Icon::Wifi | Icon::Settings);
+            let is_well = matches!(icon, Icon::Wifi | Icon::Power);
             signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
@@ -523,7 +523,7 @@ mod tests {
             told(&mut page, Message::Look);
             told(&mut page, message);
             let System { signs, needs_notice } = page.menu.system();
-            (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Settings)), needs_notice)
+            (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Power)), needs_notice)
         };
         let muted = |is| Some(qdos::sound::Event::Muted(is).into());
         assert_eq!(hears(None, Message::Look, false), ([false; 3], false));

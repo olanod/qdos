@@ -1,14 +1,14 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
 //! take it away; and a tooltip's while the focus is on the trigger. The × is beside the first
-//! of what a column has in it, and the rest is as wide as the popover.
+//! of what a column has in it, and the rest is as wide as the popover. One with tabs has none (`tabbed`).
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
 use taffy::{
     AlignSelf, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style,
 };
 
-use super::{Props, looks::*};
+use super::{Props, looks::*, tabbed};
 use crate::{
     Role,
     layout::{At, Item, Tree},
@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// How wide what is in one is at most, in `ch`.
-const WIDE: f32 = 36.0;
+pub(super) const WIDE: f32 = 36.0;
 
 impl Tree {
     pub(super) fn popover(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -32,10 +32,11 @@ impl Tree {
     fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<()> {
         let trigger = self.add(Item::new(Some(node.id), ROOM), at.hug(self.style(node.layout, at)), at)?;
         self.slot(node, "trigger", at.size, at.role, trigger)?;
-        if node.child_in("content").is_none() {
-            return Some(());
-        }
+        let Some(content) = node.child_in("content") else { return Some(()) };
         let is_read = shows == While::Focused;
+        if let Some(parts) = tabbed::of(content).filter(|_| !is_read) {
+            return self.tabbed(node, parts, trigger);
+        }
         let padding = if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING };
         let (what, mut style) = self.over(padding);
         let gap = BESIDE * self.metrics.ch;

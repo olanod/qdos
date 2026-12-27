@@ -68,7 +68,7 @@ use crate::{
     Kept, Layout, Part, Target, View, Way,
     kept::Given,
     layout::{Field, Holds, Item, first},
-    over::Over,
+    over::{Over, While},
     press::{Does, Press},
     typing::{Said, Written},
 };
@@ -353,20 +353,27 @@ impl Layout {
 
     /// What an Escape presses, once nothing of the view's own is left to end: what takes a part of the app's away,
     /// or else what goes back, the front one of those that show and can be pressed.
-    fn back(&self, view: &View, kept: &Kept) -> Option<&Press> {
+    fn back(&self, view: &View, kept: &Kept) -> Option<Press> {
         self.dismissed(kept).or_else(|| {
             let backs: Vec<_> = self.presses(kept).into_iter().filter(|press| press.goes_back()).collect();
             let mut front = view.targets().iter().rev().filter(|(_, shown)| shown.is_some());
-            front.find_map(|(target, _)| backs.iter().copied().find(|press| press.target == *target))
+            front.find_map(|(target, _)| backs.iter().copied().find(|press| press.target == *target)).cloned()
         })
     }
 
     /// What asks the app to take away what the focus is in, or else the last that can be.
-    fn dismissed(&self, kept: &Kept) -> Option<&Press> {
-        let mut can = self.presses(kept).into_iter().filter(|press| press.does == Does::Dismiss);
+    fn dismissed(&self, kept: &Kept) -> Option<Press> {
+        let live = self.live(&self.stands(kept).0);
+        // By its ×, or without one, as of a popover with tabs.
+        let mut can = live.into_iter().filter_map(|(_, item)| match (&item.press, item.over) {
+            (Some(press), _) if press.does == Does::Dismiss => Some(press.target.node),
+            (_, Some(Over::Beside(While::There))) => item.node,
+            _ => None,
+        });
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let mut around = focus.into_iter().flat_map(|at| self.around(at)).filter_map(|item| item.node);
-        around.find_map(|node| can.clone().find(|press| press.target.node == node)).or_else(|| can.next_back())
+        let node = around.find(|node| can.clone().any(|can| can == *node)).or_else(|| can.next_back())?;
+        Some(Press::new(node, Part::Whole, Does::Dismiss))
     }
 
     /// Does what `press`, on which the focus is, does, and closes what was open, or opens what

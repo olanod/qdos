@@ -2,7 +2,7 @@
 //! S4 has no words for that, so these are qdos's own.
 
 use s4_protocol::{TypeRef, Value, WidgetInstance};
-use s4_rui::{BuildError, Command, Node, NodeBuilder, extension};
+use s4_rui::{BuildError, Command, Node, NodeBuilder, extension, view};
 
 const STANDS: &str = "qdos.stands";
 const MAJOR: u16 = 1;
@@ -13,6 +13,7 @@ const BOTTOM: &str = "bottom";
 /// The command that goes back, as the shell knows it.
 const BACK: &str = "qdos.back";
 const SYSTEM: &str = "qdos.system";
+const TABBED: &str = "qdos.tabbed";
 /// The command that opens the app's main menu, as the shell knows it.
 const MAIN_MENU: &str = "qdos.menu";
 
@@ -119,7 +120,8 @@ pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
 /// neither.
 ///
 /// It looks as a card to press, with signs over a word, "System", and is as large as those, unless the app gives it a
-/// size: at least 8 units wide and 3 high, or they stick out. Where the shell has no such menu, as on a phone, it is
+/// size: at least 8 units wide and 3 high, or they stick out. Among the [tabs](tabbed) of a popover it is as those, its
+/// signs alone. Where the shell has no such menu, as on a phone, it is
 /// taken out, and leaves no room.
 ///
 /// ```
@@ -144,6 +146,47 @@ pub fn system<M>() -> Result<NodeBuilder<M>, BuildError> {
     Ok(extension::node(SYSTEM, MAJOR)?.optional())
 }
 
+/// What a popover holds that has tabs at its edge: the `page` of the open one, and the `tabs`, each a [`tab`] or the
+/// [place](system) for the shell's own menu.
+///
+/// The tabs are a strip down the popover's right edge, darker than the page, their signs alone and at its lower end. It is
+/// 5.3 units wide, and beside the page there are 2 lines of room in all, the borders with them. The popover has no ×: a
+/// press on what opened it is to close it, and an Escape still tells its `on_dismiss`. Where it is above what opened it,
+/// as over a bar, its tabs stay where they are however high each page is.
+///
+/// ```
+/// use s4_conduit::{
+///     panel::{system, tab, tabbed},
+///     s4_rui::{BuildError, Icon, Node, view},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Menu,
+///     Tab(bool),
+/// }
+///
+/// fn menu(has_tools: bool) -> Result<Node<Message>, BuildError> {
+///     let beds = tab(view::text("").icon(Icon::Map), "Beds", !has_tools, Message::Tab(false));
+///     let tools = tab(view::text("").icon(Icon::Settings), "Tools", has_tools, Message::Tab(true));
+///     let page = view::text(if has_tools { "A saw" } else { "Beans" });
+///     let menu = view::popover(view::button("Garden", Message::Menu)).on_dismiss(Message::Menu);
+///     Ok(menu.content(tabbed(page, [beds, tools, system()?.into()])?).build())
+/// }
+/// ```
+pub fn tabbed<M>(page: impl Into<Node<M>>, tabs: impl IntoIterator<Item = Node<M>>) -> Result<Node<M>, BuildError> {
+    let tabs = tabs.into_iter().fold(view::column(), NodeBuilder::child);
+    let says = extension::node(TABBED, MAJOR)?.optional();
+    Ok(view::row().child(page).child(tabs).child(says).build())
+}
+
+/// One of the [tabs](tabbed) of a popover, whose press tells the app this `message`: its `sign`, an icon or a picture, and
+/// its `name`, which only who can't see the sign is told. An icon has the colour of the open tab or of the others by
+/// itself.
+pub fn tab<M>(sign: impl Into<Node<M>>, name: impl Into<String>, is_open: bool, message: M) -> Node<M> {
+    view::column().child(sign).on_press(name, message).selected(is_open).build()
+}
+
 /// Has a press of this `button` open the app's main menu, which has the [place](system) for the shell's own: the app is
 /// told this `message`. While the button shows on the panel that the user faces, the shell leaves out its own sign, and
 /// has a dot on the button as something of the system's needs notice. If no place shows within 2 s of a press, its sign
@@ -152,9 +195,9 @@ pub fn main_menu<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
     button.into().command(Command::new(MAIN_MENU, "Menu", message)?)?.invoke(MAIN_MENU)
 }
 
-/// Its kind, for both sides to say that they speak it.
-pub(crate) fn kind() -> Option<TypeRef> {
-    crate::kind(STANDS, MAJOR)
+/// The kinds that any shell takes, for both sides to say that they speak them.
+pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
+    [STANDS, TABBED].into_iter().filter_map(|name| crate::kind(name, MAJOR))
 }
 
 /// That of the place for the shell's own menu.
