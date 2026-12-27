@@ -81,6 +81,10 @@ impl Tree {
         if self.too_deep(at) {
             return Some(());
         }
+        let at = match self.boxed.take_if(|(boxed, _)| *boxed == node.id) {
+            Some((_, style)) => self.group(style, at)?,
+            None => at,
+        };
         let at = at.zoned(node);
         let item = self.items();
         self.kind(node, at)?;
