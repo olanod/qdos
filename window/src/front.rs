@@ -992,6 +992,19 @@ pub(crate) mod tests {
         frames
     }
 
+    /// Draws so until the window `is` so, however long a busy machine takes for it.
+    #[track_caller]
+    fn until(front: &mut Front, woken: &Receiver<()>, is: impl Fn(&Front) -> bool) {
+        let deadline = Instant::now() + SOON;
+        loop {
+            rest(front, woken);
+            if is(front) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "not done in time");
+        }
+    }
+
     /// How far down the panel the middle of the `nth` row that shows is.
     fn row(nth: f32) -> [f32; 2] {
         [200.0, (2.0 * nth + 1.0) * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32]
@@ -1002,6 +1015,19 @@ pub(crate) mod tests {
         front.point(Some(seen(&front.look, size, panel, VIEWPORT, at)));
         front.press();
         front.release();
+    }
+
+    /// How much is written on `panel`.
+    fn written(front: &Front, panel: usize) -> usize {
+        front.open[panel].as_ref().unwrap().levels.iter().map(|level| level.ink.len()).sum()
+    }
+
+    /// Presses the `nth` row on `panel`, in a window of `size`, until its page, of far less, is in the list's place.
+    #[track_caller]
+    fn turn_to(front: &mut Front, woken: &Receiver<()>, size: [u32; 2], panel: usize, nth: f32) {
+        let list = written(front, panel);
+        click(front, size, panel, row(nth));
+        until(front, woken, |front| written(front, panel) < list / 2);
     }
 
     /// An app in a process of its own is used by the mouse and the keys: a click presses what
@@ -1075,8 +1101,9 @@ pub(crate) mod tests {
                 check(&mut front, 2);
             }
             front.point(Some(there(&front, at)));
+            let swipes = Instant::now();
             front.swipe([-90.0, 0.0]);
-            assert!(front.held > Instant::now(), "the ring, beside the cards and at the last");
+            assert!(front.held >= swipes + HELD, "the ring, beside the cards and at the last");
             check(&mut front, card);
         }
     }
@@ -1218,23 +1245,20 @@ pub(crate) mod tests {
     #[test]
     fn a_finger_has_keys_to_type_by() {
         let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
-        click(&mut front, SIZE, 0, row(9.0));
+        turn_to(&mut front, &woken, SIZE, 0, 9.0);
         assert_eq!(pressed.recv_timeout(SOON), Ok(9));
-        rest(&mut front, &woken);
-        let ink =
-            |front: &Front| front.open[0].as_ref().unwrap().levels.iter().map(|level| level.ink.len()).sum::<usize>();
         let at = [200.0, row(0.0)[1]];
         click(&mut front, SIZE, 0, at);
         rest(&mut front, &woken);
-        let clicked = ink(&front);
+        let clicked = written(&front, 0);
         let at = seen(&front.look, SIZE, 0, VIEWPORT, at);
         front.touch(0, TouchPhase::Started, at, 1.0);
         front.touch(0, TouchPhase::Ended, at, 1.0);
-        rest(&mut front, &woken);
-        assert!(ink(&front) > clicked + 4 * 26, "a key for each letter");
+        // A key for each letter.
+        until(&mut front, &woken, |front| written(front, 0) > clicked + 4 * 26);
         assert!(front.back(), "it ends the typing");
-        rest(&mut front, &woken);
-        assert!(ink(&front) <= clicked && !front.back());
+        until(&mut front, &woken, |front| written(front, 0) <= clicked);
+        assert!(!front.back());
     }
 
     /// A field alone, that tells what is in it.
@@ -1259,13 +1283,16 @@ pub(crate) mod tests {
         let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
         let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
         front.connect("app", shell, May::default());
+        let ink = |front: &Front| front.open[0].as_ref().map(|shown| shown.levels[0].ink.clone());
+        front.due(None);
+        let starting = ink(&front);
         thread::spawn(move || {
             let mut server = Server::new(view, app).unwrap();
             while server.turn().is_ok_and(|turn| turn.is_continue()) {
                 thread::sleep(Duration::from_millis(1));
             }
         });
-        rest(&mut front, &woken);
+        until(&mut front, &woken, |front| ink(front) != starting);
         (front, woken)
     }
 
@@ -1334,9 +1361,8 @@ pub(crate) mod tests {
         let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
         for (size, nth) in [(SIZE, 1), (HIGH, 2), (SIZE, 4)] {
             front.resize(size, [0.0; 4]);
-            rest(&mut front, &woken);
             let side = front.look.sizes().side;
-            assert_eq!(front.open[0].as_ref().and_then(Shown::size), Some(side));
+            until(&mut front, &woken, |front| front.open[0].as_ref().and_then(Shown::size) == Some(side));
             assert!(front.seen()[beside].is_none(), "{size:?}");
             front.point(Some(seen(&front.look, size, 0, side, row(nth as f32))));
             front.press();
@@ -1466,7 +1492,7 @@ pub(crate) mod tests {
         let now = Instant::now();
         assert!(front.close(now, |_| true), "no app has anything to settle");
         let beside = (1..PANELS).find(|&panel| front.open[panel].is_some()).unwrap();
-        click(&mut front, WIDE, beside, row(5.0));
+        turn_to(&mut front, &woken, WIDE, beside, 5.0);
         assert_eq!(pressed.recv_timeout(SOON), Ok(5));
         click(&mut front, WIDE, 0, row(1.0));
         rest(&mut front, &woken);
@@ -1488,8 +1514,7 @@ pub(crate) mod tests {
         for panel in [aside, 0] {
             front.look.panel = panel;
             draw(&mut front);
-            click(&mut front, SIZE, panel, row(5.0));
-            rest(&mut front, &woken);
+            turn_to(&mut front, &woken, SIZE, panel, 5.0);
         }
         let now = Instant::now();
         let closes = [0, 1, 2, 3].map(|seconds| {
@@ -1588,19 +1613,16 @@ pub(crate) mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
         });
-        let deadline = Instant::now() + SOON;
-        while front.world().is_none() || front.look.shifts()[1] == [0.0; 2] {
-            assert!(Instant::now() < deadline, "it shows");
-            rest(&mut front, &woken);
-        }
+        until(&mut front, &woken, |front| front.world().is_some() && front.look.shifts()[1] != [0.0; 2]);
         (front, woken, told)
     }
 
-    /// What the app hears until a while after the last of it.
-    fn hears(front: &mut Front, told: &Receiver<Told>) -> Vec<Told> {
-        let mut heard = Vec::new();
-        let mut last = Instant::now();
-        while last.elapsed() < QUIET {
+    /// What the app hears until a while after the last of it, for which that `is_all`, however long a busy machine
+    /// takes for it.
+    fn hears(front: &mut Front, told: &Receiver<Told>, is_all: impl Fn(&[Told]) -> bool) -> Vec<Told> {
+        let (mut heard, start) = (Vec::new(), Instant::now());
+        let mut last = start;
+        while last.elapsed() < QUIET || !is_all(&heard) && start.elapsed() < SOON {
             front.due(None);
             if let Ok(more) = told.recv_timeout(Duration::from_millis(5)) {
                 heard.push(more);
@@ -1611,6 +1633,16 @@ pub(crate) mod tests {
     }
 
     const RESTS: Told = Told::Pull(Pull { by: Move { right: 0.0, up: 0.0, nearer: 0.0 }, speed: None });
+
+    /// Whether it `heard` last that a finger or the button is there.
+    fn is_there(heard: &[Told]) -> bool {
+        heard.last() == Some(&RESTS)
+    }
+
+    /// Whether it `heard` last that a pull ended.
+    fn is_over(heard: &[Told]) -> bool {
+        matches!(heard.last(), Some(Told::Pull(Pull { speed: Some(_), .. })))
+    }
 
     /// How it hears that a pull ended: as far as that, and as fast.
     fn ended(heard: &[Told]) -> ([f32; 3], [f32; 3]) {
@@ -1635,25 +1667,24 @@ pub(crate) mod tests {
                 front.wheel(lines / 2.0);
                 front.due(None);
                 front.wheel(lines / 2.0);
-                let heard = hears(&mut front, &told);
                 if asks {
-                    assert_eq!(ended(&heard), ([0.0, 0.0, nearer], [0.0; 3]));
+                    assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0, 0.0, nearer], [0.0; 3]));
                     // The button's is another.
                     front.wheel(lines);
                     front.due(None);
                     front.press();
-                    let heard = hears(&mut front, &told);
+                    let heard = hears(&mut front, &told, is_there);
                     let (last, wheel) = heard.split_last().unwrap();
                     assert_eq!((*last, ended(wheel)), (RESTS, ([0.0, 0.0, nearer], [0.0; 3])));
                     front.release();
-                    assert_eq!(ended(&hears(&mut front, &told)), ([0.0; 3], [0.0; 3]));
+                    assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0; 3], [0.0; 3]));
                 } else {
-                    assert_eq!(heard, []);
+                    assert_eq!(hears(&mut front, &told, |_| true), []);
                 }
             }
             front.point(Some(ON_LIST));
             front.wheel(3.0);
-            assert_eq!(hears(&mut front, &told), []);
+            assert_eq!(hears(&mut front, &told, |_| true), []);
         }
     }
 
@@ -1668,9 +1699,9 @@ pub(crate) mod tests {
         front.touch(2, Started, [x, y + 100.0], 1.0);
         front.touch(2, Moved, [x, y + 200.0], 1.0);
         front.touch(2, Ended, [x, y + 200.0], 1.0);
-        assert_eq!(hears(&mut front, &told), []);
+        assert_eq!(hears(&mut front, &told, |_| true), []);
         front.touch(1, Ended, [x, y], 1.0);
-        assert!(matches!(hears(&mut front, &told)[..], [Told::Row(_)]));
+        assert!(matches!(hears(&mut front, &told, |heard| !heard.is_empty())[..], [Told::Row(_)]));
 
         let (mut front, _woken, told) = beside(true);
         for (last, is_held, goes_on) in [(Ended, false, true), (Ended, true, false), (Cancelled, false, false)] {
@@ -1690,7 +1721,7 @@ pub(crate) mod tests {
             front.touch(1, Moved, [x, y + 100.0], 1.0);
             front.touch(1, Ended, [x, y + 100.0], 1.0);
             front.touch(3, Ended, [x, y + 500.0], 1.0);
-            let (by, speed) = ended(&hears(&mut front, &told));
+            let (by, speed) = ended(&hears(&mut front, &told, is_over));
             assert!(by[..2] == [0.0; 2] && (by[2] - 1.0).abs() < 1e-3, "{by:?}");
             assert_eq!((speed[2] > 0.0, speed[2] == 0.0), (goes_on, !goes_on), "{speed:?}");
         }
@@ -1702,7 +1733,7 @@ pub(crate) mod tests {
             for id in lifted {
                 front.touch(id, Ended, [x, y + if id == 1 { 0.0 } else { 100.0 }], 1.0);
             }
-            let heard = hears(&mut front, &told);
+            let heard = hears(&mut front, &told, |heard| heard.len() > 1);
             assert!(matches!(heard[..], [Told::Row(one), Told::Row(other)] if one < other), "{heard:?}");
         }
         // The world rests as long as either of two is on it, and no longer than those: a third is on the list.
@@ -1711,11 +1742,11 @@ pub(crate) mod tests {
             front.touch(id, Started, at, 1.0);
         }
         front.touch(1, Cancelled, [x, y], 1.0);
-        assert_eq!(hears(&mut front, &told), [RESTS]);
+        assert_eq!(hears(&mut front, &told, is_there), [RESTS]);
         front.touch(2, Cancelled, [x, y + 100.0], 1.0);
-        assert_eq!(ended(&hears(&mut front, &told)), ([0.0; 3], [0.0; 3]));
+        assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0; 3], [0.0; 3]));
         front.touch(3, Cancelled, ON_LIST, 1.0);
-        assert_eq!(hears(&mut front, &told), []);
+        assert_eq!(hears(&mut front, &told, |_| true), []);
     }
 
     /// A finger, or the button, pulls the world along from where no panel is, over a list too, and turns no ring, nor
@@ -1745,9 +1776,9 @@ pub(crate) mod tests {
             };
             moves(&mut front, Started, 0.0, 0.0);
             moves(&mut front, Moved, 5.0, 0.0);
-            assert_eq!(hears(&mut front, &told), [RESTS]);
+            assert_eq!(hears(&mut front, &told, is_there), [RESTS]);
             moves(&mut front, Ended, 5.0, 0.0);
-            assert_eq!(ended(&hears(&mut front, &told)), ([0.0; 3], [0.0; 3]));
+            assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0; 3], [0.0; 3]));
             moves(&mut front, Started, 0.0, 0.0);
             for part in 1..=8 {
                 moves(&mut front, Moved, 75.0 * part as f32, 25.0 * part as f32);
@@ -1760,7 +1791,7 @@ pub(crate) mod tests {
             assert_eq!(front.pointer, front.mouse);
             assert_eq!(front.mouse, is_button.then_some([x + 600.0, y + 200.0]));
             front.point(None);
-            let (went, speed) = ended(&hears(&mut front, &told));
+            let (went, speed) = ended(&hears(&mut front, &told, is_over));
             assert!(near(went, by) && speed[0] > 0.0 && speed[1] < 0.0, "{went:?} {speed:?}");
         }
         // The button is let go of out of the window.
@@ -1769,26 +1800,26 @@ pub(crate) mod tests {
         front.point(Some([x + 600.0, y + 200.0]));
         front.point(None);
         front.release();
-        assert!(near(ended(&hears(&mut front, &told)).0, by) && front.pointer.is_none());
+        assert!(near(ended(&hears(&mut front, &told, is_over)).0, by) && front.pointer.is_none());
         front.touch(1, Started, [x, y], 1.0);
         front.touch(1, Moved, [x + 600.0, y + 200.0], 1.0);
         front.touch(2, Started, [x + 600.0, y + 300.0], 1.0);
         front.touch(2, Moved, [x + 600.0, y + 400.0], 1.0);
         front.touch(1, Cancelled, [x + 600.0, y + 200.0], 1.0);
         front.touch(2, Cancelled, [x + 600.0, y + 400.0], 1.0);
-        let (went, speed) = ended(&hears(&mut front, &told));
+        let (went, speed) = ended(&hears(&mut front, &told, is_over));
         assert!(near(went, [by[0], by[1], 1.0]) && speed == [0.0; 3], "{went:?} {speed:?}");
         // From a list it is that which moves.
         front.touch(1, Started, ON_LIST, 1.0);
         front.touch(1, Moved, IN_WORLD, 1.0);
         front.touch(1, Ended, IN_WORLD, 1.0);
-        assert_eq!(hears(&mut front, &told), []);
+        assert_eq!(hears(&mut front, &told, |_| true), []);
         // And the ring turns where the app doesn't ask.
         let (mut front, _woken, told) = beside(false);
         front.touch(1, Started, [x, y], 1.0);
         front.touch(1, Moved, [x + 600.0, y + 200.0], 1.0);
         assert!(front.look != look);
-        assert_eq!(hears(&mut front, &told), []);
+        assert_eq!(hears(&mut front, &told, |_| true), []);
     }
 
     /// An app that says the same all along, with a world or without, as it was told last.
@@ -1871,19 +1902,8 @@ pub(crate) mod tests {
     /// it back, and one on the panel sets it: so the app is told only of the second.
     #[test]
     fn a_click_beside_the_panel_puts_a_line_back() {
-        let (wake, woken) = channel();
-        let mut front = Front::new(SIZE, false, move || _ = wake.send(()), Empty);
-        let (shell, view) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        front.connect("garden", shell, May::default());
         let (tell, told) = channel();
-        // Until the window is gone.
-        thread::spawn(move || {
-            let mut server = Server::new(view, Halves(tell)).unwrap();
-            while server.turn().is_ok_and(|turn| turn.is_continue()) {
-                thread::sleep(Duration::from_millis(1));
-            }
-        });
-        rest(&mut front, &woken);
+        let (mut front, woken) = with_app(Halves(tell));
         let [middle, side] = [640.0, 896.0].map(|x| [x, VIEWPORT.pixel_height as f32 / 2.0]);
         for sets in [false, true] {
             click(&mut front, SIZE, 0, middle);
@@ -1980,12 +2000,10 @@ pub(crate) mod tests {
     /// A window that is not in front yet, with an app whose field has the focus, and the process that
     /// hears; and what ends with them.
     fn with_voice() -> (Front, Receiver<()>, Apps, VoiceEnd) {
-        let (mut front, woken, apps, [pressed]) = rows(["notes"], SIZE);
+        let (mut front, woken, apps, _) = rows(["notes"], SIZE);
         let (shell, ear) = ShellEnd::pair().unwrap();
         front.connect("voice", rustix::io::dup(&shell).unwrap(), May::default());
-        click(&mut front, SIZE, 0, row(9.0));
-        assert_eq!(pressed.recv_timeout(SOON), Ok(9));
-        rest(&mut front, &woken);
+        turn_to(&mut front, &woken, SIZE, 0, 9.0);
         press(&mut front, Key::Tab);
         (front, woken, apps, ear)
     }
@@ -1997,22 +2015,21 @@ pub(crate) mod tests {
         let (mut front, woken, _apps, ear) = with_voice();
         front.focused(true);
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
-        let marker = |front: &mut Front| {
-            rest(front, &woken);
-            front.drawn.as_ref().unwrap().marker
+        let shows = |front: &mut Front, marker| {
+            until(front, &woken, |front| front.drawn.as_ref().unwrap().marker == Some(marker));
         };
-        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        shows(&mut front, Marker::Opens);
         ear.send(&FromVoice { id, heard: Heard::Level(90) }).unwrap();
-        assert_eq!(marker(&mut front), Some(Marker::Listens { language: Language::ENGLISH, level: 80, hint: true }));
+        shows(&mut front, Marker::Listens { language: Language::ENGLISH, level: 80, hint: true });
         front.typed(Typed::speak(false));
         assert!(matches!(ear.recv(), Ok(ToVoice::Finish { .. })));
         ear.send(&FromVoice { id, heard: Heard::Closed }).unwrap();
-        assert_eq!(marker(&mut front), Some(Marker::Writes { then: false }));
+        shows(&mut front, Marker::Writes { then: false });
         front.typed(Typed::speak(false));
-        assert_eq!(marker(&mut front), Some(Marker::Writes { then: true }));
+        shows(&mut front, Marker::Writes { then: true });
         ear.send(&FromVoice { id, heard: Heard::Ended(Ok(())) }).unwrap();
         let ToVoice::Listen { id, .. } = ear.recv().unwrap() else { panic!() };
-        assert_eq!(marker(&mut front), Some(Marker::Opens));
+        shows(&mut front, Marker::Opens);
         ear.send(&FromVoice { id, heard: Heard::Ended(Err(Stopped::NoMicrophone)) }).unwrap();
         woken.recv_timeout(SOON).unwrap();
         let mut shown = Vec::new();
@@ -2141,9 +2158,8 @@ pub(crate) mod tests {
     #[test]
     fn a_knob_goes_over_and_rests() {
         let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
-        click(&mut front, SIZE, 0, row(3.0));
+        turn_to(&mut front, &woken, SIZE, 0, 3.0);
         assert_eq!(pressed.recv_timeout(SOON), Ok(3));
-        rest(&mut front, &woken);
         press(&mut front, Key::Tab);
         // Again if the machine was too busy to draw it on its way.
         let goes = (0..10).any(|_| {
