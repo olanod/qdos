@@ -461,7 +461,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
   opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
   key and select is for the menu. There the user joins a Wi-Fi network, sets how loud each sound card is or mutes
-  them all, mutes the microphone, and restarts the device or switches it off, which take a second press. A keyboard's
+  them all, mutes the microphone, sees how the battery is ("The battery"), if there is one, and restarts the device or
+  switches it off, which take a second press. A keyboard's
   or a headset's keys for the sound set the glasses' card, or else the first, also while the menu is closed. An app
   can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
@@ -470,8 +471,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its app says
   opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the user for
   2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a place
-  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
-  sound is muted, until the user opens the shell's menu.
+  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s, the
+  sound is muted or the battery low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
