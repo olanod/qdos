@@ -589,8 +589,8 @@ mod tests {
     fn the_a7z_loads_its_initrd_above_what_its_firmware_changes() {
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/a7z.toml");
         let env = Board::load(&profile).unwrap().boot.unwrap().uboot_env.unwrap();
-        // U-Boot reads an address as hexadecimal; its own is 0x4FF00000.
-        let at = env.set.get("ramdisk_addr_r").map_or("0x4FF00000", |at| at.as_str());
+        // U-Boot reads an address as hexadecimal.
+        let at = &env.set["ramdisk_addr_r"];
         let at = u64::from_str_radix(at.trim_start_matches("0x"), 16).unwrap();
         assert!(at >= 0x5000_5124, "the initrd is loaded to {at:#x}");
     }

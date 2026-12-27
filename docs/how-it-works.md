@@ -1001,8 +1001,8 @@ or takes over 5 s, the look or the connection has failed. There are two:
   is flashed, and a new version may migrate data on `/qdos`, only after it.
 - **Signing protects the channel, not the card.** `boot.scr` and the slots are not
   verified at boot, so whoever holds the card decides what runs. The bootloader and
-  `boot.scr` are not updated in the field. A validly signed older bundle can roll a
-  device back.
+  `boot.scr` with `uboot.env` are not updated in the field. A validly signed older bundle
+  can roll a device back.
 - **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
   It reads what every access point near it sends, and binds to any USB device that has its
   ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
