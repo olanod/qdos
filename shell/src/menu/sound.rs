@@ -28,7 +28,7 @@ pub(super) struct Sound {
     muted: Option<bool>,
     /// The cards, those that can be set first, and of these the glasses'.
     outputs: Vec<Output>,
-    /// Whether the last press of the key for louder lifted the mute.
+    /// Whether all was muted since the key for louder was pressed: then that lifted it, and goes no louder.
     lifts: bool,
 }
 
@@ -100,12 +100,12 @@ impl Sound {
         let Some(muted) = self.muted else { return };
         let first = self.outputs.first().and_then(|output| Some((output.card, u8::from(output.loudness?))));
         let by = |repeat| if repeat { REPEAT } else { STEP };
-        if turn == (Turn::Louder { repeat: false }) {
-            self.lifts = muted;
+        if let Turn::Louder { repeat } = turn {
+            self.lifts = muted || repeat && self.lifts;
         }
         match (turn, first) {
             (Turn::Mutes, _) => self.asks(Asked::Mute(!muted)),
-            (Turn::Louder { repeat: true }, _) if muted || self.lifts => {}
+            (Turn::Louder { repeat: true }, _) if self.lifts => {}
             (Turn::Louder { .. }, _) if muted => self.asks(Asked::Mute(false)),
             (Turn::Quieter { repeat }, Some((card, percent))) => self.sets(card, percent.saturating_sub(by(repeat))),
             (Turn::Louder { repeat }, Some((card, percent))) => self.sets(card, percent.saturating_add(by(repeat))),
@@ -217,6 +217,11 @@ mod tests {
         assert_eq!(turns(vec![], held), [], "it was not pressed for that");
         assert_eq!(turns(vec![], louder), [Err(false)], "no louder than it was");
         assert_eq!(turns(vec![Event::Muted(false)], held), [], "nor as it is held on");
+        assert_eq!(turns(vec![], louder), [Ok((7, 8))]);
+        // It is muted while the key is held, and not any more.
+        for muted in [true, false] {
+            assert_eq!(turns(vec![Event::Muted(muted)], held), []);
+        }
         assert_eq!(turns(vec![Event::Muted(true)], Mutes), [Err(false)]);
         assert_eq!(turns(vec![Event::OutputGone(7)], Mutes), [Err(false)]);
         assert_eq!(turns(vec![], quieter), [Ok((3, 25))]);
@@ -263,10 +268,10 @@ mod tests {
                 page.came = None;
                 hears(&mut page, [output(5, false, Some(10))]);
             }
-            for message in [Message::Loudness(5, 44.6), Message::Mute(false)] {
+            for message in [Message::Loudness(5, 44.6), Message::Mute(false), Message::Mute(true)] {
                 says_to(&mut page, says(message));
             }
-            let all = if came { vec![] } else { vec![Ok((5, 45)), Err(false)] };
+            let all = if came { vec![Err(true)] } else { vec![Ok((5, 45)), Err(false), Err(true)] };
             assert_eq!(asked(&asks), all, "not as something else has just come there");
         }
     }

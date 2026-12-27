@@ -787,7 +787,7 @@ impl Views {
         }
     }
 
-    /// Tells the menu what the system tells, which takes what is about the network and the sound: nothing is so any
+    /// Tells the menu what the system tells, which takes what is about the networks and the sound: nothing is so any
     /// more if that is `None`, and comes anew.
     pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
@@ -5705,6 +5705,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// The shell's own menu is offered no words: with the space after one a hidden network's name is another.
+    #[test]
+    fn no_word_completes_what_is_typed_in_the_menu() {
+        for in_menu in [false, true] {
+            let mut steps = Steps::new(Joins::default());
+            steps.viewer.menu = in_menu.then(|| (Menu::begin(Voice::default()).unwrap().0, 0));
+            steps.press(0);
+            steps.tap(&["t"]);
+            assert_eq!(pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), "the"), !in_menu);
+        }
+    }
+
     /// The space after a word that was completed goes at the end, though the field was pressed again
     /// meanwhile; and where the app takes no spaces no letter goes for it.
     #[test]
@@ -6030,11 +6042,13 @@ pub(crate) mod tests {
     /// Tells `views` of a radio, connected or not.
     fn has_radio(views: &Views, connected: bool) {
         use qdos::network::{Event, InterfaceInfo, InterfaceKind, LinkState};
-        let hears = |event| views.hears(Some(qdos::Event::Network(event)));
+        let hears = |event: Event| views.hears(Some(event.into()));
         let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
         let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
         hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }));
         if connected {
+            let name = b"Chestnut Lane 12".to_vec().try_into().unwrap();
+            views.hears(Some(wifi::Event::Joined { interface: interface.clone(), name }.into()));
             hears(Event::Connected { interface });
         }
     }
@@ -6058,7 +6072,7 @@ pub(crate) mod tests {
         menu_of(&mut two, open, Some(true), keys, wifi::Failure::NoRadio)
     }
 
-    /// Does the system's part for the menu's Wi-Fi: some networks are heard, one of them joined, and none is joined
+    /// Does the system's part for the menu's Wi-Fi: some networks are heard, and none can be joined
     /// anew, for the reason `why`. What was asked for.
     fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
         use wifi::Security::{Open, Wpa2, Wpa3};
@@ -6081,7 +6095,7 @@ pub(crate) mod tests {
             security,
             strength: Some(strength),
             known,
-            joined: strength == 4,
+            joined: false,
         });
         for (id, request) in (1..).zip(&asked) {
             views.replied(

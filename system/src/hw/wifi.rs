@@ -26,7 +26,7 @@ use conduits::{
 use qdos::{
     Reply,
     network::InterfaceInfo,
-    wifi::{Failure, Network as Listed, Password, Request},
+    wifi::{Event, Failure, Network as Listed, Password, Request},
 };
 use rustix::thread::UnshareFlags;
 use tokio::{
@@ -49,6 +49,7 @@ use super::{
 };
 use crate::{
     app::AboutWifi,
+    bus::Bus,
     child::{Backoff, Child, Exit, STABLE},
     network::link::set_link_up,
 };
@@ -84,6 +85,7 @@ const LISTED: usize = 64;
 
 /// The wireless interfaces, each with the task that keeps it in a network we know.
 pub struct Wifi {
+    bus: Bus,
     /// Whether `/qdos` is there, with what we know.
     mounted: watch::Sender<bool>,
     attended: BTreeMap<String, Attended>,
@@ -96,8 +98,8 @@ struct Attended {
 
 impl Wifi {
     /// None if the image lacks the program that reads what is heard.
-    pub fn new() -> Option<Self> {
-        Path::new(PROGRAM).exists().then(|| Self { mounted: watch::Sender::default(), attended: BTreeMap::new() })
+    pub fn new(bus: Bus) -> Option<Self> {
+        Path::new(PROGRAM).exists().then(|| Self { bus, mounted: watch::Sender::default(), attended: BTreeMap::new() })
     }
 
     /// Learns that `/qdos` is there.
@@ -107,9 +109,10 @@ impl Wifi {
 
     pub fn added(&mut self, info: &InterfaceInfo) {
         let (tell, asked) = mpsc::channel(4);
-        let (info, mounted) = (info.clone(), self.mounted.subscribe());
+        let (bus, info, mounted) = (self.bus.clone(), info.clone(), self.mounted.subscribe());
         let name = info.name.clone();
-        let task = tokio::spawn(Attendant { info, mounted, asked, radio: Radio::default() }.attend()).abort_handle();
+        let attendant = Attendant { bus, info, mounted, asked, radio: Radio::default() };
+        let task = tokio::spawn(attendant.attend()).abort_handle();
         self.attended.insert(name, Attended { task, asked: tell });
     }
 
@@ -161,10 +164,40 @@ struct Radio {
 
 /// Keeps an interface in a network that we know.
 struct Attendant {
+    bus: Bus,
     info: InterfaceInfo,
     mounted: watch::Receiver<bool>,
     asked: mpsc::Receiver<AboutWifi>,
     radio: Radio,
+}
+
+/// That the `radio` of an interface is in a network, for as long as this is there: told to the app that chooses the
+/// networks.
+struct InNetwork<'a> {
+    bus: &'a Bus,
+    interface: &'a str,
+    radio: &'a Radio,
+}
+
+impl<'a> InNetwork<'a> {
+    fn new(bus: &'a Bus, interface: &'a str, radio: &'a Radio, network: &Network) -> Self {
+        radio.joined.send_replace(Some(network.clone()));
+        let joined = Event::Joined { interface: interface.into(), name: network.name.clone() };
+        bus.lock().retain(joined_key(interface), joined);
+        Self { bus, interface, radio }
+    }
+}
+
+impl Drop for InNetwork<'_> {
+    fn drop(&mut self) {
+        self.radio.joined.send_replace(None);
+        self.bus.lock().forget(&joined_key(self.interface), Event::Left { interface: self.interface.into() });
+    }
+}
+
+/// Where the bus retains that `interface` is in a network.
+fn joined_key(interface: &str) -> String {
+    format!("wifi/{interface}/joined")
 }
 
 /// A network that the user chose.
@@ -351,12 +384,14 @@ impl Attendant {
         // A task of its own, as above.
         let mut joined = tokio::spawn(join(self.info.clone(), network.clone(), password, to.clone(), entrance, left));
         let mut next = Next::default();
+        // Gone with this too, as the interface is.
+        let mut in_network = None;
         let ended = loop {
             tokio::select! {
                 // First that we got in, then that we are out.
                 biased;
                 Some(()) = entered.recv() => {
-                    self.radio.joined.send_replace(Some(network.clone()));
+                    in_network = Some(InNetwork::new(&self.bus, &self.info.name, &self.radio, network));
                     keep(network, choice.take()).await;
                 }
                 ended = &mut joined => break ended,
@@ -370,8 +405,7 @@ impl Attendant {
                 }
             }
         };
-        drop(leave);
-        self.radio.joined.send_replace(None);
+        drop((leave, in_network));
         (ended.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) }), next)
     }
 
@@ -790,6 +824,40 @@ mod tests {
         (AsyncFd::new(SystemEnd::try_from(ours).unwrap()).unwrap(), theirs)
     }
 
+    /// That we are in a network is told and kept until we are not, also if the interface goes, which ends its task.
+    #[tokio::test]
+    async fn a_network_is_told_for_as_long_as_we_are_in_it() {
+        let bus = Bus::new(4);
+        let mut told = bus.subscribe();
+        let radio = Radio::default();
+        let named = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
+        let network = |name| Network { name: named(name), security: Security::Wpa2 };
+        let mut heard = || match told.try_recv().map(|(_, event)| event) {
+            Ok(qdos::Event::Wifi(Event::Joined { interface, name })) => Some((interface, Some(name))),
+            Ok(qdos::Event::Wifi(Event::Left { interface })) => Some((interface, None)),
+            Ok(event) => panic!("{event:?}"),
+            Err(_) => None,
+        };
+        for name in ["one", "other"] {
+            let in_network = InNetwork::new(&bus, "wlan0", &radio, &network(name));
+            assert_eq!((bus.lock().snapshot().1.len(), heard()), (1, Some(("wlan0".into(), Some(named(name))))));
+            assert!(radio.joined.borrow().as_ref().is_some_and(|joined| joined.name == named(name)));
+            drop(in_network);
+            assert_eq!((bus.lock().snapshot().1.len(), heard()), (0, Some(("wlan0".into(), None))));
+            assert!(radio.joined.borrow().is_none());
+        }
+        let (on, of, one) = (bus.clone(), radio.clone(), network("one"));
+        let task = tokio::spawn(async move {
+            let _in_network = InNetwork::new(&on, "wlan0", &of, &one);
+            pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(heard(), Some(("wlan0".into(), Some(named("one")))));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!((bus.lock().snapshot().1.len(), heard()), (0, Some(("wlan0".into(), None))));
+    }
+
     /// A choice of the network `name`, and where its answer comes.
     fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
         let (answer, answered) = oneshot::channel();
@@ -837,7 +905,8 @@ mod tests {
     /// rest the first is asked.
     #[tokio::test]
     async fn every_interface_forgets_a_network() {
-        let (mut wifi, mut asked) = (Wifi { mounted: watch::Sender::default(), attended: BTreeMap::new() }, vec![]);
+        let (mounted, attended) = (watch::Sender::default(), BTreeMap::new());
+        let (mut wifi, mut asked) = (Wifi { bus: Bus::new(1), mounted, attended }, vec![]);
         for name in ["wlan0", "wlan1"] {
             let (tell, told) = mpsc::channel(1);
             let task = tokio::spawn(async {}).abort_handle();

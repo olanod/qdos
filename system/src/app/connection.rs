@@ -526,6 +526,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
             Some(id.way.into())
         }
         Event::Sound(_) => Some(Grant::Loudness),
+        Event::Wifi(_) => Some(Grant::Wifi),
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
@@ -853,10 +854,16 @@ mod tests {
             Update::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
             Update::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
             Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => format!("removed {}", id.0),
+            Update::Event(Event::Wifi(wifi::Event::Joined { .. })) => "in a network".into(),
             Update::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
             Update::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
             Update::Event(event) => format!("{event:?}"),
         }
+    }
+
+    fn in_network(bus: &Bus) {
+        let (interface, name) = ("wlan0".into(), b"net".to_vec().try_into().unwrap());
+        bus.lock().retain("wifi/wlan0/joined", wifi::Event::Joined { interface, name });
     }
 
     fn added(bus: &Bus, id: u32) {
@@ -1047,7 +1054,7 @@ mod tests {
     /// it. The events of the system and of the apps reach every app.
     #[tokio::test]
     async fn an_app_gets_only_what_it_was_granted() {
-        let cases: [(&[Grant], [&[&str]; 3], usize); 7] = [
+        let cases: [(&[Grant], [&[&str]; 3], usize); 8] = [
             (&[], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (&[Grant::Power], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (
@@ -1096,6 +1103,15 @@ mod tests {
                 ],
                 1,
             ),
+            (
+                &[Grant::Wifi],
+                [
+                    &["hello", "running ui", "Ready", "in a network"],
+                    &["ended ui"],
+                    &["lagged", "ended ui", "Ready", "in a network"],
+                ],
+                0,
+            ),
         ];
         for (granted, [initial, live, lagged], opened) in cases {
             let t = self::granted(granted, &[]);
@@ -1105,6 +1121,7 @@ mod tests {
             sounds(&t.bus, stream(0, Way::Microphone));
             sounds(&t.bus, stream(0, Way::Speaker));
             system_ready(&t.bus);
+            in_network(&t.bus);
             running(&t.bus, "ui");
             t.peer.hello();
             assert_eq!(t.peer.all().await, initial, "{granted:?}");

@@ -64,8 +64,8 @@ ends ("Health and the watchdog").
   the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
   told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
   an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it
-  ("Wi-Fi"); `loudness`, to set how loud each sound card is and to mute them all, described below.
+  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it, and to be
+  told which we are in ("Wi-Fi"); `loudness`, to set how loud each sound card is and to mute them all, described below.
   The events of the system, storage, the network and the apps reach every app. Each grant but `power`,
   `network`, `say` and `keep` has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
@@ -905,7 +905,9 @@ sends its name for all to read.
 **Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
 it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
 what one look hears, and the known networks; only the app that asks gets it, as it tells where
-the device is. To join a network ends the connection before it. The password goes to the store
+the device is. That app is also told the name of the network that a radio is in, from when that let us
+in, also if the system joined it by itself, until we are out of it. To join a network ends the
+connection before it. The password goes to the store
 once it has let us in: a wrong one is never kept. A request that fails says why. If the store
 is damaged that is told too, and the app can ask to begin anew: the damaged file is put aside
 (`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
