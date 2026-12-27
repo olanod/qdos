@@ -49,6 +49,16 @@ const RIM: f32 = 9.0;
 /// here, by name. All are drawn here, and are the crate's own.
 const ICONS: &[(&str, &[Stroke])] = &[
     ("Back", &[Line(&[[20.0, 12.0], [4.0, 12.0]]), Line(&[[11.0, 5.0], [4.0, 12.0], [11.0, 19.0]])]),
+    // With two of its bars: how full it is, is said beside it.
+    (
+        "Battery",
+        &[
+            Line(&[[3.0, 7.5], [18.5, 7.5], [18.5, 16.5], [3.0, 16.5], [3.0, 7.5]]),
+            Line(&[[21.5, 10.75], [21.5, 13.25]]),
+            Line(&[[7.25, 10.5], [7.25, 13.5]]),
+            Line(&[[11.0, 10.5], [11.0, 13.5]]),
+        ],
+    ),
     (
         "Bell",
         &[
