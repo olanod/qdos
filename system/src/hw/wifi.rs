@@ -308,7 +308,9 @@ impl Attendant {
                 (Err(e), chosen) => {
                     warn!("{interface}: no networks heard: {e}");
                     if let Some(chosen) = chosen {
-                        chosen.failed(Failure::NoRadio);
+                        // Those that were tried after the look before tell more.
+                        let why = chosen.verdict().unwrap_or(Failure::NoRadio);
+                        chosen.failed(why);
                     }
                 }
             }
@@ -329,10 +331,11 @@ impl Attendant {
         failed: &mut Failed,
     ) -> (Duration, Option<Choice>) {
         failed.retain(|key, _| heard.iter().any(|heard| heard.access_point.key() == *key));
-        let tried_before = choice.as_ref().is_some_and(|choice| !choice.tried.is_empty());
-        if tried_before {
-            heard.retain(|heard| choice.iter().any(|choice| choice.was_silent(heard.access_point.key())));
+        let before = choice.as_ref().filter(|choice| !choice.tried.is_empty());
+        if let Some(choice) = before {
+            heard.retain(|heard| choice.was_silent(heard.access_point.key()));
         }
+        let tried_before = before.is_some();
         in_order(&mut heard, failed);
         let mut once_wpa3 = None;
         for Heard { network, wpa2_too, access_point } in heard {
@@ -388,7 +391,7 @@ impl Attendant {
         if !tried_before && choice.tried.iter().any(|(_, why)| is_silent(why)) {
             return (Duration::ZERO, Some(choice));
         }
-        let why = likeliest(choice.tried.iter().map(|(_, why)| why));
+        let why = choice.verdict().unwrap_or(Failure::NoAnswer);
         choice.failed(why);
         (Duration::ZERO, None)
     }
@@ -488,6 +491,11 @@ impl Choice {
             Some((_, before)) => *before = why,
             None => self.tried.push((key, why)),
         }
+    }
+
+    /// What to tell the user of those that were tried, if any were.
+    fn verdict(&self) -> Option<Failure> {
+        (!self.tried.is_empty()).then(|| likeliest(self.tried.iter().map(|(_, why)| why)))
     }
 
     fn was_silent(&self, key: (Address, u32)) -> bool {
@@ -949,6 +957,22 @@ mod tests {
         let (answer, answered) = oneshot::channel();
         let name = Name::try_from(name.as_bytes().to_vec()).unwrap();
         (Choice { name, password: None, hidden: false, answer, tried: Vec::new() }, answered)
+    }
+
+    /// An access point that is tried again keeps its place, by which the strongest counts.
+    #[test]
+    fn a_choice_knows_what_each_access_point_did_last() {
+        let (mut choice, _) = choice("ours");
+        assert_eq!(choice.verdict(), None);
+        let [strong, weak, far] = [1, 2, 3].map(|n| ([n; 6], 2437));
+        let silent = || ErrorKind::TimedOut.into();
+        for key in [strong, weak, far] {
+            choice.failed_at(key, silent());
+        }
+        assert_eq!((choice.verdict(), choice.was_silent(strong)), (Some(Failure::NoAnswer), true));
+        choice.failed_at(strong, ErrorKind::PermissionDenied.into());
+        assert_eq!((choice.verdict(), choice.was_silent(strong)), (Some(Failure::WrongPassword), false));
+        assert_eq!((choice.tried.len(), choice.was_silent(weak)), (3, true));
     }
 
     /// Whichever comes first: to join another network and to forget the one that we are in are both
