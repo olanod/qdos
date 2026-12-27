@@ -6842,6 +6842,11 @@ pub(crate) mod tests {
             assert!(is_over(&shown), "the page is back");
         }
         opens(&mut views);
+        // Beside both, as the shell gives a press there.
+        assert!(!views.select_menu(None, None) && views.closes(0));
+        wait(&mut views, &|views, shown| views.menu().is_none() && !is_over(shown));
+        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        opens(&mut views);
         // The app closes its own.
         let closes = Input::Key { key: Key::Escape, faced: true, repeat: false };
         assert!(views.views[0].as_ref().unwrap().inputs.give(closes));
