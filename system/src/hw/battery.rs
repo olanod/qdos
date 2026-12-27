@@ -26,9 +26,9 @@ const DEVICES: &str = "/sys/bus/i2c/devices";
 
 /// How often it is looked at while it doesn't answer, as one that isn't there.
 const SILENT: Duration = Duration::from_secs(60);
-/// How often once it is empty, and after how many such looks the device is switched off: half a minute, as long as none
-/// sees a charger.
-const EMPTY: Duration = Duration::from_secs(5);
+/// How often once it is low, as the voltage falls ever faster then; and after how many such looks at an empty one the
+/// device is switched off: half a minute, as long as none sees a charger.
+const LOW: Duration = Duration::from_secs(5);
 const GRACE: usize = 6;
 
 /// Looks after the battery on a thread of its own, as a bus that hangs blocks for a second, if the board has a place
@@ -87,7 +87,7 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
         }
         sleep(match state {
             _ if silent => SILENT,
-            Some(State::Empty) => EMPTY,
+            Some(State::Left { low: true, .. } | State::Empty) => LOW,
             _ => EVERY,
         });
     }
@@ -179,7 +179,8 @@ mod tests {
         fs::remove_dir_all(devices).unwrap();
     }
 
-    /// Once it is empty the device is switched off half a minute later, but not if the charger comes within it.
+    /// Once it is empty, which shows soon as it was low, the device is switched off half a minute later, but not if the
+    /// charger comes within it.
     #[test]
     fn an_empty_battery_switches_off_unless_it_is_charged() {
         let (bus, now) = (Bus::new(8), Cell::new(Duration::ZERO));
@@ -187,7 +188,7 @@ mod tests {
         let read = |register| {
             let (millivolts, control) = match now.get().as_secs() {
                 0..150 => (3600_u16, 1 << 5),
-                205..300 => (3600, 1 << 7 | 1 << 5),
+                175..300 => (3600, 1 << 7 | 1 << 5),
                 _ => (3390, 1 << 5),
             };
             let [high, low] = millivolts.to_be_bytes();

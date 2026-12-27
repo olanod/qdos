@@ -12,6 +12,6 @@ pub enum Event {
     /// It doesn't tell any more, as if it was taken away, or doesn't feed the device.
     Gone,
     /// It is nearly empty: the system switches the device off, half a minute after this, unless it comes on its
-    /// charger.
+    /// charger or its voltage rises again.
     Empty,
 }

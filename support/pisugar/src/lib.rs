@@ -41,12 +41,13 @@ const VOLTAGE: [u8; 2] = [0x22, 0x23];
 const TRIES: usize = 10;
 const PAUSE: Duration = Duration::from_millis(10);
 
-/// How often it is to be looked at. Not more often, as the kernel writes each error of the bus to the console.
+/// How often it is to be looked at while it isn't low. Not more often, as the kernel writes each error of the bus to the
+/// console.
 pub const EVERY: Duration = Duration::from_secs(15);
 /// How many of the last readings say whether it is low or on the charger; before that nothing is said.
 const FEW: usize = 5;
-/// And how many say how much is left, and that it isn't low any more: 4 minutes of them, or that would go up and down
-/// with the load.
+/// And how many say how much is left, and that it isn't low any more: `EVERY` so often 4 minutes of them, or that would
+/// go up and down with the load.
 const MANY: usize = 16;
 /// After so many looks in a row without a reading there is no battery.
 const SILENT: usize = 4;
