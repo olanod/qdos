@@ -57,8 +57,9 @@ pub(crate) const RADIUS: f32 = 2.5;
 /// metres away, and ends 22° right of it: with the head turned a little an eye, which sees 20° to each
 /// side, has all of both.
 const ASIDE: f32 = 1.0 / 3.0;
-/// How far further up a panel at the top is, in its pixels: it begins 10.9° above what is straight ahead, and
-/// a bar there is 10° up, within the picture, which ends at 11.8° on the Air 2 Pro.
+/// How far further up a panel at the top is, or down one at the bottom, in its pixels: it begins 10.9° above what is
+/// straight ahead, or ends as far below, and a bar there is 10° up or down, within the picture, which ends at 11.8° on
+/// the Air 2 Pro.
 const RAISED: f32 = 72.0;
 const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
@@ -80,6 +81,7 @@ pub const SIDE: Viewport = sized([600, 960]);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sizes {
     pub side: Viewport,
+    /// That of one at the top or the bottom.
     pub top: Viewport,
 }
 
@@ -95,7 +97,7 @@ impl Sizes {
         match place {
             None => VIEWPORT,
             Some(panel::Place::Side) => self.side,
-            Some(panel::Place::Top) => self.top,
+            Some(panel::Place::Top | panel::Place::Bottom) => self.top,
         }
     }
 }
@@ -759,11 +761,12 @@ impl Shown {
         gaze(orientation, steady, level.panel, level.size).filter(|aim| self.is_on(aim.gaze))
     }
 
-    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one at
-    /// the top where nothing stands, unless something is open there, which a press beside it closes, or the
-    /// user holds a line, which goes with the look.
+    /// Whether the look comes on anything `at` this point of its panel. It does anywhere, but goes past one with no
+    /// surface of its own where nothing stands, unless something is open there, which a press beside it closes, or
+    /// the user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
-        let is_clear = self.place == Some(panel::Place::Top) && self.levels.len() == 1 && !self.holds_line;
+        let has_no_surface = self.place.is_some_and(panel::Place::is_clear);
+        let is_clear = has_no_surface && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
         !is_clear || on.any(|(rect, _)| within(*rect, at))
     }
@@ -1215,12 +1218,14 @@ pub struct Stand {
 }
 
 impl Stand {
-    /// That of the `nth` panel at `place`: at the side it is to the right of its usual one, and at the top above it.
+    /// That of the `nth` panel at `place`: at the side it is to the right of its usual one, at the top above it, and at
+    /// the bottom under it.
     pub fn new(nth: usize, place: Option<panel::Place>) -> Stand {
         let (aside, up) = match place {
             None => (0.0, 0.0),
             Some(panel::Place::Side) => (ASIDE, 0.0),
             Some(panel::Place::Top) => (0.0, RAISED * PIXEL),
+            Some(panel::Place::Bottom) => (0.0, -RAISED * PIXEL),
         };
         Stand { left: (nth as f32 - aside) * TAU / PANELS as f32, up }
     }
@@ -1766,7 +1771,7 @@ pub(crate) mod tests {
     /// before another.
     #[test]
     fn a_panel_looked_at_is_ahead() {
-        let places = [None, Some(panel::Place::Side), Some(panel::Place::Top)];
+        let places = [None, Some(panel::Place::Side), Some(panel::Place::Top), Some(panel::Place::Bottom)];
         let mixes = places.into_iter().flat_map(|one| places.map(|other| [one, other]));
         for ([one, other], next) in mixes.flat_map(|mix| (1..PANELS).map(move |next| (mix, next))) {
             let mut shown = [const { None }; PANELS];
@@ -1794,7 +1799,7 @@ pub(crate) mod tests {
             assert!(front && (-1.0..0.0).contains(&x) && (0.0..1.0).contains(&y), "{x} {y}");
         }
         let [wide, high] = pixels(MENU);
-        for place in [None, Some(panel::Place::Side), Some(panel::Place::Top)] {
+        for place in [None, Some(panel::Place::Side), Some(panel::Place::Top), Some(panel::Place::Bottom)] {
             let shown: [_; PANELS] = std::array::from_fn(|nth| Some(full(nth, place)));
             for (nth, at) in (0..PANELS)
                 .flat_map(|nth| [[0.0, 0.0], [116.0, 64.0], [0.0, high], [wide, 0.0], [wide, high]].map(|at| (nth, at)))
@@ -1825,6 +1830,23 @@ pub(crate) mod tests {
         assert!(at_top.gaze(look, look).is_none());
         let markers = [None, Some(&full(0, None)), Some(&at_top)].map(marker_at);
         assert_eq!(markers, [MARKER_UP, MARKER_UP, -MARKER_UP].map(|up| [0.0, up]));
+    }
+
+    /// The panel at the bottom is as far down as that at the top is up: it ends in sight of either eye, with its app's
+    /// name, which is on that edge. The marker is above then.
+    #[test]
+    fn a_panel_at_the_bottom_ends_in_sight() {
+        let (place, [width, height]) = (Stand::new(0, Some(panel::Place::Bottom)), pixels(VIEWPORT));
+        for eye in looking(Quat::IDENTITY).eyes(STEREO) {
+            let ([x, y, _], front) = shown(&eye.world, super::on_panel(place, VIEWPORT, [300.0, height + 20.0]));
+            assert!(front && x.abs() < 1.0 && (-1.0..-0.9).contains(&y), "{x} {y}");
+        }
+        let up = |y| {
+            let [_, y, z] = minus(super::on_panel(place, VIEWPORT, [width / 2.0, y]), eye(Quat::IDENTITY));
+            y.atan2(-z).to_degrees()
+        };
+        assert!((up(0.0) - 7.8).abs() < 0.1 && (up(height) + 10.9).abs() < 0.1, "{} {}", up(0.0), up(height));
+        assert_eq!(marker_at(Some(&full(0, Some(panel::Place::Bottom)))), [0.0, MARKER_UP]);
     }
 
     /// The upright head, turned and pitched, whose look from the eye goes through

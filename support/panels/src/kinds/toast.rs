@@ -34,7 +34,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Node, view};
 
-    use crate::{Key, view::testing::*};
+    use crate::{Key, Layout, view::testing::*};
 
     fn toast(says: &str, undo: u32) -> Node<u32> {
         view::toast(view::text(says)).action(view::button("Undo", undo)).build()
@@ -54,6 +54,26 @@ mod tests {
         assert!(near(left, LINE) && near(low, HEIGHT - LINE) && near(next_left, left), "{over:?}");
         assert!(bottom < top, "{over:?}");
         assert_eq!([Key::Tab, Key::Tab, Key::Enter].map(|key| app.key(key)), [None, None, Some(1)]);
+    }
+
+    /// With a bar at the lower edge they are at the upper one, each under the last, with what is in them.
+    #[test]
+    fn toasts_go_to_the_top() {
+        let page = || view::column().button("Sow", 0).child(toast("Sown", 1)).child(toast("Watered", 2));
+        let below = Used::new(page).layout;
+        let above = below.clone().toasts_at_top();
+        let over = |layout: &Layout| -> Vec<_> {
+            layout.items.iter().filter(|item| item.over.is_some()).map(|item| item.rect).collect()
+        };
+        let toasts = over(&above);
+        let [[[left, top], [_, low]], [[_, next], _]] = toasts[..] else { panic!("{toasts:?}") };
+        assert!(near(left, LINE) && near(top, LINE) && next > low, "{toasts:?}");
+        let [was, is] = [&below, &above].map(|layout| {
+            let texts = ["Sown", "Watered"].map(|label| around(layout, label).rect[0][1]);
+            (around(layout, "Sow").rect, [0, 1].map(|n| texts[n] - over(layout)[n][0][1]))
+        });
+        assert_eq!(was.0, is.0);
+        assert!(near(was.1[0], is.1[0]) && near(was.1[1], is.1[1]), "{was:?} {is:?}");
     }
 
     /// A toast shows over a dialog too, and can be pressed there, but the dialog has the focus.
