@@ -902,7 +902,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and the next access point is tried; after the last one it listens again. A connection after
 such a quick return that lasts less than a minute is given up in the same way, as an access point may
 keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over.
+start over. While the user waits to get into the network that they chose, the access points that don't
+answer are tried once more, after another look: they may only have been slow, and the choice is not tried
+again by itself, as the password is kept only once one has let us in.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
 is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
 A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
