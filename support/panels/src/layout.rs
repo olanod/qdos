@@ -1032,6 +1032,11 @@ impl Tree {
         self.items.len()
     }
 
+    /// The style of the item `at` its index, to change once more is known.
+    pub fn placing(&mut self, at: usize) -> Option<&mut Style> {
+        self.nodes.get_mut(at).map(|node| &mut node.style)
+    }
+
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
     /// what is in it goes. None if the layout is full.
     pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {

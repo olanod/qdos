@@ -1,9 +1,10 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
-//! take it away; and a tooltip's while the focus is on the trigger.
+//! take it away; and a tooltip's while the focus is on the trigger. The × is beside the first
+//! of what a column has in it, and the rest is as wide as the popover.
 
-use s4_protocol::{LayoutSpec, WidgetInstance};
-use taffy::{Dimension, JustifyContent, LengthPercentage, Style};
+use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
+use taffy::{Dimension, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -33,8 +34,10 @@ impl Tree {
             return Some(());
         }
         let is_read = shows == While::Focused;
-        let (what, mut style) = self.over(if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING });
-        style.gap.width = LengthPercentage::length(BESIDE * self.metrics.ch);
+        let padding = if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING };
+        let (what, mut style) = self.over(padding);
+        let gap = BESIDE * self.metrics.ch;
+        style.gap.width = LengthPercentage::length(gap);
         let over = Item { over: Some(Over::Beside(shows)), ..Item::new(Some(node.id), what) };
         let inside = self.add(over, style, trigger)?;
         let mut style = Style {
@@ -44,16 +47,40 @@ impl Tree {
         };
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
         let room = self.group(style, inside)?;
+        let content = self.items();
         self.slot(node, "content", 1.0, Role::Text, room)?;
-        if is_read { Some(()) } else { self.dismiss(node, inside) }
+        if is_read {
+            return Some(());
+        }
+        let cross = self.items();
+        self.dismiss(node, inside)?;
+        let is_column = |content: &WidgetInstance| {
+            CoreWidget::from_type(&content.kind) == Some(CoreWidget::Column) && content.children.len() > 1
+        };
+        if node.child_in("content").is_some_and(is_column) {
+            let line = self.metrics.line;
+            let side = CONTROL_LINES * line;
+            // The first of it is the next after it.
+            if let Some(first) = self.placing(content + 1) {
+                first.margin.right = LengthPercentageAuto::length(side + gap);
+                first.min_size.height = Dimension::length(side);
+            }
+            if let Some(cross) = self.placing(cross) {
+                let edge = LengthPercentageAuto::length(padding * line);
+                cross.position = Position::Absolute;
+                (cross.inset.top, cross.inset.right) = (edge, edge);
+            }
+        }
+        Some(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::Viewport;
     use s4_rui::{MenuItem, Node, view};
 
-    use crate::{Key, view::testing::*};
+    use crate::{Key, layout::Layout, press::Does, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -92,6 +119,23 @@ mod tests {
         let closed = Used::new(|| page(popover(false))).layout;
         closed.draw(&mut app.kept);
         assert_eq!(app.kept.focus(), around(&closed, "Handle").target());
+    }
+
+    /// The × is beside the first in a popover's column, however much that says and however large it is, and what is below
+    /// is as wide as both.
+    #[test]
+    fn only_the_first_is_beside_the_cross() {
+        let long = "The handle of the long saw by the window is loose again".repeat(2);
+        for (first, columns) in [("Saw", 40), (&long, 40), (&long, 24), ("Saw", 24)] {
+            let content = view::column().text(first).button("Mend it", ());
+            let popover = view::popover(view::button("Handle", ())).content(content).build();
+            let layout = Layout::new(&document(view::column().child(popover)), Viewport { columns, ..VIEWPORT });
+            let mut presses = layout.items.iter().filter(|item| item.press.is_some());
+            let cross = presses.find(|item| item.press.as_ref().unwrap().does == Does::Dismiss).unwrap().rect;
+            let [text, below] = [rect_of(&layout, first), around(&layout, "Mend it").rect];
+            assert!(text[1][0] < cross[0][0] && text[0][1] == cross[0][1], "{columns}: {text:?}, {cross:?}");
+            assert!(below[1][0] == cross[1][0] && below[0][1] >= cross[1][1], "{columns}: {below:?}, {cross:?}");
+        }
     }
 
     /// Escape dismisses the popover that the focus is in, or on the trigger of, or else the
