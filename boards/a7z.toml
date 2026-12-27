@@ -163,8 +163,10 @@ before_booti = "sunxi_boot_arisc"
 # the default must have. 64 KiB, as its "Environment size: …/65532 bytes" shows.
 [boot.uboot_env]
 size = 0x10000
-# No 3 s countdown: U-Boot looks once for a key on the console and boots.
-set = { bootdelay = "0" }
+# No 3 s countdown: U-Boot looks once for a key on the console and boots. U-Boot
+# would load the initrd to 0x4FF00000, over the word at 0x50005120: `sunxi_boot_arisc` has
+# Radxa's BL31 clear bit 0 of that word, which made the system crash.
+set = { bootdelay = "0", ramdisk_addr_r = "0x50100000" }
 # No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
 remove = ["preboot"]
 
