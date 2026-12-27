@@ -1278,23 +1278,30 @@ pub(crate) mod tests {
         front.touch(0, TouchPhase::Started, line, 1.0);
         front.touch(0, TouchPhase::Ended, line, 1.0);
         rest(&mut front, &woken);
-        let mut types = |fingers: &[(u64, TouchPhase)]| {
+        // What is in the field once it has so many letters: on a busy machine they may take longer than it rests.
+        let mut types = |fingers: &[(u64, TouchPhase)], letters: usize| {
             for &(id, phase) in fingers {
                 let on = [[500.0, 290.0], [800.0, 290.0]][id as usize];
                 front.touch(id, phase, seen(&front.look, SIZE, 0, VIEWPORT, on), 1.0);
                 front.due(None);
             }
+            let mut typed = String::new();
+            while typed.len() < letters
+                && let Ok(more) = told.recv_timeout(SOON)
+            {
+                typed = more;
+            }
             rest(&mut front, &woken);
-            told.try_iter().last().unwrap_or_default()
+            told.try_iter().last().unwrap_or(typed)
         };
         use TouchPhase::*;
-        let one = types(&[(0, Started), (0, Ended)]);
-        let both = types(&[(1, Started), (1, Ended)]);
+        let one = types(&[(0, Started), (0, Ended)], 1);
+        let both = types(&[(1, Started), (1, Ended)], 2);
         assert!(one.len() == 1 && both.len() == 2 && !both.ends_with(&one), "two letters: {both:?}");
-        assert_eq!(types(&[(0, Started), (1, Started), (0, Ended), (1, Ended)]), both.repeat(2));
-        assert_eq!(types(&[(0, Started), (1, Started), (1, Ended), (0, Ended)]), both.repeat(3));
+        assert_eq!(types(&[(0, Started), (1, Started), (0, Ended), (1, Ended)], 4), both.repeat(2));
+        assert_eq!(types(&[(0, Started), (1, Started), (1, Ended), (0, Ended)], 6), both.repeat(3));
         // The one that is lifted late is no hindrance to the next.
-        let more = types(&[(0, Started), (1, Started), (1, Ended), (1, Started), (1, Ended), (0, Ended)]);
+        let more = types(&[(0, Started), (1, Started), (1, Ended), (1, Started), (1, Ended), (0, Ended)], 9);
         assert_eq!(more, both.repeat(4) + &both[1..]);
     }
 
