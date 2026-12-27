@@ -201,7 +201,7 @@ pub enum Detail {
 /// The view is in its middle, with some room around it: [`screen_around`] says how large a screen is for a view
 /// of some size. How round its corners are is taken from that outline: an outline that has the corners of the
 /// rectangle leaves them square. The view is at most 2.6 times as high as it is wide, and lies behind the screen
-/// by some 17th of its width.
+/// by some 17th of its width, or by less if more text goes across it than usual.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Screen {
     pub name: String,

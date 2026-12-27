@@ -232,17 +232,18 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
   and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Its ground is drawn with the world, over the model's
-  own screen, but nothing in the world is before its text: so it shows only from near by, and goes while the world does,
-  to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
-  no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
-  a world shows such a view.
-  Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
-  the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
-  fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
-  GPU too long. Where none is sharp for its view, those with pictures are: first those that are so already, then from
-  the largest on, as long as they take up no more than a third of it together.
+  screen, so that each eye sees another part of it past the edge. Its text is as large as 18 characters across make
+  it, or smaller if the app says so. Its ground is drawn with the world, over the model's own screen, but nothing in
+  the world is before its text: so it shows only from near by, and goes while the world does, to come back as that
+  rests, which the app may be told too. The look and a press come to its buttons where they are on no panel, as the
+  last frame had it; the press is dropped if that showed other buttons than there are now. One screen in a world shows
+  such a view.
+  Where the world is on a plane of its own, at half the size, the things with pictures are as sharp as the panels
+  ([sharp.rs](../shell/src/gpu/sharp.rs)): they are left out there and drawn on their plane, and what is before them is
+  cut out of them. For that only those triangles of the others are drawn once more that may be before them. First come
+  those that are so already, then from the largest on, as long as they take up no more than a third of an eye's view
+  together: more would take the GPU too long. Where none is, the thing with the view is, unless it fills more than a
+  quarter: then it is as coarse as the others, but for the view on it.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
@@ -605,7 +606,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
   what is under it goes along; and a field that it presses has keys on the screen. While it stays another
-  may press too, as two thumbs type. If its app asks to be told of that
+  may press too, as two thumbs type. On a phone its own keyboard comes instead, and the view keeps clear of
+  it ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
+  there: it is asked to learn nothing of that, and told which field is for a password. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
   follows. It hears of a finger there as that is put down, to hold the world still under it. Where the

@@ -166,7 +166,7 @@ impl Stands {
                 }
                 continue;
             }
-            self.glass = Glass::of(&thing.model, &thing.groups, name).map(|glass| (named.node, glass));
+            self.glass = Glass::of(&thing.model, &thing.groups, name, named.columns).map(|glass| (named.node, glass));
             if self.glass.is_none() {
                 refused.push(format!("thing {nth} of the world has no screen {name:?} with room for a line"));
             }
@@ -251,6 +251,7 @@ mod tests {
             in_sky: false,
             plays: Plays::default(),
             screen: None,
+            columns: *world::ACROSS.start(),
         }
     }
 

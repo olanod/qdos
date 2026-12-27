@@ -81,7 +81,8 @@
 //! If the glasses' select began the typing and there is no keyboard, keys on the screen show
 //! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
 //! user looks at them, and one pressed goes the way of a key. The user can speak by them too; Done then
-//! waits for the last words.
+//! waits for the last words. A system with a keyboard of its own for that, as a phone, is told of the field instead
+//! (`Views::field`), and what it makes of the text goes in as a whole (`Views::edit`).
 //!
 //! A window is not closed over what an app has yet to settle with the user, as a text that isn't
 //! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
@@ -115,12 +116,13 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
+    task::Poll,
     thread,
     time::{Duration, Instant},
 };
 
 use models::Pose;
-use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way};
+use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way, Written};
 use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -246,7 +248,8 @@ enum Aimed {
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
 /// its app has yet to settle something with the user, and what stands in its world, if it has one,
 /// both as it last said, and where that rests; what it is to be told of how the user pulls at that, if it asks
-/// for it; and the CPU time the thread took, in nanoseconds.
+/// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since; and
+/// the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
@@ -260,6 +263,8 @@ struct Shared {
     /// left the place is there that the user pressed for the shell's own menu, until that opens.
     needs_sign: AtomicBool,
     asks_menu: Mutex<Option<f32>>,
+    field: Mutex<Option<Field>>,
+    edits: Mutex<VecDeque<Edit>>,
     cpu: AtomicU64,
 }
 
@@ -281,6 +286,14 @@ impl Shared {
         self.pulls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn field(&self) -> MutexGuard<'_, Option<Field>> {
+        self.field.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn edits(&self) -> MutexGuard<'_, VecDeque<Edit>> {
+        self.edits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the next keys are for the view alone or for none, or may be by what waits for its
     /// thread.
     fn may_hold(&self) -> bool {
@@ -289,6 +302,20 @@ impl Shared {
             || self.lost.load(Ordering::Relaxed)
     }
 }
+
+/// The field that the user types in, for a keyboard of the system's, which edits a text of its own: which it is, on
+/// which panel, what it holds, and what is in it, a password too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub panel: usize,
+    pub target: Target,
+    pub holds: Holds,
+    pub written: Written,
+}
+
+/// The text that such a keyboard had for the field that this is, and what it made of that; or none if the user closed
+/// it.
+type Edit = (Target, Option<(String, Written)>);
 
 /// How the user pulls at a world, from when its app asked for that on.
 #[derive(Default)]
@@ -314,7 +341,7 @@ impl Pulls {
 }
 
 /// What was typed on a keyboard, or on the keys on the screen.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Typed {
     /// This key, or a `repeat` of it.
     Key { key: Key, repeat: bool },
@@ -491,6 +518,8 @@ enum Input {
     Behind(Option<Looked>),
     /// A press of what they look at there.
     PressBehind,
+    /// The first of the `Shared::edits` is to be made.
+    Edit,
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -1051,6 +1080,31 @@ impl Views {
         self.views.iter_mut().flatten().for_each(|view| view.asked = view.asked.map(|_| 0));
     }
 
+    /// The field that the user types in, if they do, once its view's thread took all that it was given.
+    pub fn field(&self) -> Poll<Option<Field>> {
+        match &self.last {
+            Some(last) if last.waiting.load(Ordering::Acquire) > 0 => Poll::Pending,
+            Some(last) if !lock(last).ended => Poll::Ready(last.field().clone()),
+            _ => Poll::Ready(None),
+        }
+    }
+
+    /// Has the field `target` on that `panel` hold what a keyboard of the system's made of the text before it, or only
+    /// what is new in that, if the field has another by now, as after its app sent it. With none, the user closed
+    /// the keyboard, and types no more there. Nothing is done if they type elsewhere by then. False if there is no
+    /// room yet.
+    pub fn edit(&mut self, panel: usize, target: Target, written: Option<(String, Written)>) -> bool {
+        self.goes_on();
+        self.voice.hush(Instant::now());
+        let Some(view) = self.views.get_mut(panel).and_then(Option::as_mut) else { return true };
+        view.shared.edits().push_back((target, written));
+        let given = view.give(Input::Edit);
+        if !given {
+            view.shared.edits().pop_back();
+        }
+        given
+    }
+
     /// Scrolls what is under the `gaze` in the view on the panel `ahead`, if any, `by` so many
     /// pixels, down or, if negative, up: a mouse's wheel turned.
     pub fn scroll(&mut self, ahead: usize, gaze: [f32; 2], by: f64) {
@@ -1290,6 +1344,8 @@ impl Viewer {
                 pulls: Mutex::default(),
                 needs_sign: AtomicBool::new(false),
                 asks_menu: Mutex::default(),
+                field: Mutex::default(),
+                edits: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1730,6 +1786,7 @@ impl Viewer {
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
+        self.tells();
         self.hand_over(false);
         Ok(())
     }
@@ -1890,6 +1947,20 @@ impl Viewer {
                     self.shows_on_screen();
                     self.wakes();
                 }
+            }
+            Input::Edit => {
+                let edit = self.shared.edits().pop_front();
+                if let Some((target, written)) = edit
+                    && self.typed_in() == Some(target)
+                    && let Some(Laid { layout, .. }) = &self.shown
+                {
+                    match written {
+                        Some((was, written)) => layout.write(&mut self.kept, &was, &written),
+                        None => self.kept.set_typing(false),
+                    }
+                }
+                self.taken();
+                drawn |= self.draw();
             }
             Input::StopTyping => drawn |= self.stop_typing(now),
             Input::SayLost(lost) => {
@@ -2281,6 +2352,13 @@ impl Viewer {
         self.kept.focus().filter(|_| self.kept.typing() && self.takes_keys())
     }
 
+    /// The same, for a keyboard of the system's. The menu has none: nothing that is typed there is for another program.
+    fn field(&self) -> Option<Field> {
+        let target = self.typed_in().filter(|_| self.menu.is_none())?;
+        let (holds, written) = self.kept.written(&self.shown.as_ref()?.layout)?;
+        Some(Field { panel: self.panel, target, holds, written })
+    }
+
     /// Where that shows, if it does: of one of many lines, around the line that the caret is on.
     fn typed_on(&self) -> Option<Rect> {
         let (view, field) = (&self.shown.as_ref()?.view, self.typed_in()?);
@@ -2326,9 +2404,10 @@ impl Viewer {
         self.shared.waiting.fetch_sub(1, Ordering::Release);
     }
 
-    /// Tells the shell whether the user is typing or heard in the view, and whether the next keys are for
-    /// none: one that waits is woken to say so.
+    /// Tells the shell whether the user is typing or heard in the view, in which field, and whether the next keys are
+    /// for none: one that waits is woken to say so.
     fn tells(&self) {
+        *self.shared.field() = self.field();
         self.shared.typing.store(self.is_at_work(), Ordering::Relaxed);
         if self.shared.lost.swap(self.lost, Ordering::Relaxed) != self.lost {
             self.wakes();
@@ -3078,9 +3157,8 @@ pub(crate) mod tests {
 
     /// Counts the presses of two buttons on the screen of a thing in its world, where a field and a switch are too:
     /// "Back", which goes with the second press of the other, and one that is called something else after its third.
-    /// And how often it hears of a pull: its world goes on by as much.
-    #[derive(Default)]
-    struct Sign([usize; 3]);
+    /// And how often it hears of a pull: its world goes on by as much. So many characters go across the screen.
+    struct Sign([usize; 3], u32);
 
     impl App for Sign {
         type Message = usize;
@@ -3096,7 +3174,7 @@ pub(crate) mod tests {
                 .child(view::switch("Hose", false, |_| 9))
                 .text(format!("{} of 5, {back} back", next % 3))
                 .child(if next < 2 { row.button("Back", 0) } else { row });
-            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign);
+            let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", sign).columns(self.1);
             let world = goes(without_floor().unwrap(), &[(right(pulls as f32), Duration::ZERO)]);
             let world = pulled(world, |_| 2).unwrap().child(thing);
             s4_rui::View::new(view::column().button("Next", 0).child(world))
@@ -3113,7 +3191,11 @@ pub(crate) mod tests {
     /// and changes without another world.
     #[test]
     fn a_screen_in_the_world_is_pressed() {
-        let mut steps = Steps::connecting(0, Sign::default());
+        s4_conduit::world::ACROSS.step_by(18).for_each(is_pressed);
+    }
+
+    fn is_pressed(columns: u32) {
+        let mut steps = Steps::connecting(0, Sign([0; 3], columns));
         while !steps.viewer.changed {
             assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
             steps.viewer.receive(&mut steps.client).unwrap();
@@ -3210,7 +3292,7 @@ pub(crate) mod tests {
     /// anew where it is.
     #[test]
     fn a_screen_is_pressed_in_a_world_that_is_held() {
-        let mut steps = Steps::connecting(0, Sign::default());
+        let mut steps = Steps::connecting(0, Sign([0; 3], 36));
         steps.settle();
         steps.lay_out();
         steps.settle();
@@ -5817,15 +5899,17 @@ pub(crate) mod tests {
         }
     }
 
-    /// The shell's own menu is offered no words: with the space after one a hidden network's name is another.
+    /// The shell's own menu is offered no words: with the space after one a hidden network's name is another. And no
+    /// keyboard of the system's, which is another program, hears of what is typed there.
     #[test]
-    fn no_word_completes_what_is_typed_in_the_menu() {
+    fn what_is_typed_in_the_menu_is_for_it_alone() {
         for in_menu in [false, true] {
             let mut steps = Steps::new(Joins::default());
             steps.viewer.menu = in_menu.then(|| (Menu::begin(Voice::default()).unwrap().0, Stand::of_menu(0, None)));
             steps.press(0);
             steps.tap(&["t"]);
             assert_eq!(pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), "the"), !in_menu);
+            assert_eq!(steps.viewer.shared.field().is_some(), !in_menu);
         }
     }
 
@@ -7540,7 +7624,10 @@ pub(crate) mod tests {
     /// that goes, or for an app that may not speak, which what speaks never hears of.
     #[test]
     fn an_app_has_a_text_kept_and_then_says_it() {
-        use {Greeted::{Kept, Said}, speaker::Kept::{No, Yes}};
+        use {
+            Greeted::{Kept, Said},
+            speaker::Kept::{No, Yes},
+        };
         for (may, kept, heard) in [
             (true, Some(Yes), &[Kept(Yes), Said(speaker::Said::NotKept)][..]),
             (true, None, &[Kept(No)]),

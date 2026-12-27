@@ -7,6 +7,8 @@ mod apps;
 #[cfg(not(target_os = "android"))]
 mod clipboard;
 mod front;
+#[cfg(any(target_os = "android", test))]
+mod keyboard;
 mod keys;
 mod look;
 #[cfg(target_os = "android")]
@@ -144,6 +146,8 @@ fn show(
         speech: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
+        #[cfg(target_os = "android")]
+        keys: phone::Keys::default(),
         wake: Arc::new(wake.clone()),
         failed: None,
     };
@@ -212,6 +216,9 @@ struct Shell {
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
+    /// The phone's own keyboard.
+    #[cfg(target_os = "android")]
+    keys: phone::Keys,
     /// Has the window look at what the system said by then.
     wake: Wake,
     /// What ended it, if not the user or its apps.
@@ -269,10 +276,22 @@ impl ApplicationHandler for Shell {
                     phone::leave(desktop);
                 }
             }
+            // Not one that was down as the window came to the front.
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+                let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
+                #[cfg(target_os = "android")]
+                let typed = typed.into_iter().filter_map(|typed| self.keys.types(typed, desktop, &self.wake));
+                typed.into_iter().for_each(|typed| self.front.typed(typed));
+            }
             event => {
                 #[cfg(target_os = "android")]
                 if let WindowEvent::Resized(_) | WindowEvent::Focused(true) = event {
                     phone::measure(desktop, self.wake.clone());
+                }
+                // What it presses, once it is lifted, may take the user out of the field: that is to have all by then.
+                #[cfg(target_os = "android")]
+                if let WindowEvent::Touch(Touch { phase: winit::event::TouchPhase::Started, .. }) = event {
+                    self.keys.look();
                 }
                 #[cfg(not(target_os = "android"))]
                 if let WindowEvent::Focused(true) = event {
@@ -310,6 +329,10 @@ impl ApplicationHandler for Shell {
             phone::follows_tilt(sways && self.front.is_used(), &self.wake);
             self.front.tilted = phone::leans();
         }
+        #[cfg(target_os = "android")]
+        let typing = self.keys.go_on(&mut self.front, desktop, &self.wake);
+        #[cfg(not(target_os = "android"))]
+        let typing = None;
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // The system may tell what it covers only after the size.
@@ -323,8 +346,7 @@ impl ApplicationHandler for Shell {
                 window.request_redraw();
                 ControlFlow::Wait
             }
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
+            due => due.into_iter().chain(typing).min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
         });
     }
 
@@ -372,11 +394,6 @@ impl Shell {
             WindowEvent::Occluded(hidden) => front.hidden(hidden),
             WindowEvent::Focused(focused) => front.focused(focused),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
-            // Not one that was down as the window came to the front.
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                typed.into_iter().for_each(|typed| front.typed(typed));
-            }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
