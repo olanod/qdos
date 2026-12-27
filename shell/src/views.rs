@@ -6786,7 +6786,8 @@ pub(crate) mod tests {
                 let page = view::column().text(if open { "A saw" } else { "Beans" }).build();
                 over.content(panel::tabbed(page.width_units(24.5).height_units(9.0), tabs).unwrap())
             });
-            s4_rui::View::new(view::column().child(over).build())
+            let page = view::column().justify(MainAlign::End).child(stands(panel::Place::Bottom).unwrap());
+            s4_rui::View::new(page.child(over).build())
         }
 
         fn update(&mut self, open: Option<bool>, _cx: &mut Cx<Option<bool>>) {
@@ -6804,7 +6805,7 @@ pub(crate) mod tests {
         let (shell, view) = pair(SocketType::SEQPACKET);
         views.connect("shed", shell, May { have_world: true, ..May::default() });
         let mut server = Server::new(view, Shed::default()).unwrap();
-        until(&views, &mut [&mut server], |shown| says(shown, 0, "shed", None));
+        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|shown| !shown.is_on([-1.0; 2])));
         let server = RefCell::new(server);
         let wait = |views: &mut Views, done: &dyn Fn(&Views, &Shown) -> bool| {
             let since = Instant::now();
