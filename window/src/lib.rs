@@ -330,6 +330,10 @@ impl ApplicationHandler for Shell {
             self.front.tilted = phone::leans();
         }
         #[cfg(target_os = "android")]
+        if self.front.went_down() {
+            phone::clicks(desktop);
+        }
+        #[cfg(target_os = "android")]
         let typing = self.keys.go_on(&mut self.front, desktop, &self.wake);
         #[cfg(not(target_os = "android"))]
         let typing = None;

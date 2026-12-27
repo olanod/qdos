@@ -595,6 +595,12 @@ impl Front {
         self.hidden
     }
 
+    /// Whether a press put anything down since this was last asked.
+    #[cfg(any(target_os = "android", test))]
+    pub fn went_down(&self) -> bool {
+        self.views.went_down()
+    }
+
     /// The field that the user types in, if they do and see it, once all that was typed is in it.
     #[cfg(any(target_os = "android", test))]
     pub fn field(&self) -> Poll<Option<Field>> {
@@ -1185,6 +1191,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// A finger feels what it presses: not where nothing is, nor what a swipe goes over, nor a key.
+    #[test]
+    fn a_finger_feels_what_goes_down() {
+        use TouchPhase::*;
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        let on = seen(&front.look, SIZE, 0, VIEWPORT, row(4.0));
+        let beside = [on[0], 1.0];
+        assert!(front.panel_at(beside).is_none());
+        for (at, up, is_felt) in [(on, 0.0, true), (beside, 0.0, false), (on, 60.0, false)] {
+            for (phase, up) in [(Started, 0.0), (Moved, up), (Ended, up)] {
+                front.touch(1, phase, [at[0], at[1] - up], 1.0);
+            }
+            if is_felt {
+                pressed.recv_timeout(SOON).unwrap();
+            }
+            rest(&mut front, &woken);
+            assert_eq!([front.went_down(), front.went_down()], [is_felt, false], "{at:?} {up}");
+        }
+        press(&mut front, Key::Enter);
+        pressed.recv_timeout(SOON).unwrap();
+        assert!(!front.went_down());
+    }
+
     /// A field that a finger presses has keys on the screen, which one that is clicked has not.
     #[test]
     fn a_finger_has_keys_to_type_by() {
@@ -1249,23 +1278,30 @@ pub(crate) mod tests {
         front.touch(0, TouchPhase::Started, line, 1.0);
         front.touch(0, TouchPhase::Ended, line, 1.0);
         rest(&mut front, &woken);
-        let mut types = |fingers: &[(u64, TouchPhase)]| {
+        // What is in the field once it has so many letters: on a busy machine they may take longer than it rests.
+        let mut types = |fingers: &[(u64, TouchPhase)], letters: usize| {
             for &(id, phase) in fingers {
                 let on = [[500.0, 290.0], [800.0, 290.0]][id as usize];
                 front.touch(id, phase, seen(&front.look, SIZE, 0, VIEWPORT, on), 1.0);
                 front.due(None);
             }
+            let mut typed = String::new();
+            while typed.len() < letters
+                && let Ok(more) = told.recv_timeout(SOON)
+            {
+                typed = more;
+            }
             rest(&mut front, &woken);
-            told.try_iter().last().unwrap_or_default()
+            told.try_iter().last().unwrap_or(typed)
         };
         use TouchPhase::*;
-        let one = types(&[(0, Started), (0, Ended)]);
-        let both = types(&[(1, Started), (1, Ended)]);
+        let one = types(&[(0, Started), (0, Ended)], 1);
+        let both = types(&[(1, Started), (1, Ended)], 2);
         assert!(one.len() == 1 && both.len() == 2 && !both.ends_with(&one), "two letters: {both:?}");
-        assert_eq!(types(&[(0, Started), (1, Started), (0, Ended), (1, Ended)]), both.repeat(2));
-        assert_eq!(types(&[(0, Started), (1, Started), (1, Ended), (0, Ended)]), both.repeat(3));
+        assert_eq!(types(&[(0, Started), (1, Started), (0, Ended), (1, Ended)], 4), both.repeat(2));
+        assert_eq!(types(&[(0, Started), (1, Started), (1, Ended), (0, Ended)], 6), both.repeat(3));
         // The one that is lifted late is no hindrance to the next.
-        let more = types(&[(0, Started), (1, Started), (1, Ended), (1, Started), (1, Ended), (0, Ended)]);
+        let more = types(&[(0, Started), (1, Started), (1, Ended), (1, Started), (1, Ended), (0, Ended)], 9);
         assert_eq!(more, both.repeat(4) + &both[1..]);
     }
 

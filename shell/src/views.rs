@@ -248,8 +248,9 @@ enum Aimed {
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
 /// its app has yet to settle something with the user, and what stands in its world, if it has one,
 /// both as it last said, and where that rests; what it is to be told of how the user pulls at that, if it asks
-/// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since; and
-/// the CPU time the thread took, in nanoseconds.
+/// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since;
+/// whether a select put anything down that the shell was not told of yet; and the CPU time the thread took, in
+/// nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
@@ -265,6 +266,7 @@ struct Shared {
     asks_menu: Mutex<Option<f32>>,
     field: Mutex<Option<Field>>,
     edits: Mutex<VecDeque<Edit>>,
+    went_down: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -324,6 +326,9 @@ struct Pulls {
     goes_on: bool,
     /// What the app has yet to take, in order: it may have been told of the first already.
     waits: VecDeque<Pull>,
+    /// How many of these were there before the thread last took its inputs, and with these all that was pressed before.
+    /// Only an end has to wait for that: a pull that goes on keeps the turn of the one it is told in place of.
+    due: usize,
 }
 
 impl Pulls {
@@ -334,7 +339,12 @@ impl Pulls {
         self.goes_on = pull.speed.is_none();
         let is_full = self.waits.len() >= PULLS;
         match self.waits.back_mut() {
-            Some(last) if last.speed.is_none() || is_full => *last = pull,
+            Some(last) if last.speed.is_none() || is_full => {
+                *last = pull;
+                if pull.speed.is_some() {
+                    self.due = self.due.min(self.waits.len() - 1);
+                }
+            }
             _ => self.waits.push_back(pull),
         }
     }
@@ -948,6 +958,13 @@ impl Views {
         }
     }
 
+    /// Whether a select put anything down since this was last asked, on a panel or on a screen in the world: a phone
+    /// has the finger feel that.
+    pub fn went_down(&self) -> bool {
+        // Of each, so that none is told twice.
+        self.views.iter().flatten().filter(|view| view.shared.went_down.swap(false, Ordering::Relaxed)).count() > 0
+    }
+
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
     pub fn typed(&mut self, ahead: usize, typed: Typed) {
         match typed {
@@ -1359,6 +1376,7 @@ impl Viewer {
                 asks_menu: Mutex::default(),
                 field: Mutex::default(),
                 edits: Mutex::default(),
+                went_down: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1481,9 +1499,14 @@ impl Viewer {
             if given.contains(PollFlags::HUP) {
                 return Ok(());
             }
+            // Before the inputs are taken: what was pressed before these pulls is then among those.
+            if let Some(pulls) = &mut *self.shared.pulls() {
+                pulls.due = pulls.waits.len();
+            }
             // First, as the user saw the view as last drawn.
+            let given = inputs.take()?;
             if !given.is_empty() {
-                self.input(&mut client, inputs.take()?, Instant::now())?;
+                self.input(&mut client, given, Instant::now())?;
             }
             if !sent.is_empty() {
                 self.receive(&mut client)?;
@@ -1511,6 +1534,7 @@ impl Viewer {
             self.dwelt(Instant::now());
             self.watch(Instant::now());
             self.report(&mut client)?;
+            self.tells_pulls(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
@@ -1905,6 +1929,7 @@ impl Viewer {
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
                         .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
+                    self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
                     if let Some((Target { node, part: Part::Scroll(way) }, [[left, top], [right, bottom]])) = pill
@@ -1949,6 +1974,7 @@ impl Viewer {
             }
             Input::PressBehind => {
                 let pressed = self.on_screen.as_mut().and_then(|screen| screen.press(now));
+                self.shared.went_down.fetch_or(pressed.is_some(), Ordering::Relaxed);
                 // What was typed goes before it.
                 if let Some((event, drawing)) = pressed
                     && self.report(client)?
@@ -2582,13 +2608,6 @@ impl Viewer {
         {
             self.goes.1 = true;
         }
-        if let Some(Pulls { waits, .. }) = &mut *self.shared.pulls() {
-            while let Some(&pull) = waits.front()
-                && client.pulled(pull).map_err(|e| ended(&e))?
-            {
-                waits.pop_front();
-            }
-        }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
             let may_wait = matches!(event, UiEvent::Scrolled { .. });
@@ -2597,6 +2616,21 @@ impl Viewer {
             }
         }
         Ok(true)
+    }
+
+    /// Tells the app how the user pulls at its world, after all that they pressed before: a press that is a pull too
+    /// is for what they saw, whatever the app does once they let go.
+    fn tells_pulls(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        if let Some(Pulls { waits, due, .. }) = &mut *self.shared.pulls() {
+            while *due > 0
+                && let Some(&pull) = waits.front()
+                && client.pulled(pull).map_err(|e| ended(&e))?
+            {
+                waits.pop_front();
+                *due -= 1;
+            }
+        }
+        Ok(())
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
@@ -3246,6 +3280,7 @@ pub(crate) mod tests {
             assert!(Arc::ptr_eq(&small(steps), &up), "it is laid out for each document");
             steps.lay_out();
             let is_down = !Arc::ptr_eq(&looked, &pressed);
+            assert_eq!(steps.viewer.shared.went_down.swap(false, Ordering::Relaxed), is_down, "{looks:?}");
             assert_eq!((is_down, woken), (!Arc::ptr_eq(&pressed, &up), if is_down { 2 } else { 0 }), "{looks:?}");
             let root = format!("{:?}", steps.client.documents().document().unwrap().root);
             let says = (0..9).find(|n| root.contains(&format!("{} of 5, {} back", n % 3, n / 3)));
@@ -3271,27 +3306,29 @@ pub(crate) mod tests {
         assert!(world(&steps).are(&first));
     }
 
-    /// The whole of a screen in the world, to press.
-    struct Pane;
+    /// The whole of a screen in the world, to press. It tells of each press, and of how the user pulls at that world.
+    struct Pane(mpsc::Sender<Option<Pull>>);
 
     impl App for Pane {
-        type Message = ();
+        type Message = Option<Pull>;
 
-        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
             let (model, groups) = board();
             let body = Body::new(&model, &groups.each_ref()).unwrap();
-            let pane = view::column().width_fraction(1.0).height_fraction(1.0).text("Beans").on_press("Open", ());
+            let pane = view::column().width_fraction(1.0).height_fraction(1.0).text("Beans").on_press("Open", None);
             let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", pane);
-            s4_rui::View::new(view::column().child(world().unwrap().child(thing)))
+            s4_rui::View::new(view::column().child(pulled(world().unwrap(), Some).unwrap().child(thing)))
         }
 
-        fn update(&mut self, _pressed: (), _cx: &mut Cx<()>) {}
+        fn update(&mut self, told: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
+            self.0.send(told).unwrap();
+        }
     }
 
     /// What has no surface has none as it is pressed either: what is behind the screen shows all the time.
     #[test]
     fn a_press_covers_nothing_of_the_world() {
-        let mut steps = Steps::connecting(0, Pane);
+        let mut steps = Steps::connecting(0, Pane(mpsc::channel().0));
         steps.settle();
         steps.lay_out();
         steps.settle();
@@ -3316,13 +3353,12 @@ pub(crate) mod tests {
         let [.., next, _] = steps.viewer.on_screen.as_ref().unwrap().targets()[..] else { panic!() };
         *steps.viewer.shared.pulls() = Some(Pulls { goes_on: true, ..Pulls::default() });
         steps.viewer.shared.pulls().as_mut().unwrap().goes(pulls(0.0));
-        steps.viewer.report(&mut steps.client).unwrap();
+        steps.viewer.shared.pulls().as_mut().unwrap().due = 1;
+        steps.viewer.tells_pulls(&mut steps.client).unwrap();
         // The app has said so before the press comes, and the view not taken that in.
         (0..4).for_each(|_| assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(())));
         let looks = Input::Behind(Some(Looked { at: next, nth }));
         steps.viewer.input(&mut steps.client, [looks, Input::PressBehind], now).unwrap();
-        steps.viewer.shared.pulls().as_mut().unwrap().goes(ends(0.0));
-        steps.viewer.report(&mut steps.client).unwrap();
         steps.settle();
         let root = format!("{:?}", steps.client.documents().document().unwrap().root);
         assert!(root.contains("1 of 5, 0 back"), "{root}");
@@ -3531,6 +3567,32 @@ pub(crate) mod tests {
         assert_eq!(heard, (0..100).map(|nth| ends(nth as f32)).collect::<Vec<_>>());
     }
 
+    /// A press on a screen in the world is told before the end of the pull that it is too, however soon that comes.
+    #[test]
+    fn a_press_is_told_before_its_pull_ends() {
+        let mut views = Views::default();
+        let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, May { have_world: true, ..May::default() });
+        let mut demo = Server::new(view, Pane(tells)).unwrap();
+        let small = |views: &Views| views.world().and_then(|things| things.small);
+        until(&views, &mut [&mut demo], |_| views.is_pulled() && small(&views).is_some());
+        let room = small(&views).unwrap().glass.room();
+        let at = [room.pixel_width, room.pixel_height].map(|long| long as f32 / 2.0);
+        for nth in 0..100 {
+            views.looks_behind(Some(Looked { at, nth: small(&views).unwrap().nth }));
+            views.begins_pull();
+            views.pulled(pulls(0.0));
+            views.press_behind();
+            views.pulled(ends(0.0));
+            let mut heard = Vec::new();
+            until(&views, &mut [&mut demo], |_| {
+                heard.extend(told.try_iter().filter(|told| *told != Some(pulls(0.0))));
+                heard.len() == 2
+            });
+            assert_eq!(heard, [None, Some(ends(0.0))], "{nth}");
+        }
+    }
+
     /// Of what goes on an app hears the last, but how each pull ended, and of too many the first and the last; and
     /// of none that began before it asked.
     #[test]
@@ -3550,6 +3612,17 @@ pub(crate) mod tests {
         (5..40).for_each(|nth| _ = goes(true, ends(nth as f32)));
         let all = goes(true, ends(40.0));
         assert_eq!((all.len(), all[0], all[PULLS - 1]), (PULLS, ends(3.0), ends(40.0)));
+    }
+
+    /// The end of a pull is not told before what was pressed before it. One that goes on is told in its turn,
+    /// or an app would hear of none while its view is slow.
+    #[test]
+    fn only_the_end_of_a_pull_waits_for_a_press() {
+        let mut waits = Pulls { goes_on: true, waits: [pulls(1.0)].into(), due: 1 };
+        waits.goes(pulls(2.0));
+        assert_eq!((&waits.waits[0], waits.due), (&pulls(2.0), 1));
+        waits.goes(ends(3.0));
+        assert_eq!((&waits.waits[0], waits.due), (&ends(3.0), 0));
     }
 
     /// One that asks anew in the midst of a pull hears of the next only.
