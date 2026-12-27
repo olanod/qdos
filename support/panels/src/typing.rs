@@ -10,7 +10,7 @@
 //!
 //! What is typed or said is the user's own, and never logged.
 
-use std::{borrow::Cow, mem, ops::Range};
+use std::{borrow::Cow, fmt, mem, ops::Range};
 
 use s4_protocol::NodeId;
 
@@ -28,6 +28,23 @@ pub(crate) const MAX_TYPED: usize = 4096;
 /// What the value of a field's node is called, as others are by the action that gives them: how
 /// long its text is, for what is another with none.
 pub(crate) const TYPED: &str = "typed";
+
+/// The text of a field, and where the user types in it, as a keyboard edits it that keeps a text of its own.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Written {
+    pub text: String,
+    /// How many of its bytes are before the caret.
+    pub caret: usize,
+    /// Whether all of it is selected, with the caret at its end.
+    pub selected: bool,
+}
+
+/// Without its text, which is the user's own.
+impl fmt::Debug for Written {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Written").finish_non_exhaustive()
+    }
+}
 
 /// What [`Kept`] keeps of it, beside the texts.
 #[derive(Default)]
@@ -145,6 +162,15 @@ impl Kept {
         (!after.starts_with(char::is_alphanumeric)).then_some(before)
     }
 
+    /// The field of `layout` that the user is typing in, and what is in it: a password too.
+    pub fn written(&self, layout: &Layout) -> Option<(Holds, Written)> {
+        let focus = self.focus()?;
+        let (caret, field) = (self.caret(focus.node)?, layout.field(focus)?);
+        let text = self.text(focus.node, &field.value);
+        let written = Written { text: text.into(), caret: self::caret(text, caret.after), selected: caret.selected };
+        Some((field.holds, written))
+    }
+
     /// The caret of `node`, if the user is typing there.
     pub(crate) fn caret(&self, node: NodeId) -> Option<Caret> {
         self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret)
@@ -186,20 +212,27 @@ impl Kept {
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
     /// nothing, and are spaces where the field has one line. With no text in it, it is no paste.
     pub(crate) fn paste(&mut self, node: NodeId, field: &Field, typed_in: Version, text: &str) {
-        let text: String = at_most(text)
-            .replace("\r\n", "\n")
-            .chars()
-            .filter_map(|c| match c {
-                '\n' | '\r' if field.holds == Holds::Lines => Some('\n'),
-                '\n' | '\r' | '\t' => Some(' '),
-                _ => (!c.is_control()).then_some(c),
-            })
-            .collect();
+        let text = plain(at_most(text), field.holds);
         if text.is_empty() {
             return;
         }
         let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
         self.typed_at_once(node, field, typed_in, text, caret);
+    }
+
+    /// Has `field` hold what is `written`, as far as it can: of a field for one line, a break is a space. If there
+    /// isn't what `was` when that was written, only what is new in that goes in.
+    pub(crate) fn write(&mut self, node: NodeId, field: &Field, typed_in: Version, was: &str, written: &Written) {
+        if self.text(node, &field.value) != was {
+            return self.paste(node, field, typed_in, new_in(was, &written.text));
+        }
+        let at = written.text.floor_char_boundary(written.caret);
+        let (before, rest) = written.text.split_at_checked(at).unwrap_or_default();
+        let [before, rest] = [before, rest].map(|part| plain(part, field.holds));
+        let before = at_most(&before);
+        let rest = rest.get(..rest.floor_char_boundary(MAX_TYPED.saturating_sub(before.len()))).unwrap_or_default();
+        let caret = Caret { after: rest.len(), along: None, selected: written.selected };
+        self.typed(node, field, typed_in, [before, rest].concat(), caret);
     }
 
     /// Whether the user may still speak in the field where [`Layout::listen`] began: until they end the
@@ -367,6 +400,26 @@ fn around(text: &str, from: Caret) -> (&str, &str) {
 /// As much of `text` as a field could take, for no work on more than that.
 fn at_most(text: &str) -> &str {
     text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default()
+}
+
+/// What is new in `text`, which was made of what `was`: all but what both begin and end with.
+fn new_in<'a>(was: &'a str, text: &'a str) -> &'a str {
+    let shared = |(one, other): &(char, char)| one == other;
+    let begins: usize = was.chars().zip(text.chars()).take_while(shared).map(|(c, _)| c.len_utf8()).sum();
+    let [was, text] = [was.get(begins..), text.get(begins..)].map(Option::unwrap_or_default);
+    let ends: usize = was.chars().rev().zip(text.chars().rev()).take_while(shared).map(|(c, _)| c.len_utf8()).sum();
+    text.get(..text.len() - ends).unwrap_or_default()
+}
+
+/// `text` as a field that `holds` such has it: with no other control characters than the breaks of its lines.
+fn plain(text: &str, holds: Holds) -> String {
+    let lines = text.replace("\r\n", "\n");
+    let kept = lines.chars().filter_map(|c| match c {
+        '\n' | '\r' if holds == Holds::Lines => Some('\n'),
+        '\n' | '\r' | '\t' => Some(' '),
+        _ => (!c.is_control()).then_some(c),
+    });
+    kept.collect()
 }
 
 /// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of

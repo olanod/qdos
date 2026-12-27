@@ -552,7 +552,7 @@ pub(crate) struct Field {
 
 /// What a field holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Holds {
+pub enum Holds {
     Line,
     /// A line for a number, though any text may be in it.
     Number,

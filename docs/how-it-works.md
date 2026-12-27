@@ -600,7 +600,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
   what is under it goes along; and a field that it presses has keys on the screen. While it stays another
-  may press too, as two thumbs type. If its app asks to be told of that
+  may press too, as two thumbs type. On a phone its own keyboard comes instead, and the view keeps clear of
+  it ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
+  there: it is asked to learn nothing of that, and told which field is for a password. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
   follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
