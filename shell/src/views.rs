@@ -245,8 +245,9 @@ enum Aimed {
 /// after the last it took the user is typing in the view, or the next keys are for none; whether
 /// its app has yet to settle something with the user, and what stands in its world, if it has one,
 /// both as it last said, and where that rests; what it is to be told of how the user pulls at that, if it asks
-/// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since; and
-/// the CPU time the thread took, in nanoseconds.
+/// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since;
+/// whether a select put anything down that the shell was not told of yet; and the CPU time the thread took, in
+/// nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
@@ -258,6 +259,7 @@ struct Shared {
     pulls: Mutex<Option<Pulls>>,
     field: Mutex<Option<Field>>,
     edits: Mutex<VecDeque<Edit>>,
+    went_down: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -893,6 +895,13 @@ impl Views {
         }
     }
 
+    /// Whether a select put anything down since this was last asked, on a panel or on a screen in the world: a phone
+    /// has the finger feel that.
+    pub fn went_down(&self) -> bool {
+        // Of each, so that none is told twice.
+        self.views.iter().flatten().filter(|view| view.shared.went_down.swap(false, Ordering::Relaxed)).count() > 0
+    }
+
     /// Gives what was `typed` on a keyboard, with the panel `ahead`.
     pub fn typed(&mut self, ahead: usize, typed: Typed) {
         match typed {
@@ -1290,6 +1299,7 @@ impl Viewer {
                 pulls: Mutex::default(),
                 field: Mutex::default(),
                 edits: Mutex::default(),
+                went_down: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1829,6 +1839,7 @@ impl Viewer {
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self
                         .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
+                    self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
                     if let Some((Target { node, part: Part::Scroll(way) }, [[left, top], [right, bottom]])) = pill
@@ -1873,6 +1884,7 @@ impl Viewer {
             }
             Input::PressBehind => {
                 let pressed = self.on_screen.as_mut().and_then(|screen| screen.press(now));
+                self.shared.went_down.fetch_or(pressed.is_some(), Ordering::Relaxed);
                 // What was typed goes before it.
                 if let Some((event, drawing)) = pressed
                     && self.report(client)?
@@ -3149,6 +3161,7 @@ pub(crate) mod tests {
             assert!(Arc::ptr_eq(&small(steps), &up), "it is laid out for each document");
             steps.lay_out();
             let is_down = !Arc::ptr_eq(&looked, &pressed);
+            assert_eq!(steps.viewer.shared.went_down.swap(false, Ordering::Relaxed), is_down, "{looks:?}");
             assert_eq!((is_down, woken), (!Arc::ptr_eq(&pressed, &up), if is_down { 2 } else { 0 }), "{looks:?}");
             let root = format!("{:?}", steps.client.documents().document().unwrap().root);
             let says = (0..9).find(|n| root.contains(&format!("{} of 5, {} back", n % 3, n / 3)));
