@@ -819,8 +819,14 @@ impl World {
         let goes = |step: &Step| !matches!(step, Step::Thing(_)) || gives.steps.contains(step);
         let left: Vec<_> = left.into_iter().filter(goes).collect();
         let before = mem::replace(&mut *lock(&self.left), left.clone());
-        let last = if left.len() > before.len() { left.last() } else { before.last() };
-        let what = last.filter(|_| left.len() != before.len()).map(|&step| self.says(step))?;
+        // What it leaves out more now, or less.
+        let [longer, shorter] = if left.len() > before.len() { [&left, &before] } else { [&before, &left] };
+        let mut others = longer.iter().filter(|step| !shorter.contains(step));
+        let what = others.next_back().filter(|_| left.len() != before.len()).map(|&step| self.says(step))?;
+        let what = match others.count() {
+            0 => what,
+            more => format!("{what}, and {more} more"),
+        };
         let more = gives.steps.iter().filter(|step| !left.contains(step)).count();
         let by = format!("by {} of {} steps", left.len(), left.len() + more);
         let ms = |time: Duration| 1000.0 * time.as_secs_f32();

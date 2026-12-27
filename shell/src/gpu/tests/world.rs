@@ -286,6 +286,12 @@ fn no_world_is_made_past_its_end() {
 /// A view for the screen of a `board`, the thing of the node 0.
 fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
     let glass = Glass::of(model, groups, "front", 18).unwrap();
+    let page = a_page(&glass);
+    Arc::new(Small::new(0, glass, 0, page.levels()))
+}
+
+/// The page that this has on that screen.
+fn a_page(glass: &Glass) -> panels::View {
     let page = view::column()
         .gap(0.5)
         .justify(MainAlign::Center)
@@ -294,8 +300,7 @@ fn a_view(model: &Model, groups: &[Arc<Group>]) -> Arc<Small> {
         .button("The plan", ());
     let root = Box::new(View::new(page).into_protocol());
     let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-    let page = panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default());
-    Arc::new(Small::new(0, glass, 0, page.levels()))
+    panels::Layout::new(&document, glass.room()).clear().draw(&mut panels::Kept::default())
 }
 
 /// Has the world leave out the first of the steps that it gives, so many: which these are.
@@ -384,8 +389,9 @@ fn a_view_shows_on_a_things_screen() {
     }
 }
 
-/// However far a world gives way, the thing with the view is drawn as before, and who looks at that finds it, also far
-/// behind others and with a screen that is in high detail only. So is the nearest there, and one with a picture.
+/// However far a world gives way, the thing with the view is drawn as before, also far behind others and with a screen
+/// that is in high detail only, and who looks at its button finds that, to press it. So is the nearest there, and one
+/// with a picture.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn what_one_looks_at_stays() {
@@ -429,6 +435,11 @@ fn what_one_looks_at_stays() {
             |(x, y): (Range<u32>, Range<u32>)| y.flat_map(|y| x.clone().map(move |x| (x, y))).collect::<Vec<_>>();
         parts.map(|of| part(of).into_iter().map(|(x, y)| pixel(x, y)).collect::<Vec<_>>())
     };
+    // Down at the button, whose place on the page a press goes by.
+    let down = Quat::from_rotation_vector([-0.055, 0.0, 0.0]);
+    let down = Scene::new(Duration::ZERO, down, FOV, None, &nothing);
+    let page = a_page(&things.small.as_ref().unwrap().glass);
+    let button = page.targets()[0].0;
     write("gives-way-0", SIZE, shown(&card, &gpu, &scene, Some(&world)));
     let before = looks();
     let steps = world.gives().steps;
@@ -437,7 +448,8 @@ fn what_one_looks_at_stays() {
     for step in 0..=steps.len() {
         gives_way(&world, step);
         assert!(looks() == before, "{step}");
-        assert!(backdrop.looked_on(scene.look()).is_some(), "{step}");
+        let looked = backdrop.looked_on(down.look()).and_then(|(on, _)| page.target(on.at));
+        assert_eq!(looked, Some(button), "{step}");
     }
     write("gives-way", SIZE, shown(&card, &gpu, &scene, Some(&world)));
 }
