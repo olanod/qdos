@@ -70,6 +70,7 @@ jni::bind_java_type! {
         fn get_root_window_insets() -> Insets,
         fn get_display() -> Screen,
         fn get_window_token() -> Token,
+        fn perform_haptic_feedback(kind: jint) -> bool,
     }
 }
 jni::bind_java_type! { Token => "android.os.IBinder" }
@@ -184,6 +185,22 @@ pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
         match measured {
             Ok(_) => wake(),
             Err(error) => eprintln!("the phone: {error}"),
+        }
+    }));
+}
+
+/// `HapticFeedbackConstants.CONTEXT_CLICK`, a light one.
+const CLICK: i32 = 6;
+
+/// Has a finger feel that something went down under it, unless the phone's user set that off.
+pub fn clicks(desktop: &ActiveEventLoop) {
+    let phone = desktop.android_app().clone();
+    desktop.android_app().run_on_java_main_thread(Box::new(move || {
+        let clicked = call(&phone, |env, activity| {
+            activity.get_window(env)?.get_decor_view(env)?.perform_haptic_feedback(env, CLICK)
+        });
+        if let Err(error) = clicked {
+            eprintln!("the phone: {error}");
         }
     }));
 }

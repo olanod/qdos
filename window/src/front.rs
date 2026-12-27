@@ -595,6 +595,12 @@ impl Front {
         self.hidden
     }
 
+    /// Whether a press put anything down since this was last asked.
+    #[cfg(any(target_os = "android", test))]
+    pub fn went_down(&self) -> bool {
+        self.views.went_down()
+    }
+
     /// The field that the user types in, if they do and see it, once all that was typed is in it.
     #[cfg(any(target_os = "android", test))]
     pub fn field(&self) -> Poll<Option<Field>> {
@@ -1183,6 +1189,29 @@ pub(crate) mod tests {
             }
             assert_eq!(pressed.recv_timeout(if presses { SOON } else { QUIET }).is_ok(), presses, "{scale}");
         }
+    }
+
+    /// A finger feels what it presses: not where nothing is, nor what a swipe goes over, nor a key.
+    #[test]
+    fn a_finger_feels_what_goes_down() {
+        use TouchPhase::*;
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        let on = seen(&front.look, SIZE, 0, VIEWPORT, row(4.0));
+        let beside = [on[0], 1.0];
+        assert!(front.panel_at(beside).is_none());
+        for (at, up, is_felt) in [(on, 0.0, true), (beside, 0.0, false), (on, 60.0, false)] {
+            for (phase, up) in [(Started, 0.0), (Moved, up), (Ended, up)] {
+                front.touch(1, phase, [at[0], at[1] - up], 1.0);
+            }
+            if is_felt {
+                pressed.recv_timeout(SOON).unwrap();
+            }
+            rest(&mut front, &woken);
+            assert_eq!([front.went_down(), front.went_down()], [is_felt, false], "{at:?} {up}");
+        }
+        press(&mut front, Key::Enter);
+        pressed.recv_timeout(SOON).unwrap();
+        assert!(!front.went_down());
     }
 
     /// A field that a finger presses has keys on the screen, which one that is clicked has not.
