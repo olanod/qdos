@@ -172,8 +172,8 @@ pub fn system<M>() -> Result<NodeBuilder<M>, BuildError> {
 ///
 /// The tabs are a strip down the popover's right edge, darker than the page, their signs alone and at its lower end. It is
 /// 5.3 units wide, and beside the page there are 2 lines of room in all, the borders with them. The popover has no ×: a
-/// press on what opened it is to close it, and an Escape still tells its `on_dismiss`. Where it is above what opened it,
-/// as over a bar, its tabs stay where they are however high each page is.
+/// press on what opened it is to close it, and one beside it or an Escape still tells its `on_dismiss`. Where it is
+/// above what opened it, as over a bar, its tabs stay where they are however high each page is.
 ///
 /// ```
 /// use s4_conduit::{

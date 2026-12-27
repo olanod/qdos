@@ -995,6 +995,17 @@ impl Views {
         }
     }
 
+    /// Closes what is open on the panel `ahead`, for a press beside all that shows, which does nothing else then: whether
+    /// there is any ([`Shown::is_open`]).
+    pub fn closes(&mut self, ahead: usize) -> bool {
+        let beside = Aim::from([-1.0; 2]);
+        let view = self.views.get_mut(ahead).and_then(Option::as_mut);
+        let Some(view) = view.filter(|view| lock(&view.shared).shown.is_open()) else { return false };
+        view.look(Some(beside));
+        self.select(ahead, beside, None);
+        true
+    }
+
     /// Whether a select put anything down since this was last asked, on a panel or on a screen in the world: a phone
     /// has the finger feel that.
     pub fn went_down(&self) -> bool {
@@ -1995,8 +2006,10 @@ impl Viewer {
                 }
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
-                    drawn |= self
-                        .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
+                    drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                        let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
+                        layout.select(view, kept, taken).or(beside)
+                    })?;
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
@@ -8904,6 +8917,50 @@ pub(crate) mod tests {
             lock(&steps.viewer.shared).shown.levels.get(1).map(|popover| popover.pills.len())
         };
         assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
+    }
+
+    /// A select beside an open popover closes it and does nothing else, one on it does nothing, and one on another button
+    /// is for that.
+    #[test]
+    fn a_popover_closes_by_a_press_beside_it() {
+        /// Whether it is open, and how often something else was pressed.
+        #[derive(Default)]
+        struct Basket(bool, usize);
+
+        impl App for Basket {
+            type Message = Option<bool>;
+
+            fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<bool>> {
+                let basket = view::popover(view::button("Basket", Some(true))).on_dismiss(Some(false));
+                let basket = if self.0 { basket.content(view::text("Peas").height_units(5.0)) } else { basket };
+                let other = view::button(format!("Weed {}", "I".repeat(self.1)), None);
+                s4_rui::View::new(view::row().child(basket).child(other))
+            }
+
+            fn update(&mut self, does: Option<bool>, _cx: &mut Cx<Option<bool>>) {
+                match does {
+                    Some(open) => self.0 = open,
+                    None => self.1 += 1,
+                }
+            }
+        }
+
+        let mut steps = Steps::new(Basket::default());
+        let select = |steps: &mut Steps, at: [u16; 2]| {
+            steps.select(at);
+            steps.goes();
+        };
+        let (_, basket) = steps.target(0);
+        select(&mut steps, basket);
+        let is_open = |steps: &Steps| lock(&steps.viewer.shared).shown.levels.len() > 1;
+        let [[left, top], _] = lock(&steps.viewer.shared).shown.levels[1].surfaces[0].0;
+        select(&mut steps, [left, top].map(|side| side as u16 + 4));
+        assert!(is_open(&steps));
+        let (_, other) = steps.target(1);
+        select(&mut steps, other);
+        assert!(is_open(&steps), "that is the app's to say");
+        select(&mut steps, [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as u16 - 4));
+        assert!(!is_open(&steps));
     }
 
     /// A pill that the gaze put the focus on goes too. But Enter and Space press it at once all the same,
