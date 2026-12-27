@@ -1,7 +1,7 @@
 //! The window as an app of an Android phone, whose whole screen it has.
 
 use std::{
-    mem::MaybeUninit,
+    mem::{self, MaybeUninit},
     process, ptr,
     sync::{
         Arc, Mutex, OnceLock,
@@ -22,12 +22,24 @@ use winit::platform::android::{ActiveEventLoopExtAndroid, EventLoopBuilderExtAnd
 
 use crate::{App, MOVES, Settings, Wake, show, tilt::Tilt};
 
-jni::bind_java_type! { Context => "android.content.Context" }
+mod keyboard;
+
+pub use keyboard::Keys;
+
+jni::bind_java_type! {
+    Context => "android.content.Context",
+    methods {
+        fn get_application_context() -> Context,
+        fn get_system_service(name: JString) -> JObject,
+    }
+}
 jni::bind_java_type! {
     Activity => "android.app.Activity",
     type_map {
         Context => "android.content.Context",
         Window => "android.view.Window",
+        View => "android.view.View",
+        Size => "android.view.ViewGroup$LayoutParams",
     },
     is_instance_of { Context },
     methods {
@@ -35,7 +47,12 @@ jni::bind_java_type! {
         fn is_destroyed() -> bool,
         fn move_task_to_back(any_activity: jboolean) -> jboolean,
         fn get_window() -> Window,
+        fn add_content_view(view: View, size: Size),
     }
+}
+jni::bind_java_type! {
+    Size => "android.view.ViewGroup$LayoutParams",
+    constructors { fn new(width: jint, height: jint) }
 }
 jni::bind_java_type! {
     Window => "android.view.Window",
@@ -47,12 +64,15 @@ jni::bind_java_type! {
     type_map {
         Insets => "android.view.WindowInsets",
         Screen => "android.view.Display",
+        Token => "android.os.IBinder",
     },
     methods {
         fn get_root_window_insets() -> Insets,
         fn get_display() -> Screen,
+        fn get_window_token() -> Token,
     }
 }
+jni::bind_java_type! { Token => "android.os.IBinder" }
 jni::bind_java_type! { Screen => "android.view.Display", methods { fn get_rotation() -> jint } }
 jni::bind_java_type! {
     Insets => "android.view.WindowInsets",
@@ -61,6 +81,9 @@ jni::bind_java_type! {
         fn get_system_window_inset_top() -> jint,
         fn get_system_window_inset_right() -> jint,
         fn get_system_window_inset_bottom() -> jint,
+        fn get_stable_inset_bottom() -> jint,
+        #[jni(requires = knows_kinds())]
+        fn is_visible(kinds: jint) -> bool,
     }
 }
 jni::bind_java_type! {
@@ -91,6 +114,11 @@ jni::bind_java_type! {
         fn set_positive_button(text: JCharSequence, pressed: OnClick) -> Builder,
         fn show() -> Dialog,
     }
+}
+
+/// Whether the phone tells what it is that covers the window, as from Android 11 on.
+fn knows_kinds() -> bool {
+    AndroidApp::sdk_version() >= 30
 }
 
 /// How long until it looks again at what the phone does.
@@ -128,7 +156,7 @@ pub fn run(
     }
 }
 
-/// How much of the window the phone's bars and its camera cover, from its left, top, right and lower edge.
+/// How much of the window the phone's bars, keyboard and camera cover, from its left, top, right and lower edge.
 static EDGES: Mutex<[f32; 4]> = Mutex::new([0.0; 4]);
 
 pub fn edges() -> [f32; 4] {
@@ -148,31 +176,34 @@ pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
             if let Ok(mut now) = MOVES.lock() {
                 *now = Some(moves);
             }
+            let Some(covered) = insets(env, activity)? else { return Ok(false) };
             let view = activity.get_window(env)?.get_decor_view(env)?;
-            let covered = view.get_root_window_insets(env)?;
-            // It is on no screen yet.
-            if covered.is_null() {
-                return Ok(edges());
-            }
             QUARTERS.store(view.get_display(env)?.get_rotation(env)? as u32, Ordering::Relaxed);
-            let now = [
-                covered.get_system_window_inset_left(env)?,
-                covered.get_system_window_inset_top(env)?,
-                covered.get_system_window_inset_right(env)?,
-                covered.get_system_window_inset_bottom(env)?,
-            ];
-            Ok(now.map(|edge| edge as f32))
+            measured(env, &covered)
         });
         match measured {
-            Ok(now) => {
-                if let Ok(mut edges) = EDGES.lock() {
-                    *edges = now;
-                }
-                wake();
-            }
+            Ok(_) => wake(),
             Err(error) => eprintln!("the phone: {error}"),
         }
     }));
+}
+
+/// What the phone covers of the window, unless that is on no screen yet.
+fn insets<'a>(env: &mut Env<'a>, activity: &Activity) -> Java<Option<Insets<'a>>> {
+    let covered = activity.get_window(env)?.get_decor_view(env)?.get_root_window_insets(env)?;
+    Ok(Some(covered).filter(|covered| !covered.is_null()))
+}
+
+/// Has [`edges`] be what is `covered`: whether that is news.
+fn measured(env: &mut Env, covered: &Insets) -> Java<bool> {
+    let now = [
+        covered.get_system_window_inset_left(env)?,
+        covered.get_system_window_inset_top(env)?,
+        covered.get_system_window_inset_right(env)?,
+        covered.get_system_window_inset_bottom(env)?,
+    ];
+    let now = now.map(|edge| edge as f32);
+    Ok(EDGES.lock().is_ok_and(|mut edges| mem::replace(&mut *edges, now) != now))
 }
 
 /// Whether it is followed how the phone is tilted, and how far the user leans by that.

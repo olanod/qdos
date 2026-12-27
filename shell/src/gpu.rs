@@ -35,6 +35,7 @@ use crate::{
 };
 
 mod moves;
+mod near;
 mod picture;
 mod screen;
 mod sharp;
