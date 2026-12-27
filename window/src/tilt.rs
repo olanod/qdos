@@ -4,7 +4,11 @@ use std::time::Duration;
 
 /// How far it is to be turned, in radians, for the user to lean as far as they can.
 const MOST: f32 = 0.2;
-/// How far from the middle still is the middle, likewise: as far as a hand trembles that holds it still, also on a bus.
+/// How far it is followed, likewise: who tilts it further than `MOST`, but not than this, and back is about where they
+/// were.
+const FAR: f32 = 0.35;
+/// How far from the middle still is the middle, likewise: as far as it is assumed that a hand trembles that holds it
+/// still, also on a bus.
 const TREMBLES: f32 = 0.03;
 /// How long it takes until a new way to hold it is as good as the last, as a power of e.
 const HELD: Duration = Duration::from_secs(4);
@@ -44,7 +48,7 @@ impl Tilt {
         let [x, y] = [[x, y], [-y, x], [-x, -y], [y, -x]][quarters as usize % 4];
         // Turned to the right, it is seen from the left.
         for (at, turned) in self.at.iter_mut().zip([-y, x]) {
-            *at = (*at * left(HELD) + turned).clamp(-MOST, MOST);
+            *at = (*at * left(HELD) + turned).clamp(-FAR, FAR);
         }
     }
 
@@ -57,7 +61,7 @@ impl Tilt {
     pub fn leans(&self) -> [f32; 2] {
         self.at.map(|at| {
             let off = (at.abs() - TREMBLES).max(0.0) / (MOST - TREMBLES);
-            (off * STEPS).round().copysign(at) / STEPS
+            (off.min(1.0) * STEPS).round().copysign(at) / STEPS
         })
     }
 }
@@ -101,6 +105,21 @@ mod tests {
                 tilt.turns(still(nth), EVENT, quarters);
                 assert_eq!(tilt.leans(), [0.0; 2], "{turns:?} {quarters}: {nth}");
             }
+        }
+    }
+
+    /// 12° are all the way, and half of that much less; and who goes further and back is about where they were.
+    #[test]
+    fn a_small_tilt_is_enough() {
+        let turn = |tilt: &mut Tilt, degrees: f32| {
+            let speed = degrees.to_radians() / (25.0 * EVENT.as_secs_f32());
+            (0..25).for_each(|_| tilt.turns([speed, 0.0], EVENT, 0));
+            tilt.leans()[1]
+        };
+        for (degrees, least, most) in [(12.0, 0.95, 1.0), (6.0, 0.3, 0.5), (20.0, 1.0, 1.0)] {
+            let mut tilt = Tilt::default();
+            let (there, back) = (turn(&mut tilt, degrees), turn(&mut tilt, -degrees));
+            assert!((least..=most).contains(&there) && back.abs() < 0.25, "{degrees}: {there}, {back}");
         }
     }
 
