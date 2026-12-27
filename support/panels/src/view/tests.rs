@@ -27,6 +27,19 @@ fn text_wraps_to_its_box() {
     assert_eq!(all(&view).len(), SURFACE + words.chars().filter(|c| !c.is_whitespace()).count());
 }
 
+/// Words that share a row are as high as the width they get makes them, also in a box as wide as something else in it is.
+#[test]
+fn words_are_as_high_as_their_width_makes_them() {
+    let under = |wide| {
+        let words = view::column().text("One two three four five six.").build().width_units(0.0).grow(1.0);
+        let other = view::column().text("Other").build().width_units(wide);
+        let rows = view::column().child(view::row().child(words)).child(view::row().child(other));
+        let page = view::column().width_units(20.0).child(rows).text("Under");
+        rect_of(&laid_out(&document(view::row().child(page))), "Under")[0][1]
+    };
+    assert_eq!(under(20.0), under(19.0));
+}
+
 /// The focus's ring is within its target's box, with a gap between it and the target's
 /// own surface; nothing else moves, and what is not focused is drawn as it was.
 #[test]
@@ -853,9 +866,8 @@ fn over_wide(depth: u64, count: u64) -> WidgetInstance {
 /// The work of laying a document out is bounded however it is shaped: no node
 /// is laid out more than `MAX_LAYOUTS` times, the layout no more than
 /// `TREE_LAYOUTS` allow, and no more than `MAX_MEASURED` bytes are measured. Of the
-/// documents S4 commits, these starve: trees of rows and columns 32 deep that
-/// wrap or grow, with long text, in a small panel, or that both wrap and grow with
-/// long text; and thousands of items each asked many sizes. Drawn, no document
+/// documents S4 commits, these starve: trees of rows and columns 32 deep that wrap,
+/// with long text, or that both wrap and grow; and thousands of items each asked many sizes. Drawn, no document
 /// makes more than `max_quads`, nor inks more than `MAX_PANELS_INKED` times the panel,
 /// nor fills more than `MAX_PANELS_FILLED`: a stack of buttons that fill it is cut, and so
 /// is one of large text.
@@ -871,12 +883,12 @@ fn hostile_documents_are_bounded() {
         (flat(4000), [false, false]),
         (deep(30, false, false, "x"), [false, false]),
         (deep(32, false, true, "x y"), [false, false]),
-        (deep(32, false, true, &long), [true, false]),
-        (deep(32, true, false, &long), [true, false]),
-        (deep(32, true, true, "x y"), [false, false]),
+        (deep(32, false, true, &long), [false, false]),
+        (deep(32, true, false, &long), [true, true]),
+        (deep(32, true, true, "x y"), [true, true]),
         (deep(32, true, true, &long), [true, true]),
         (over_wide(2, 3900), [false, false]),
-        (over_wide(12, 3900), [true, true]),
+        (over_wide(12, 3900), [false, true]),
         (beside, [true, true]),
         (stacked(1000), [false, false]),
         (inked(20), [false, false]),
