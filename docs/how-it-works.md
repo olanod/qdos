@@ -221,12 +221,13 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   the worst that it lets through takes the A733's GPU more than a frame has.
 - **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
   one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
-  the time. One clip goes over into the next in 0.3 s, and one named meanwhile waits for that. What repeats begins
-  at another moment for each thing. No world is made for it: the GPU has the corners of each part in the part's own
-  frame, and each frame's buffer has where the parts are, an instance for each. As its place or its body changes,
-  and with that the world, a thing goes on from where it is, by its node. What it is to play in another body begins
-  as that is whole: until then the last one goes on in what it played. What is reckoned of a thing, its detail and
-  its shade, is as it rests, but how far it reaches is by all its clips.
+  the time. Or it names a place in the clip, in place of playing that, and how long the thing takes to come there: so
+  a clip is a way along which a user pushes something. One clip goes over into the next in 0.3 s, and one named
+  meanwhile waits for that. What repeats begins at another moment for each thing. No world is made for it: the GPU
+  has the corners of each part in the part's own frame, and each frame's buffer has where the parts are, an instance
+  for each. As its place or its body changes, and with that the world, a thing goes on from where it is, by its node.
+  What it is to play in another body begins as that is whole: until then the last one goes on in what it played. What
+  is reckoned of a thing, its detail and its shade, is as it rests, but how far it reaches is by all its clips.
 - **A thing's screen shows a small view** if its app names one with the thing, in the same document
   ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
   the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
@@ -601,13 +602,14 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
   whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
-  top reaches down to the lower edge, as far as it may have text. The
+  top or the bottom reaches to the other edge, as far as it may have text. The
   app is told that panel's size as it changes. The other panels show only as the ring is turned,
   and the app's name only while there is another, or once it stopped. On the glasses
   such a panel is at the right of what is straight ahead, turned to the wearer, and both are
   in sight ([scene.rs](../shell/src/scene.rs)). A panel at the top is higher
-  up, on the glasses and in a window, and has no surface: only what stands on it shows, and the
-  look goes past it between that. The marker of the microphone is below then. Behind the panels
+  up, and one at the bottom further down, on the glasses and in a window. They have no surface: only what
+  stands on them shows, and the look goes past them between that. The marker of the microphone is below while
+  one is at the top. Behind the panels
   is a world of a floor and a sky
   ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
   window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
