@@ -142,6 +142,14 @@ pub struct AccessPoint {
     pub entry: Entry,
 }
 
+impl AccessPoint {
+    /// What the kernel tells it from others by: its address and its frequency. Anyone can send with the address
+    /// of another on another channel.
+    pub fn key(&self) -> (Address, u32) {
+        (self.address, self.frequency)
+    }
+}
+
 /// A wireless interface.
 #[derive(Clone)]
 pub struct Nl80211 {

@@ -698,7 +698,8 @@ async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Ve
             return Ok(heard);
         }
     };
-    let (frequencies, closed): (BTreeSet<_>, BTreeSet<_>) = nameless.into_values().partition(|frequency| open.contains(frequency));
+    let nameless = nameless.into_iter().map(|(_, frequency)| frequency);
+    let (frequencies, closed): (BTreeSet<_>, BTreeSet<_>) = nameless.partition(|frequency| open.contains(frequency));
     debug!(
         "{interface}: asks for {} hidden network(s) on {} channel(s), and not on {} where it may only listen",
         hidden.len(),
@@ -721,8 +722,8 @@ async fn look(interface: String, index: u32, hidden: Vec<Name>) -> io::Result<Ve
 struct Looked {
     heard: Vec<Heard>,
     /// The access points that hide the name of a network with a password, and haven't told it in an
-    /// answer either: the address of each, and its frequency in MHz.
-    nameless: BTreeMap<Address, u32>,
+    /// answer either, by their keys.
+    nameless: BTreeSet<(Address, u32)>,
 }
 
 /// Has a process read what the kernel has heard.
@@ -805,13 +806,13 @@ async fn read(socket: &AsyncFd<SystemEnd>, access_points: Vec<AccessPoint>) -> R
             let Answer { name, security, wpa2_too } = recv(socket).await?;
             match name {
                 Some(name) => looked.heard.push(Heard { network: Network { name, security }, wpa2_too, access_point }),
-                None if has_password(security) => _ = looked.nameless.insert(access_point.address, access_point.frequency),
+                None if has_password(security) => _ = looked.nameless.insert(access_point.key()),
                 None => {}
             }
         }
         // What one sends unasked and its answer are two entries.
         for heard in &looked.heard {
-            looked.nameless.remove(&heard.access_point.address);
+            looked.nameless.remove(&heard.access_point.key());
         }
         Ok(looked)
     };
@@ -989,14 +990,15 @@ mod tests {
         let reading = std::thread::spawn(move || while reader.recv().is_ok_and(|entry| reader.send(&entry.read()).is_ok()) {});
         let entries = [&b"one"[..], b"", b"two"].into_iter().zip([-3000, -4000, -5000]);
         let mut entries: Vec<_> = entries.map(|(name, signal)| heard(named(name), signal)).collect();
-        // Two others that hide their name, but have a password. One has told its name in an answer.
+        // Two others that hide their name, but have a password. One has told its name in an answer, the other is
+        // copied on another channel.
         let wpa2 = [48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0];
-        for address in [[1; 6], [2; 6]] {
-            entries.push(AccessPoint { address, ..heard([&named(&[0; 4])[..], &wpa2].concat(), -6000) });
+        for (address, frequency) in [([1; 6], 2437), ([2; 6], 2437), ([1; 6], 2412)] {
+            entries.push(AccessPoint { address, frequency, ..heard([&named(&[0; 4])[..], &wpa2].concat(), -6000) });
         }
         entries.push(AccessPoint { address: [2; 6], ..heard(named(b"three"), -7000) });
         let looked = read(&socket, entries).await.ok().unwrap();
-        assert_eq!(looked.nameless, [([1; 6], 2437)].into());
+        assert_eq!(looked.nameless, [([1; 6], 2412), ([1; 6], 2437)].into());
         let heard: Vec<_> = looked.heard.into_iter().map(|heard| (heard.network.name, heard.access_point.signal)).collect();
         let name = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
         assert_eq!(heard, [(name("one"), -3000), (name("two"), -5000), (name("three"), -7000)]);
