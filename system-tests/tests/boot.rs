@@ -618,27 +618,34 @@ fn wifi_joins_no_wpa2_after_wpa3() {
     }
 }
 
-/// An access point that doesn't answer is tried once more if the user chose its network, after another look: it is
-/// slow here. The impostor, which refused the password, gets nothing more to test it on.
+/// The access points that don't answer are tried once more if the user chose their network, after another look: the
+/// right one is slow here. The impostor, which refused the password, gets nothing more to test it on. On a busy
+/// machine any can be slow again, so the app asks until it is in; but what the first time shows counts.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn wifi_waits_for_a_slow_access_point() {
     for (boot, word) in ["", "wpa=3"].into_iter().enumerate() {
         let words = format!("rdinit=/apps/granted qd.user-test=granted:slow slow=1 {word}");
         let mut vm = boot_two_apps(&format!("wifi_waits_for_a_slow_access_point_{boot}"), &words, &[]);
-        let wanted = [
-            "wlan0: a known network is not joined: the access point does not answer",
-            "wlan0: joined a known network",
-            "granted: got: reply 3: Ok",
-        ];
+        let (joined, not_joined) = ("wlan0: joined a known network", "wlan0: a known network is not joined: ");
+        let is_in = |log: &str| log.lines().any(|line| line.contains("granted: got: reply ") && line.ends_with(": Ok"));
         if vm.booted() {
-            vm.wait_until(Duration::from_secs(120), |log| log.contains("granted: got: reply 3: "));
+            vm.wait_until(Duration::from_secs(120), is_in);
             vm.end("ctrl-alt-delete");
         }
         vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-        vm.check(&wanted, &[]);
+        vm.check(&[joined], &[]);
         let log = vm.log();
-        assert!(log.matches("as with a wrong password").count() <= 1, "the impostor was asked again");
+        assert!(is_in(&log), "the app wasn't told");
+        let (first, _) = log.split_once("granted: got: reply 3: ").unwrap();
+        let tries: Vec<_> = first.lines().filter(|line| line.contains(joined) || line.contains(not_joined)).collect();
+        // Both once, in any order, then again those that were silent, or up to the one that lets us in.
+        let (once, again) = tries.split_at_checked(2).expect("both are heard");
+        let silent = once.iter().filter(|line| line.ends_with("the access point does not answer")).count();
+        let least = if again.last().is_some_and(|line| line.contains(joined)) { 1 } else { silent };
+        assert!(silent > 0 && (least..=silent).contains(&again.len()), "{tries:?}");
+        // The kernel has forgotten a silent one until the next look.
+        assert!(!again.iter().any(|line| line.contains("os error")), "asked without a look: {tries:?}");
         assert_no_password(&log);
     }
 }

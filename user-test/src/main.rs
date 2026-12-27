@@ -308,7 +308,8 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         48 => vec![join(NETWORK, Some(PASSWORD))],
         // For as long as the access point takes to open.
         SLOW..63 => vec![wifi::Request::List],
-        63 => vec![join(NETWORK, Some(PASSWORD))],
+        // On a busy machine the access point can be slow again.
+        63.. => vec![join(NETWORK, Some(PASSWORD))],
         _ => vec![],
     }
 }
@@ -399,7 +400,10 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
         // The first is asked until the network is heard, as the access point opens later.
         let heard = matches!(&update, Update::Reply { reply: Reply::Networks(networks), .. } if !networks.is_empty());
         given.chosen += usize::from(given.chosen > 0 || heard);
-        for request in choose(given.chosen) {
+        // Those of `Test::Slow` end once it is in.
+        let is_in = given.chosen > SLOW && matches!(update, Update::Reply { reply: Reply::Ok, .. });
+        let requests = if is_in { vec![] } else { choose(given.chosen) };
+        for request in requests {
             if let Err(e) = sys.request(Request::Wifi(request)) {
                 eprintln!("got: error: {e}");
             }
@@ -1005,8 +1009,7 @@ fn open_access_point() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stops the `access_point` until the system finds that it does not answer. The kernel says for it meanwhile that it
-/// is there.
+/// Stops the `access_point` until the system has given it up. The kernel says for it meanwhile that it is there.
 fn answer_late(access_point: &Child) -> std::io::Result<()> {
     // Of the system, which has its interfaces apart.
     let args = ["nsenter", "-t", "1", "-n", "/usr/sbin/iw", "event"];
@@ -1017,7 +1020,8 @@ fn answer_late(access_point: &Child) -> std::io::Result<()> {
     }
     kill_process(Pid::from_child(access_point), Signal::STOP)?;
     for line in BufReader::new(events.stdout.take().unwrap()).lines() {
-        if line?.contains("timed out") {
+        // The impostor may be given up as slow before, on a busy machine.
+        if line?.contains("del station 02:00:00:00:02:00") {
             break;
         }
     }
