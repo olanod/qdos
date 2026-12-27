@@ -20,6 +20,8 @@ const TENTHS: [u16; 9] = [4160, 4080, 3980, 3900, 3840, 3800, 3770, 3740, 3700];
 /// It is low from here on, 7 minutes before the end of that run, until it is at `NOT_LOW` or on the charger.
 const LOW: u16 = 3650;
 const NOT_LOW: u16 = 3750;
+/// It is empty here: with nothing running, that battery had some 2 to 3 minutes left.
+const EMPTY: u16 = 3400;
 /// As the load gets lighter the voltage rises: only by more than this is more left.
 const RISES: u16 = 50;
 
@@ -52,6 +54,8 @@ pub enum State {
     OnCharger,
     /// About so many percent of the time that a full one lasts are left, in tens, never 0; and whether that is `low`.
     Left { percent: u8, low: bool },
+    /// It is nearly empty, and stays so until it is on the charger.
+    Empty,
 }
 
 /// One reading.
@@ -99,6 +103,9 @@ impl<Ask: FnMut(u8) -> Option<u8>> Battery<Ask> {
             return Some(State::OnCharger);
         }
         let (now, lately) = (self.middle(FEW)?, self.middle(MANY)?);
+        if now <= EMPTY || self.state == Some(State::Empty) {
+            return Some(State::Empty);
+        }
         let (percent, low) = match self.state {
             Some(State::Left { percent, low }) => {
                 let risen = left(lately.saturating_sub(RISES));
@@ -215,6 +222,14 @@ mod tests {
     fn low_comes_after_three_readings() {
         let states = looks([(3780, false); MANY].into_iter().chain([(3640, false); FEW]));
         assert_eq!(states[MANY + 1..MANY + 3], [at(40, false), at(40, true)]);
+    }
+
+    #[test]
+    fn it_is_empty_until_it_is_on_the_charger() {
+        let steps = [(3600, false), (3400, false), (3500, false), (3500, true), (3500, false)];
+        let states = looks(steps.into_iter().flat_map(|step| [step; FEW]));
+        let expected = [None, at(10, true), Some(State::Empty), Some(State::OnCharger), at(10, true)];
+        assert_eq!(changes(states), expected);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use qdos::{
-    Reply,
+    Power, Reply,
     network::{InterfaceInfo, InterfaceKind, LinkState},
     wifi::Failure,
 };
@@ -80,8 +80,13 @@ const TRIAL: Duration = Duration::from_secs(120);
 
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
 /// the board's modules, the last that may be loaded. Starts the companion's task if
-/// the image has one: the devices tell it when its tty is there.
-pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
+/// the image has one: the devices tell it when its tty is there. By `power` it asks for a stop as
+/// the battery is empty.
+pub async fn start(
+    bus: Bus,
+    net: mpsc::Sender<Iface>,
+    power: mpsc::Sender<Power>,
+) -> io::Result<(Devices, Option<companion::Companion>)> {
     mount_essential().await?;
     let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
     let args = BootArgs::parse(&cmdline);
@@ -115,7 +120,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     // After the drivers: the kernel sets the clock from the board's own as that appears.
     clock::start();
     tokio::spawn(clock::run(bus.clone()));
-    battery::start(bus.clone());
+    battery::start(bus.clone(), power);
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.

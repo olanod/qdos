@@ -865,6 +865,10 @@ a table from one run of one battery, as the PiSugar's own percentage falls much 
 and that it is low or on the charger within one; how much is left goes by 4 minutes. If four looks in a row fail there
 is no battery, and it is asked once a minute from then on. The kernel writes each error of the bus to the console.
 
+At 3400 mV the battery is nearly empty. The system tells so, the shell opens its menu, which says it, and half a minute
+later the system stops as for a Shutdown, so that nothing is cut off as it is written, unless the battery came on the
+charger. The PiSugar itself stays on, and goes on emptying the battery.
+
 ## The network
 
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure

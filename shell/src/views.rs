@@ -123,7 +123,7 @@ use std::{
 
 use models::Pose;
 use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way, Written};
-use qdos::{Event, Reply, Request};
+use qdos::{Event, Reply, Request, battery};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -873,8 +873,11 @@ impl Views {
     }
 
     /// Tells the menu what the system tells, which takes what is about the networks, the sound and the battery: nothing
-    /// is so any more if that is `None`, and comes anew.
-    pub fn hears(&self, event: Option<Event>) {
+    /// is so any more if that is `None`, and comes anew. It opens as the battery is empty, to say so.
+    pub fn hears(&mut self, event: Option<Event>) {
+        if matches!(event, Some(Event::Battery(battery::Event::Empty))) && self.open_menu().is_none() {
+            self.opens_menu(None);
+        }
         if let Some(own) = &self.menu {
             own.menu.says(event.map_or(Told::Lagged, Told::Event));
         }
@@ -6280,7 +6283,7 @@ pub(crate) mod tests {
     /// alone.
     pub(crate) fn wifi_menu(open: bool, connected: bool, keys: &[Key], why: wifi::Failure) -> (Shown, bool) {
         let (mut two, _) = with_menu();
-        has_radio(&two.views, connected);
+        has_radio(&mut two.views, connected);
         let shown = menu_of(&mut two, open, Some(true), keys, why);
         (shown, two.views.is_menu_alone())
     }
@@ -6315,16 +6318,16 @@ pub(crate) mod tests {
     }
 
     /// Tells `views` of a radio, connected or not.
-    fn has_radio(views: &Views, connected: bool) {
+    fn has_radio(views: &mut Views, connected: bool) {
         use qdos::network::{Event, InterfaceInfo, InterfaceKind, LinkState};
-        let hears = |event: Event| views.hears(Some(event.into()));
+        let mut hears = |event: qdos::Event| views.hears(Some(event));
         let (name, mac) = ("wlan0".to_string(), "02:00:00:00:00:01".into());
         let (interface, kind, link_state) = (name.clone(), InterfaceKind::Wifi, LinkState::Up);
-        hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }));
+        hears(Event::InterfaceUp(InterfaceInfo { name, mac, kind, link_state, index: 2, mtu: 1500 }).into());
         if connected {
             let name = b"Chestnut Lane 12".to_vec().try_into().unwrap();
-            views.hears(Some(wifi::Event::Joined { interface: interface.clone(), name }.into()));
-            hears(Event::Connected { interface });
+            hears(wifi::Event::Joined { interface: interface.clone(), name }.into());
+            hears(Event::Connected { interface }.into());
         }
     }
 
@@ -6332,7 +6335,7 @@ pub(crate) mod tests {
     pub(crate) fn sound_menu(open: bool, muted: bool, keys: &[Key]) -> Shown {
         use sound::Event::{Muted, Output};
         let (mut two, _) = with_menu();
-        has_radio(&two.views, true);
+        has_radio(&mut two.views, true);
         let glasses = Some("1-1".into());
         let cards =
             [(2, "USB Audio", None, Some(30)), (0, "HDMI", None, None), (4, "Glasses Audio", glasses, Some(45))];
@@ -6391,7 +6394,7 @@ pub(crate) mod tests {
     #[test]
     fn a_network_is_joined_by_the_keys() {
         let (mut two, _) = with_menu();
-        has_radio(&two.views, false);
+        has_radio(&mut two.views, false);
         two.views.typed(0, Typed::Menu);
         shows_menu(&mut two, true);
         settle(&mut two, wifi::Failure::WrongPassword);
@@ -6464,7 +6467,7 @@ pub(crate) mod tests {
         for by_key in [true, false] {
             let (mut two, _) = with_menu();
             let _ear = Ear::new(&two.views.voice, || ());
-            has_radio(&two.views, false);
+            has_radio(&mut two.views, false);
             two.views.typed(0, Typed::Menu);
             shows_menu(&mut two, true);
             for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
@@ -6492,6 +6495,20 @@ pub(crate) mod tests {
         let is_under = |&([[_, top], _], _): &(Rect, f32)| top > CLEAR;
         two.until(|two, _| two.views.menu().unwrap().levels[0].surfaces.iter().any(is_under) == open);
         assert_eq!(two.views.open_menu().is_some(), open);
+    }
+
+    /// The menu opens as the battery is empty, not as it is low; and it can be closed.
+    #[test]
+    fn the_menu_opens_as_the_battery_is_empty() {
+        let (mut two, _) = with_menu();
+        let mut hears = |event: battery::Event, open| {
+            two.views.hears(Some(event.into()));
+            shows_menu(&mut two, open);
+        };
+        hears(battery::Event::Left { percent: 10, low: true }, false);
+        hears(battery::Event::Empty, true);
+        two.views.typed(0, Typed::Menu);
+        shows_menu(&mut two, false);
     }
 
     /// While the menu is open the keys are for it alone. Meta+S and Escape close it, and then they are for the panel
