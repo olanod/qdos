@@ -19,9 +19,11 @@ use std::{iter, mem};
 pub use height::DIP;
 pub use kept::Kept;
 pub use keys::Key;
+pub use kinds::System;
 pub use layout::{GOES, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
+
 pub use typing::Said;
 pub use view::{Level, MARGIN, Moving, Pictured, Pill, Raised, View};
 

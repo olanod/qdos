@@ -57,7 +57,7 @@ use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, Way, Weight,
     commands::{self, Commands},
     height,
-    kinds::RATIO,
+    kinds::{RATIO, System},
     measure,
     over::{EDGE, Over},
     press::{Does, Press},
@@ -117,6 +117,8 @@ pub struct Layout {
     /// Each splitter, with the share of its first side that the app said, and the one it has here, as it was
     /// said or given: it may be out of bounds.
     pub(crate) shares: Vec<(NodeId, f64, f64)>,
+    /// What the place of the shell's own menu shows here, if it has one.
+    pub(crate) system: Option<System>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -160,11 +162,12 @@ impl Layout {
         Self::with_work(document, viewport, kept).0
     }
 
-    /// Whether the line of a splitter is to be elsewhere, as `kept` has it now: the layout is then to
-    /// be made again.
+    /// Whether the line of a splitter is to be elsewhere, or the place of the shell's own menu is to show something
+    /// else, as `kept` has it now: the layout is then to be made again.
     pub fn is_stale(&self, kept: &Kept) -> bool {
         let given = kept.shares();
-        self.shares.iter().any(|(node, said, share)| given.get(node).unwrap_or(said) != share)
+        self.system != kept.system
+            || self.shares.iter().any(|(node, said, share)| given.get(node).unwrap_or(said) != share)
     }
 
     /// The layout of no document in a panel of `viewport`: the panel alone.
@@ -185,6 +188,7 @@ impl Layout {
             commands: commands::named(&document.root),
             given: kept.shares(),
             shares: Vec::new(),
+            system: kept.system,
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -258,7 +262,8 @@ impl Layout {
         };
         let cut = cut + items.iter().enumerate().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
-        (Self { items, version, asked: document.focus, shares, cut, starved, ..Self::empty(viewport) }, work)
+        let (system, asked) = (kept.system, document.focus);
+        (Self { items, version, asked, shares, system, cut, starved, ..Self::empty(viewport) }, work)
     }
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
@@ -904,6 +909,11 @@ pub(crate) struct At {
 }
 
 impl At {
+    /// In this `item`, which is there, beside what is in it.
+    pub fn on(self, item: usize) -> At {
+        At { parent: Some(item), depth: self.depth + 1, ..self }
+    }
+
     /// `style` of an item as wide as what is in it, as far as there is room, in a column that
     /// does not say how its children are, which else stretches it.
     pub fn hug(self, mut style: Style) -> Style {
@@ -982,6 +992,7 @@ pub(crate) struct Tree {
     /// The share the user gave the first side of a splitter, and what each has here (`Layout::shares`).
     pub given: BTreeMap<NodeId, f64>,
     pub shares: Vec<(NodeId, f64, f64)>,
+    pub system: Option<System>,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,
@@ -1014,6 +1025,11 @@ impl Tree {
         }
         self.cut += 1;
         [kept, CUT].concat()
+    }
+
+    /// How many items there are.
+    pub fn items(&self) -> usize {
+        self.items.len()
     }
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where

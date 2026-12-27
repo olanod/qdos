@@ -373,6 +373,9 @@ impl Layout {
         if let Does::Hold(_) = press.does {
             self.take_line(kept, node);
         }
+        if press.does == Does::System {
+            kept.asks_system = Some(press.target);
+        }
         let opens = press.does == Does::Open && !kept.opened(node);
         if opens {
             kept.open(node);

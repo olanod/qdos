@@ -24,7 +24,7 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 
 use super::*;
 use crate::{
-    panel::{Place, stands},
+    panel::{Place, main_menu, stands, system},
     world::{Body, Move, Plays, Pull, Seen, WAY, ahead, arrives, fades, goes, pulled, thing, without_floor},
 };
 
@@ -632,6 +632,37 @@ fn a_panel_stands_where_its_view_says() {
     let places = ["side", "top", "bottom", "under"].map(|place| says(Value::Text(place.into())));
     assert_eq!(places, [Some(Place::Side), Some(Place::Top), Some(Place::Bottom), None]);
     assert_eq!(says(Value::Bool(true)), None);
+}
+
+/// An app whose main menu has a place for the shell's own.
+struct Opens;
+
+impl App for Opens {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let button = main_menu(view::button("Garden", ()), ()).unwrap();
+        View::new(view::column().child(button).child(system().unwrap()).text("Beans"))
+    }
+
+    fn update(&mut self, _opens: (), _cx: &mut Cx<()>) {}
+}
+
+/// The place for the shell's own menu is in the view only if the shell offers one: the rest is as it would be.
+#[test]
+fn the_shells_menu_has_a_place_if_it_is_offered() {
+    let views = [true, false].map(|system| {
+        let (shell, view) = pair();
+        let mut client = Client::connect(shell, VIEWPORT, Offers { system, ..Offers::default() }).unwrap();
+        let mut server = Server::new(view, Opens).unwrap();
+        turn(&mut server);
+        until(&mut client, |client| client.drawing().is_some());
+        client.documents().document().unwrap().root.children.clone()
+    });
+    let [offered, not] = &views;
+    let [button, place, text] = &offered[..] else { panic!("{offered:?}") };
+    assert_eq!(Some(&place.kind), panel::system_kind().as_ref());
+    assert_eq!(not[..], [button.clone(), text.clone()]);
 }
 
 /// A world is there as an app's view says so and only if the app may have one: without it the view is as

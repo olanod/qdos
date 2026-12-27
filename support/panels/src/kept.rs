@@ -28,7 +28,7 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 use crate::{
     Part, Target, Way,
     hand::Held,
-    kinds::RATIO,
+    kinds::{RATIO, System},
     layout::{Item, Layout, Version, What, first},
     over::{Over, Stand},
     press::{Does, Press},
@@ -74,6 +74,10 @@ pub struct Kept {
     pub(crate) flat: bool,
     /// Whether the focus does not show.
     pub(crate) hides_focus: bool,
+    /// What the place for the shell's own menu shows, if it has one; and that place, if it was pressed, until that was
+    /// asked for.
+    pub(crate) system: Option<System>,
+    pub(crate) asks_system: Option<Target>,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -265,6 +269,16 @@ impl Kept {
     /// something else.
     pub fn hide_focus(&mut self, hides: bool) {
         self.redraw |= mem::replace(&mut self.hides_focus, hides) != hides;
+    }
+
+    /// Has the view, once it is laid out again, show this where it has a place for the shell's own menu.
+    pub fn shows_system(&mut self, system: System) {
+        self.system = Some(system);
+    }
+
+    /// That place, if the user pressed it since this was asked last.
+    pub fn asks_system(&mut self) -> Option<Target> {
+        self.asks_system.take()
     }
 
     /// The target the user is on, if any.

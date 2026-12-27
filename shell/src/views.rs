@@ -120,7 +120,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, Target, View, Way};
+use panels::{Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way};
 use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -166,6 +166,9 @@ const REDRAW: Duration = Duration::from_millis(17);
 /// usual size first. No app is told another before: one that goes by its size in where it wants to stand
 /// answers each with the other place, for ever.
 const ANSWERS: Duration = Duration::from_millis(250);
+/// How long an app may take to answer what the user did in it until the shell takes it to hang, and has its own sign
+/// back.
+const HANGS: Duration = Duration::from_secs(2);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
 /// poses holds neither off.
@@ -253,10 +256,18 @@ struct Shared {
     world: Mutex<Option<Things>>,
     rests: Mutex<Option<Pose>>,
     pulls: Mutex<Option<Pulls>>,
+    /// Whether the app hangs; and how far left the place is there that the user pressed for the shell's own menu, until
+    /// that opens.
+    hangs: AtomicBool,
+    asks_menu: Mutex<Option<f32>>,
     cpu: AtomicU64,
 }
 
 impl Shared {
+    fn asks_menu(&self) -> MutexGuard<'_, Option<f32>> {
+        self.asks_menu.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn world(&self) -> MutexGuard<'_, Option<Things>> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -368,8 +379,10 @@ struct Own {
     asks: Receiver<Request>,
     asked: Vec<(u32, Request)>,
     view: AppView,
-    /// The panel that it was told last is ahead, and whether the microphone may listen, if there is any.
-    beside: usize,
+    /// Where it stands, as it was told last; how far left the place is that it opened from, if that is an app's; and
+    /// whether the microphone may listen, if there is any.
+    stand: Stand,
+    over: Option<f32>,
     listens: Option<bool>,
 }
 
@@ -427,6 +440,8 @@ struct AppView {
     told: Option<Aim>,
     /// Where it is on the view on a screen in its world, likewise.
     told_behind: Option<Looked>,
+    /// What the place for the shell's own menu shows, likewise.
+    told_system: Option<System>,
     /// The sizes of the panels that stand elsewhere, and whether its app is named there, as its thread was
     /// told last.
     told_sizes: (Sizes, bool),
@@ -485,8 +500,10 @@ enum Input {
     Asked(usize),
     /// The panels that stand elsewhere have these sizes now, and whether the app is named there.
     Sizes(Sizes, bool),
-    /// This panel is ahead, for the shell's own menu to stand beside.
-    Beside(usize),
+    /// Where the shell's own menu is to stand.
+    Stands(Stand),
+    /// What the place for the shell's own menu shows in the view, if it has one.
+    System(System),
 }
 
 impl Input {
@@ -687,7 +704,8 @@ impl Views {
         let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
         let (pointer, sizes, voice) = (self.pointer, self.sizes, self.voice.clone());
         let viewer = Viewer::new(panel, VIEWPORT, app);
-        let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, ..viewer };
+        let has_system = may.have_world && self.menu.is_some();
+        let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, has_system, ..viewer };
         match viewer.begin(socket) {
             Ok(view) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
@@ -702,8 +720,10 @@ impl Views {
         let voice = self.voice.clone();
         let begun = Menu::begin(voice.clone()).and_then(|(menu, asks, socket)| {
             let sizes = Sizes { top: MENU, ..self.sizes };
-            let viewer = Viewer { sizes, voice, menu: Some((menu.clone(), 0)), ..Viewer::new(PANELS, MENU, "menu") };
-            Ok(Own { menu, asks, asked: Vec::new(), view: viewer.begin(socket)?, beside: 0, listens: None })
+            let stand = Stand::of_menu(0, None);
+            let viewer =
+                Viewer { sizes, voice, menu: Some((menu.clone(), stand)), ..Viewer::new(PANELS, MENU, "menu") };
+            Ok(Own { menu, asks, asked: Vec::new(), view: viewer.begin(socket)?, stand, over: None, listens: None })
         });
         match begun {
             Ok(own) => self.menu = Some(own),
@@ -711,10 +731,15 @@ impl Views {
         }
     }
 
-    /// What the menu shows, once it does.
+    /// What the menu shows, once it does; but not its sign alone while an app's main menu has a place for it.
     pub fn menu(&self) -> Option<Shown> {
         let handover = lock(&self.menu.as_ref()?.view.shared);
-        Some(handover.shown.clone()).filter(|shown| shown.place.is_some() && !handover.ended)
+        let has_place = || {
+            let answers = |view: &&AppView| !view.shared.hangs.load(Ordering::Relaxed);
+            self.worlds().filter(answers).any(|view| lock(&view.shared).shown.has_main_menu)
+        };
+        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !has_place());
+        Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
     }
 
     /// Whether nothing else is to show, as the user types a password in the menu.
@@ -727,10 +752,12 @@ impl Views {
         self.menu.as_mut().filter(|own| own.is_open())
     }
 
-    /// Opens the menu, if there is one. The next keys are for it, and none is for the view that the user typed in.
-    fn opens_menu(&mut self) {
-        let Some(own) = &self.menu else { return };
-        own.menu.opens(true);
+    /// Opens the menu, if there is one, `over` a place so far left, if it is an app's. The next keys are for it, and
+    /// none is for the view that the user typed in.
+    fn opens_menu(&mut self, over: Option<f32>) {
+        let Some(own) = &mut self.menu else { return };
+        own.over = over;
+        own.menu.opens_over(over.is_some());
         self.lost = false;
         let Some(last) = self.last.take() else { return };
         for view in self.views.iter_mut().flatten().filter(|view| Arc::ptr_eq(&last, &view.shared)) {
@@ -747,19 +774,31 @@ impl Views {
             }
             (Some(own), None) => own.menu.opens(false),
             // It is only its sign.
-            (None, Some(_)) => self.opens_menu(),
+            (None, Some(_)) => self.opens_menu(None),
             (None, None) => return false,
         }
         true
     }
 
     /// Tells the menu that the panel `ahead` is, and where the user looks on it, their `aim`, if they do; and wakes it
-    /// if whether the microphone may listen changed.
+    /// if whether the microphone may listen changed. It opens if they pressed its place in an app's main menu, which is
+    /// told what is so.
     pub fn gaze_menu(&mut self, ahead: usize, aim: Option<Aim>) {
         let listens = self.voice.can_hear().then(|| !self.voice.is_muted());
+        let over = self.worlds().find_map(|view| view.shared.asks_menu().take());
+        if over.is_some() {
+            self.opens_menu(over);
+        }
         let Some(own) = &mut self.menu else { return };
-        if own.beside != ahead && own.view.inputs.give(Input::Beside(ahead)) {
-            own.beside = ahead;
+        let system = own.menu.system();
+        for view in self.views.iter_mut().flatten().filter(|view| view.told_system != Some(system)) {
+            if view.inputs.give(Input::System(system)) {
+                view.told_system = Some(system);
+            }
+        }
+        let stand = Stand::of_menu(ahead, own.over.filter(|_| own.is_open()));
+        if own.stand != stand && own.view.inputs.give(Input::Stands(stand)) {
+            own.stand = stand;
         }
         own.view.look(aim);
         if own.listens != listens {
@@ -871,7 +910,7 @@ impl Views {
             Typed::Speak(language) => self.speak(ahead, language),
             Typed::Menu => match self.open_menu() {
                 Some(own) => own.menu.opens(false),
-                None => self.opens_menu(),
+                None => self.opens_menu(None),
             },
             Typed::Sound(turn) => self.menu.iter().for_each(|own| own.menu.says(Told::Turn(turn))),
         }
@@ -1107,6 +1146,8 @@ struct Viewer {
     told_size: Viewport,
     answers: Option<u64>,
     answers_by: Instant,
+    /// The first event of the user's that the app has not answered, and when it was sent.
+    sent: Option<(u64, Instant)>,
     /// The sizes of the panels that stand elsewhere, and whether the app is named there.
     sizes: Sizes,
     named: bool,
@@ -1123,7 +1164,9 @@ struct Viewer {
     may: May,
     app: String,
     /// If it is the shell's own menu, that, and the panel that it stands beside.
-    menu: Option<(Arc<Menu>, usize)>,
+    menu: Option<(Arc<Menu>, Stand)>,
+    /// Whether the app may have a place for that.
+    has_system: bool,
     shared: Arc<Shared>,
     /// As of the `Views`.
     pointer: bool,
@@ -1215,6 +1258,7 @@ impl Viewer {
             told_size: size,
             answers: None,
             answers_by: Instant::now(),
+            sent: None,
             sizes: Sizes::default(),
             named: false,
             place: None,
@@ -1225,6 +1269,7 @@ impl Viewer {
             may: May::default(),
             app: app.into(),
             menu: None,
+            has_system: false,
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
@@ -1234,6 +1279,8 @@ impl Viewer {
                 world: Mutex::default(),
                 rests: Mutex::default(),
                 pulls: Mutex::default(),
+                hangs: AtomicBool::new(false),
+                asks_menu: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1284,6 +1331,7 @@ impl Viewer {
             inputs: giver,
             told: None,
             told_behind: None,
+            told_system: None,
             told_sizes: (self.sizes, false),
             left: false,
             ahead: false,
@@ -1321,7 +1369,7 @@ impl Viewer {
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
-        let offers = Offers { world: self.may.have_world, speech: self.may.speak };
+        let offers = Offers { world: self.may.have_world, speech: self.may.speak, system: self.has_system };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
         loop {
             let draws = self.posed || self.kept.is_on_way();
@@ -1334,11 +1382,10 @@ impl Viewer {
             let tells = self.says.as_ref().is_some_and(|says| says.call.is_some());
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
+            let hangs = self.sent.map(|(_, at)| at + HANGS).filter(|_| !self.shared.hangs.load(Ordering::Relaxed));
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
-            let due = [self.lays_out_at(), draw, dwells, self.comes_up, behind, self.pills.goes(), again, speech]
-                .into_iter()
-                .flatten()
-                .min();
+            let (lays, up, pills) = (self.lays_out_at(), self.comes_up, self.pills.goes());
+            let due = [lays, draw, dwells, up, behind, pills, again, speech, hangs].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -1359,6 +1406,8 @@ impl Viewer {
             self.spoke(&mut client)?;
             self.kept(&mut client)?;
             let now = Instant::now();
+            self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
+            self.shared.hangs.store(self.sent.is_some_and(|(_, at)| now >= at + HANGS), Ordering::Relaxed);
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -1851,12 +1900,13 @@ impl Viewer {
                 drawn |= self.place.is_some() && self.named != named;
                 (self.sizes, self.named) = (sizes, named);
             }
-            Input::Beside(panel) => {
-                if let Some((_, beside)) = &mut self.menu {
-                    *beside = panel;
+            Input::Stands(at) => {
+                if let Some((_, stand)) = &mut self.menu {
+                    *stand = at;
                     drawn = true;
                 }
             }
+            Input::System(system) => self.kept.shows_system(system),
         }
         Ok(drawn)
     }
@@ -2299,6 +2349,13 @@ impl Viewer {
         self.keep_listening(now);
         self.lost = elsewhere && !self.is_at_work();
         self.taken();
+        if let Some((target, shown)) = self.kept.asks_system().zip(self.shown.as_ref())
+            && let Some(&(_, Some([from, to]))) = shown.view.targets().iter().find(|(at, _)| *at == target)
+        {
+            let middle = [0, 1].map(|n| (from[n] + to[n]) / 2.0);
+            *self.shared.asks_menu() = Some(self.stand().left_of(self.size, middle));
+            self.wakes();
+        }
         let told = self.report(client)?;
         // Dropped if there was no room for all before it: a name is not to be submitted
         // without its end.
@@ -2441,6 +2498,7 @@ impl Viewer {
         let Some(shown) = &self.shown else { return Ok(false) };
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
+                self.sent.get_or_insert((sequence, Instant::now()));
                 self.kept.sent(&event, sequence, &shown.layout);
                 Ok(true)
             }
@@ -2464,7 +2522,7 @@ impl Viewer {
     /// shows instead.
     fn stand(&self) -> Stand {
         match self.menu {
-            Some((_, beside)) => Stand::of_menu(beside),
+            Some((_, stand)) => stand,
             None => Stand::new(self.panel, self.place.filter(|_| !self.pointer)),
         }
     }
@@ -2513,6 +2571,7 @@ impl Viewer {
                     place: self.place,
                     holds_line: self.kept.holds_line(),
                     goes_back: !ended && layout.goes_back(view, &self.kept),
+                    has_main_menu: !ended && self.has_system && layout.has_main_menu(),
                 }
             }
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
@@ -4835,6 +4894,7 @@ pub(crate) mod tests {
             inputs,
             told: None,
             told_behind: None,
+            told_system: None,
             told_sizes: (Sizes::default(), false),
             left: false,
             ahead: false,
@@ -5740,7 +5800,7 @@ pub(crate) mod tests {
     fn no_word_completes_what_is_typed_in_the_menu() {
         for in_menu in [false, true] {
             let mut steps = Steps::new(Joins::default());
-            steps.viewer.menu = in_menu.then(|| (Menu::begin(Voice::default()).unwrap().0, 0));
+            steps.viewer.menu = in_menu.then(|| (Menu::begin(Voice::default()).unwrap().0, Stand::of_menu(0, None)));
             steps.press(0);
             steps.tap(&["t"]);
             assert_eq!(pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), "the"), !in_menu);
@@ -6310,15 +6370,77 @@ pub(crate) mod tests {
         assert!(!two.views.select_menu(None, None));
     }
 
+    /// An app whose main menu, if open, has a place for the shell's own.
+    struct Garden(bool);
+
+    impl App for Garden {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let page = view::column().child(panel::main_menu(view::button("Menu", ()), ()).unwrap());
+            s4_rui::View::new(if self.0 { page.child(panel::system().unwrap()) } else { page })
+        }
+
+        fn update(&mut self, _menu: (), _cx: &mut Cx<()>) {
+            self.0 = !self.0;
+        }
+    }
+
+    /// While an app that may have a world shows the button of its main menu, the menu's sign is not there; and a press
+    /// of the place in that opens the menu there. The sign is back once the app hangs or ends; and another app's button
+    /// changes nothing.
+    #[test]
+    fn the_menu_opens_from_its_place_in_an_app() {
+        let has_sign = |views: &Views| views.menu().is_some();
+        for have_world in [true, false] {
+            let mut views = Views::default();
+            views.have_menu();
+            until(&views, &mut [], |_| has_sign(&views));
+            let (shell, view) = pair(SocketType::SEQPACKET);
+            views.connect("garden", shell, May { have_world, ..May::default() });
+            let mut server = Server::new(view, Garden(false)).unwrap();
+            until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+            assert_eq!(has_sign(&views), !have_world);
+            if !have_world {
+                continue;
+            }
+            views.gaze_menu(0, None);
+            [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+            let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
+            let closed = raised(&views.shown());
+            until(&views, &mut [&mut server], |shown| raised(shown) > closed);
+            [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+            let waits = Instant::now();
+            while !has_sign(&views) {
+                assert!(waits.elapsed() < Duration::from_secs(5), "it doesn't open");
+                views.gaze_menu(0, None);
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(views.open_menu().is_some());
+            let stand = views.menu.as_ref().unwrap().stand;
+            assert!(stand != Stand::of_menu(0, None), "it opens over its place");
+            views.typed(0, Typed::Menu);
+            until(&views, &mut [&mut server], |_| !has_sign(&views));
+            // The app takes no more: once the user does something there, they have the sign again.
+            views.key(0, Key::BackTab, false);
+            let hangs = Instant::now();
+            until(&views, &mut [], |_| has_sign(&views));
+            assert!(hangs.elapsed() >= HANGS);
+            until(&views, &mut [&mut server], |_| !has_sign(&views));
+            views.app_ended("garden");
+            assert!(has_sign(&views));
+        }
+    }
+
     /// The menu goes with the panel ahead, open or not.
     #[test]
     fn the_menu_goes_with_the_panel_ahead() {
         let (mut two, _) = with_menu();
         let beside = |two: &Two| two.views.menu().unwrap().levels[0].panel;
-        assert_eq!(beside(&two), Stand::of_menu(0));
+        assert_eq!(beside(&two), Stand::of_menu(0, None));
         two.views.typed(0, Typed::Menu);
         two.views.gaze_menu(1, None);
-        two.until(|two, _| beside(two) == Stand::of_menu(1));
+        two.until(|two, _| beside(two) == Stand::of_menu(1, None));
         shows_menu(&mut two, true);
     }
 

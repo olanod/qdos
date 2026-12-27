@@ -13,7 +13,8 @@
 //!
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
 //! it has one, and what is in it. One of a kind that is neither S4's nor a volume has no place
-//! here: it says something to the shell, which offered to take that kind.
+//! here: it says something to the shell, which offered to take that kind; but for the place of the shell's own menu
+//! (`system`).
 
 use s4_protocol::{
     CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, is_reserved_widget_id, spatial,
@@ -63,6 +64,8 @@ pub(crate) use splitter::{IN_HAND, RATIO};
 mod status_bar;
 mod stepper;
 mod steps;
+mod system;
+pub use system::System;
 mod table;
 mod tabs;
 mod toast;
@@ -79,12 +82,21 @@ impl Tree {
             return Some(());
         }
         let at = at.zoned(node);
+        let item = self.items();
+        self.kind(node, at)?;
+        self.notice(node, item, at)
+    }
+
+    /// The same, as its kind has it.
+    fn kind(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
             return if volume {
                 self.volume(node, at)
             } else if is_reserved_widget_id(node.kind.as_str()) {
                 self.other(node, at)
+            } else if node.kind.as_str() == system::SYSTEM {
+                self.place_of_system(node, at)
             } else {
                 Some(())
             };

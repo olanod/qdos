@@ -1,5 +1,5 @@
-//! What an app says of its panel: where it stands, and what on it goes back. S4 has no words for that, so these are
-//! qdos's own.
+//! What an app says of its panel: where it stands, what on it goes back, and where the shell's own menu has a place.
+//! S4 has no words for that, so these are qdos's own.
 
 use s4_protocol::{TypeRef, Value, WidgetInstance};
 use s4_rui::{BuildError, Command, Node, NodeBuilder, extension};
@@ -12,6 +12,9 @@ const TOP: &str = "top";
 const BOTTOM: &str = "bottom";
 /// The command that goes back, as the shell knows it.
 const BACK: &str = "qdos.back";
+const SYSTEM: &str = "qdos.system";
+/// The command that opens the app's main menu, as the shell knows it.
+const MAIN_MENU: &str = "qdos.menu";
 
 /// Where a panel stands that is not where any other is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,9 +114,50 @@ pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
     button.into().command(Command::new(BACK, "Back", message)?)?.invoke(BACK)
 }
 
+/// A place for the shell's own menu, of the Wi-Fi, the sound and the power: a tile in the app's
+/// [main menu](main_menu). What it shows is the shell's, and a press of it opens the shell's menu. The app is told of
+/// neither.
+///
+/// It is as large as its signs, unless the app gives it a size. Where the shell has no such menu, as on a phone, it is
+/// taken out, and leaves no room.
+///
+/// ```
+/// use s4_conduit::{
+///     panel::{main_menu, system},
+///     s4_rui::{BuildError, View, view},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Menu,
+///     Beds,
+/// }
+///
+/// fn page(open: bool) -> Result<View<Message>, BuildError> {
+///     let page = view::column().child(main_menu(view::button("Garden", Message::Menu), Message::Menu)?);
+///     let menu = view::row().button("Beds", Message::Beds).child(system()?);
+///     Ok(View::new(if open { page.child(menu) } else { page }))
+/// }
+/// ```
+pub fn system<M>() -> Result<NodeBuilder<M>, BuildError> {
+    Ok(extension::node(SYSTEM, MAJOR)?.optional())
+}
+
+/// Has a press of this `button` open the app's main menu, which has the [place](system) for the shell's own: the app is
+/// told this `message`. While the button is in the view the shell leaves out its own sign, and has a dot on the button
+/// as something of the system's needs notice.
+pub fn main_menu<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, BuildError> {
+    button.into().command(Command::new(MAIN_MENU, "Menu", message)?)?.invoke(MAIN_MENU)
+}
+
 /// Its kind, for both sides to say that they speak it.
 pub(crate) fn kind() -> Option<TypeRef> {
     crate::kind(STANDS, MAJOR)
+}
+
+/// That of the place for the shell's own menu.
+pub(crate) fn system_kind() -> Option<TypeRef> {
+    crate::kind(SYSTEM, MAJOR)
 }
 
 /// Where the view whose `root` this is has its panel stand, if it says a place that there is.

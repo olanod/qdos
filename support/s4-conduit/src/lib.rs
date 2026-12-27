@@ -193,6 +193,8 @@ pub struct Offers {
     pub world: bool,
     /// Its texts said aloud ([`say`](fn@say)).
     pub speech: bool,
+    /// A place for the shell's own menu ([`system`](panel::system)).
+    pub system: bool,
 }
 
 /// What a shell speaks that offers a view so much, or an app that asks for it.
@@ -200,6 +202,7 @@ fn capabilities(offers: Offers) -> Capabilities {
     let mut speaks = extension();
     speaks.facilities.extend(kind(say::SPEECH, CORE_MAJOR).filter(|_| offers.speech));
     speaks.extensions.extend(world::kinds().filter(|_| offers.world));
+    speaks.extensions.extend(panel::system_kind().filter(|_| offers.system));
     speaks
 }
 
