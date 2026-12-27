@@ -97,7 +97,10 @@ impl Menu {
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
         let stood = Stands::default();
         let off = Off::default();
-        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power, off };
+        let mut page =
+            Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power, off };
+        // An app's main menu may be open before the first word of the system.
+        page.shows_system();
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -538,6 +541,13 @@ mod tests {
         for is in [false, true] {
             assert_eq!(hears(muted(is), Message::Look, false).1, is);
         }
+    }
+
+    /// Its place in an app's main menu shows a sign from the beginning, before the first word of the system.
+    #[test]
+    fn there_is_a_sign_from_the_beginning() {
+        let (menu, _asked, _shell) = Menu::begin(Voice::default()).unwrap();
+        assert!(menu.system().signs[0].is_some());
     }
 
     /// Restart and switch off each take a second press of the same, not at once, and once: the first alone is
