@@ -775,15 +775,21 @@ impl Views {
     }
 
     /// What the menu shows, once it does; but not its sign alone while the main menu of the app ahead has a place for
-    /// it.
+    /// it, unless that says that the battery is nearly empty.
     pub fn menu(&self) -> Option<Shown> {
         let own = self.menu.as_ref()?;
         let handover = lock(&own.view.shared);
         let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
         let has_place =
             |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
-        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || !ahead.is_some_and(has_place));
+        let shows_sign = self.is_battery_empty() || !ahead.is_some_and(has_place);
+        let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || shows_sign);
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
+    }
+
+    /// Whether the battery is nearly empty, as the menu's sign says then.
+    pub fn is_battery_empty(&self) -> bool {
+        self.menu.as_ref().is_some_and(|own| own.menu.is_battery_empty())
     }
 
     /// Whether nothing else is to show, as the user types a password in the menu.
@@ -874,8 +880,8 @@ impl Views {
         }
     }
 
-    /// Tells the menu what the system tells, which takes what is about the networks and the sound: nothing is so any
-    /// more if that is `None`, and comes anew.
+    /// Tells the menu what the system tells, which takes what is about the networks, the sound and the battery: nothing
+    /// is so any more if that is `None`, and comes anew.
     pub fn hears(&self, event: Option<Event>) {
         if let Some(own) = &self.menu {
             own.menu.says(event.map_or(Told::Lagged, Told::Event));
@@ -959,6 +965,17 @@ impl Views {
             self.begins_pull();
             self.pulled(Pull { by: Move::default(), speed: Some(Move::default()) });
         }
+    }
+
+    /// Closes what is open on the panel `ahead`, for a press beside all that shows, which does nothing else then: whether
+    /// there is any ([`Shown::is_open`]).
+    pub fn closes(&mut self, ahead: usize) -> bool {
+        let beside = Aim::from([-1.0; 2]);
+        let view = self.views.get_mut(ahead).and_then(Option::as_mut);
+        let Some(view) = view.filter(|view| lock(&view.shared).shown.is_open()) else { return false };
+        view.look(Some(beside));
+        self.select(ahead, beside, None);
+        true
     }
 
     /// Whether a select put anything down since this was last asked, on a panel or on a screen in the world: a phone
@@ -1943,8 +1960,10 @@ impl Viewer {
                 }
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
-                    drawn |= self
-                        .does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, taken))?;
+                    drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                        let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
+                        layout.select(view, kept, taken).or(beside)
+                    })?;
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
@@ -2742,6 +2761,7 @@ impl Viewer {
                     place: self.place,
                     holds_line: self.kept.holds_line(),
                     goes_back: !ended && layout.goes_back(view, &self.kept),
+                    closes: !ended && layout.closes(&self.kept),
                     has_main_menu: !ended && self.has_system && view.has_main_menu(),
                 }
             }
@@ -3177,7 +3197,8 @@ pub(crate) mod tests {
         assert!(view.cut());
         let small = panels::max_quads(crate::gpu::MOST) + 1;
         let menu = panels::max_quads(MENU) + CHROME_QUADS;
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + crate::voice::MARKER_QUADS);
+        let markers = 2 * crate::voice::MARKER_QUADS;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + markers);
 
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
@@ -6694,6 +6715,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// As the battery is nearly empty the menu's sign shows over an app that has a place for it too, until it is on the
+    /// charger; the menu stays closed, and the keys are for the app.
+    #[test]
+    fn the_menus_sign_shows_over_an_app_as_the_battery_is_empty() {
+        use qdos::battery::Event;
+        let mut views = Views::default();
+        views.have_menu();
+        let (shell, view) = pair(SocketType::SEQPACKET);
+        views.connect("garden", shell, May { have_world: true, ..May::default() });
+        let mut server = Server::new(view, Garden::default()).unwrap();
+        until(&views, &mut [&mut server], |shown| says(shown, 0, "garden", None));
+        views.gaze_menu(0, None);
+        let raised = |shown: &Frame| shown[0].as_ref().unwrap().levels[0].surfaces.len();
+        let closed = raised(&views.shown());
+        views.hears(Some(Event::Left { percent: 10, low: true }.into()));
+        until(&views, &mut [&mut server], |_| views.menu.as_ref().unwrap().menu.system().needs_notice);
+        assert!(views.menu().is_none() && !views.is_battery_empty(), "it is only low");
+        views.hears(Some(Event::Empty.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_some());
+        assert!(views.is_battery_empty() && views.open_menu().is_none());
+        [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
+        until(&views, &mut [&mut server], |shown| raised(shown) > closed);
+        assert!(views.menu().is_some_and(|shown| !shown.goes_back && !has_focus(&shown)));
+        views.hears(Some(Event::OnCharger.into()));
+        until(&views, &mut [&mut server], |_| views.menu().is_none() && !views.is_battery_empty());
+    }
+
     /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s
     /// later, until there is one.
     #[test]
@@ -8735,6 +8783,50 @@ pub(crate) mod tests {
             lock(&steps.viewer.shared).shown.levels.get(1).map(|popover| popover.pills.len())
         };
         assert_eq!([10, 11, 13].map(&mut pills), [Some(1), Some(1), Some(2)]);
+    }
+
+    /// A select beside an open popover closes it and does nothing else, one on it does nothing, and one on another button
+    /// is for that.
+    #[test]
+    fn a_popover_closes_by_a_press_beside_it() {
+        /// Whether it is open, and how often something else was pressed.
+        #[derive(Default)]
+        struct Basket(bool, usize);
+
+        impl App for Basket {
+            type Message = Option<bool>;
+
+            fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<bool>> {
+                let basket = view::popover(view::button("Basket", Some(true))).on_dismiss(Some(false));
+                let basket = if self.0 { basket.content(view::text("Peas").height_units(5.0)) } else { basket };
+                let other = view::button(format!("Weed {}", "I".repeat(self.1)), None);
+                s4_rui::View::new(view::row().child(basket).child(other))
+            }
+
+            fn update(&mut self, does: Option<bool>, _cx: &mut Cx<Option<bool>>) {
+                match does {
+                    Some(open) => self.0 = open,
+                    None => self.1 += 1,
+                }
+            }
+        }
+
+        let mut steps = Steps::new(Basket::default());
+        let select = |steps: &mut Steps, at: [u16; 2]| {
+            steps.select(at);
+            steps.goes();
+        };
+        let (_, basket) = steps.target(0);
+        select(&mut steps, basket);
+        let is_open = |steps: &Steps| lock(&steps.viewer.shared).shown.levels.len() > 1;
+        let [[left, top], _] = lock(&steps.viewer.shared).shown.levels[1].surfaces[0].0;
+        select(&mut steps, [left, top].map(|side| side as u16 + 4));
+        assert!(is_open(&steps));
+        let (_, other) = steps.target(1);
+        select(&mut steps, other);
+        assert!(is_open(&steps), "that is the app's to say");
+        select(&mut steps, [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as u16 - 4));
+        assert!(!is_open(&steps));
     }
 
     /// A pill that the gaze put the focus on goes too. But Enter and Space press it at once all the same,

@@ -68,7 +68,7 @@ use crate::{
     Kept, Layout, Part, Target, View, Way,
     kept::Given,
     layout::{Field, Holds, Item, first},
-    over::Over,
+    over::{Over, While},
     press::{Does, Press, Swipe},
     typing::{Said, Written},
 };
@@ -346,6 +346,29 @@ impl Layout {
         self.key(view, kept, Key::Select)
     }
 
+    /// What a press `at` this point of the panel, where nothing is to press, sends the app if it is beside the popover
+    /// that shows there: that it is to be taken away. If something of the view's own is open it only closes that
+    /// ([`select`](Layout::select)).
+    pub fn beside(&self, view: &View, kept: &Kept, at: [f32; 2]) -> Option<UiEvent> {
+        if kept.holds_line() || kept.any_opened() {
+            return None;
+        }
+        let popover = self.popover(kept)?;
+        let press = Press::new(popover, Part::Whole, Does::Dismiss);
+        press.event(None).filter(|_| !view.is_on(popover, at))
+    }
+
+    /// Whether a press beside all that shows closes anything: what the view itself has open, or a popover.
+    pub fn closes(&self, kept: &Kept) -> bool {
+        !kept.holds_line() && (kept.any_opened() || self.popover(kept).is_some())
+    }
+
+    /// The popover that a press beside it takes away: the last that shows and can be pressed.
+    fn popover(&self, kept: &Kept) -> Option<NodeId> {
+        let mut live = self.live(&self.stands(kept).0).into_iter().rev().map(|(_, item)| item);
+        live.find(|item| item.over == Some(Over::Beside(While::There)))?.node
+    }
+
     /// Whether an Escape does anything: whether there is something to end, to close or to go back from.
     pub fn goes_back(&self, view: &View, kept: &Kept) -> bool {
         kept.holds_line() || kept.is_at_work() || kept.any_opened() || self.back(view, kept).is_some()
@@ -353,20 +376,27 @@ impl Layout {
 
     /// What an Escape presses, once nothing of the view's own is left to end: what takes a part of the app's away,
     /// or else what goes back, the front one of those that show and can be pressed.
-    fn back(&self, view: &View, kept: &Kept) -> Option<&Press> {
+    fn back(&self, view: &View, kept: &Kept) -> Option<Press> {
         self.dismissed(kept).or_else(|| {
             let backs: Vec<_> = self.presses(kept).into_iter().filter(|press| press.goes_back()).collect();
             let mut front = view.targets().iter().rev().filter(|(_, shown)| shown.is_some());
-            front.find_map(|(target, _)| backs.iter().copied().find(|press| press.target == *target))
+            front.find_map(|(target, _)| backs.iter().copied().find(|press| press.target == *target)).cloned()
         })
     }
 
     /// What asks the app to take away what the focus is in, or else the last that can be.
-    fn dismissed(&self, kept: &Kept) -> Option<&Press> {
-        let mut can = self.presses(kept).into_iter().filter(|press| press.does == Does::Dismiss);
+    fn dismissed(&self, kept: &Kept) -> Option<Press> {
+        let live = self.live(&self.stands(kept).0);
+        // By its ×, or without one, as of a popover with tabs.
+        let mut can = live.into_iter().filter_map(|(_, item)| match (&item.press, item.over) {
+            (Some(press), _) if press.does == Does::Dismiss => Some(press.target.node),
+            (_, Some(Over::Beside(While::There))) => item.node,
+            _ => None,
+        });
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let mut around = focus.into_iter().flat_map(|at| self.around(at)).filter_map(|item| item.node);
-        around.find_map(|node| can.clone().find(|press| press.target.node == node)).or_else(|| can.next_back())
+        let node = around.find(|node| can.clone().any(|can| can == *node)).or_else(|| can.next_back())?;
+        Some(Press::new(node, Part::Whole, Does::Dismiss))
     }
 
     /// Does what `press`, on which the focus is, does, and closes what was open, or opens what

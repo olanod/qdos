@@ -252,6 +252,7 @@ mod tests {
             InterfaceInfo { name, mac, kind: InterfaceKind::Wifi, link_state: LinkState::Up, index: 2, mtu: 1500 };
         page.menu.says(Told::Event(Of::Network(NetworkEvent::InterfaceUp(radio))));
         page.menu.says(Told::Reply(Request::Power(Power::Reboot), Reply::Refused));
+        page.menu.says(Told::Event(qdos::battery::Event::Left { percent: 10, low: true }.into()));
         hears(&mut page, [output(5, false, Some(0))]);
         let before = fits(&page).len();
         hears(&mut page, [Event::Muted(true)]);

@@ -134,6 +134,14 @@ impl<M: Clone + 'static> Used<M> {
         self.told(event)
     }
 
+    /// Presses `at` this point of the panel, beside all that is to press: what the app is told.
+    pub fn beside(&mut self, at: [f32; 2]) -> Option<M> {
+        let view = self.view();
+        assert_eq!(view.target(at), None);
+        let event = self.layout.beside(&view, &self.kept, at)?;
+        self.told(event)
+    }
+
     /// Swipes so `at` this point of the panel: what the app is told.
     pub fn swipe(&mut self, at: [f32; 2], swipe: Swipe) -> Option<M> {
         let view = self.view();

@@ -1,14 +1,15 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
-//! take it away; and a tooltip's while the focus is on the trigger. The × is beside the first
-//! of what a column has in it, and the rest is as wide as the popover.
+//! take it away, as a press beside it does; and a tooltip's while the focus is on the trigger.
+//! The × is beside the first of what a column has in it, and the rest is as wide as the popover.
+//! One with tabs has none (`tabbed`).
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
 use taffy::{
     AlignSelf, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto, Position, Style,
 };
 
-use super::{Props, looks::*};
+use super::{Props, looks::*, tabbed};
 use crate::{
     Role,
     layout::{At, Item, Tree},
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// How wide what is in one is at most, in `ch`.
-const WIDE: f32 = 36.0;
+pub(super) const WIDE: f32 = 36.0;
 
 impl Tree {
     pub(super) fn popover(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -32,10 +33,11 @@ impl Tree {
     fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<()> {
         let trigger = self.add(Item::new(Some(node.id), ROOM), at.hug(self.style(node.layout, at)), at)?;
         self.slot(node, "trigger", at.size, at.role, trigger)?;
-        if node.child_in("content").is_none() {
-            return Some(());
-        }
+        let Some(content) = node.child_in("content") else { return Some(()) };
         let is_read = shows == While::Focused;
+        if let Some(parts) = tabbed::of(content).filter(|_| !is_read) {
+            return self.tabbed(node, parts, trigger);
+        }
         let padding = if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING };
         let (what, mut style) = self.over(padding);
         let gap = BESIDE * self.metrics.ch;
@@ -156,6 +158,31 @@ mod tests {
             app.kept.focus_on(around(&app.layout, on).target());
             assert_eq!(app.key(Key::Escape), Some(dismissed), "{on}");
         }
+    }
+
+    /// A press beside a popover dismisses it, but not one on it where nothing is to press, nor one while a menu is open,
+    /// which that closes.
+    #[test]
+    fn a_press_beside_dismisses_it() {
+        let menu = || view::menu("Tools", vec![MenuItem::item("Plane")], |_| Did::Mend);
+        let mut app = Used::new(|| view::column().child(page(popover(true))).child(menu()));
+        let corner = [WIDTH, HEIGHT].map(|side| side - 2.0);
+        let on = rect_of(&app.layout, "It is loose.")[0];
+        assert_eq!((app.beside(corner), app.beside(on)), (Some(Did::Close), None));
+        app.select(around(&app.layout, "Tools").target());
+        assert_eq!(app.beside(corner), None);
+        app.select(None);
+        assert_eq!(app.beside(corner), Some(Did::Close));
+        assert_eq!(Used::new(|| page(popover(false))).beside(corner), None);
+
+        // Beside it is also what it is in, as a dialog.
+        let within = || {
+            let tools = view::column().text("Tools").child(popover(true)).build();
+            view::dialog().body(tools.height_units(9.0))
+        };
+        let mut app = Used::new(within);
+        let [dialog, on] = [1, 2].map(|nth| app.view().levels()[nth].rect[0].map(|side| side + 8.0));
+        assert_eq!((app.beside(on), app.beside(dialog)), (None, Some(Did::Close)));
     }
 
     /// A tooltip shows while the focus is on its trigger, and the gaze goes through it.

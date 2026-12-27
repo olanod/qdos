@@ -1,6 +1,6 @@
 //! The shell's own menu for what is the system's, whatever app is open: a sign that is always there, and under
-//! it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, and restart and switch
-//! off. It is an app of the shell's, on a thread, and its view one as any, beside the panel ahead
+//! it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, how the battery is, and
+//! restart and switch off. It is an app of the shell's, on a thread, and its view one as any, beside the panel ahead
 //! ([`views`](crate::views)).
 //!
 //! What it asks of the system goes by the shell, which has the grants.
@@ -18,7 +18,7 @@ use std::{
 };
 
 use panels::System;
-use qdos::{Event, Power, Reply, Request, wifi::Name};
+use qdos::{Event, Power, Reply, Request, battery, wifi::Name};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -49,6 +49,7 @@ const WIDE: f64 = 33.5;
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
+pub(crate) const BATTERY_EMPTY: &str = "Battery empty, switches off soon";
 /// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
 /// first too; and how long after it, in ms, it is a first one again.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
@@ -67,6 +68,8 @@ pub(crate) struct Menu {
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
     alone: AtomicBool,
+    /// Whether the battery is nearly empty, which its sign says over any app.
+    is_empty: AtomicBool,
     /// What shows of it in an app's main menu.
     system: Mutex<System>,
     /// What the system told.
@@ -90,15 +93,14 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, over_place, alone] = [false; 4].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
+        let [open, closed, over_place, alone, is_empty] = [false; 5].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
-        let stood = Stands::default();
-        let off = Off::default();
-        let mut page =
-            Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power, off };
+        let (stood, off) = (Stands::default(), Off::default());
+        let (open, came, battery) = (false, None, None);
+        let mut page = Page { menu: menu_too, said, voice, asks, open, came, stood, wifi, sound, battery, power, off };
         // An app's main menu may be open before the first word of the system.
         page.shows_system();
         let server = Server::new(theirs, page)?;
@@ -138,6 +140,11 @@ impl Menu {
 
     pub(crate) fn is_alone(&self) -> bool {
         self.is_open() && self.alone.load(Ordering::Relaxed)
+    }
+
+    /// Whether its sign says that the battery is nearly empty.
+    pub(crate) fn is_battery_empty(&self) -> bool {
+        self.is_empty.load(Ordering::Relaxed)
     }
 
     pub(crate) fn system(&self) -> System {
@@ -181,34 +188,37 @@ struct Page {
     stood: Stands,
     wifi: Wifi,
     sound: Sound,
+    /// How the battery is, once one has told.
+    battery: Option<battery::Event>,
     power: Asks,
     off: Off,
 }
 
-/// What is off that the user is to notice.
+/// What is off, or low, that the user is to notice.
 #[derive(Default)]
 struct Off {
     /// Whether there was no connection for as long as `LOST`.
     lost: bool,
-    /// Whether they had the menu open since that is so, and since the sound is muted.
-    noticed: [bool; 2],
+    /// Whether they had the menu open since that is so, since the sound is muted, and since the battery is low.
+    noticed: [bool; 3],
 }
 
 impl Off {
-    /// Whether anything needs notice, as there is a connection, if there is a radio, and the sound `is_muted` or not;
-    /// while the menu is open they notice all.
-    fn needs_notice(&mut self, is_connected: Option<bool>, is_muted: bool, is_open: bool) -> bool {
+    /// Whether anything needs notice, as there is a connection, if there is a radio, the sound `is_muted` or not, and
+    /// the battery `is_low` or not; while the menu is open they notice all.
+    fn needs_notice(&mut self, is_connected: Option<bool>, is_muted: bool, is_low: bool, is_open: bool) -> bool {
         self.lost &= is_connected == Some(false);
-        let off = [self.lost, is_muted];
-        let [lost, muted] = self.noticed;
-        self.noticed = [self.lost && (lost || is_open), is_muted && (muted || is_open)];
+        let off = [self.lost, is_muted, is_low];
+        for (noticed, off) in self.noticed.iter_mut().zip(off) {
+            *noticed = off && (*noticed || is_open);
+        }
         self.noticed != off
     }
 }
 
 /// What moves something on a page as it changes: whether there is a radio, the network that it is in, the sound's cards
-/// in their order, and whether there is a microphone.
-type Stands = (bool, Option<Name>, Option<Vec<(u32, bool)>>, bool);
+/// in their order, and whether there is a microphone, and a battery.
+type Stands = (bool, Option<Name>, Option<Vec<(u32, bool)>>, bool, bool);
 
 /// How far the user is with a restart, or switching off.
 enum Asks {
@@ -267,7 +277,28 @@ impl Page {
 
     fn stands(&self) -> Stands {
         let has_radio = self.wifi.is_connected().is_some();
-        (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some())
+        (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some(), self.battery.is_some())
+    }
+
+    fn is_low(&self) -> bool {
+        matches!(self.battery, Some(battery::Event::Left { low: true, .. } | battery::Event::Empty))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.battery == Some(battery::Event::Empty)
+    }
+
+    /// The row for the battery, if there is one.
+    fn battery(&self) -> Option<Node<Message>> {
+        let says = match self.battery.as_ref()? {
+            battery::Event::OnCharger => muted("On the charger"),
+            battery::Event::Left { percent, low: false } => muted(format!("About {percent} %")),
+            battery::Event::Left { percent, low: true } => view::text(format!("Low, about {percent} %")),
+            battery::Event::Empty => view::text("Empty, switches off soon"),
+            battery::Event::Gone => return None,
+        };
+        let row = view::row().align(CrossAlign::Center).child(view::text("Battery").grow(1.0)).child(says);
+        Some(row.build())
     }
 
     /// What is so, as its sign says it.
@@ -275,7 +306,7 @@ impl Page {
         let wifi = match self.wifi.is_connected() {
             Some(false) => Icon::WifiOff,
             Some(true) => Icon::Wifi,
-            None => Icon::Settings,
+            None => Icon::Power,
         };
         let microphone = (self.listens() == Some(false)).then_some(Icon::MicrophoneOff);
         [Some(wifi), self.sound.is_muted().then_some(Icon::SoundOff), microphone]
@@ -283,7 +314,8 @@ impl Page {
 
     /// Has an app's main menu show what is so by now.
     fn shows_system(&mut self) {
-        let needs_notice = self.off.needs_notice(self.wifi.is_connected(), self.sound.is_muted(), self.open);
+        let (connected, muted) = (self.wifi.is_connected(), self.sound.is_muted());
+        let needs_notice = self.off.needs_notice(connected, muted, self.is_low(), self.open);
         let system = System { signs: self.signs(), needs_notice };
         *self.menu.system.lock().unwrap_or_else(PoisonError::into_inner) = system;
     }
@@ -292,8 +324,13 @@ impl Page {
         let mut signs = view::row().gap(0.75).align(CrossAlign::Center);
         for icon in self.signs().into_iter().flatten() {
             let sign = view::text("").icon(icon);
-            let is_well = matches!(icon, Icon::Wifi | Icon::Settings);
+            let is_well = matches!(icon, Icon::Wifi | Icon::Power);
             signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
+        }
+        if self.is_empty() {
+            signs = signs.child(view::text(BATTERY_EMPTY));
+        } else if self.is_low() {
+            signs = signs.child(view::text("Battery low"));
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
         match self.open {
@@ -316,6 +353,9 @@ impl Page {
             let microphone = view::text("Microphone").icon(Icon::Microphone).grow(1.0);
             parts =
                 parts.row(|row| row.align(CrossAlign::Center).child(microphone).child(switch)).child(view::separator());
+        }
+        if let Some(battery) = self.battery() {
+            parts = parts.child(battery).child(view::separator());
         }
         // Each as wide whatever it says, so that none goes from where the user looks.
         let wide = (WIDE - 1.0) / 2.0;
@@ -368,10 +408,12 @@ impl Page {
             Told::Reply(Request::Power(_), Reply::Refused) => self.power = Asks::Refused,
             Told::Event(event @ (Event::Network(_) | Event::Wifi(_))) => self.wifi.hears(event),
             Told::Event(Event::Sound(event)) => self.sound.hears(event),
+            Told::Event(Event::Battery(event)) => self.battery = Some(event).filter(|e| *e != battery::Event::Gone),
             Told::Reply(..) | Told::Event(_) => {}
             Told::Lagged => {
                 self.wifi.begins_anew();
                 self.sound.begins_anew();
+                self.battery = None;
             }
             Told::Turn(turn) => self.sound.turns(turn),
         }
@@ -431,6 +473,7 @@ impl App for Page {
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
         }
         self.menu.alone.store(self.wifi.is_typed_in(), Ordering::Relaxed);
+        self.menu.is_empty.store(self.is_empty(), Ordering::Relaxed);
         self.shows_system();
     }
 
@@ -460,11 +503,11 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [open, closed, over_place, alone] = [true, false, false, false].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
+        let [open, closed, over_place, alone, is_empty] = [true, false, false, false, false].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
-        let (stood, power, off) = (Stands::default(), Asks::Nothing, Off::default());
-        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, power, off }, asked)
+        let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
+        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, battery, power, off }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {
@@ -500,7 +543,7 @@ mod tests {
     }
 
     /// What is off needs notice until the menu was open, and again once it was on: that there is no connection only
-    /// after a while, and that the sound is muted at once.
+    /// after a while, and that the sound is muted or the battery low at once.
     #[test]
     fn what_is_off_needs_notice_until_the_menu_was_open() {
         let (mut page, _asked) = page(Voice::default());
@@ -523,10 +566,17 @@ mod tests {
             told(&mut page, Message::Look);
             told(&mut page, message);
             let System { signs, needs_notice } = page.menu.system();
-            (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Settings)), needs_notice)
+            (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Power)), needs_notice)
         };
         let muted = |is| Some(qdos::sound::Event::Muted(is).into());
         assert_eq!(hears(None, Message::Look, false), ([false; 3], false));
+        let left = |percent, low| Some(battery::Event::Left { percent, low }.into());
+        assert!(!hears(left(20, false), Message::Look, false).1);
+        assert_eq!(hears(left(10, true), Message::Look, false), ([false; 3], true));
+        assert!(!hears(None, Message::Look, true).1 && !hears(left(10, true), Message::Look, false).1);
+        assert!(!hears(Some(battery::Event::OnCharger.into()), Message::Look, false).1);
+        assert!(hears(left(10, true), Message::Look, false).1, "it was charged meanwhile");
+        assert!(!hears(Some(battery::Event::Gone.into()), Message::Look, false).1);
         let up = Some(network::Event::InterfaceUp(up).into());
         assert_eq!(hears(up, Message::Look, false), ([true, false, false], false), "it has yet to connect");
         assert!(hears(None, Message::Lost, false).1);
@@ -588,6 +638,31 @@ mod tests {
             assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(power)]);
             page.menu.says(Told::Reply(Request::Power(power), Reply::Refused));
             told(&mut page, Message::Look);
+        }
+    }
+
+    /// The battery's row is there as long as one tells, and says no number on the charger. The sign says too that it is
+    /// nearly empty.
+    #[test]
+    fn the_battery_has_a_row_once_it_tells() {
+        let (mut page, _asked) = page(Voice::default());
+        for (told, says) in [
+            (Told::Event(battery::Event::Left { percent: 40, low: false }.into()), Some("About 40 %")),
+            (Told::Event(battery::Event::Left { percent: 10, low: true }.into()), Some("Low, about 10 %")),
+            (Told::Event(battery::Event::Empty.into()), Some("Empty, switches off soon")),
+            (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
+            (Told::Event(battery::Event::Gone.into()), None),
+            (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
+            (Told::Lagged, None),
+        ] {
+            page.menu.says(told);
+            super::tests::told(&mut page, Message::Look);
+            let shows = page.battery().map(|row| format!("{:?}", View::new(row).into_protocol()));
+            assert_eq!(shows.is_some(), says.is_some());
+            assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
+            let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
+            let is_empty = says == Some("Empty, switches off soon");
+            assert_eq!(sign.contains(BATTERY_EMPTY), is_empty);
         }
     }
 

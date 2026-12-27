@@ -171,7 +171,7 @@ fn kind(name: &str, major: u16) -> Option<TypeRef> {
 /// pictures.
 fn extension() -> Capabilities {
     Capabilities {
-        extensions: spatial::widget_types().iter().cloned().chain(panel::kind()).collect(),
+        extensions: spatial::widget_types().iter().cloned().chain(panel::kinds()).collect(),
         resources: kind(FILE, CORE_MAJOR).into_iter().collect(),
         flows: [Some(spatial::pose_flow()), kind(FILE_BYTES, CORE_MAJOR)].into_iter().flatten().collect(),
         ..Capabilities::default()
