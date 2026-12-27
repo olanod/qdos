@@ -699,8 +699,9 @@ faster.
 
 1. **Radxa's boot chain:** Allwinner's first stage, which trains DRAM, then U-Boot's
    SPL, TF-A and U-Boot. U-Boot loads `uboot.env`, which is its built-in environment
-   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and runs
-   `boot.scr` from partition 1.
+   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and with the
+   initrd's address above a word that TF-A changes later, and runs `boot.scr` from
+   partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
    Then it appends what rollback and the daemon need, after the slot's text, so that
