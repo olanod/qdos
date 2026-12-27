@@ -753,6 +753,8 @@ pub struct Shown {
     pub holds_line: bool,
     /// Whether an Escape there does anything ([`panels::Layout::goes_back`]).
     pub goes_back: bool,
+    /// Whether what opens the app's main menu is there, which has a place for the shell's own.
+    pub has_main_menu: bool,
 }
 
 impl Shown {
@@ -1272,11 +1274,18 @@ impl Stand {
         Stand { left: (nth as f32 - aside) * TAU / PANELS as f32, up }
     }
 
-    /// That of the shell's own menu, beside the `nth` panel of those that stand as any.
-    pub(crate) fn of_menu(nth: usize) -> Stand {
+    /// That of the shell's own menu, beside the `nth` panel of those that stand as any; or before that, with its middle
+    /// so far left as `over` says, if it is in sight there.
+    pub(crate) fn of_menu(nth: usize, over: Option<f32>) -> Stand {
         let ([left, up], [wide, high]) = (CORNER, pixels(MENU));
-        let aside = (left - wide / 2.0) * PIXEL / RADIUS;
-        Stand { left: Stand::new(nth, None).left + aside, up: (up - high / 2.0) * PIXEL }
+        let (ahead, most) = (Stand::new(nth, None).left, (left - wide / 2.0) * PIXEL / RADIUS);
+        let aside = over.map_or(most, |over| (over - ahead).clamp(-most, most));
+        Stand { left: ahead + aside, up: (up - high / 2.0) * PIXEL }
+    }
+
+    /// How far left what is `at` this point of a panel there is, of this `size`.
+    pub(crate) fn left_of(self, size: Viewport, [x, _]: [f32; 2]) -> f32 {
+        self.left + (pixels(size)[0] / 2.0 - x) * PIXEL / RADIUS
     }
 
     /// How far left of the `other` it is, and how far above it.
@@ -1867,7 +1876,7 @@ pub(crate) mod tests {
     /// whatever stands beside that.
     #[test]
     fn the_menu_is_beside_the_panel_ahead() {
-        let on_menu = |nth, at| super::on_panel(Stand::of_menu(nth), MENU, at);
+        let on_menu = |nth, at| super::on_panel(Stand::of_menu(nth, None), MENU, at);
         let scenes = [1.0, FAR / NEAREST].map(|apart| Scene { apart, ..looking(Quat::IDENTITY) });
         for eye in scenes.iter().flat_map(|scene| scene.eyes(STEREO)) {
             let ([x, y, _], front) = shown(&eye.world, on_menu(0, [58.0, 32.0]));
@@ -1882,6 +1891,18 @@ pub(crate) mod tests {
                 assert_eq!(ahead(facing(on_menu(nth, at)), nth, &shown), nth, "{place:?} {at:?}");
             }
         }
+    }
+
+    /// The menu opens over the place that it has in an app's main menu, as far as all of it stays in sight.
+    #[test]
+    fn the_menu_opens_over_its_place() {
+        let at = |x| Stand::new(1, None).left_of(VIEWPORT, [x, 700.0]);
+        let middle = Stand::new(1, None).left;
+        assert!((at(pixels(VIEWPORT)[0] / 2.0) - middle).abs() < 1e-6);
+        let opens = |x| Stand::of_menu(1, Some(at(x)));
+        assert!((opens(700.0).left - at(700.0)).abs() < 1e-6 && opens(700.0).up == Stand::of_menu(1, None).up);
+        assert_eq!(opens(-900.0), Stand::of_menu(1, None));
+        assert!((opens(5000.0).left + Stand::of_menu(1, None).left - 2.0 * middle).abs() < 1e-6);
     }
 
     /// The panel at the top begins where `panel::Place::Top` says, in sight of either eye while the head faces

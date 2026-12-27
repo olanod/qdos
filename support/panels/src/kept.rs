@@ -28,7 +28,7 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 use crate::{
     Part, Target, Way,
     hand::Held,
-    kinds::RATIO,
+    kinds::{RATIO, System},
     layout::{Item, Layout, Version, What, first},
     over::{Over, Stand},
     press::{Does, Press},
@@ -46,6 +46,8 @@ pub struct Kept {
     /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
     beside: Option<NodeId>,
+    /// The places for the shell's own menu, as last drawn: the app isn't told that the focus is on one.
+    own: Vec<NodeId>,
     /// Where the focus was as last drawn, for the keys to go on from once its target is gone or switched off.
     pub(crate) place: Option<Place>,
     /// The target the user looks at, if any.
@@ -74,6 +76,10 @@ pub struct Kept {
     pub(crate) flat: bool,
     /// Whether the focus does not show.
     pub(crate) hides_focus: bool,
+    /// What the place for the shell's own menu shows, if it has one; and that place, if it was pressed, until that was
+    /// asked for.
+    pub(crate) system: Option<System>,
+    pub(crate) asks_system: Option<Target>,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -265,6 +271,16 @@ impl Kept {
     /// something else.
     pub fn hide_focus(&mut self, hides: bool) {
         self.redraw |= mem::replace(&mut self.hides_focus, hides) != hides;
+    }
+
+    /// Has the view, once it is laid out again, show this where it has a place for the shell's own menu.
+    pub fn shows_system(&mut self, system: System) {
+        self.system = Some(system);
+    }
+
+    /// That place, if the user pressed it since this was asked last.
+    pub fn asks_system(&mut self) -> Option<Target> {
+        self.asks_system.take()
     }
 
     /// The target the user is on, if any.
@@ -643,6 +659,8 @@ impl Kept {
     /// Takes it that the focus is in the scroll that `layout` has around it, if any, and in
     /// what is beside something, and at its place among what can be pressed.
     pub(crate) fn drawn(&mut self, layout: &Layout) {
+        let own = layout.presses_in(0..layout.items.len()).filter(|press| press.does == Does::System);
+        self.own = own.map(|press| press.target.node).collect();
         let around = || self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
         let scroll = around().find(|item| item.what == What::Scroll).and_then(|item| item.node);
         let over = around().find(|item| item.over.is_some());
@@ -680,7 +698,12 @@ impl Kept {
     }
 
     fn focus_is_due(&self) -> bool {
-        self.lost || self.focus.map(|target| target.node) != self.told.node
+        self.lost || self.tells_focus() != self.told.node
+    }
+
+    /// The node that the focus is on, as far as the app is to know.
+    fn tells_focus(&self) -> Option<NodeId> {
+        self.focus.map(|target| target.node).filter(|node| !self.own.contains(node))
     }
 
     /// What the app is to know that it was not told, one thing at a time: what was typed, the
@@ -688,7 +711,7 @@ impl Kept {
     /// it is to send more of.
     pub fn report(&self) -> Option<UiEvent> {
         let text = self.text_due().map(|(node, given)| UiEvent::Input { node, value: given.value.clone() });
-        let focus = || self.focus_is_due().then(|| UiEvent::Focus { node: self.focus.map(|target| target.node) });
+        let focus = || self.focus_is_due().then(|| UiEvent::Focus { node: self.tells_focus() });
         let value = || {
             let ((node, name), given) = self.values.iter().find(|(_, given)| given.is_due())?;
             Some(UiEvent::Action { node: *node, name: name.clone(), value: given.value.clone() })
