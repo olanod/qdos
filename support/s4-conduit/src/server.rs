@@ -280,7 +280,7 @@ impl Server {
         let bad = |_| Error::Protocol(StateError::BadHello);
         // An app that may have a world has one only once its view says so, and one that may speak is silent
         // until it does.
-        let wants = capabilities(Offers { world: true, speech: true });
+        let wants = capabilities(Offers { world: true, speech: true, system: true });
         let capabilities = Capabilities::negotiate(&hello.capabilities, &wants).map_err(bad)?;
         let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {

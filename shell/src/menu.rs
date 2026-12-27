@@ -9,7 +9,7 @@ use std::{
     mem,
     os::fd::OwnedFd,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use panels::System;
 use qdos::{Event, Power, Reply, Request, wifi::Name};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
@@ -52,15 +53,22 @@ const REFUSED: &str = "The system refused that.";
 /// first too; and how long after it, in ms, it is a first one again.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
 const FORGETS: u32 = 5000;
+/// How long there is a radio and no connection until that needs notice, in ms: it takes a while to come, and is back
+/// soon most times it is lost.
+const LOST: u32 = 15_000;
 
 /// What the shell and the menu's thread know of it.
 pub(crate) struct Menu {
     open: AtomicBool,
     /// Whether it was closed, though it may be open again, which its thread has yet to see.
     closed: AtomicBool,
+    /// Whether it opened over a place in an app's main menu, where the user pressed.
+    over_place: AtomicBool,
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
     alone: AtomicBool,
+    /// What shows of it in an app's main menu.
+    system: Mutex<System>,
     /// What the system told.
     says: Sender<Told>,
     /// Has the thread look.
@@ -82,13 +90,14 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, alone] = [false; 3].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, alone, says, wake });
+        let [open, closed, over_place, alone] = [false; 4].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
         let stood = Stands::default();
-        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power };
+        let off = Off::default();
+        let page = Page { menu: menu_too, said, voice, asks, open: false, came: None, stood, wifi, sound, power, off };
         let server = Server::new(theirs, page)?;
         let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
@@ -128,6 +137,16 @@ impl Menu {
         self.is_open() && self.alone.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn system(&self) -> System {
+        *self.system.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens it, over a place in an app's main menu or not.
+    pub(crate) fn opens_over(&self, place: bool) {
+        self.over_place.store(place, Ordering::Relaxed);
+        self.opens(true);
+    }
+
     pub(crate) fn opens(&self, open: bool) {
         self.open.store(open, Ordering::Relaxed);
         self.closed.fetch_or(!open, Ordering::Relaxed);
@@ -153,13 +172,35 @@ struct Page {
     said: Receiver<Told>,
     voice: Voice,
     asks: Sender<Request>,
-    /// Whether it shows open, and since when the page is there that shows, if another was open before.
+    /// Whether it shows open, and since when the page is there that shows, if something else was there to press before.
     open: bool,
     came: Option<Instant>,
     stood: Stands,
     wifi: Wifi,
     sound: Sound,
     power: Asks,
+    off: Off,
+}
+
+/// What is off that the user is to notice.
+#[derive(Default)]
+struct Off {
+    /// Whether there was no connection for as long as `LOST`.
+    lost: bool,
+    /// Whether they had the menu open since that is so, and since the sound is muted.
+    noticed: [bool; 2],
+}
+
+impl Off {
+    /// Whether anything needs notice, as there is a connection, if there is a radio, and the sound `is_muted` or not;
+    /// while the menu is open they notice all.
+    fn needs_notice(&mut self, is_connected: Option<bool>, is_muted: bool, is_open: bool) -> bool {
+        self.lost &= is_connected == Some(false);
+        let off = [self.lost, is_muted];
+        let [lost, muted] = self.noticed;
+        self.noticed = [self.lost && (lost || is_open), is_muted && (muted || is_open)];
+        self.noticed != off
+    }
 }
 
 /// What moves something on a page as it changes: whether there is a radio, the network that it is in, the sound's cards
@@ -184,6 +225,7 @@ enum Message {
     Listens(bool),
     Press(Power),
     Forget,
+    Lost,
 }
 
 impl Message {
@@ -225,19 +267,30 @@ impl Page {
         (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some())
     }
 
+    /// What is so, as its sign says it.
+    fn signs(&self) -> [Option<Icon>; 3] {
+        let wifi = match self.wifi.is_connected() {
+            Some(false) => Icon::WifiOff,
+            Some(true) => Icon::Wifi,
+            None => Icon::Settings,
+        };
+        let microphone = (self.listens() == Some(false)).then_some(Icon::MicrophoneOff);
+        [Some(wifi), self.sound.is_muted().then_some(Icon::SoundOff), microphone]
+    }
+
+    /// Has an app's main menu show what is so by now.
+    fn shows_system(&mut self) {
+        let needs_notice = self.off.needs_notice(self.wifi.is_connected(), self.sound.is_muted(), self.open);
+        let system = System { signs: self.signs(), needs_notice };
+        *self.menu.system.lock().unwrap_or_else(PoisonError::into_inner) = system;
+    }
+
     fn sign(&self) -> Built {
         let mut signs = view::row().gap(0.75).align(CrossAlign::Center);
-        let sign = match self.wifi.is_connected() {
-            Some(false) => view::text("").icon(Icon::WifiOff),
-            Some(true) => view::text("").icon(Icon::Wifi).variant(TextVariant::Muted),
-            None => view::text("").icon(Icon::Settings).variant(TextVariant::Muted),
-        };
-        signs = signs.child(sign);
-        if self.sound.is_muted() {
-            signs = signs.child(view::text("").icon(Icon::SoundOff));
-        }
-        if self.listens() == Some(false) {
-            signs = signs.child(view::text("").icon(Icon::MicrophoneOff));
+        for icon in self.signs().into_iter().flatten() {
+            let sign = view::text("").icon(icon);
+            let is_well = matches!(icon, Icon::Wifi | Icon::Settings);
+            signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
         match self.open {
@@ -336,7 +389,7 @@ impl App for Page {
             (self.open, self.power) = (false, Asks::Nothing);
             self.wifi.closes();
         }
-        let was_open = self.open;
+        let had_others = self.open || self.menu.over_place.load(Ordering::Relaxed);
         let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
         let turns = match message {
             Message::Look => {
@@ -355,6 +408,10 @@ impl App for Page {
             Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => false,
             Message::Wifi(message) if message.is_press() && just_came => false,
             Message::Wifi(message) => self.wifi.update(message),
+            Message::Lost => {
+                self.off.lost = true;
+                false
+            }
             message => {
                 self.does(message);
                 false
@@ -363,7 +420,7 @@ impl App for Page {
         // As something moves, something else can come under what the user looks at.
         let stands = self.stands();
         if turns || stands != self.stood {
-            self.came = was_open.then(Instant::now);
+            self.came = had_others.then(Instant::now);
         }
         self.stood = stands;
         if turns {
@@ -371,10 +428,13 @@ impl App for Page {
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
         }
         self.menu.alone.store(self.wifi.is_typed_in(), Ordering::Relaxed);
+        self.shows_system();
     }
 
     fn subscriptions(&self) -> Subscriptions<Message> {
         let looks = Subscriptions::new().with(woken(|| Message::Look));
+        let is_off = !self.off.lost && self.wifi.is_connected() == Some(false);
+        let looks = if is_off { looks.timer("lost", LOST, |_| Message::Lost) } else { looks };
         match self.power {
             // By a key of its own, for the time to begin anew with the other.
             Asks::Once(power, _) => looks.timer(format!("{power:?}"), FORGETS, |_| Message::Forget),
@@ -388,6 +448,7 @@ mod tests {
     use std::collections::HashMap;
 
     use panels::{Kept, Layout, Rect, Target};
+    use qdos::network::{self, InterfaceInfo, InterfaceKind, LinkState};
     use s4_conduit::s4_protocol::{Document, Route};
 
     use super::*;
@@ -396,11 +457,11 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [open, closed, alone] = [true, false, false].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, alone, says, wake });
+        let [open, closed, over_place, alone] = [true, false, false, false].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
-        let (stood, power) = (Stands::default(), Asks::Nothing);
-        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, power }, asked)
+        let (stood, power, off) = (Stands::default(), Asks::Nothing, Off::default());
+        (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, power, off }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {
@@ -432,6 +493,50 @@ mod tests {
             {
                 panic!("{c:?} looks like {other:?}");
             }
+        }
+    }
+
+    /// What is off needs notice until the menu was open, and again once it was on: that there is no connection only
+    /// after a while, and that the sound is muted at once.
+    #[test]
+    fn what_is_off_needs_notice_until_the_menu_was_open() {
+        let (mut page, _asked) = page(Voice::default());
+        let interface = || "wlan0".to_string();
+        let up = InterfaceInfo {
+            name: interface(),
+            mac: "02:00:00:00:00:01".into(),
+            kind: InterfaceKind::Wifi,
+            link_state: LinkState::Up,
+            index: 2,
+            mtu: 1500,
+        };
+        let connected = |is| match is {
+            true => network::Event::Connected { interface: interface() },
+            false => network::Event::Disconnected { interface: interface() },
+        };
+        let mut hears = |event: Option<Event>, message, open| {
+            page.menu.opens(open);
+            event.into_iter().for_each(|event| page.menu.says(Told::Event(event)));
+            told(&mut page, Message::Look);
+            told(&mut page, message);
+            let System { signs, needs_notice } = page.menu.system();
+            (signs.map(|sign| sign.is_some_and(|sign| sign != Icon::Settings)), needs_notice)
+        };
+        let muted = |is| Some(qdos::sound::Event::Muted(is).into());
+        assert_eq!(hears(None, Message::Look, false), ([false; 3], false));
+        let up = Some(network::Event::InterfaceUp(up).into());
+        assert_eq!(hears(up, Message::Look, false), ([true, false, false], false), "it has yet to connect");
+        assert!(hears(None, Message::Lost, false).1);
+        assert!(!hears(None, Message::Look, true).1 && !hears(None, Message::Look, false).1);
+        assert_eq!(hears(muted(true), Message::Look, false), ([true, true, false], true));
+        assert!(!hears(None, Message::Look, true).1);
+        for is in [true, false] {
+            assert!(!hears(Some(connected(is).into()), Message::Look, false).1);
+        }
+        assert!(hears(None, Message::Lost, false).1, "it was on again");
+        assert!(!hears(Some(connected(true).into()), Message::Look, false).1);
+        for is in [false, true] {
+            assert_eq!(hears(muted(is), Message::Look, false).1, is);
         }
     }
 

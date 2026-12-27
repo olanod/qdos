@@ -89,6 +89,8 @@ pub(crate) enum Does {
     Run { by: NodeId, command: Identifier },
     /// Follows its node's link, to this address.
     Follow(String),
+    /// Opens the shell's own menu: the app isn't told.
+    System,
 }
 
 /// A step of a node's value to the next of the values it stops at.
@@ -186,7 +188,7 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
-            (Does::Open | Does::Find | Does::Edit | Does::Hold(_), _) => None,
+            (Does::Open | Does::Find | Does::Edit | Does::Hold(_) | Does::System, _) => None,
             (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
             (Does::Run { by, command }, _) => {
                 Some(UiEvent::Invoke { node: *by, command: command.clone(), pressed: Some(node) })
