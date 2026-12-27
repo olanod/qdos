@@ -701,8 +701,9 @@ faster.
 
 1. **Radxa's boot chain:** Allwinner's first stage, which trains DRAM, then U-Boot's
    SPL, TF-A and U-Boot. U-Boot loads `uboot.env`, which is its built-in environment
-   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and runs
-   `boot.scr` from partition 1.
+   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and with the
+   initrd's address above a word that TF-A changes later, and runs `boot.scr` from
+   partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
    Then it appends what rollback and the daemon need, after the slot's text, so that
@@ -1002,8 +1003,8 @@ or takes over 5 s, the look or the connection has failed. There are two:
   is flashed, and a new version may migrate data on `/qdos`, only after it.
 - **Signing protects the channel, not the card.** `boot.scr` and the slots are not
   verified at boot, so whoever holds the card decides what runs. The bootloader and
-  `boot.scr` are not updated in the field. A validly signed older bundle can roll a
-  device back.
+  `boot.scr` with `uboot.env` are not updated in the field. A validly signed older bundle
+  can roll a device back.
 - **The A7Z's Wi-Fi driver is the vendor's,** in C and inside the kernel, outside our rules.
   It reads what every access point near it sends, and binds to any USB device that has its
   ids. DockSeed, whose patches bound some of its parsers, has not reviewed all of it.
