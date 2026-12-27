@@ -197,6 +197,9 @@ pub struct View {
     pages: Vec<Target>,
     caret: Option<Rect>,
     cut: bool,
+    /// Whether the button that opens the app's main menu shows, and the place for the shell's own (`kinds/system.rs`).
+    pub(crate) main_menu: bool,
+    pub(crate) system: bool,
 }
 
 impl View {
@@ -1010,6 +1013,7 @@ impl Drawing<'_> {
                 self.view.pages.extend(peeks);
             }
             self.view.targets.extend(target.map(|target| (target, shows)));
+            item.press.iter().filter(|_| shows.is_some()).for_each(|press| self.view.has(&press.does));
             let inside = match (what, item.node) {
                 (What::Volume(_), Some(node)) => {
                     let whole = |clip| visible(rect).is_some() && is_whole(rect, clip);
