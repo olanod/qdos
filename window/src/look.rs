@@ -2,9 +2,9 @@
 //! view that fits a panel into the window whatever its size. What the pointer is on is what
 //! the eye would look at there.
 //!
-//! A panel at the side stands at the right of a wide window, and below in a high one; and one at the top
-//! at the upper edge of any. The eye faces it as any other, but the picture is shifted, as by a lens, and so
-//! is that of the world, whose middle is that of what is free, or of the window behind a panel at the top.
+//! A panel at the side stands at the right of a wide window, and below in a high one; and one at the top or the
+//! bottom at that edge of any. The eye faces it as any other, but the picture is shifted, as by a lens, and so
+//! is that of the world, whose middle is that of what is free, or of the window behind a panel at the top or the bottom.
 
 use std::{
     array,
@@ -22,17 +22,17 @@ use s4_conduit::{panel::Place, s4_protocol::Viewport};
 /// The least there is around a panel in the middle, in its pixels: either side of it; and above
 /// it, where the name of its app is, and below.
 const AROUND: [f32; 2] = [32.0, 76.0];
-/// The size of the panel below in a high window, and the least of one at the top.
+/// The size of the panel below in a high window, and the least of one at the top or the bottom.
 const BELOW: Viewport = sized([600, 700]);
-/// What is free around the surface of a panel at the side, or over one at the top of a wide window, of the window's
-/// height, and around one below, of its width; and how much of the height the latter takes at most.
+/// What is free around the surface of a panel at the side, or between one at the top or the bottom of a wide window and
+/// that edge, of the window's height, and around one below, of its width; and how much of the height the latter takes at most.
 const FREE_SIDE: f32 = 0.03;
 const FREE_BELOW: f32 = 0.02;
 const MOST: f32 = 0.55;
-/// What is free over a panel at the top of a high window, in its pixels: a little more than its app's name takes, which
-/// is on its edge. And under it: for the marker.
-const OVER_TOP: f32 = OVER_EDGE + 3.0;
-const UNDER_TOP: f32 = AROUND[1] - MARGIN;
+/// What is free between a panel at the top or the bottom of a high window and that edge, in its pixels: a little more
+/// than its app's name takes, which is on the panel's own. And at its other end: for the marker.
+const AT_EDGE: f32 = OVER_EDGE + 3.0;
+const FOR_MARKER: f32 = AROUND[1] - MARGIN;
 /// How many times as wide as high a window gets before a panel below goes back to the side. It came
 /// down once the window was higher than wide.
 const WIDE: f32 = 1.1;
@@ -116,7 +116,7 @@ impl Look {
         }
         let [width, height] = self.clear();
         let scale = width / (BELOW.pixel_width as f32 + 2.0 * AROUND[0]);
-        let down = height / scale - OVER_TOP - UNDER_TOP;
+        let down = height / scale - AT_EDGE - FOR_MARKER;
         let top = reaching(BELOW.pixel_width, down as u32);
         Sizes { side: BELOW, top: if top.rows > BELOW.rows { top } else { BELOW } }
     }
@@ -133,7 +133,7 @@ impl Look {
     }
 
     /// Where things are to show with the panel that the eye faces: all of it with what is `AROUND` it,
-    /// in the middle, or up at the edge if it is at the top; or if it is at the side, as large as it may be there.
+    /// in the middle, or at the edge if it is at the top or the bottom; or if it is at the side, as large as it may be there.
     fn fitted(&self) -> Fit {
         let Fit { scale, middle, world } = self.fitted_in(self.clear());
         let [left, top, ..] = self.edges;
@@ -153,11 +153,15 @@ impl Look {
         let (place, size) = self.place.unzip();
         let [across, down] = pixels(size.unwrap_or(VIEWPORT));
         if place != Some(Place::Side) {
-            let is_high_top = self.high && place == Some(Place::Top);
-            let around = if is_high_top { OVER_TOP + UNDER_TOP } else { 2.0 * AROUND[1] };
+            let at_edge = self.high && place.is_some();
+            let around = if at_edge { AT_EDGE + FOR_MARKER } else { 2.0 * AROUND[1] };
             let scale = (width / (across + 2.0 * AROUND[0])).min(height / (down + around));
-            let free = if is_high_top { OVER_TOP * scale } else { FREE_SIDE * height };
-            let up = if place.is_some() { free + scale * down / 2.0 } else { middle[1] };
+            let from_edge = if at_edge { AT_EDGE * scale } else { FREE_SIDE * height } + scale * down / 2.0;
+            let up = match place {
+                Some(Place::Top) => from_edge,
+                Some(Place::Bottom) => height - from_edge,
+                _ => middle[1],
+            };
             return Fit { scale, middle: [middle[0], up], world: middle };
         }
         let [across, down] = [across, down].map(|side| side + 2.0 * MARGIN);
@@ -185,7 +189,7 @@ impl Look {
     /// far from the lower edge, if a panel is at the top.
     pub fn marker(&self) -> [f32; 2] {
         let Fit { middle, world, .. } = self.fit;
-        let ([_, above, _, below], within) = (self.edges, UNDER_TOP / 2.0);
+        let ([_, above, _, below], within) = (self.edges, FOR_MARKER / 2.0);
         let is_at_top = self.place.is_some_and(|(place, _)| place == Place::Top);
         let up = if is_at_top {
             (middle[1] - self.size[1] + below) * self.grain() + within
@@ -394,14 +398,14 @@ pub(crate) mod tests {
     fn the_panels_keep_clear_of_what_covers_the_edges() {
         let edges = [20.0, 40.0, 60.0, 80.0];
         for size in SIZES {
-            for place in [None, Some(Place::Side), Some(Place::Top)] {
+            for place in [None, Some(Place::Side), Some(Place::Top), Some(Place::Bottom)] {
                 let clear = [size[0] - 80, size[1] - 120];
                 let [there, small] = [(size, edges), (clear, [0.0; 4])].map(|(size, edges)| {
                     let mut look = Look::new(size);
                     look.resize(size, edges);
                     let of = match place {
                         Some(Place::Side) => look.sizes().side,
-                        Some(Place::Top) => look.sizes().top,
+                        Some(Place::Top | Place::Bottom) => look.sizes().top,
                         None => VIEWPORT,
                     };
                     look.stands(place.map(|place| (place, of)), true);
@@ -471,7 +475,7 @@ pub(crate) mod tests {
             look.stands(Some((Place::Top, look.sizes().top)), true);
             assert!(look.rests() && !look.sees(1));
             let (top, [across, down]) = (look.sizes().top, pixels(look.sizes().top));
-            let [left, above] = seen(&look, size, 0, top, [0.0, -OVER_TOP]);
+            let [left, above] = seen(&look, size, 0, top, [0.0, -AT_EDGE]);
             let [right, below] = seen(&look, size, 0, top, [across, down]);
             let free = if look.high { -0.5..0.5 } else { 0.0..0.03 * height };
             assert!(left > 0.0 && free.contains(&above), "{size:?}: {left} {above}");
@@ -483,7 +487,26 @@ pub(crate) mod tests {
         }
     }
 
-    /// In a high window it goes down to where the marker is, in whole lines, as far as it may have text; in one that
+    /// One at the bottom ends at the lower edge so, and the marker is at the upper one, as ever.
+    #[test]
+    fn a_panel_stands_at_the_bottom() {
+        for size in SIZES {
+            let (mut look, [width, height]) = (Look::new(size), size.map(|side| side as f32));
+            let (bottom, [across, down]) = (look.sizes().top, pixels(look.sizes().top));
+            look.stands(Some((Place::Bottom, bottom)), true);
+            assert!(look.rests() && !look.sees(1) && look.shifts()[1] == [0.0; 2]);
+            let [left, above] = seen(&look, size, 0, bottom, [0.0; 2]);
+            let [right, below] = seen(&look, size, 0, bottom, [across, down + AT_EDGE]);
+            let free = if look.high { -0.5..0.5 } else { 0.0..0.03 * height };
+            assert!(left > 0.0 && above > 0.0 && free.contains(&(height - below)), "{size:?}: {left} {above} {below}");
+            assert!((left + right - width).abs() < 0.5, "{size:?}: {left} {right}");
+            let edge = [across / 2.0 + look.marker()[0], down / 2.0 - look.marker()[1] - (AROUND[1] - MARGIN) / 2.0];
+            let [x, y] = seen(&look, size, 0, bottom, edge);
+            assert!((x - width / 2.0).abs() < 0.5 && y.abs() < 0.5, "{size:?}: {x} {y}");
+        }
+    }
+
+    /// In a high window one at the top goes down to where the marker is, in whole lines, as far as it may have text; in one that
     /// is hardly higher than wide it is as large as the one below.
     #[test]
     fn a_panel_at_the_top_reaches_down() {
@@ -494,7 +517,7 @@ pub(crate) mod tests {
             look.stands(Some((Place::Top, top)), true);
             let clear = size[1] as f32 - edges[1] - edges[3];
             let [_, below] = seen(&look, size, 0, top, pixels(top));
-            let marker = size[1] as f32 - edges[3] - UNDER_TOP / look.grain();
+            let marker = size[1] as f32 - edges[3] - FOR_MARKER / look.grain();
             assert!((edges[1] + least * clear..marker + 0.5).contains(&below), "{size:?}: {top:?} to {below}");
         }
         assert_eq!(Look::new([799, 800]).sizes().top, BELOW);
@@ -509,11 +532,12 @@ pub(crate) mod tests {
     }
 
     /// A panel that turns out to be for the side goes there bit by bit, and the world with it, and so
-    /// does one that goes on to the top, or back to the middle. One that is there has a new size at once, as a window does.
+    /// does one that goes on to the top, to the bottom, or back to the middle. One that is there has a new size at once, as a window does.
     #[test]
     fn a_panel_goes_to_the_side_as_the_eye_turns() {
         let mut look = Look::new([1280, 800]);
-        for place in [Some((Place::Side, SIDE)), Some((Place::Top, VIEWPORT)), None] {
+        let [top, bottom] = [Place::Top, Place::Bottom].map(|place| Some((place, VIEWPORT)));
+        for place in [Some((Place::Side, SIDE)), top, bottom, None] {
             let before = look.shifts();
             look.stands(place, false);
             assert!(look.shifts() == before && !look.rests());

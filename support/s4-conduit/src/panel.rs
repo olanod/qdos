@@ -9,6 +9,7 @@ const MAJOR: u16 = 1;
 const PLACE: &str = "place";
 const SIDE: &str = "side";
 const TOP: &str = "top";
+const BOTTOM: &str = "bottom";
 /// The command that goes back, as the shell knows it.
 const BACK: &str = "qdos.back";
 
@@ -38,6 +39,13 @@ pub enum Place {
     ///
     /// Text that is on no card has whatever is behind it for its ground.
     Top,
+    /// The same further down: a card last in it, after something that grows to take the rest of the height, is a bar at
+    /// the bottom, and what opens from there opens upwards.
+    ///
+    /// - In a window the panel ends at the lower edge.
+    /// - On the glasses it begins 8° above what is straight ahead, and ends 11° below that, 1° within what an eye
+    ///   sees.
+    Bottom,
 }
 
 /// Has the panel of the app's view stand at this `place`, while this is a child of the root of the view. It
@@ -62,6 +70,7 @@ pub fn stands<M>(place: Place) -> Result<NodeBuilder<M>, BuildError> {
     let place = match place {
         Place::Side => SIDE,
         Place::Top => TOP,
+        Place::Bottom => BOTTOM,
     };
     Ok(extension::node(STANDS, MAJOR)?.optional().prop(PLACE, Value::Text(place.into())))
 }
@@ -104,6 +113,7 @@ pub(crate) fn of(root: &WidgetInstance) -> Option<Place> {
     match root.children.iter().find(is)?.props.get(PLACE)? {
         Value::Text(place) if place == SIDE => Some(Place::Side),
         Value::Text(place) if place == TOP => Some(Place::Top),
+        Value::Text(place) if place == BOTTOM => Some(Place::Bottom),
         _ => None,
     }
 }

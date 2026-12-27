@@ -220,7 +220,8 @@ const MENU_ON: f32 = 2.7;
 /// How far the plates that chrome and notices are on go beyond their text: left and right, and
 /// above and below; and how round their corners are.
 const PLATE: [f32; 2] = [16.0, 2.0];
-/// How far the chrome of a panel at the top goes over that one's upper edge, with its plate, in its pixels.
+/// How far the chrome of a panel at the top goes over that one's upper edge, or of one at the bottom under its lower
+/// one, with its plate, in its pixels.
 pub const OVER_EDGE: f32 = panels::LINE_HEIGHT * CHROME / 2.0 + PLATE[1];
 const PLATE_RADIUS: f32 = 12.0;
 
@@ -1649,7 +1650,8 @@ impl Viewer {
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let (place, size) = self.panel_of(client);
         let layout = Layout::kept(document, size, &self.kept);
-        let layout = if place == Some(panel::Place::Top) { layout.clear() } else { layout };
+        let has_no_surface = matches!(place, Some(panel::Place::Top | panel::Place::Bottom));
+        let layout = if has_no_surface { layout.clear() } else { layout };
         let layout = if self.menu.is_some() { layout.over(MENU_ON) } else { layout };
         self.input(client, inputs.take()?, Instant::now())?;
         self.goes(place, size);
@@ -2625,7 +2627,8 @@ fn waits(panel: Stand, size: Viewport, app: &str, ended: bool) -> Shown {
 
 /// The chrome of a panel, in its pixels, on its plate: the name of its `app`, if any, quiet, then
 /// its `status`, if any, which is not; `CHROME_QUADS` at most. It is above the panel, or for one that
-/// `stands` elsewhere, of that size, on the upper edge of what is there, in the middle.
+/// `stands` elsewhere, of that size, on the upper edge of what is there, or on the lower one at the bottom, in the
+/// middle.
 fn chrome(app: Option<&str>, status: Option<&str>, stands: Option<(panel::Place, Viewport)>) -> Vec<Quad> {
     let status = match (app, status) {
         (None, None) => return Vec::new(),
@@ -2636,8 +2639,13 @@ fn chrome(app: Option<&str>, status: Option<&str>, stands: Option<(panel::Place,
     let [name, says] = [app, &status].map(|text| panels::measure(text) * CHROME);
     let height = panels::LINE_HEIGHT * CHROME;
     let [left, top] = stands.map_or([PLATE[0], -ABOVE], |(place, size)| {
-        let edge = if place == panel::Place::Side { -panels::MARGIN } else { 0.0 };
-        [(pixels(size)[0] - name - says) / 2.0, edge - height / 2.0]
+        let [wide, high] = pixels(size);
+        let edge = match place {
+            panel::Place::Side => -panels::MARGIN,
+            panel::Place::Top => 0.0,
+            panel::Place::Bottom => high,
+        };
+        [(wide - name - says) / 2.0, edge - height / 2.0]
     });
     let after = left + name;
     let plate = plate([[left, top], [after + says, top + height]]);
@@ -3689,8 +3697,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A card at the top with a menu, and one further down once that is asked for.
-    struct Bar(bool);
+    /// A card at the top, or the bottom, with a menu, and one in the middle once that is asked for.
+    struct Bar(panel::Place, bool);
 
     impl App for Bar {
         type Message = ();
@@ -3699,21 +3707,28 @@ pub(crate) mod tests {
             let menu = view::menu("Tools", ["Plane", "Saw", "Vice"].map(MenuItem::item).into(), |_| ());
             let tools = view::row().gap(1.0).child(menu).button("Orders", ());
             let middle = |card: s4_rui::Card<()>| view::row().justify(MainAlign::Center).child(card.build());
-            let page = view::column().child(stands(panel::Place::Top).unwrap());
-            let page = page.child(middle(view::card().body(tools))).child(view::column().height_units(9.0));
-            let orders = view::card().header(view::text("Orders")).body(view::text("Two chairs, by Friday"));
-            s4_rui::View::new(if self.0 { page.child(middle(orders)) } else { page })
+            let page = view::column().child(stands(self.0).unwrap());
+            let orders = || view::card().header(view::text("Orders")).body(view::text("Two chairs, by Friday"));
+            let orders = self.1.then(|| middle(orders()).build());
+            let bar = middle(view::card().body(tools)).build();
+            let parts = if self.0 == panel::Place::Bottom {
+                let rest = orders.into_iter().fold(view::column().justify(MainAlign::Center), NodeBuilder::child);
+                [Some(rest.build().grow(1.0)), Some(bar), None]
+            } else {
+                [Some(bar), Some(view::column().height_units(9.0).build()), orders]
+            };
+            s4_rui::View::new(parts.into_iter().flatten().fold(page, NodeBuilder::child))
         }
 
         fn update(&mut self, _asked: (), _cx: &mut Cx<()>) {
-            self.0 = !self.0;
+            self.1 = !self.1;
         }
     }
 
-    /// The view on the first panel of an app that has a bar at the top, with the button in it pressed, or
+    /// The view on the first panel of an app that has a bar at this `place`, with the button in it pressed, or
     /// with the menu open, all risen to where it rests.
-    pub(crate) fn bar(pressed: usize) -> Shown {
-        let mut steps = standing_in(Bar(false), false);
+    pub(crate) fn bar(place: panel::Place, pressed: usize) -> Shown {
+        let mut steps = standing_in(Bar(place, false), false);
         steps.press(pressed);
         steps.goes();
         rested(&steps)
@@ -3723,7 +3738,7 @@ pub(crate) mod tests {
     /// something is open there, as a menu, which a press anywhere beside it on the panel closes.
     #[test]
     fn the_look_goes_past_what_is_at_the_top() {
-        let (orders, menu) = (bar(1), bar(0));
+        let [menu, orders] = [0, 1].map(|pressed| bar(panel::Place::Top, pressed));
         assert_eq!((orders.levels.len(), menu.levels.len()), (1, 2));
         let [width, _] = pixels(VIEWPORT);
         let on = [[width / 2.0, 20.0], [width / 2.0, 500.0], [20.0, 20.0], [width / 2.0, 840.0]];
@@ -3732,6 +3747,21 @@ pub(crate) mod tests {
         // Where something is drawn, the look comes on it: but for its shade, which is ink.
         let ground = Role::Panel.color();
         assert!(orders.levels[0].solid.iter().all(|vertex| vertex.color != ground));
+    }
+
+    /// So it is at the bottom, where the bar is at the lower edge and a menu opens upwards, all of it on the panel.
+    #[test]
+    fn a_bar_at_the_bottom_opens_upwards() {
+        let [menu, orders] = [0, 1].map(|pressed| bar(panel::Place::Bottom, pressed));
+        let [width, height] = pixels(VIEWPORT);
+        let on = [height - 20.0, height / 2.0, 20.0].map(|down| [width / 2.0, down]);
+        assert_eq!(on.map(|at| orders.is_on(at)), [true, true, false]);
+        assert_eq!(on.map(|at| menu.is_on(at)), [true; 3]);
+        let opened = menu.levels[1].surfaces.iter().map(|(rect, _)| rect);
+        assert!(opened.clone().count() > 0);
+        for [[_, top], [_, bottom]] in opened {
+            assert!(0.0 < *top && *bottom < height - 60.0, "{top} {bottom}");
+        }
     }
 
     /// While the line of a splitter is in hand it goes with the look wherever that is, so at the top the look
@@ -8505,7 +8535,7 @@ pub(crate) mod tests {
     }
 
     /// The chrome is above its panel, on its plate: the app's name, then its status after it,
-    /// bright. That of one at the top goes `OVER_EDGE` over its edge.
+    /// bright. That of one at the top goes `OVER_EDGE` over its edge, and of one at the bottom under its lower one.
     #[test]
     fn the_chrome_is_above_the_panel() {
         let [name, both] = [None, Some("stopped")].map(|status| chrome(Some("demo"), status, None));
@@ -8519,9 +8549,11 @@ pub(crate) mod tests {
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
         assert!(status.iter().all(|quad| quad.rect[0][0] > name_right && quad.color == Role::Text.color()));
-        let at_top = chrome(Some("demo"), None, Some((panel::Place::Top, ONE)));
+        let [at_top, at_bottom] =
+            [panel::Place::Top, panel::Place::Bottom].map(|place| chrome(Some("demo"), None, Some((place, ONE))));
         let high = at_top.iter().map(|quad| quad.rect[0][1]).fold(0.0, f32::min);
-        assert!((high + OVER_EDGE).abs() < 0.01, "{high}");
+        let low = at_bottom.iter().map(|quad| quad.rect[1][1]).fold(0.0, f32::max) - pixels(ONE)[1];
+        assert!((high + OVER_EDGE).abs() < 0.01 && (low - OVER_EDGE).abs() < 0.01, "{high} {low}");
     }
 
     /// A demo-like view: a volume of one box, which its pose flow turns a step at
