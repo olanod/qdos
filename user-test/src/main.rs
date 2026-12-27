@@ -39,7 +39,7 @@ use std::{
 };
 
 use qdos::{
-    CONNECTION_FD, Event, FromUser, Reply, Request, System, Update, VERSION, apps,
+    CONNECTION_FD, Event, FromUser, Reply, Request, System, Update, VERSION, apps, battery,
     conduits::{self, Conduit, Message, TrySend},
     display, glasses, input, network, sound, storage, system, wifi,
 };
@@ -593,6 +593,9 @@ fn line(update: &Update) -> String {
         Event::Wifi(wifi::Event::Left { interface }) => format!("in no network on {interface}"),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
+        Event::Battery(battery::Event::OnCharger) => "battery on its charger".into(),
+        Event::Battery(battery::Event::Left { percent, low }) => format!("battery about {percent} %, low {low}"),
+        Event::Battery(battery::Event::Gone) => "battery gone".into(),
     }
 }
 

@@ -51,8 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above, with which an app can also ask the
-  kernel which Wi-Fi networks were heard, and so learn where the device is;
+  which are `Refused` without it, and how the battery is ("The battery"); `network`, described
+  above, with which an app can also ask the kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
@@ -855,6 +855,16 @@ An update bundle is one file, read from the start of a disk:
   With a display powered from its USB-C port J4, both CPU clusters at their top
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
+
+## The battery
+
+A board can be on a PiSugar 3, whose place its device tree names (`pisugar,pisugar3`), on the A7Z the header's I2C
+bus. The system only reads it, every 15 s, and tells the apps granted `power` that it is on the charger, or about how
+many percent of the time that a full one lasts are left, in tens, and whether that is low. That goes by the voltage, by
+a table from one run of one battery, as the PiSugar's own percentage falls much faster at the end
+([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after a minute,
+and that it is low or on the charger within one; how much is left goes by 4 minutes. If four looks in a row fail there
+is no battery, and it is asked once a minute from then on. The kernel writes each error of the bus to the console.
 
 ## The network
 
