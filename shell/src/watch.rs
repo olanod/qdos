@@ -1,15 +1,18 @@
 //! The world gives way to the panels: by how long the GPU took for the frames, and which came late, the
-//! watch says how much of the world the next ones leave out.
+//! watch says what of the world the next ones leave out.
 
 use std::{collections::VecDeque, mem, time::Duration};
 
-/// How long the GPU may take for a frame that comes in time: a sixtieth of a second, less the 3 to 5 ms
-/// from a vblank until the frame after it is submitted.
-pub const BOUND: Duration = Duration::from_millis(12);
-/// The most that nine in ten may take, a step taken back, for it to be taken back. As close to the bound as a sharp
-/// thing's 11.5 ms on the A733's GPU need, of whose coarse frames some take 0.7 ms more than most. If that fails, the
-/// wait that doubles keeps it seldom.
-const ROOM: Duration = Duration::from_micros(11_700);
+use s4_conduit::s4_protocol::NodeId;
+
+/// How long the GPU may take for a frame that comes in time: a sixtieth of a second, less some 3 ms from a vblank until
+/// the frame after it is submitted.
+pub const BOUND: Duration = Duration::from_micros(13_500);
+/// The most that nine in ten may take, a step taken back, for it to be taken back: as close to the bound as frames
+/// differ from each other. If that fails, the wait that doubles keeps it seldom.
+const ROOM: Duration = Duration::from_micros(13_200);
+/// What it takes the A733's GPU to draw things sharp, as long as it isn't known better: 1.5 to 2.3 ms.
+const SHARP: Duration = Duration::from_micros(2300);
 /// It is too much if so many of the last frames are over the bound, of this many. One alone isn't.
 const OVER: usize = 4;
 const LAST: usize = 8;
@@ -21,18 +24,52 @@ const WITHIN: Duration = Duration::from_secs(1);
 const APART: Duration = Duration::from_millis(25);
 /// It isn't the world that made it late if the GPU took no longer than this for it.
 const LIGHT: Duration = Duration::from_millis(10);
-/// How long there must be room; and at first, how long after a step it can be taken back.
+/// How long there must be room; at first, how long after a step it can be taken back; and how long the world may fly
+/// without a step being taken.
 const WAIT: Duration = Duration::from_secs(5);
-/// The longest that this wait becomes: it doubles each time that a step taken back has to be taken again
-/// before it held for so long.
-const LONGEST: Duration = Duration::from_secs(300);
+/// The longest that this wait becomes: for sharpness, and for all else, which one misses more. It doubles each time that
+/// a step has to be taken so soon after one was taken back.
+const LONGEST: [Duration; 2] = [Duration::from_secs(300), Duration::from_secs(30)];
+/// How long what a step saved is held to be so, as a load may have ended just after it; and once taking one back has
+/// failed.
+const BELIEVED: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(300)];
 
-/// How many steps the world gives way by, from 0, where all of it is drawn: down as soon as it is too
-/// much, and up only once there is room for longer, so that one doesn't see it go back and forth.
+/// What the world leaves out in one step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// That what shows a view or a picture is sharper than the others.
+    Sharp,
+    /// High detail, but for that of what is never left out.
+    Detail,
+    Shades,
+    /// The thing of this node.
+    Thing(NodeId),
+}
+
+impl Step {
+    /// Which of the waits it has.
+    fn wait(self) -> usize {
+        usize::from(self != Step::Sharp)
+    }
+}
+
+/// How a world can give way now.
+#[derive(Default)]
+pub struct Gives {
+    /// The steps that leave something out, in the order that they are to be taken, also those that are taken.
+    pub steps: Vec<Step>,
+    /// The things that no step leaves out.
+    pub kept: Vec<NodeId>,
+    /// Whether it is on its way to elsewhere by itself.
+    pub flies: bool,
+}
+
+/// What the world leaves out: a step more as soon as it is too much, and one less only once there is room for longer,
+/// so that one doesn't see it go back and forth. All goes on as the world is another, which it may be ten times a
+/// second: what was left out stays so if the next has it too, and what is new in that is there.
 pub struct Watch {
-    step: usize,
-    /// How many steps there are, and what each that was taken saved, if known: held to be so for `LONGEST`.
-    saved: Vec<Duration>,
+    /// The steps taken, and what each saved, if known.
+    left: Vec<(Step, Option<Duration>)>,
     /// How long the last frames since the step took, but for the first, which may be from before it.
     last: VecDeque<Duration>,
     first: bool,
@@ -41,10 +78,12 @@ pub struct Watch {
     late: VecDeque<Duration>,
     /// How long the longest of those before a step down took, until it is known of those after it.
     before: Option<Duration>,
-    /// When the last step was taken, and whether up; and how long the next up has to wait.
-    taken: Option<(Duration, bool)>,
-    wait: Duration,
+    /// When the last step was taken, and which it was if it was taken back; and how long the next up has to wait.
+    taken: Option<(Duration, Option<Step>)>,
+    waits: [Duration; 2],
     room: Room,
+    /// Since when the world flies.
+    flies: Option<Duration>,
 }
 
 /// Whether there is room for a step up, by all frames since a time.
@@ -57,51 +96,52 @@ struct Room {
 }
 
 impl Watch {
-    /// The watch over a world that can give way by so many `steps`.
-    pub fn new(steps: usize) -> Watch {
+    pub fn new() -> Watch {
         Watch {
-            step: 0,
-            saved: vec![Duration::ZERO; steps],
+            left: Vec::new(),
             last: VecDeque::with_capacity(LAST),
             first: true,
             shown: None,
             late: VecDeque::with_capacity(LATE),
             before: None,
             taken: None,
-            wait: WAIT,
+            waits: [WAIT; 2],
             room: Room::default(),
+            flies: None,
         }
     }
 
-    /// The step that the next frame is drawn at. Past the last that the world has, all that a step leaves out
-    /// is gone.
-    pub fn step(&self) -> usize {
-        self.step
+    /// What the next frame leaves out, in the order that the steps were taken. Some may be of the last worlds.
+    pub fn left(&self) -> Vec<Step> {
+        self.left.iter().map(|&(step, _)| step).collect()
     }
 
-    /// Told that the world is another now, that can give way by so many `steps`. All goes on, as a world
-    /// may change ten times a second: the last frames, the wait, and the step, though this one may have fewer:
-    /// else one of none, in turn with a heavy one, would have that begin in full each time. Only what a step
-    /// saved is not known of this one.
-    pub fn changed(&mut self, steps: usize) {
-        self.saved = vec![Duration::ZERO; steps];
-        self.before = None;
-    }
-
-    /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known. If it takes a
-    /// step then, it says how long they took: for one down the longest `OVER` of the last on average, for one up nine in
-    /// ten of those of the last `WAIT` at the most.
-    pub fn frame(&mut self, now: Duration, took: Option<Duration>) -> Option<Duration> {
+    /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known, and how the world
+    /// `gives` way now. If it takes a step then, it says how long they took: for one down the longest `OVER` of the last
+    /// on average, for one up nine in ten of those of the last `WAIT` at the most.
+    pub fn frame(&mut self, now: Duration, took: Option<Duration>, gives: &Gives) -> Option<Duration> {
         let apart = self.shown.replace(now).map(|last| now.saturating_sub(last));
+        let taken = self.left.len();
+        self.left.retain(|(step, _)| !matches!(step, Step::Thing(node) if gives.kept.contains(node)));
+        if self.left.len() < taken {
+            self.before = None;
+        }
+        // On its way it is as heavy as what it comes by. One that goes on and on is heavy itself.
+        if !gives.flies {
+            self.flies = None;
+        } else if now.saturating_sub(*self.flies.get_or_insert(now)) < WAIT {
+            self.begins();
+            return None;
+        }
         if mem::take(&mut self.first) {
             return None;
         }
-        let up = self.taken.is_some_and(|(_, up)| up);
-        // A step that held for so long proves nothing any more: neither that the next one up will fail, nor
-        // that what it saved is still right, as a load may have ended just after it.
-        let held = self.taken.is_some_and(|(at, _)| now.saturating_sub(at) >= LONGEST);
-        if up && held {
-            self.wait = WAIT;
+        let since = self.taken.map(|(at, _)| now.saturating_sub(at));
+        // A step up that held for so long doesn't prove any more that the next one will fail.
+        let up = self.taken.and_then(|(_, up)| up).map(Step::wait);
+        let held = up.filter(|&up| since >= Some(LONGEST[up]));
+        if let Some(up) = held {
+            self.waits[up] = WAIT;
         }
         self.room.frames += 1;
         if let Some(took) = took {
@@ -128,43 +168,54 @@ impl Watch {
         let mean = longest.iter().sum::<Duration>() / longest.len().max(1) as u32;
         if (too_much || self.last.len() == LAST)
             && let Some(before) = self.before.take()
+            && let Some((_, saved)) = self.left.last_mut()
         {
-            self.saved[self.step - 1] = before.saturating_sub(mean);
+            *saved = Some(before.saturating_sub(mean));
         }
-        if too_much && self.step < self.saved.len() {
-            if up && !held {
-                self.wait = (2 * self.wait).min(LONGEST);
+        let mut steps = gives.steps.iter();
+        if too_much && let Some(&next) = steps.find(|&step| self.left.iter().all(|(left, _)| left != step)) {
+            if let Some(up) = up.filter(|_| held.is_none()) {
+                self.waits[up] = (2 * self.waits[up]).min(LONGEST[up]);
             }
-            self.goes(now, self.step + 1);
+            self.left.push((next, None));
+            self.takes(now, None);
             // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with
             // more room.
             self.before = Some(mean.max(BOUND));
             return Some(mean);
         }
-        let since = *self.room.since.get_or_insert(now);
-        if now.saturating_sub(since) < WAIT {
+        let begun = *self.room.since.get_or_insert(now);
+        if now.saturating_sub(begun) < WAIT {
             return None;
         }
         let Room { frames, mut took, .. } = mem::take(&mut self.room);
-        let waited = self.taken.is_none_or(|(at, _)| now.saturating_sub(at) >= self.wait);
-        if self.step == 0 || !waited || 2 * took.len() < frames {
+        let &(step, saved) = self.left.last()?;
+        let wait = self.waits[step.wait()];
+        if since < Some(wait) || 2 * took.len() < frames {
             return None;
         }
         took.sort();
         let most = took[took.len() - 1 - took.len() / 10];
-        let saved = self.saved.get(self.step - 1).filter(|_| !held).copied().unwrap_or_default();
+        let unknown = if step == Step::Sharp { SHARP } else { Duration::ZERO };
+        let saved = saved.filter(|_| since < Some(BELIEVED[usize::from(wait > WAIT)])).unwrap_or(unknown);
         if most + saved > ROOM {
             return None;
         }
-        // Steps that this world doesn't have are not waited for.
-        self.goes(now, self.step.min(self.saved.len()).max(1) - 1);
+        // What this world doesn't have is not waited for; but as for sharpness, it may have a view again soon.
+        let is_here = |(step, _): &(Step, _)| *step == Step::Sharp || gives.steps.contains(step);
+        self.left.truncate(self.left.iter().rposition(is_here).unwrap_or(0));
+        self.takes(now, Some(step));
         Some(most)
     }
 
-    /// Takes the step to `step`: what the frames before it took says nothing of those after.
-    fn goes(&mut self, now: Duration, step: usize) {
-        self.taken = Some((now, step < self.step));
-        self.step = step;
+    /// A step is taken, or this one `up`, back.
+    fn takes(&mut self, now: Duration, up: Option<Step>) {
+        self.taken = Some((now, up));
+        self.begins();
+    }
+
+    /// What the frames until now took says nothing of those after.
+    fn begins(&mut self) {
         self.last.clear();
         self.late.clear();
         self.first = true;
@@ -180,30 +231,39 @@ mod tests {
 
     const FRAME: Duration = Duration::from_nanos(16_666_667);
 
-    /// A watch, and the time.
-    struct Row(Watch, Duration);
+    /// A watch, the time, and how the world gives way now.
+    struct Row(Watch, Duration, Gives);
 
     impl Row {
-        fn new(steps: usize) -> Row {
-            Row(Watch::new(steps), Duration::from_secs(1000))
+        fn of(steps: Vec<Step>) -> Row {
+            Row(Watch::new(), Duration::from_secs(1000), Gives { steps, ..Gives::default() })
+        }
+
+        /// Of a world of so many things.
+        fn new(things: u64) -> Row {
+            Row::of(all(things))
         }
 
         /// So many seconds of frames, each of which took `took` ms at the step it was drawn at: the steps
         /// taken, and after how many ms.
         fn goes(&mut self, seconds: f32, took: impl Fn(usize, usize) -> Option<f32>) -> Vec<(u128, usize)> {
-            let (Row(watch, now), mut steps) = (self, Vec::new());
-            let (begun, mut drawn_at) = (*now, watch.step());
+            let (Row(watch, now, gives), mut steps) = (self, Vec::new());
+            let (begun, mut drawn_at) = (*now, watch.left.len());
             for nth in 0..(60.0 * seconds) as usize {
                 *now += FRAME;
                 let took = took(nth, drawn_at).map(|ms| Duration::from_secs_f32(ms / 1000.0));
                 // A frame is drawn before it is known how long the last one took.
-                drawn_at = watch.step();
-                if watch.frame(*now, took).is_some() {
-                    steps.push(((*now - begun).as_millis(), watch.step()));
+                drawn_at = watch.left.len();
+                if watch.frame(*now, took, gives).is_some() {
+                    steps.push(((*now - begun).as_millis(), watch.left.len()));
                 }
             }
             steps
         }
+    }
+
+    fn all(things: u64) -> Vec<Step> {
+        (0..things).map(Step::Thing).collect()
     }
 
     /// The steps alone, and the times between them in seconds.
@@ -212,11 +272,14 @@ mod tests {
         (steps.iter().map(|step| step.1).collect(), times.collect())
     }
 
-    /// What is too much at each frame goes down until it isn't, at once, and stays there.
+    /// What is too much at each frame goes down until it isn't, at once, and stays there. What comes in time, as at 13
+    /// ms, is not too much.
     #[test]
     fn it_goes_down_to_where_the_panels_are_in_time() {
+        assert_eq!(Row::new(5).goes(60.0, |_, _| Some(13.0)), []);
+        assert_eq!(Row::new(5).goes(1.0, |_, step| Some([14.0, 13.0][step])).len(), 1);
         let mut row = Row::new(5);
-        let steps = row.goes(290.0, |_, step| Some([17.0, 15.0, 12.5, 9.0, 8.0, 8.0][step]));
+        let steps = row.goes(29.0, |_, step| Some([18.0, 16.0, 14.0, 10.0, 9.0, 9.0][step]));
         assert_eq!(steps.iter().map(|step| step.1).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(steps[2].0 < 400, "{steps:?}");
         // Nor below its last step.
@@ -230,16 +293,16 @@ mod tests {
         // Of 10 s of frames, one of so many is late, but for a light world: how many steps it goes down, and after
         // how many ms at first.
         let goes = |every: u32, took: [f32; 3]| {
-            let (mut watch, begun, mut first) = (Watch::new(2), Duration::from_secs(1000), None);
-            let mut now = begun;
+            let (mut watch, begun, mut first) = (Watch::new(), Duration::from_secs(1000), None);
+            let (mut now, gives) = (begun, Gives { steps: all(2), ..Gives::default() });
             for nth in 1..600 {
-                let took = took[watch.step()];
+                let took = took[watch.left.len()];
                 now += if nth % every == 0 && took > 9.0 { 2 * FRAME } else { FRAME };
-                if watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0))).is_some() {
+                if watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives).is_some() {
                     first = first.or(Some((now - begun).as_millis()));
                 }
             }
-            (watch.step(), first)
+            (watch.left.len(), first)
         };
         let (steps, first) = goes(20, [11.7, 10.8, 9.0]);
         assert!(steps == 2 && first.is_some_and(|first| (900..1100).contains(&first)), "{steps}, {first:?}");
@@ -248,18 +311,18 @@ mod tests {
     }
 
     /// Where frames come late though the GPU takes less than there must be room for, it doesn't go up into that again,
-    /// but as after any step each 5 minutes.
+    /// but once after 30 s, and then as after any step each 5 minutes.
     #[test]
     fn it_does_not_go_back_to_late_frames() {
-        let (mut watch, mut now, mut steps) = (Watch::new(1), Duration::from_secs(1000), Vec::new());
+        let (mut watch, mut now, mut steps) = (Watch::new(), Duration::from_secs(1000), 0);
+        let gives = Gives { steps: all(1), ..Gives::default() };
         for nth in 0..20 * 60 * 60 {
-            let took = [10.6, 10.1][watch.step()];
-            now += if watch.step() == 0 && nth % 15 == 0 { 2 * FRAME } else { FRAME };
-            if watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0))).is_some() {
-                steps.push(watch.step());
-            }
+            let is_first = watch.left.is_empty();
+            let took = if is_first { 10.6 } else { 10.1 };
+            now += if is_first && nth % 15 == 0 { 2 * FRAME } else { FRAME };
+            steps += usize::from(watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives).is_some());
         }
-        assert!((7..=9).contains(&steps.len()), "{steps:?}");
+        assert!((7..=11).contains(&steps), "{steps}");
     }
 
     /// Single frames that take long change nothing, nor do three of eight.
@@ -267,7 +330,7 @@ mod tests {
     fn a_spike_changes_nothing() {
         let mut row = Row::new(5);
         assert_eq!(row.goes(60.0, |nth, _| Some(if nth % 8 < 3 { 40.0 } else { 8.0 })), []);
-        assert_eq!(Row::new(5).goes(60.0, |nth, _| Some(if nth % 300 == 7 { 40.0 } else { 11.9 })), []);
+        assert_eq!(Row::new(5).goes(60.0, |nth, _| Some(if nth % 300 == 7 { 40.0 } else { 13.4 })), []);
     }
 
     /// What drew in time before a load came is taken back soon after that is gone, also if it is not far under the
@@ -275,7 +338,7 @@ mod tests {
     /// it in two worlds.
     #[test]
     fn what_was_in_time_is_taken_back() {
-        for (most, longer) in [([10.8, 8.9], [0.25, 0.25]), ([11.5, 9.2], [0.1, 0.7])] {
+        for (most, longer) in [([10.8, 8.9], [0.25, 0.25]), ([11.5, 9.2], [0.1, 0.7]), ([12.6, 10.3], [0.1, 0.3])] {
             let took = |nth: usize, step: usize, more: f32| {
                 let differs = if nth % 500 == 499 {
                     1.0
@@ -286,25 +349,37 @@ mod tests {
                 };
                 Some(most[step] + differs + more)
             };
-            let mut row = Row::new(1);
+            let mut row = Row::of(vec![Step::Sharp]);
             assert_eq!(row.goes(20.0, |nth, step| took(nth, step, 0.0)), []);
-            assert_eq!(row.goes(4.0, |nth, step| took(nth, step, 1.6)).len(), 1);
+            assert_eq!(row.goes(4.0, |nth, step| took(nth, step, 3.1)).len(), 1);
             let back = row.goes(600.0, |nth, step| took(nth, step, 0.0));
             assert!(back.len() == 1 && back[0].0 < 11_000, "{back:?}");
         }
     }
 
-    /// What swings about the bound goes down, and up again once in 5 minutes at the most.
+    /// What swings about the bound goes down, and up again after half a minute, and then once in 5 minutes at the most.
     #[test]
     fn what_swings_about_the_bound_seldom_comes_back() {
-        for about in [11.4, 11.6, 11.8] {
-            let took = |nth: usize, step| Some(about + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
-            let (_, seconds) = apart(&Row::new(1).goes(3600.0, took));
-            let stays = seconds.iter().step_by(2);
-            assert!(
-                stays.clone().count() <= 12 && stays.clone().all(|&seconds| seconds >= 290),
-                "{about}: {seconds:?}"
-            );
+        for step in [Step::Sharp, Step::Thing(0)] {
+            for about in [12.9, 13.1, 13.3] {
+                let took = |nth: usize, step| Some(about + (nth as f32 / 40.0).sin() - [0.0, 1.0][step]);
+                let (_, seconds) = apart(&Row::of(vec![step]).goes(3600.0, took));
+                let mut stays = seconds.iter().step_by(2);
+                assert!(stays.next().is_none_or(|&seconds| seconds >= 29), "{about}: {seconds:?}");
+                assert!(stays.len() <= 12 && stays.all(|&seconds| seconds >= 290), "{about}: {seconds:?}");
+            }
+        }
+    }
+
+    /// Sharpness comes back only with room for what it takes, also if that isn't known, as after a load that ended just
+    /// as the step was taken, or in the next world: else it would be too much again.
+    #[test]
+    fn sharpness_comes_back_only_with_room_for_it() {
+        for load in [0.0, 10.0] {
+            let mut row = Row::of(vec![Step::Sharp]);
+            assert_eq!(row.goes(6.0 / 60.0, |_, _| Some(14.0 + load)).len(), 1);
+            assert_eq!(row.goes(1200.0, |_, step| Some([14.0, 11.5][step])), [], "{load}");
+            assert_eq!(row.goes(60.0, |_, step| Some([12.9, 10.4][step])).len(), 1, "{load}");
         }
     }
 
@@ -318,11 +393,11 @@ mod tests {
     }
 
     /// Where it is too much for a second every 20, as one looks there, it doesn't come and go each time:
-    /// the wait doubles, up to 5 minutes. It is 5 s again once a step up has held for so long.
+    /// the wait doubles, for sharpness up to 5 minutes. It is 5 s again once a step up has held for so long.
     #[test]
     fn a_failed_step_up_waits_twice_as_long() {
-        let mut row = Row::new(1);
-        let looks = |nth: usize, step: usize| Some([8.0, 5.0][step] + if nth % 1200 < 60 { 6.0 } else { 0.0 });
+        let mut row = Row::of(vec![Step::Sharp]);
+        let looks = |nth: usize, step: usize| Some([10.0, 7.0][step] + if nth % 1200 < 60 { 6.0 } else { 0.0 });
         let steps = row.goes(1500.0, looks);
         let waits: Vec<_> =
             steps.windows(2).filter(|two| two[1].1 == 0).map(|two| (two[1].0 - two[0].0) / 1000).collect();
@@ -338,45 +413,60 @@ mod tests {
         assert!(again[1].0 - again[0].0 < 11_000, "{again:?}");
     }
 
+    /// What is missing is back within half a minute of room, however often that failed.
+    #[test]
+    fn a_thing_never_waits_for_long() {
+        let mut row = Row::new(1);
+        let looks = |nth: usize, step: usize| Some([10.0, 7.0][step] + if nth % 1200 < 60 { 6.0 } else { 0.0 });
+        let steps = row.goes(1500.0, looks);
+        let waits: Vec<_> =
+            steps.windows(2).filter(|two| two[1].1 == 0).map(|two| (two[1].0 - two[0].0) / 1000).collect();
+        assert!(waits[..3].iter().zip([5, 10, 20]).all(|(waits, least)| (least..least + 11).contains(waits)));
+        assert!(waits[3..].iter().all(|waits| (30..41).contains(waits)), "{waits:?}");
+    }
+
     /// What a step saved is known however the load came, and if the next was taken at once: it isn't
     /// taken back into what is still too much.
     #[test]
     fn it_knows_what_a_step_saved() {
         let mut row = Row::new(1);
         assert_eq!(row.goes(2.0, |_, _| Some(8.0)), []);
-        assert_eq!(row.goes(290.0, |_, step| Some([14.0, 10.0][step])).len(), 1);
-        // Every 5 minutes it tries anew, and fails.
-        assert_eq!(row.goes(3000.0, |_, step| Some([14.0, 10.0][step])).len(), 2 * 10);
+        assert_eq!(row.goes(29.0, |_, step| Some([15.0, 11.0][step])).len(), 1);
+        // It tries anew once, and then every 5 minutes, and fails.
+        assert_eq!(row.goes(3000.0, |_, step| Some([15.0, 11.0][step])).len(), 2 * 10);
         let mut row = Row::new(3);
-        assert_eq!(row.goes(2.0, |_, step| Some([20.0, 17.0, 13.0, 10.0][step])).len(), 3);
-        // Now 4 ms less: there is room for one step, and the next would take 13.
-        let (steps, _) = apart(&row.goes(290.0, |_, step| Some([16.0, 13.0, 9.0, 6.0][step])));
+        assert_eq!(row.goes(2.0, |_, step| Some([22.0, 19.0, 15.0, 12.0][step])).len(), 3);
+        // Now 4 ms less: there is room for one step, and the next would take 15.
+        let (steps, _) = apart(&row.goes(29.0, |_, step| Some([18.0, 15.0, 11.0, 8.0][step])));
         assert_eq!(steps, [2]);
     }
 
     /// A load that ends just after a step down makes that step look as if it had saved all of it. So all is
-    /// drawn again within some 5 minutes, and stays so.
+    /// drawn again within a minute, and stays so.
     #[test]
     fn a_short_load_leaves_nothing_out_for_good() {
         for long in 5..=12 {
             let mut row = Row::new(3);
             let took = |nth, step| Some([8.6f32, 8.2, 7.9, 7.0][step] + if nth < long { 10.0 } else { 0.0 });
-            let steps = row.goes(330.0, took);
-            assert!((2..=4).contains(&steps.len()) && row.0.step() == 0, "{long}: {steps:?}");
+            let steps = row.goes(60.0, took);
+            assert!((2..=4).contains(&steps.len()) && row.0.left.is_empty(), "{long}: {steps:?}");
             assert_eq!(row.goes(3600.0, |_, step| took(long, step)), []);
         }
     }
 
-    /// Once a step up has held for 5 minutes, the next ones wait 5 s again.
+    /// Once a step up has held for as long as the longest wait, the next ones wait 5 s again.
     #[test]
     fn a_wait_that_has_grown_is_forgotten() {
         let mut row = Row::new(10);
         let heavy = |_, step: usize| Some(if step < 10 { 14.0 } else { 9.0 });
-        row.0.wait = LONGEST;
+        row.0.waits = LONGEST;
         assert_eq!(row.goes(5.0, heavy).len(), 10);
         let (steps, seconds) = apart(&row.goes(1000.0, |_, _| Some(6.0)));
         assert_eq!(steps, (0..10).rev().collect::<Vec<_>>());
-        assert!(seconds[0] <= 305 && seconds[1..].iter().all(|&seconds| seconds == 5), "{seconds:?}");
+        assert!(seconds[0] <= 35 && seconds[1..].iter().all(|&seconds| seconds <= 30), "{seconds:?}");
+        assert_eq!(row.goes(5.0, heavy).len(), 10);
+        let (_, seconds) = apart(&row.goes(100.0, |_, _| Some(6.0)));
+        assert!(seconds.iter().all(|&seconds| seconds == 5), "{seconds:?}");
     }
 
     /// As few frames' times are known, as while pictures come, it takes no step up.
@@ -388,25 +478,67 @@ mod tests {
         assert_eq!(row.goes(60.0, |nth, _| (nth % 3 > 0).then_some(4.0)).len(), 1);
     }
 
+    /// While the world flies it takes no step, neither down nor up; and as it lands that begins anew. But one that flies
+    /// on and on gives way.
+    #[test]
+    fn it_takes_no_step_in_a_flight() {
+        let mut row = Row::new(3);
+        let heavy = |_, step: usize| Some([20.0, 12.0, 12.0, 12.0][step]);
+        row.2.flies = true;
+        assert_eq!(row.goes(4.9, heavy), []);
+        row.2.flies = false;
+        let lands = row.goes(1.0, heavy);
+        assert!(lands.len() == 1 && lands[0].0 >= 83, "{lands:?}");
+        assert_eq!(row.goes(4.0, |_, _| Some(4.0)), []);
+        row.2.flies = true;
+        assert_eq!(row.goes(3.0, |_, _| Some(4.0)), []);
+        row.2.flies = false;
+        let lands = row.goes(10.0, |_, _| Some(4.0));
+        assert!(lands.len() == 1 && lands[0].0 >= 5000, "{lands:?}");
+        row.2.flies = true;
+        assert_eq!(row.goes(10.0, heavy).len(), 1);
+    }
+
+    /// What must not be missing is there at once, as what one goes near to, and all else stays as it is.
+    #[test]
+    fn what_is_kept_is_there_at_once() {
+        let mut row = Row::new(3);
+        assert_eq!(row.goes(1.0, |_, _| Some(20.0)).len(), 3);
+        (row.2.steps, row.2.kept) = (vec![Step::Thing(0), Step::Thing(2)], vec![1]);
+        assert_eq!(row.goes(1.0 / 60.0, |_, _| Some(12.0)), []);
+        assert_eq!(row.0.left(), [Step::Thing(0), Step::Thing(2)]);
+    }
+
     /// A world that changes all the time gives way as one that doesn't, down and up again, and however slow
-    /// its frames are. And the changes don't shorten a wait that has grown.
+    /// its frames are. And the changes don't shorten a wait that has grown. But what is new in it is there.
     #[test]
     fn a_world_that_changes_gives_way_too() {
         for often in [1, 3, 6] {
             let mut row = Row::new(3);
-            let mut goes = |frames: usize, took: [f32; 4]| -> Vec<_> {
+            let mut nth = 0;
+            // Another thing comes and goes, which is the last to be left out.
+            let mut goes = |frames: usize, took: [f32; 5]| -> Vec<_> {
                 let changes = (0..frames / often).flat_map(|_| {
-                    row.0.changed(3);
+                    nth += 1;
+                    row.2.steps = all(3 + nth % 2);
                     row.goes(often as f32 / 60.0 + 0.001, |_, step| Some(took[step]))
                 });
                 changes.map(|(_, step)| step).collect()
             };
-            assert_eq!(goes(60, [20.0, 17.0, 11.0, 9.0]), [1, 2], "{often}");
-            assert_eq!(goes(900, [8.0, 7.0, 6.0, 5.0]), [1, 0], "{often}");
-            // It fails each time that it goes up: after 5 s, 10, 20 and so on, not 120 times in 10 minutes.
-            let ups = goes(36_000, [14.0, 10.0, 9.0, 8.0]).iter().filter(|&&step| step == 0).count();
-            assert!((3..9).contains(&ups), "{often}: {ups}");
+            assert_eq!(goes(60, [20.0, 17.0, 12.0, 10.0, 10.0]), [1, 2], "{often}");
+            assert_eq!(goes(900, [8.0, 7.0, 6.0, 5.0, 5.0]), [1, 0], "{often}");
+            // It fails each time that it goes up: not 120 times in 10 minutes.
+            let ups = goes(36_000, [16.0, 11.0, 10.0, 9.0, 9.0]).iter().filter(|&&step| step == 0).count();
+            assert!((1..4).contains(&ups), "{often}: {ups}");
         }
+        let mut row = Row::of(vec![Step::Sharp, Step::Thing(0), Step::Thing(1)]);
+        assert_eq!(row.goes(1.0, |_, _| Some(20.0)).len(), 3);
+        row.2.steps = vec![Step::Sharp, Step::Thing(1), Step::Thing(2)];
+        assert_eq!(row.goes(1.0, |_, _| Some(13.0)), []);
+        assert!(!row.0.left().contains(&Step::Thing(2)));
+        // Of the thing that is no more it isn't waited for.
+        let back = row.goes(60.0, |_, _| Some(6.0));
+        assert_eq!(apart(&back), (vec![2, 0], vec![5]));
     }
 
     /// One that is no longer too much gives way no further for the frames of the last.
@@ -414,7 +546,7 @@ mod tests {
     fn the_last_world_is_not_held_against_the_next() {
         let mut row = Row::new(1);
         assert_eq!(row.goes(2.0, |_, _| Some(20.0)).len(), 1);
-        row.0.changed(4);
+        row.2.steps = all(4);
         assert_eq!(row.goes(2.0, |_, _| Some(9.0)), []);
     }
 
@@ -425,7 +557,7 @@ mod tests {
             let (mut row, late) = (Row::new(0), Cell::new(0));
             for _ in 0..36_000 / (2 * often) {
                 for (steps, heavy) in [(8, true), (0, false)] {
-                    row.0.changed(steps);
+                    row.2.steps = all(steps);
                     row.goes(often as f32 / 60.0 + 0.001, |_, step| {
                         let took = if heavy { 22.0 - 2.0 * step as f32 } else { 6.0 };
                         late.set(late.get() + usize::from(took > 16.7));
@@ -443,23 +575,10 @@ mod tests {
     fn a_light_world_waits_for_its_own_steps_only() {
         let mut row = Row::new(10);
         assert_eq!(row.goes(5.0, |_, _| Some(20.0)).len(), 10);
-        row.0.changed(3);
+        row.2.steps = all(3);
         let back = row.goes(60.0, |_, _| Some(6.0));
         let (steps, seconds) = apart(&back);
         assert!(back[0].0 < 10_000, "{back:?}");
         assert_eq!((steps, seconds), (vec![2, 1, 0], vec![5, 5]));
-    }
-
-    /// Another world goes on at the step of the last, also if it has fewer, and goes up within 10 s.
-    #[test]
-    fn a_change_keeps_the_step() {
-        let mut row = Row::new(4);
-        assert_eq!(row.goes(1.0, |_, _| Some(20.0)).len(), 4);
-        row.0.changed(6);
-        assert_eq!(row.0.step(), 4);
-        row.0.changed(2);
-        assert_eq!(row.0.step(), 4);
-        assert_eq!(row.goes(2.0, |_, _| Some(20.0)), []);
-        assert_eq!(row.goes(10.0, |_, _| Some(6.0)).len(), 1);
     }
 }

@@ -3,13 +3,12 @@
 //! sways on the floor, and clouds drift.
 
 use std::{
-    cmp::Reverse,
     f32::consts::{FRAC_PI_2, TAU},
     mem,
     ops::{Deref, Range},
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -42,7 +41,7 @@ use crate::{
     Result,
     rare::{self, Rare},
     scene::{Eye, Leans},
-    watch::{self, Watch},
+    watch::{self, Gives, Step, Watch},
 };
 
 /// How far away the floor ends, all but in haze there, and the sky is, in metres. What is further is over the
@@ -346,7 +345,7 @@ impl Backdrop {
         let failed = |e: &_| eprintln!("no world behind the panels: no thread to make it: {e}");
         let thread = thread::Builder::new().name("backdrop".into()).spawn(makes).inspect_err(failed);
         let maker = thread.ok().map(|thread| (ask, thread));
-        let (things, watch) = (things.clone(), Watch::new(0));
+        let (things, watch) = (things.clone(), Watch::new());
         Backdrop { world: None, made: Some(made), maker, things, watch, found, looked: None, is_near: false }
     }
 
@@ -387,10 +386,10 @@ impl Backdrop {
     /// Told, at `now`, how long the GPU `took` for the last frame, if that is known: the world gives way to
     /// the panels if it took too long, and comes back as there is room.
     pub fn took(&mut self, now: Duration, took: Option<Duration>) {
-        if let Some(world) = &self.world
-            && let Some(took) = self.watch.frame(now, took)
-        {
-            let line = world.gives_way(self.watch.step(), took);
+        if let Some(world) = &self.world {
+            let gives = world.gives();
+            let took = self.watch.frame(now, took, &gives);
+            let line = world.leaves(self.watch.left(), took, &gives);
             line.into_iter().for_each(|line| self.asks(Asked::Says(line)));
         }
     }
@@ -445,10 +444,8 @@ impl Backdrop {
                 // The next is told as it comes: those that show may still have other clips, and be elsewhere.
                 if self.made.is_none() {
                     lock(&world.ground.sight).becomes(self.things.seen.as_ref());
-                    let fills = world.fills(self.things.pictures.clone());
-                    if world.shows(self.things.small.clone()) || fills {
-                        self.watch.changed(world.steps());
-                    }
+                    world.fills(self.things.pictures.clone());
+                    world.shows(self.things.small.clone());
                     if plays {
                         self.asks(Asked::Plays(world.plays(&self.things.plays)));
                     }
@@ -467,22 +464,15 @@ impl Backdrop {
 
     /// Goes on with this world. The last frames may still use the last one: then they are who frees it.
     fn becomes(&mut self, world: World) {
-        // It may come while no view shows, and that be back in it.
-        world.goes_last(self.world.as_ref().and_then(|last| last.last_to_go()));
-        world.shows(self.things.small.clone());
-        world.fills(self.things.pictures.clone());
-        let (step, steps) = (self.watch.step(), world.steps());
-        if let Some(last) = step.min(steps).checked_sub(1) {
-            let what = &lock(&world.gives).says[last];
-            let line = format!("The world comes as it gives way by {} of {steps} steps. The last: {what}", last + 1);
-            self.asks(Asked::Says(line));
-        }
-        self.watch.changed(steps);
-        world.step.store(step, Ordering::Relaxed);
         if let Some(last) = &self.world {
             world.goes_on_from(last);
         }
+        world.shows(self.things.small.clone());
+        world.fills(self.things.pictures.clone());
         lock(&world.ground.sight).becomes(self.things.seen.as_ref());
+        // What is new in it is there, whatever the last left out.
+        let line = world.leaves(self.watch.left(), None, &world.gives());
+        line.into_iter().for_each(|line| self.asks(Asked::Says(line)));
         self.asks(Asked::Plays(world.plays(&self.things.plays)));
         let last = self.world.replace(Arc::new(world));
         self.asks(Asked::Free(Box::new(last)));
@@ -648,6 +638,7 @@ impl Ground {
         }
         let takes = shapes.each_ref().map(|shape| Some(shape.as_ref()?.takes()));
         let weighs = Weighs {
+            node: thing.node,
             nth: thing.nth,
             takes,
             shaded: shade.is_some(),
@@ -717,15 +708,15 @@ pub struct World {
     /// The pictures on others' screens, and those that are there, as the last frame had them.
     pictures: Mutex<Arc<[Fills]>>,
     filled: Mutex<Vec<Filled>>,
-    /// The same as the GPU's time goes to them, and the steps by which the world gives way to the panels.
+    /// The same as the GPU's time goes to them, and what is left out for the panels' sake.
     weighs: Vec<Weighs>,
-    gives: Mutex<Gives>,
+    left: Mutex<Vec<Step>>,
+    /// The nodes of the last two of them that had a view: whoever pressed in one may still look at it.
+    viewed: Mutex<Vec<NodeId>>,
     /// Which of its things are to be as sharp as the panels, by their nodes, as the eyes saw them last.
     sharp: Mutex<Vec<NodeId>>,
     /// Whether a thing is on the move.
     goes_on: AtomicBool,
-    /// How many of its steps it is drawn at.
-    step: AtomicUsize,
 }
 
 impl World {
@@ -758,11 +749,10 @@ impl World {
                 Err(e) => faults.push(format!("thing {} of the world is not drawn: {e}", thing.nth)),
             }
         }
-        let gives = Mutex::new(Gives::of(&weighs, None, false));
-        let (stands, goes_on, step) = (Mutex::new(stands), AtomicBool::new(false), AtomicUsize::new(0));
-        let (small, opening, pictures, filled, sharp) = Default::default();
+        let (stands, goes_on) = (Mutex::new(stands), AtomicBool::new(false));
+        let (small, opening, pictures, filled, left, viewed, sharp) = Default::default();
         let world =
-            World { ground, floor, stands, small, opening, pictures, filled, weighs, gives, sharp, goes_on, step };
+            World { ground, floor, stands, small, opening, pictures, filled, weighs, left, viewed, sharp, goes_on };
         (world, faults)
     }
 
@@ -788,58 +778,80 @@ impl World {
         lock(&self.ground.left).extract_if(.., Staging::submitted).collect()
     }
 
-    /// Has the screen of one of its things show this view from the next frame on, or none a view. Whether it gives way
-    /// by other steps then.
-    fn shows(&self, small: Option<Arc<Small>>) -> bool {
-        let node = small.as_ref().map(|small| small.node);
+    /// Has the screen of one of its things show this view from the next frame on, or none a view.
+    fn shows(&self, small: Option<Arc<Small>>) {
+        let mut viewed = lock(&self.viewed);
+        if let Some(small) = small.as_ref().filter(|small| viewed.first() != Some(&small.node)) {
+            viewed.insert(0, small.node);
+            viewed.truncate(2);
+        }
         *lock(&self.small) = small;
-        self.goes_last(node)
     }
 
-    /// Has these pictures fill its things' screens from the next frame on. Whether it gives way by other steps then.
-    pub(super) fn fills(&self, pictures: Arc<[Fills]>) -> bool {
-        let any = !pictures.is_empty();
+    /// Has these pictures fill its things' screens from the next frame on.
+    pub(super) fn fills(&self, pictures: Arc<[Fills]>) {
         *lock(&self.pictures) = pictures;
-        lock(&self.gives).shows(&self.weighs, None, any)
     }
 
     pub(super) fn pictures(&self) -> Arc<[Fills]> {
         lock(&self.pictures).clone()
     }
 
-    /// Has the thing of this node be the last to go, as the one with a view on its screen: whether it wasn't.
-    fn goes_last(&self, node: Option<NodeId>) -> bool {
-        let on = lock(&self.stands).iter().position(|stands| Some(stands.node) == node);
-        lock(&self.gives).shows(&self.weighs, on, false)
+    /// The nodes of its things that show a view or a picture, or whose view ended last.
+    fn showing(&self) -> Vec<NodeId> {
+        lock(&self.viewed).iter().copied().chain(lock(&self.pictures).iter().map(|on| on.node)).collect()
     }
 
-    /// The node of that thing, if one has a view or had the last.
-    fn last_to_go(&self) -> Option<NodeId> {
-        let has_view = lock(&self.gives).has_view?;
-        Some(lock(&self.stands).get(has_view)?.node)
+    /// How it can give way to the panels, as it was seen last.
+    pub(super) fn gives(&self) -> Gives {
+        let (seen, flies) = {
+            let sight = lock(&self.ground.sight);
+            (sight.now(), sight.flies())
+        };
+        let is_sharp = !lock(&self.sharp).is_empty();
+        Gives { flies, ..gives(&self.weighs, is_sharp, &self.showing(), &seen) }
     }
 
-    /// How many steps there are by which it can give way.
-    fn steps(&self) -> usize {
-        lock(&self.gives).says.len()
-    }
-
-    /// Gives way to the panels by so many of its steps from the next frame on: what the log is to say of
-    /// it, as frames `took` the GPU so long, by the watch's count. None if nothing can be left out of it.
-    pub(super) fn gives_way(&self, step: usize, took: Duration) -> Option<String> {
-        let (before, took) = (self.step.swap(step, Ordering::Relaxed), 1000.0 * took.as_secs_f32());
-        let says = &lock(&self.gives).says;
-        let what = says.get(step.min(before))?;
-        let (bound, steps) = (watch::BOUND.as_millis(), says.len());
-        Some(if step > before {
-            // Under the bound it is these.
-            let late = if took > bound as f32 { "" } else { ", and some came late" };
-            let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
-            format!("The world gives way by {step} of {steps} steps, as {frames}. The last: {what}")
-        } else {
-            let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
-            format!("The world has room again, as {frames}: it gives way by {step} of {steps} steps. Until now: {what}")
+    /// Leaves this out for the panels' sake from the next frame on, but for things that it doesn't have or that it keeps
+    /// as it `gives` way now: what the log is to say of it, if that is another number of steps than before, as frames
+    /// `took` the GPU so long by the watch's count, or without that as other things came or one came near.
+    pub(super) fn leaves(&self, left: Vec<Step>, took: Option<Duration>, gives: &Gives) -> Option<String> {
+        let goes = |step: &Step| !matches!(step, Step::Thing(_)) || gives.steps.contains(step);
+        let left: Vec<_> = left.into_iter().filter(goes).collect();
+        let before = mem::replace(&mut *lock(&self.left), left.clone());
+        let last = if left.len() > before.len() { left.last() } else { before.last() };
+        let what = last.filter(|_| left.len() != before.len()).map(|&step| self.says(step))?;
+        let more = gives.steps.iter().filter(|step| !left.contains(step)).count();
+        let by = format!("by {} of {} steps", left.len(), left.len() + more);
+        let ms = |time: Duration| 1000.0 * time.as_secs_f32();
+        let bound = ms(watch::BOUND);
+        Some(match took.map(ms) {
+            Some(took) if left.len() > before.len() => {
+                // Under the bound it is these.
+                let late = if took > bound { "" } else { ", and some came late" };
+                let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
+                format!("The world gives way {by}, as {frames}. The last: {what}")
+            }
+            Some(took) => {
+                let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
+                format!("The world has room again, as {frames}: it gives way {by}. Until now: {what}")
+            }
+            None => format!("The world is another, or seen from elsewhere: it gives way {by}"),
         })
+    }
+
+    /// What the log says that this step leaves out.
+    fn says(&self, step: Step) -> String {
+        match step {
+            Step::Sharp => "what shows a view or a picture is no sharper than the others".into(),
+            Step::Detail => "only the nearest thing and what shows something are in high detail".into(),
+            Step::Shades => "no thing has a shade".into(),
+            Step::Thing(node) => {
+                let thing = self.weighs.iter().find(|thing| thing.node == node);
+                let [nth, triangles] = thing.map_or([0; 2], |thing| [thing.nth, thing.least()[1]]);
+                format!("thing {nth} is gone, of {triangles} triangles")
+            }
+        }
     }
 
     /// Has its things play this from the next frame on, by their nodes: what the log is to say of those that don't
@@ -864,6 +876,7 @@ impl World {
     /// Has its things go on as they moved in the `last` world, which shows no more.
     fn goes_on_from(&self, last: &World) {
         lock(&self.sharp).clone_from(&lock(&last.sharp));
+        lock(&self.viewed).clone_from(&lock(&last.viewed));
         let mut last = lock(&last.stands);
         for stands in &mut *lock(&self.stands) {
             if let Some(last) = last.iter_mut().find(|last| last.node == stands.node) {
@@ -894,26 +907,25 @@ impl World {
         eyes: &[Eye],
         to: &mut [Place],
     ) -> Option<Opening> {
-        let (step, mut goes_on, mut all) = (self.step.load(Ordering::Relaxed), false, Vec::new());
+        let (left, mut goes_on, mut all) = (lock(&self.left).clone(), false, Vec::new());
         let (seen, calm) = {
             let mut sight = lock(&self.ground.sight);
             sight.goes(time);
             (sight.now(), sight.calm())
         };
-        let gives = lock(&self.gives);
-        let (small, mut opening) = (lock(&self.small).clone().filter(|_| step < gives.view), None);
+        let (small, mut opening) = (lock(&self.small).clone(), None);
         let (pictures, mut filled, mut pictured) = (self.pictures(), Vec::new(), Vec::new());
         let mut sway = lock(&self.ground.sway);
-        let high = in_high(&self.weighs, &gives, step, &seen);
+        let few = left.contains(&Step::Detail).then(|| self.showing());
+        let high = in_high(&self.weighs, few.as_deref(), &seen);
         let [world, sky] = [&seen[0], &Pose::IDENTITY].map(|from| (Place::new(from), from.scale[0]));
-        let each = gives.gone.iter().zip(high);
         let mut each_stands = lock(&self.stands);
-        for (nth, (stands, (&gone, high))) in each_stands.iter_mut().zip(each).enumerate() {
+        for (nth, (stands, high)) in each_stands.iter_mut().zip(high).enumerate() {
             stands.high = high;
             let (from, scale) = if stands.in_sky { &sky } else { &world };
             let Stands { node, model, pose, plays, moves, .. } = stands;
             let mut places = Vec::new();
-            if step < gone {
+            if !left.contains(&Step::Thing(*node)) {
                 let poses = moves.poses(*node, model, plays, time);
                 goes_on |= moves.goes_on(model);
                 places = from.all(pose, &model.parts, poses);
@@ -964,8 +976,8 @@ impl World {
 
     /// Which of its things are drawn on the panels' plane if the world has one of its own, as long as there is room for
     /// that.
-    fn sharp(&self, gives: &Gives) -> Vec<NodeId> {
-        if self.step.load(Ordering::Relaxed) < gives.sharp { lock(&self.sharp).clone() } else { Vec::new() }
+    fn sharp(&self, left: &[Step]) -> Vec<NodeId> {
+        if left.contains(&Step::Sharp) { Vec::new() } else { lock(&self.sharp).clone() }
     }
 
     /// Finds which of its things are to be sharp to these `eyes`: those with pictures, first those that are so already and
@@ -1021,15 +1033,18 @@ impl World {
     ) {
         let Ground { sky, floor, pictures, .. } = &*self.ground;
         let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
-        let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
-        let shown = || stands.iter().zip(&gives.gone).filter(|&(_, &gone)| step < gone).map(|(stands, _)| stands);
-        let sharp = if apart { self.sharp(&gives) } else { Vec::new() };
+        let (left, stands) = (lock(&self.left), lock(&self.stands));
+        let shown = || stands.iter().filter(|stands| !left.contains(&Step::Thing(stands.node)));
+        let sharp = if apart { self.sharp(&left) } else { Vec::new() };
         let here = shown().filter(|stands| !sharp.contains(&stands.node));
         let in_view = here.filter(|&&Stands { ball: (middle, radius), .. }| shows(&told.clip, middle, radius));
         let layers = [
             vec![sky],
             Vec::from_iter(self.floor.then_some(floor)),
-            shown().filter(|_| step < gives.shades).filter_map(|stands| stands.meshes.shade.as_ref()).collect(),
+            shown()
+                .filter(|_| !left.contains(&Step::Shades))
+                .filter_map(|stands| stands.meshes.shade.as_ref())
+                .collect(),
             in_view.filter_map(Stands::detail).collect(),
         ];
         for (nth, all) in layers.into_iter().enumerate() {
@@ -1060,8 +1075,8 @@ impl World {
         height: u32,
     ) -> Option<vk::Rect2D> {
         let told = told(eye, time, self.floor, lock(&self.ground.sight).haze());
-        let (step, gives, stands) = (self.step.load(Ordering::Relaxed), lock(&self.gives), lock(&self.stands));
-        let nodes = self.sharp(&gives);
+        let (left, stands) = (lock(&self.left), lock(&self.stands));
+        let nodes = self.sharp(&left);
         let is_sharp = |on: &Stands| nodes.contains(&on.node);
         let sharp = stands.iter().filter(|on| is_sharp(on)).filter_map(|on| {
             let drawn = on.detail()?;
@@ -1078,9 +1093,9 @@ impl World {
             sharp.into_iter().for_each(|drawn| self.draws(commands, drawn, drawn.parts.iter().cloned()));
             self.hangs(commands, &told, places, &stands, |on| is_sharp(&stands[on.thing]));
             self.binds(commands, HOLES, &told, set, places);
-            for (other, &gone) in stands.iter().zip(&gives.gone) {
+            for other in &*stands {
                 if !is_sharp(other)
-                    && step < gone
+                    && !left.contains(&Step::Thing(other.node))
                     && let Some(drawn) = other.detail()
                 {
                     let before = covers.iter().flat_map(|covers| {
@@ -1297,6 +1312,7 @@ impl Shape {
 
 /// What of a thing the GPU's time goes to, and what decides whether it does.
 struct Weighs {
+    node: NodeId,
     nth: usize,
     /// How many corners and triangles it has in high detail and in low, as far as it has them.
     takes: [Option<[usize; 2]>; 2],
@@ -1322,79 +1338,52 @@ impl Weighs {
     }
 }
 
-/// The steps by which a world gives way to the panels: what the log says that each leaves out more than the last, and
-/// from which on it leaves out what: that what shows a view or a picture is as sharp as the panels; high detail, but
-/// for that of the nearest thing which has both; all shades; the view on a thing's screen; the last high detail too;
-/// and each thing.
-struct Gives {
-    /// The thing that has a view, or had the last; and whether others have pictures, or had some.
-    has_view: Option<usize>,
-    pictured: bool,
-    says: Vec<String>,
-    sharp: usize,
-    others: usize,
-    shades: usize,
-    view: usize,
-    nearest: usize,
-    gone: Vec<usize>,
-}
-
-impl Gives {
-    /// Has the steps be those with a view on the screen of the thing that is `on`, or with pictures on some: whether they
-    /// are others now. As a view or the pictures end, they stay: else its thing might go with it, and come back with the
-    /// next.
-    fn shows(&mut self, things: &[Weighs], on: Option<usize>, pictured: bool) -> bool {
-        let (has_view, pictured) = (on.or(self.has_view), pictured || self.pictured);
-        let others = (has_view, pictured) != (self.has_view, self.pictured);
-        if others {
-            *self = Gives::of(things, has_view, pictured);
-        }
-        others
-    }
-
-    /// The steps for a world of these things, of which this one `has_view` on its screen, if one has, and some have
-    /// pictures if it is `pictured`. It goes by what is seen least: that what shows these is as sharp as the panels; high
-    /// detail, but for that of the nearest thing which has both and isn't about the viewer; the shades; the view, without
-    /// which the GPU has little less to do; the nearest's high detail; and then thing by thing, the one of the most
-    /// triangles first, but what is about the viewer after the others, and the thing that has the view last.
-    fn of(things: &[Weighs], has_view: Option<usize>, pictured: bool) -> Gives {
-        let both = || things.iter().filter(|thing| thing.more().is_some());
-        // A ground of both is not what one looks at, near as it is.
-        let nearest = both().any(|thing| !thing.about);
-        let mut says = Vec::new();
-        // The number of the step that leaves `what` out, if there is any of it.
-        let mut step = |any: bool, what: String| {
-            says.extend(any.then_some(what));
-            if any { says.len() } else { usize::MAX }
-        };
-        let is_sharp = has_view.is_some() || pictured;
-        let sharp = step(is_sharp, "what shows a view or a picture is no sharper than the others".into());
-        let others = step(both().count() > usize::from(nearest), "only the nearest thing is in high detail".into());
-        let shades = step(things.iter().any(|thing| thing.shaded), "no thing has a shade".into());
-        let view = step(has_view.is_some(), "no thing's screen has a view".into());
-        let nearest = step(nearest, "the nearest thing is in low detail too".into());
-        let mut by_weight: Vec<_> = (0..things.len()).collect();
-        by_weight.sort_by_key(|&n| (has_view == Some(n), things[n].about, Reverse(things[n].least()[1])));
-        let mut gone = vec![0; things.len()];
-        for n in by_weight {
-            gone[n] = step(true, format!("thing {} is gone, of {} triangles", things[n].nth, things[n].least()[1]));
-        }
-        Gives { has_view, pictured, says, sharp, others, shades, view, nearest, gone }
-    }
-}
-
-/// Which of these things are in high detail at this `step`, as their world is `seen` now and will be in the end:
-/// those that have no other, and the nearest first those that look large, as far as there is room for them, also beside
-/// what is out of view, so that none changes as one turns one's head. What will look large does so from twice as far.
-fn in_high(things: &[Weighs], gives: &Gives, step: usize, seen: &[Pose; 2]) -> Vec<bool> {
-    let [away, then] = seen.each_ref().map(|seen| {
-        let from = Place::new(seen);
-        // In the metres of who sees it, to the size of the world.
-        let far = |thing: &Weighs| {
-            if thing.in_sky { away(thing.middle) } else { away(from.at(thing.middle)) / seen.scale[0] }
-        };
-        things.iter().map(far).collect::<Vec<_>>()
+/// How a world of these things gives way to the panels, if one `is_sharp`, and those of these nodes are `showing` a view
+/// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by how sharp they are, then by
+/// the high detail of the others and by the shades, and then thing by thing: what is in the sky first, and what looks
+/// smallest. Never by one that shows something, as that can be pressed too, nor by what one looks at or is on: the
+/// nearest, what is about the viewer, and what is as near as it is large.
+fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]) -> Gives {
+    let far = seen.each_ref().map(|seen| far(things, seen));
+    let looks = |n: usize| far.iter().map(|far| things[n].size / far[n]).fold(0.0, f32::max);
+    // As far as its next side may be; and what looks small only if there is nothing else.
+    let nearest = far.each_ref().map(|far| {
+        let near = |n: usize| (things[n].size < SMALL * far[n], far[n] - things[n].size / 2.0);
+        let all = (0..things.len()).filter(|&n| !things[n].about && !things[n].in_sky);
+        all.min_by(|&a, &b| near(a).0.cmp(&near(b).0).then(near(a).1.total_cmp(&near(b).1)))
     });
+    let is_kept = |n: usize| {
+        let Weighs { node, about, .. } = things[n];
+        about || showing.contains(&node) || looks(n) >= 1.0 || nearest.contains(&Some(n))
+    };
+    let (kept, mut others): (Vec<_>, Vec<_>) = (0..things.len()).partition(|&n| is_kept(n));
+    others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
+    let thins = in_high(things, None, seen) != in_high(things, Some(showing), seen);
+    let first =
+        [(is_sharp, Step::Sharp), (thins, Step::Detail), (things.iter().any(|thing| thing.shaded), Step::Shades)];
+    let first = first.into_iter().filter(|(any, _)| *any).map(|(_, step)| step);
+    let node = |n: usize| things[n].node;
+    let steps = first.chain(others.into_iter().map(node).map(Step::Thing)).collect();
+    Gives { steps, kept: kept.into_iter().map(node).collect(), flies: false }
+}
+
+/// How far away the middles of these things are as their world is `seen`, in the metres of who sees it, to the size of
+/// the world.
+fn far(things: &[Weighs], seen: &Pose) -> Vec<f32> {
+    let from = Place::new(seen);
+    let far = |thing: &Weighs| {
+        if thing.in_sky { away(thing.middle) } else { away(from.at(thing.middle)) / seen.scale[0] }
+    };
+    things.iter().map(far).collect()
+}
+
+/// Which of these things are in high detail, as their world is `seen` now and will be in the end: those that have no
+/// other, and the nearest first those that look large, as far as there is room for them, also beside what is out of
+/// view, so that none changes as one turns one's head. What will look large does so from twice as far. If only a `few`
+/// are to be, it is the nearest of them, unless that is about the viewer, as a ground is not what one looks at, and
+/// those of these nodes, on whose screens something may show that they have in this detail only.
+fn in_high(things: &[Weighs], few: Option<&[NodeId]>, seen: &[Pose; 2]) -> Vec<bool> {
+    let [away, then] = seen.each_ref().map(|seen| far(things, seen));
     let mut left = things
         .iter()
         .map(Weighs::least)
@@ -1409,10 +1398,10 @@ fn in_high(things: &[Weighs], gives: &Gives, step: usize, seen: &[Pose; 2]) -> V
         if things[n].size < small * away[n] {
             continue;
         }
-        let last = if mem::take(&mut nearest) && !things[n].about { gives.nearest } else { gives.others };
+        let is_nearest = mem::take(&mut nearest) && !things[n].about;
         if more[0] <= left[0] && more[1] <= left[1] {
             left = [0, 1].map(|n| left[n] - more[n]);
-            high[n] = step < last;
+            high[n] = is_nearest || few.is_none_or(|few| few.contains(&things[n].node));
         }
     }
     high
@@ -1711,12 +1700,13 @@ pub(crate) mod tests {
     }
 
     /// The nearest things are in high detail as they are seen now, as long as they look large and there is room beside
-    /// all others: by the metres of who sees them, however large their world is. The panels' sake takes the nearest's
-    /// last, whichever that is, and what the viewer is on has it after all others.
+    /// all others: by the metres of who sees them, however large their world is. If only a few are to be so, it is the
+    /// nearest, whichever that is, and what shows something; and what the viewer is on is so after all others.
     #[test]
     fn the_nearest_are_in_high_detail() {
         // Side by side, 4 m apart, and the second about the viewer.
         let weighs = |nth: usize, high: usize| Weighs {
+            node: nth as u64,
             nth,
             takes: [Some([high, high]), Some([100, 100])],
             shaded: false,
@@ -1730,38 +1720,34 @@ pub(crate) mod tests {
             scale: [scale; 3],
             ..Pose::IDENTITY
         };
-        let high = |high: usize, step: usize, seen: Pose| {
-            let things = [0, 1, 2, 3].map(|nth| weighs(nth, high));
-            let gives = Gives::of(&things, None, false);
-            assert_eq!((gives.others, gives.nearest), (1, 2));
-            in_high(&things, &gives, step, &[seen; 2])
+        let high = |high: usize, few: Option<&[NodeId]>, seen: Pose| {
+            in_high(&[0, 1, 2, 3].map(|nth| weighs(nth, high)), few, &[seen; 2])
         };
-        assert_eq!(high(1000, 0, from(0.0, 2.0, 1.0)), [true, true, true, false]);
-        assert_eq!(high(1000, 0, from(12.0, 2.0, 1.0)), [false, true, true, true]);
+        assert_eq!(high(1000, None, from(0.0, 2.0, 1.0)), [true, true, true, false]);
+        assert_eq!(high(1000, None, from(12.0, 2.0, 1.0)), [false, true, true, true]);
         // A globe of it, nearby, and a large one far away.
-        assert_eq!(high(1000, 0, from(0.0, 2.0, 0.1)), [true, true, true, false]);
-        assert_eq!(high(1000, 0, from(0.0, 20.0, 0.1)), [false; 4]);
+        assert_eq!(high(1000, None, from(0.0, 2.0, 0.1)), [true, true, true, false]);
+        assert_eq!(high(1000, None, from(0.0, 20.0, 0.1)), [false; 4]);
         // Room for one, and for two.
-        assert_eq!(high(30_000, 0, from(0.0, 2.0, 1.0)), [true, false, false, false]);
-        assert_eq!(high(18_000, 0, from(0.0, 2.0, 1.0)), [true, false, true, false]);
+        assert_eq!(high(30_000, None, from(0.0, 2.0, 1.0)), [true, false, false, false]);
+        assert_eq!(high(18_000, None, from(0.0, 2.0, 1.0)), [true, false, true, false]);
         for (right, nearest) in [(0.0, 0), (12.0, 3)] {
-            let only: Vec<_> = (0..4).map(|nth| nth == nearest).collect();
-            assert_eq!([1, 2].map(|step| high(1000, step, from(right, 2.0, 1.0))), [only, vec![false; 4]]);
+            let only = |also: usize| (0..4).map(|nth| nth == nearest || nth == also).collect::<Vec<_>>();
+            assert_eq!(high(1000, Some(&[]), from(right, 2.0, 1.0)), only(nearest));
+            assert_eq!(high(1000, Some(&[2]), from(right, 2.0, 1.0)), only(2));
         }
         // What is nearer still but looks small doesn't count as the nearest.
         let things = [Weighs { size: 0.1, ..weighs(0, 1000) }, weighs(2, 1000), weighs(3, 1000)];
-        let step = |step| in_high(&things, &Gives::of(&things, None, false), step, &[from(0.0, 2.0, 1.0); 2]);
-        assert_eq!([0, 1, 2].map(step), [[false, true, false], [false, true, false], [false; 3]]);
+        assert_eq!(in_high(&things, Some(&[]), &[from(0.0, 2.0, 1.0); 2]), [false, true, false]);
         // On the way to another it has its detail from twice as far, and the first none any more.
         let things = [0, 3].map(|nth| weighs(nth, 1000));
-        let on_the_way =
-            |back| in_high(&things, &Gives::of(&things, None, false), 0, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
+        let on_the_way = |back| in_high(&things, None, &[from(6.0, back, 1.0), from(12.0, 2.0, 1.0)]);
         assert_eq!([25.0, 19.0, 11.0].map(on_the_way), [[false; 2], [false, true], [false, true]]);
         // One in the sky is as near as it is from the eye, wherever its world is.
         let near_or_far = |back: f32, ahead: f32| {
             let in_sky = Weighs { middle: [0.0, 0.0, -ahead], in_sky: true, ..weighs(2, 1000) };
             let things = [weighs(0, 1000), in_sky];
-            in_high(&things, &Gives::of(&things, None, false), 0, &[from(0.0, back, 1.0); 2])
+            in_high(&things, None, &[from(0.0, back, 1.0); 2])
         };
         assert_eq!([near_or_far(20.0, 2.0), near_or_far(2.0, 20.0)], [[false, true], [true, false]]);
         // What has no other is in high always, and what has only low never.
@@ -1769,7 +1755,7 @@ pub(crate) mod tests {
             Weighs { takes: [Some([9; 2]), None], ..weighs(0, 9) },
             Weighs { takes: [None, Some([9; 2])], ..weighs(2, 9) },
         ];
-        assert_eq!(in_high(&single, &Gives::of(&single, None, false), 0, &[from(0.0, 90.0, 1.0); 2]), [true, false]);
+        assert_eq!(in_high(&single, Some(&[]), &[from(0.0, 90.0, 1.0); 2]), [true, false]);
     }
 
     /// However many faults a world has, the log's line is short.
@@ -1848,56 +1834,51 @@ pub(crate) mod tests {
         assert!((0..3).all(|nth| shape.triangles[36 * nth..][..36].iter().all(|&at| usize::from(at) / 24 == nth)));
     }
 
-    /// A world gives way by what is seen least, each step a thing's detail, its shade or itself, that which
-    /// the viewer stands on the last; and by no step that would leave nothing out.
+    /// A world gives way by what is seen least: how sharp a view and pictures are, the detail of what is neither these
+    /// nor the nearest, the shades, and then what is in the sky and what looks smallest. What shows something, the
+    /// nearest, what one is on and what is as near as it is large always stay, by where one is and where one goes.
     #[test]
     fn a_world_gives_way_step_by_step() {
-        let weighs = |(nth, triangles): (usize, [Option<usize>; 2])| Weighs {
+        let thing = |nth: usize, at: [f32; 3], size: f32| Weighs {
+            node: nth as u64,
             nth,
-            takes: triangles.map(|triangles| triangles.map(|n| [n; 2])),
-            shaded: nth < 4,
-            middle: [0.0; 3],
+            takes: [Some([900; 2]), Some([90; 2])],
+            shaded: nth == 0,
+            middle: at,
             in_sky: false,
-            size: 1.0,
-            about: nth == 5,
+            size,
+            about: false,
         };
-        // The second given was refused, and the last is the ground. The first has the most triangles, but not in low.
-        let all = [
-            (0, [Some(900), Some(300)]),
-            (2, [Some(800), Some(400)]),
-            (3, [Some(700), None]),
-            (4, [None, Some(20)]),
-            (5, [Some(8000), None]),
+        let things = [
+            thing(0, [0.0, 0.0, -2.0], 1.0),
+            Weighs { about: true, ..thing(1, [0.0, -1.0, 0.0], 20.0) },
+            thing(2, [0.0, 0.0, -9.0], 3.0),
+            thing(3, [0.0, 0.0, -8.0], 2.0),
+            Weighs { in_sky: true, ..thing(4, [0.0, 0.0, -5.0], 4.0) },
+            thing(5, [0.0, 0.0, -20.0], 1.0),
+            // Its near side is far before its middle.
+            thing(6, [9.0, 0.0, 0.0], 9.0),
         ];
-        let things = all.map(weighs);
-        let gives = Gives::of(&things, None, false);
-        let begins =
-            ["only the nearest", "no thing has", "the nearest", "thing 3", "thing 2", "thing 0", "thing 4", "thing 5"];
-        let says = &gives.says;
-        assert!(says.len() == 8 && says.iter().zip(begins).all(|(says, begins)| says.starts_with(begins)), "{says:?}");
-        assert_eq!((gives.others, gives.shades, gives.view, gives.nearest), (1, 2, usize::MAX, 3));
-        assert_eq!(gives.gone, [6, 5, 4, 7, 8]);
-        // The thing with the view is no sharper first, the view goes before the nearest's detail, and that thing after
-        // all else.
-        let mut gives = Gives::of(&things, None, false);
-        assert!(gives.shows(&things, Some(2), false));
-        assert!(gives.says.len() == 10 && gives.says[3].ends_with("has a view"), "{:?}", gives.says);
-        assert_eq!((gives.sharp, gives.others, gives.shades, gives.view, gives.nearest), (1, 2, 3, 4, 5));
-        assert_eq!(gives.gone, [7, 6, 10, 8, 9]);
-        // It stays so with another view there, with none, and as one comes back, until another thing has one.
-        assert!([Some(2), None, Some(2)].iter().all(|&on| !gives.shows(&things, on, false)) && gives.gone[2] == 10);
-        assert!(gives.shows(&things, Some(0), false) && gives.gone == [10, 7, 6, 8, 9]);
-        // With pictures alone they are no sharper first, and all else is as without; a view then adds its own step.
-        let mut gives = Gives::of(&things, None, false);
-        assert!(gives.shows(&things, None, true) && !gives.shows(&things, None, false));
-        assert_eq!((gives.sharp, gives.others, gives.view, &gives.gone[..]), (1, 2, usize::MAX, &[7, 6, 5, 8, 9][..]));
-        assert!(gives.shows(&things, Some(2), false) && gives.says.len() == 10);
-        // A ground of both details is thinned with the others, not in place of what is on it.
-        let gives = Gives::of(&[(5, [Some(900), Some(90)]), (0, [Some(800), Some(80)])].map(weighs), None, false);
-        assert_eq!((gives.others, gives.nearest), (1, 3));
-        assert!(Gives::of(&[], None, false).says.is_empty());
-        let gives = Gives::of(&[weighs((4, [Some(9), None]))], None, false);
-        assert_eq!((gives.says.len(), gives.gone), (1, vec![1]));
+        let all = |steps: &[Step], nodes: &[NodeId]| {
+            [steps, &nodes.iter().copied().map(Step::Thing).collect::<Vec<_>>()].concat()
+        };
+        let here = [Pose::IDENTITY; 2];
+        let few = [Step::Detail, Step::Shades];
+        let Gives { steps, kept, .. } = gives(&things, false, &[], &here);
+        assert_eq!((steps, kept), (all(&few, &[4, 5, 3, 2]), vec![0, 1, 6]));
+        let shows = gives(&things, true, &[5, 4], &here);
+        let three = [Step::Sharp, Step::Detail, Step::Shades];
+        assert_eq!((shows.steps, shows.kept), (all(&three, &[3, 2]), vec![0, 1, 4, 5, 6]));
+        // On the way to the one far off that is there already, and the one that it comes from still.
+        let there = Pose { at: [0.0, 0.0, 18.0], ..Pose::IDENTITY };
+        assert_eq!(gives(&things, false, &[], &[Pose::IDENTITY, there]).kept, [0, 1, 5, 6]);
+        // What is small and near by isn't what one looks at, unless there is nothing else.
+        let tiny = |nth| thing(nth, [0.0, 0.0, -1.0], 0.05);
+        assert_eq!(gives(&[tiny(0), thing(1, [0.0, 0.0, -3.0], 1.0)], false, &[], &here).kept, [1]);
+        assert_eq!(gives(&[tiny(0)], false, &[], &here).kept, [0]);
+        // A thing alone, in the detail that it has, has nothing to give; nor has a world of none.
+        assert_eq!(gives(&[Weighs { shaded: false, ..thing(0, [0.0, 0.0, -2.0], 1.0) }], false, &[], &here).steps, []);
+        assert_eq!(gives(&[], false, &[], &here).steps, []);
     }
 
     /// The shade under a thing on the floor is as dark as any, and there is none under a high one.
