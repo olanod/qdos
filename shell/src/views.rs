@@ -780,9 +780,14 @@ impl Views {
         let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
         let has_place =
             |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
-        let shows_sign = own.menu.is_battery_empty() || !ahead.is_some_and(has_place);
+        let shows_sign = self.is_battery_empty() || !ahead.is_some_and(has_place);
         let shows = |shown: &Shown| shown.place.is_some() && (shown.goes_back || shows_sign);
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
+    }
+
+    /// Whether the battery is nearly empty, as the menu's sign says then.
+    pub fn is_battery_empty(&self) -> bool {
+        self.menu.as_ref().is_some_and(|own| own.menu.is_battery_empty())
     }
 
     /// Whether nothing else is to show, as the user types a password in the menu.
@@ -3159,7 +3164,8 @@ pub(crate) mod tests {
         assert!(view.cut());
         let small = panels::max_quads(crate::gpu::MOST) + 1;
         let menu = panels::max_quads(MENU) + CHROME_QUADS;
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + crate::voice::MARKER_QUADS);
+        let markers = 2 * crate::voice::MARKER_QUADS;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + markers);
 
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
@@ -6683,15 +6689,15 @@ pub(crate) mod tests {
         let closed = raised(&views.shown());
         views.hears(Some(Event::Left { percent: 10, low: true }.into()));
         until(&views, &mut [&mut server], |_| views.menu.as_ref().unwrap().menu.system().needs_notice);
-        assert!(views.menu().is_none(), "it is only low");
+        assert!(views.menu().is_none() && !views.is_battery_empty(), "it is only low");
         views.hears(Some(Event::Empty.into()));
         until(&views, &mut [&mut server], |_| views.menu().is_some());
-        assert!(views.open_menu().is_none());
+        assert!(views.is_battery_empty() && views.open_menu().is_none());
         [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
         until(&views, &mut [&mut server], |shown| raised(shown) > closed);
         assert!(views.menu().is_some_and(|shown| !shown.goes_back && !has_focus(&shown)));
         views.hears(Some(Event::OnCharger.into()));
-        until(&views, &mut [&mut server], |_| views.menu().is_none());
+        until(&views, &mut [&mut server], |_| views.menu().is_none() && !views.is_battery_empty());
     }
 
     /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s

@@ -49,6 +49,7 @@ const WIDE: f64 = 33.5;
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
+pub(crate) const BATTERY_EMPTY: &str = "Battery empty, switches off soon";
 /// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
 /// first too; and how long after it, in ms, it is a first one again.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
@@ -327,7 +328,7 @@ impl Page {
             signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
         }
         if self.is_empty() {
-            signs = signs.child(view::text("Battery empty, switches off soon"));
+            signs = signs.child(view::text(BATTERY_EMPTY));
         } else if self.is_low() {
             signs = signs.child(view::text("Battery low"));
         }
@@ -661,7 +662,7 @@ mod tests {
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
             let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
             let is_empty = says == Some("Empty, switches off soon");
-            assert_eq!(sign.contains("Battery empty, switches off soon"), is_empty);
+            assert_eq!(sign.contains(BATTERY_EMPTY), is_empty);
         }
     }
 
