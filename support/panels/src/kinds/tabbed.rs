@@ -212,8 +212,11 @@ mod tests {
     fn the_shells_menu_has_a_room_beside_the_tabs() {
         let (_, page, _, tabs) = rects(&laid([20.0, 5.0], SIGNS).0);
         let system = System { signs: SIGNS, room: Some(8.0), ..System::default() };
-        let (layout, _) = of(popover([20.0, 5.0]), Some(system));
-        let room = layout.room().unwrap();
+        let (layout, mut kept) = of(popover([20.0, 5.0]), Some(system));
+        let view = layout.draw(&mut kept);
+        let room = view.room().unwrap();
+        let [from, to] = view.levels()[1].rect;
+        assert!((0..2).all(|n| from[n] < room[0][n] && room[1][n] < to[n]), "it is where the popover opens");
         let wide = |at: Rect| [at[0][0], at[1][0]];
         assert!(wide(room) == wide(page) && near(room[1][1] - room[0][1], 8.0 * LINE), "{room:?}");
         let presses: Vec<_> = layout.items.iter().filter_map(|item| item.press.as_ref()).collect();
@@ -225,7 +228,8 @@ mod tests {
         });
         assert!(icons.eq([Role::Accent; 3]));
         // Without such tabs there is none.
-        assert_eq!(of(view::column().child(word(SYSTEM)), Some(system)).0.room(), None);
+        let (without, mut kept) = of(view::column().child(word(SYSTEM)), Some(system));
+        assert_eq!(without.draw(&mut kept).room(), None);
 
         let mut kept = Kept::default();
         kept.stands_within(Some(room));

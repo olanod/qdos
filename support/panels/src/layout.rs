@@ -180,10 +180,9 @@ impl Layout {
         self.by_system.is_some()
     }
 
-    /// That room, while it is open.
-    pub fn room(&self) -> Option<Rect> {
-        self.system?.room?;
-        self.items.get(self.by_system?).filter(|item| !item.starved).map(|item| item.content)
+    /// Whether the item `i` is that room, while it is open.
+    pub(crate) fn is_room(&self, i: usize) -> bool {
+        self.by_system == Some(i) && self.system.is_some_and(|system| system.room.is_some())
     }
 
     /// The layout of no document in a panel of `viewport`: the panel alone.

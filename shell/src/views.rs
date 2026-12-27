@@ -2802,7 +2802,7 @@ impl Viewer {
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
                 let room = match self.menu {
                     Some((_, spot)) => Some(spot).filter(|spot| spot.room.is_some()),
-                    None => layout.room().map(|room| Spot { stand: place, size: self.size, room: Some(room) }),
+                    None => view.room().map(|room| Spot { stand: place, size: self.size, room: Some(room) }),
                 };
                 // All of the room is the menu's, also where nothing stands in it.
                 if self.menu.is_some()
@@ -6831,8 +6831,9 @@ pub(crate) mod tests {
             let menu = views.menu().unwrap();
             assert!(menu.room == shown.room && menu.size() == shown.size());
             assert_eq!(menu.levels[0].panel, shown.levels[0].panel);
-            let height = |shown: &Shown| shown.levels.last().unwrap().surfaces[0].1;
-            assert_eq!(height(&menu), height(&shown));
+            let [(room, height), (over, its_height)] =
+                [&menu, &shown].map(|shown| shown.levels.last().unwrap().surfaces[0]);
+            assert!(height == its_height && (0..2).all(|n| over[0][n] < room[0][n] && room[1][n] < over[1][n]));
         };
         let closes: [&dyn Fn(&mut Views); 2] =
             [&|views| views.key(0, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
