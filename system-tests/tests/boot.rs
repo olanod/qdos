@@ -434,7 +434,7 @@ fn wifi_joins_a_known_network() {
 
 /// An app says the name of a network that hides it, and the system joins it, then after each boot by
 /// itself, and again after a loss. It asks for it only once it was said to be hidden, and only if some
-/// access point hides its name.
+/// access point hides its name, on 5 GHz too, which the rules open only once one is heard there.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn wifi_joins_a_hidden_network() {
@@ -442,7 +442,8 @@ fn wifi_joins_a_hidden_network() {
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
-    let asks = "wlan0: asks for 1 hidden network(s) on 1 channel(s)";
+    let asks = "wlan0: asks for 1 hidden network(s) on 1 channel(s), and not on 0 ";
+    let asks_on_both = "wlan0: asks for 1 hidden network(s) on 2 channel(s), and not on 0 ";
     let not_heard = "granted: got: reply ";
     let joined = "wlan0: joined a known network";
     let itself = [
@@ -455,7 +456,7 @@ fn wifi_joins_a_hidden_network() {
     let in_it = "networks: \"qdos-test\" Wpa2, strength Some(4), known true, joined true";
     for (boot, (words, wanted)) in [
         ("qd.user-test=granted:hidden hidden=1", vec![asks, "Wifi(WrongPassword)", joined, in_it]),
-        ("hidden=1", [&itself[..], &[asks]].concat()),
+        ("hidden=1 high=1", [&itself[..], &[asks_on_both]].concat()),
         ("hidden=2 wpa=3", [&itself[..], &[asks]].concat()),
         // It hides no more.
         ("wpa=3", itself.to_vec()),
