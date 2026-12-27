@@ -858,7 +858,6 @@ mod tests {
             Update::Event(Event::Wifi(wifi::Event::Joined { .. })) => "in a network".into(),
             Update::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
             Update::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
-            Update::Event(Event::Battery(event)) => format!("{event:?}"),
             Update::Event(event) => format!("{event:?}"),
         }
     }
@@ -1061,8 +1060,8 @@ mod tests {
             (
                 &[Grant::Power],
                 [
-                    &["hello", "running ui", "OnCharger", "Ready"],
-                    &["Gone", "ended ui"],
+                    &["hello", "running ui", "Battery(OnCharger)", "Ready"],
+                    &["Battery(Gone)", "ended ui"],
                     &["lagged", "ended ui", "Ready"],
                 ],
                 0,
