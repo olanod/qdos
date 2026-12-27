@@ -394,6 +394,25 @@ mod tests {
         assert!(areas(ink) < 0.4 * area(layout.panel), "{}", areas(ink));
     }
 
+    /// At the edge of a panel with no surface of its own a card has its shade, and a button its ring, on all sides.
+    #[test]
+    fn a_shade_goes_past_the_edge_of_a_clear_panel() {
+        for node in [view::card().body(view::text("Rain")).build(), view::button("Sow", ()).build()] {
+            let layout = laid_out(&document(view::row().child(node).build())).clear();
+            let focus = drawn(&layout, None).targets().first().map(|&(target, _)| target);
+            let view = drawn(&layout, focus);
+            let rect = level(&view).raised.last().unwrap().rect;
+            assert_eq!(rect[0], [0.0; 2]);
+            let [from, to] = all(&view).iter().fold(rect, |[from, to], quad| {
+                [[0, 1].map(|i| from[i].min(quad.rect[0][i])), [0, 1].map(|i| to[i].max(quad.rect[1][i]))]
+            });
+            for i in [0, 1] {
+                let [before, after] = [rect[0][i] - from[i], to[i] - rect[1][i]];
+                assert!(before > 0.0 && near(before, after), "{before} {after}");
+            }
+        }
+    }
+
     /// What the atlas has at a point of `quad`, from none to all, between its texels as the GPU
     /// has it.
     fn sampled(Quad { rect: [from, to], uv: [start, end], .. }: &Quad, at: [f32; 2]) -> f32 {
