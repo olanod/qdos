@@ -1,7 +1,10 @@
 //! The battery, a PiSugar 3, if the board's device tree has one on an I2C bus: how it is goes to the apps. It is only
-//! read, never written to.
+//! read: all that is ever sent to it is the number of a register. If the bus is disturbed just as that turns into
+//! reading, it could in principle take that for more, but it refuses to change a register until its write protection
+//! is off, which nothing here does.
 
 use std::{
+    cell::Cell,
     fs::{self, File},
     io,
     path::Path,
@@ -9,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use pisugar::{Battery, State};
+use pisugar::{Battery, EVERY, State};
 use qdos::battery::Event;
 use rustix::ioctl::{Opcode, Updater, ioctl};
 use tracing::{debug, info, warn};
@@ -20,8 +23,7 @@ use crate::bus::Bus;
 const COMPATIBLE: &str = "pisugar,pisugar3";
 const DEVICES: &str = "/sys/bus/i2c/devices";
 
-/// How often it is looked at, and while it doesn't answer, as one that isn't there.
-const EVERY: Duration = Duration::from_secs(5);
+/// How often it is looked at while it doesn't answer, as one that isn't there.
 const SILENT: Duration = Duration::from_secs(60);
 
 /// Looks after the battery on a thread of its own, as a bus that hangs blocks for a second, if the board has a place
@@ -47,9 +49,8 @@ fn find(devices: &Path) -> Option<String> {
 }
 
 fn run(bus: &Bus, read: impl Fn(u8) -> io::Result<u8>) {
-    let mut battery = Battery::new(|register| {
-        read(register).inspect_err(|e| debug!("The battery's register {register:02x} is not read: {e}")).ok()
-    });
+    let error = Cell::new(None);
+    let mut battery = Battery::new(|register| read(register).map_err(|e| error.set(Some(e))).ok());
     let (mut told, mut silent) = (None, false);
     loop {
         let state = battery.look();
@@ -57,10 +58,14 @@ fn run(bus: &Bus, read: impl Fn(u8) -> io::Result<u8>) {
             tell(bus, state);
             told = state;
         }
-        if battery.is_silent() && !silent {
-            info!("The battery doesn't answer, if there is one");
-        }
+        // One line for each look that failed, and one for all once there may be none.
+        let why = error.take().filter(|_| battery.failed() && !silent);
         silent = battery.is_silent();
+        match why {
+            Some(e) if silent => info!("The battery doesn't answer, if there is one: {e}"),
+            Some(e) => debug!("The battery is not read: {e}"),
+            None => {}
+        }
         thread::sleep(if silent { SILENT } else { EVERY });
     }
 }

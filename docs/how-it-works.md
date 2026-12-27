@@ -857,12 +857,12 @@ An update bundle is one file, read from the start of a disk:
 ## The battery
 
 A board can be on a PiSugar 3, whose place its device tree names (`pisugar,pisugar3`), on the A7Z the header's I2C
-bus. The system only reads it, every 5 s, and tells the apps granted `power` that it is on the charger, or about how
+bus. The system only reads it, every 15 s, and tells the apps granted `power` that it is on the charger, or about how
 many percent of the time that a full one lasts are left, in tens, and whether that is low. That goes by the voltage, by
 a table from one run of one battery, as the PiSugar's own percentage falls much faster at the end
-([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after nine
-readings, and that it is low or on the charger after five; how much is left goes by 2 minutes. If it hasn't answered for
-a minute there is no battery, and it is asked once a minute from then on.
+([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after a minute,
+and that it is low or on the charger within one; how much is left goes by 4 minutes. If four looks in a row fail there
+is no battery, and it is asked once a minute from then on. The kernel writes each error of the bus to the console.
 
 ## The network
 
