@@ -978,7 +978,7 @@ fn a_thing_moves_in_its_world() {
         vec![clip("hop", false, 120, &[(0, 0.0), (60, 1.5)]), clip("sway", true, 240, &[(0, 0.0), (120, 0.5)])];
     with.model = Arc::new(model.clone());
     let plays = |things: &Things, clip: &str, then: Option<&str>| {
-        let plays = Plays { clip: Some(clip.to_owned()), then: then.map(str::to_owned), again: 0 };
+        let plays = Plays { clip: Some(clip.to_owned()), then: then.map(str::to_owned), ..Plays::default() };
         let mut things = things.clone();
         things.plays = [(0, plays)].into();
         things

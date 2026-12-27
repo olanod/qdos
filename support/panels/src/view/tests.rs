@@ -421,7 +421,7 @@ fn cards_in_cards_are_drawn_whole() {
 #[test]
 fn a_clear_panel_is_what_stands_on_it() {
     let card = view::card().header(view::text("Garden")).body(view::button("Water", ())).build();
-    let layout = laid_out(&document(view::column().child(card)));
+    let layout = laid_out(&document(view::column().padding(1.0).child(card)));
     let [all, clear] = [layout.clone(), layout.clone().clear()].map(|layout| drawn(&layout, None));
     let [all, clear] = [&all, &clear].map(|view| &view.levels()[0]);
     assert!(all.solid.ends_with(&clear.solid) && all.ink.ends_with(&clear.ink));

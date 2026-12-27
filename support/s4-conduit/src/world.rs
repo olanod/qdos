@@ -28,6 +28,8 @@ const SCREEN: &str = "screen";
 const CLIP: &str = "clip";
 const THEN: &str = "then";
 const AGAIN: &str = "again";
+/// Where in its clip it is to be, and how many milliseconds it takes to come there.
+const AT: &str = "at";
 
 /// The world's, if it says so: whether the shell's floor is there.
 const HAS_FLOOR: &str = "floor";
@@ -54,6 +56,9 @@ pub const WAY: usize = 8;
 
 /// How long it may take to each: a shorter or a longer time is as the nearest of these, but for none at all.
 pub const TIMES: RangeInclusive<Duration> = Duration::from_millis(300)..=Duration::from_secs(5);
+
+/// How many times the length of its clip a thing may be from the start of that at the most, either way.
+const FAR: f64 = 1e6;
 
 /// The world behind the panels, there while it is a child of the root of the app's view: the shell's own
 /// floor and sky, and on it each [`thing`] that is its child. It takes no room in the view.
@@ -382,6 +387,33 @@ impl<M> Thing<M> {
         self.says(AGAIN, Value::Integer(number.into()))
     }
 
+    /// It doesn't play its clip, but goes to this `place` in it and stays there: 0 is the clip's start, and 1 its end.
+    /// It goes softly, forwards or back, and takes so long, up to the most of [`TIMES`]. If another place is named
+    /// meanwhile, it goes on to that from where it is, as fast as it was: so it may first go on the other way for a
+    /// moment, and where it is too fast to stop there in time, it is there sooner. Without any time it follows: it is
+    /// there in a few frames, as under the finger of who [`pulled`] at it. As it first shows it is there at once.
+    ///
+    /// So it moves without another pose, for which its world would be made anew. A clip that repeats is a ring: 1.25 is
+    /// where 0.25 is, but a whole round further on. A thing that played goes the shorter way round to its first place,
+    /// and once none is named, or one that is no number, it plays on from where it is. What is to come
+    /// [`then`](Thing::then) waits for that.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use s4_conduit::world::Thing;
+    ///
+    /// /// One of six seats of a wheel, whose clip `round` takes a seat once about it.
+    /// fn seat<M>(seat: Thing<M>, nth: u8, turned: f64) -> Thing<M> {
+    ///     seat.clip("round").at(turned + f64::from(nth) / 6.0, Duration::from_millis(400))
+    /// }
+    /// ```
+    pub fn at(self, place: f64, time: Duration) -> Self {
+        let millis = Value::Integer((time.as_millis() as u64).into());
+        let place = FiniteF64::new(place).map(|place| Value::Array(vec![Value::Float(place), millis]));
+        self.says(AT, place.unwrap_or(Value::Null))
+    }
+
     fn says(self, name: &str, value: Value) -> Self {
         Self(self.0.prop(name, value))
     }
@@ -450,12 +482,13 @@ pub struct Named {
 }
 
 /// What a [`Thing`] plays: the names of its clip and of the one after that, and the number that changes for
-/// the clip to play again.
+/// the clip to play again. Or where in its clip it is to be instead, and how long it takes to come there.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plays {
     pub clip: Option<String>,
     pub then: Option<String>,
     pub again: u64,
+    pub at: Option<(f64, Duration)>,
 }
 
 /// Its kinds, for both sides to say that they speak them.
@@ -541,10 +574,16 @@ fn named(node: &WidgetInstance) -> Named {
     let cut = |text: &String| text.chars().take(limits::NAME + 1).collect();
     let text = |name| if let Some(Value::Text(text)) = node.props.get(name) { Some(cut(text)) } else { None };
     let again = if let Some(&Value::Integer(Integer::Unsigned(number))) = node.props.get(AGAIN) { number } else { 0 };
-    let plays = Plays { clip: text(CLIP), then: text(THEN), again };
+    let at = if let Some(Value::Array(at)) = node.props.get(AT) { held(at) } else { None };
+    let plays = Plays { clip: text(CLIP), then: text(THEN), again, at };
     let screen = text(SCREEN).zip(node.children.first().cloned());
     let (pose, in_sky) = (node.props.get(POSE).and_then(pose), asks(node, IN_SKY));
     Named { node: node.id, files: files(node), pose, in_sky, plays, screen }
+}
+
+fn held(at: &[Value]) -> Option<(f64, Duration)> {
+    let &[Value::Float(place), Value::Integer(Integer::Unsigned(millis))] = at else { return None };
+    Some((place.get().clamp(-FAR, FAR), Duration::from_millis(millis).min(*TIMES.end())))
 }
 
 fn name(file: &Value) -> Option<Name> {

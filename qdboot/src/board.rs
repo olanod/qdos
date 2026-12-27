@@ -583,6 +583,18 @@ mod tests {
         }
     }
 
+    /// Radxa's BL31 clears a bit of the word at 0x50005120 as `sunxi_boot_arisc` runs, with
+    /// all of the slot in memory: the initrd, loaded last and highest, starts above it.
+    #[test]
+    fn the_a7z_loads_its_initrd_above_what_its_firmware_changes() {
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/a7z.toml");
+        let env = Board::load(&profile).unwrap().boot.unwrap().uboot_env.unwrap();
+        // U-Boot reads an address as hexadecimal.
+        let at = &env.set["ramdisk_addr_r"];
+        let at = u64::from_str_radix(at.trim_start_matches("0x"), 16).unwrap();
+        assert!(at >= 0x5000_5124, "the initrd is loaded to {at:#x}");
+    }
+
     /// A Debian kernel package keeps its device trees under `usr/lib`, not `boot/`; a
     /// tarball has its kernel at its root.
     #[test]
