@@ -11,7 +11,7 @@ use s4_protocol::{CoreWidget, Identifier, NodeId, Value, WidgetInstance};
 
 use crate::{
     layout::MAX_DEPTH,
-    press::{Does, Part, Press},
+    press::{Does, Part, Press, Swipe},
 };
 
 /// The press of a node, for those that name a command; or None for one whose command is
@@ -19,6 +19,15 @@ use crate::{
 /// kind (`Tree::disable`). While only its command is disabled, a field is still typed in, and a
 /// link with an address followed.
 pub(crate) type Commands = BTreeMap<NodeId, Option<Press>>;
+
+/// The swipes that `node` declares a command for, if that is enabled.
+pub(crate) fn swipes(node: &WidgetInstance) -> Vec<Swipe> {
+    let declares = |swipe: &Swipe| {
+        let mut commands = node.interaction.commands.iter();
+        commands.any(|command| command.enabled && command.id.as_str() == swipe.command())
+    };
+    Swipe::ALL.into_iter().filter(declares).collect()
+}
 
 /// The commands named in `root`.
 pub(crate) fn named(root: &WidgetInstance) -> Commands {
@@ -185,6 +194,32 @@ mod tests {
         let switch = || view::switch("Water", false, |on| if on { "on" } else { "off" });
         let page = || view::column().command(command("open", "open")).unwrap().child(switch().invoke("open").unwrap());
         assert_eq!(Used::new(page).press(0), Some("on"));
+    }
+
+    /// The innermost node that declares the command of a swipe is told of it, if that is enabled and nothing is open over
+    /// it.
+    #[test]
+    fn the_innermost_is_swiped() {
+        let swiped = |to: Swipe, message| command(to.command(), message);
+        let page = |is_open: bool| {
+            let bar = view::row().text("Beans").height_units(4.0).command(swiped(Swipe::Left, "next")).unwrap();
+            let bar = bar.command(swiped(Swipe::Right, "last").enabled(false)).unwrap();
+            let menu = view::popover(view::button("Menu", ""));
+            let menu = if is_open { menu.content(view::text("Peas")) } else { menu };
+            let page = view::column().child(bar).child(menu).text("Oak");
+            let page = page.command(swiped(Swipe::Left, "page left")).unwrap();
+            page.command(swiped(Swipe::Up, "page up")).unwrap()
+        };
+        let sent = |is_open, on: &str, swipe| {
+            let mut app = Used::new(|| page(is_open));
+            let at = middle(rect_of(&app.layout, on));
+            app.swipe(at, swipe)
+        };
+        assert_eq!(sent(false, "Beans", Swipe::Left), Some("next"));
+        assert_eq!(sent(false, "Beans", Swipe::Up), Some("page up"));
+        assert_eq!(sent(false, "Oak", Swipe::Left), Some("page left"));
+        assert_eq!([Swipe::Right, Swipe::Down].map(|swipe| sent(false, "Beans", swipe)), [None; 2]);
+        assert_eq!(sent(true, "Beans", Swipe::Left), None);
     }
 
     /// The nearest that is enabled of the commands of one name is run, for the node that

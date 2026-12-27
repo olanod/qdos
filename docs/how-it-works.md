@@ -606,7 +606,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  what is under it goes along, or its app is told of the swipe, if it asks for that there
+  (`panel::swiped`); and a field that it presses has keys on the screen. While it stays another
   may press too, as two thumbs type. A phone has the finger feel what goes down under it, if its
   user wants that; and its own keyboard comes there in place of the keys, and the view keeps clear of it
   ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
