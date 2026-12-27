@@ -546,7 +546,7 @@ impl Wifi {
         }
         let field = view::field(password, |password| says(Message::Password(password))).on_submit(says(Message::Join));
         let field = if *shows { field } else { field.password() };
-        let field = view::identified(Id::root(PASSWORD), field.width_units(0.0).grow(1.0));
+        let field = view::identified(Id::root(PASSWORD), field.grow(1.0));
         let show = view::button(if *shows { "Hide" } else { "Show" }, says(Message::Shows(!shows)));
         let field = view::row().gap(1.0).align(CrossAlign::Center).child(field).child(show);
         page = page.child(view::form_field(field).label(view::text("Password")));
