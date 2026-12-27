@@ -16,8 +16,8 @@ use s4_conduit::{
 
 use super::{Built, REFUSED, muted, visible};
 
-/// How high the list of networks is, in lines: about four of them.
-const LIST: f64 = 11.0;
+/// How high the list of networks is, in lines: about five of them.
+const LIST: f64 = 14.0;
 
 /// What has the focus first on each page: what goes back, by an id of its own, as a focus asked for once more on the
 /// same id does not move; or else a field.

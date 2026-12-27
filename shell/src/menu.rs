@@ -47,7 +47,7 @@ type Built = std::result::Result<Node<Message>, BuildError>;
 /// How wide what is on a page is, in `ch`: as a slider is.
 const WIDE: f64 = 33.5;
 /// How high all of a page is inside of an app's main menu, in lines.
-pub(crate) const INSIDE: f32 = 16.5;
+pub(crate) const INSIDE: f32 = 19.5;
 /// The sign while it is open.
 const CLOSES: &str = "closes";
 
