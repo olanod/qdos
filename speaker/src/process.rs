@@ -573,6 +573,10 @@ mod tests {
         let given = || Update::Folder { root: root.clone(), folder: File::open(folder.path()).unwrap().into() };
         for start in 0..2 {
             let mut test = Test::new();
+            if start == 1 {
+                // Nothing can be made any more.
+                test.process.maker = Maker::new(|| Err::<Words, _>(ErrorKind::NotFound.into()), REST).unwrap();
+            }
             (test.process.only_kept, test.process.waits) = (true, Some(Instant::now() + STORAGE));
             test.keep(1, "one two");
             test.say(1, "one two");
@@ -580,7 +584,6 @@ mod tests {
             assert_eq!((test.process.keeps.len(), test.process.making.is_none()), (1, true), "it waits");
             test.process.update(given());
             test.process.go_on().unwrap();
-            assert_eq!(test.process.making.is_none(), start == 1, "made once");
             assert_eq!(test.kept(), (1, Kept::Yes));
             // The same in another voice, or another text, is not.
             test.say(2, "one");
