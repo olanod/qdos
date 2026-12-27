@@ -139,7 +139,8 @@ pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
 /// [main menu](main_menu). What it shows is the shell's, and a press of it opens the shell's menu. The app is told of
 /// neither.
 ///
-/// It is as large as its signs, unless the app gives it a size. Where the shell has no such menu, as on a phone, it is
+/// It looks as a card to press, with signs over a word, "System", and is as large as those, unless the app gives it a
+/// size: at least 8 units wide and 3 high, or they stick out. Where the shell has no such menu, as on a phone, it is
 /// taken out, and leaves no room.
 ///
 /// ```
