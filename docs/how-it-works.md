@@ -614,7 +614,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
   follows. It hears of a finger there as that is put down, to hold the world still under it. With the
-  glasses it hears of a press beside all that one can press, as of a pull with no way. Where the
+  glasses it hears of a press on no panel and on no screen in the world, as of a pull with no way. Where the
   pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
   whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the

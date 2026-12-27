@@ -939,20 +939,21 @@ impl Views {
         }
     }
 
-    /// Presses what they look at there, as told last, if they do. It cuts what is said, as a key does.
-    pub fn press_behind(&mut self) {
+    /// Presses what they look at there, as told last, and says whether they do. It cuts what is said, as a key does.
+    pub fn press_behind(&mut self) -> bool {
         self.voice.hush(Instant::now());
-        if let Some(view) = self.views.iter().flatten().find(|view| view.told_behind.is_some()) {
-            view.inputs.give(Input::PressBehind);
-            self.goes_on();
-        }
+        let looked_on = self.views.iter().flatten().find(|view| view.told_behind.is_some());
+        let Some(view) = looked_on else { return false };
+        view.inputs.give(Input::PressBehind);
+        self.goes_on();
+        true
     }
 
     /// The same for who cannot pull at the world, as with the glasses: to its app a press beside all that takes one
-    /// there is a pull with no way, as a finger's is.
-    pub fn press_beside(&mut self) {
-        self.press_behind();
-        if self.views.iter().flatten().all(|view| view.told_behind.is_none()) {
+    /// there is a pull with no way, as a finger's is. Unless one `tracks` where they look, nobody knows
+    /// what it is beside.
+    pub fn press_beside(&mut self, tracks: bool) {
+        if !self.press_behind() && tracks {
             self.begins_pull();
             self.pulled(Pull { by: Move::default(), speed: Some(Move::default()) });
         }
@@ -3384,7 +3385,8 @@ pub(crate) mod tests {
         assert_eq!(two.1.take().unwrap(), told);
     }
 
-    /// With the glasses a press is for what one looks at in the world, and only beside that a pull with no way.
+    /// With the glasses a press is for what one looks at in the world, and only beside that a pull with no way: not
+    /// while nobody knows where they look.
     #[test]
     fn a_press_beside_all_in_the_world_is_a_pull() {
         let (mut views, (give, takes)) = (Views::default(), inputs().unwrap());
@@ -3392,10 +3394,11 @@ pub(crate) mod tests {
         (*view.shared.world(), *view.shared.pulls()) = (Some(Things::default()), Some(Pulls::default()));
         views.views[1] = Some(view);
         let looks = Some(Looked { at: [5.0; 2], nth: 0 });
-        let pressed = (looks, vec![Input::Behind(looks), Input::PressBehind], vec![]);
-        for (at, told, pulled) in [pressed, (None, vec![Input::Behind(None)], vec![ends(0.0)])] {
+        let on = (looks, true, vec![Input::Behind(looks), Input::PressBehind], vec![]);
+        let lost = (None, false, vec![Input::Behind(None)], vec![]);
+        for (at, tracks, told, pulled) in [on, lost, (None, true, vec![], vec![ends(0.0)])] {
             views.looks_behind(at);
-            views.press_beside();
+            views.press_beside(tracks);
             assert_eq!(takes.take().unwrap(), told);
             let pulls = views.views[1].as_ref().unwrap().shared.pulls();
             assert_eq!(pulls.as_ref().unwrap().waits, pulled);
