@@ -6656,8 +6656,8 @@ pub(crate) mod tests {
             }
             until(&views, &mut [&mut server], |_| closes.elapsed() > Duration::from_millis(100));
             // The app takes no more: once the user does something there, they have the sign again.
-            views.key(0, Key::BackTab, false);
             let hangs = Instant::now();
+            views.key(0, Key::BackTab, false);
             until(&views, &mut [], |_| has_sign(&views));
             assert!(hangs.elapsed() >= HANGS);
             until(&views, &mut [&mut server], |_| !has_sign(&views));
