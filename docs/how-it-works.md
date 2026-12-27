@@ -277,8 +277,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   come late. What is left out stays so in the app's next world if it is in that too, and what is new there is drawn.
   While the world goes somewhere by itself no step is taken, but in a flight of over 5 s.
   With room again for 5 s, all is back that is missing and that there is room for, by what the GPU saved as it went;
-  and what there seems to be none for is tried once a minute. After that comes sharpness. It waits longer each time that
-  this was too soon: up to 5 minutes for sharpness, and half a minute for all else.
+  and what there seems to be none for is tried, each once a minute and all together twice at the most. After that
+  comes sharpness. It waits longer each time that this was too soon: up to 5 minutes for sharpness, and half a
+  minute for all else.
   The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
   ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the

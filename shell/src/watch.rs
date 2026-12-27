@@ -218,9 +218,11 @@ impl Watch {
         let most = took[took.len() - 1 - took.len() / 10];
         let mut room = ROOM.checked_sub(most)?;
         let (soft, missing): (Vec<_>, Vec<_>) = self.left.iter().partition(|left| left.step.is_soft());
+        // What this world doesn't have comes after what one misses in it.
+        let (here, gone): (Vec<_>, Vec<_>) = missing.into_iter().partition(|left| gives.steps.contains(&left.step));
         let mut back = Vec::new();
         if since >= self.waits[1] {
-            for left in missing.iter().rev() {
+            for left in here.iter().rev().chain(gone.iter().rev()) {
                 if let Some(rest) = left.saved.and_then(|saved| room.checked_sub(saved)) {
                     room = rest;
                     back.push(left.step);
@@ -230,11 +232,10 @@ impl Watch {
                 left.saved.is_none() || now.saturating_sub(left.at) >= BELIEVED[usize::from(left.again)]
             };
             if back.is_empty() {
-                back.extend(missing.iter().find(unknown).map(|left| left.step));
+                back.extend(here.iter().chain(&gone).find(unknown).map(|left| left.step));
             }
         }
-        // What this world doesn't have is not missing.
-        if back.is_empty() && since >= self.waits[0] && missing.iter().all(|left| !gives.steps.contains(&left.step)) {
+        if back.is_empty() && since >= self.waits[0] && here.is_empty() {
             let softest = soft.last().filter(|left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room);
             back.extend(softest.map(|left| left.step));
         }
@@ -515,9 +516,15 @@ mod tests {
         row.2.steps = all(1);
         let back = row.goes(20.0, |_, _| Some(4.0));
         assert!(back[0].0 < 11_000 && row.0.left() == [Step::Thing(1)], "{back:?}");
+        // Nor for many of these, that saved a lot.
+        let mut row = Row::new(20);
+        assert_eq!(row.goes(6.0, |_, step| Some(93.0 - 4.0 * step as f32)).len(), 20);
+        row.2.steps = all(1);
+        row.goes(11.0, |_, _| Some(6.0));
+        assert!(!row.0.left().contains(&Step::Thing(0)), "{:?}", row.0.left());
     }
 
-    /// However the loads come, all things are back once there was room for them for a good minute, and none goes more often
+    /// However the loads come, each thing is back once there was room for it for a good minute, and none goes more often
     /// than twice in that time.
     #[test]
     fn what_fits_is_back_soon() {
@@ -534,7 +541,9 @@ mod tests {
                 steps.iter().map(|step| if step.is_soft() { 1.5 + 0.8 * any() } else { 1.5 * any() * any() }).collect();
             let (all, bare) = (costs.iter().sum::<f32>(), 6.0 + 4.0 * any());
             let mut row = Row::of(steps.clone());
-            let (mut load, mut ends, mut fits, mut goes) = (0.0, 0, 0, vec![0; steps.len()]);
+            let (mut load, mut ends) = (0.0, 0);
+            // Since when there is room for each, and how often it went.
+            let (mut fits, mut goes) = (vec![0; steps.len()], vec![0; steps.len()]);
             for nth in 0..20 * 60 * 60 {
                 if nth == ends {
                     // For frames, or for as long as half a minute; and in between as long nothing.
@@ -544,16 +553,15 @@ mod tests {
                 let before = row.0.left();
                 let left: f32 =
                     steps.iter().zip(&costs).filter(|(step, _)| before.contains(step)).map(|(_, cost)| cost).sum();
-                let took = bare + load + all - left + 0.3 * any();
-                row.goes(1.01 / 60.0, |_, _| Some(took));
+                let takes = bare + load + all - left;
+                let noise = 0.3 * any();
+                row.goes(1.01 / 60.0, |_, _| Some(takes + noise));
                 let now = row.0.left();
-                for (step, times) in steps.iter().zip(&mut goes) {
-                    *times += usize::from(now.contains(step) && !before.contains(step));
+                for (nth, step) in steps.iter().enumerate().filter(|(_, step)| !step.is_soft()) {
+                    goes[nth] += usize::from(now.contains(step) && !before.contains(step));
+                    fits[nth] = if now.contains(step) && takes + costs[nth] < 12.8 { fits[nth] + 1 } else { 0 };
+                    longest[0] = longest[0].max(fits[nth]);
                 }
-                // Since when there is room for all things.
-                let missing = now.iter().any(|step| !step.is_soft());
-                fits = if bare + load + all - costs[0] < 12.8 && missing { fits + 1 } else { 0 };
-                longest[0] = longest[0].max(fits);
             }
             longest[1] = longest[1].max(goes.into_iter().max().unwrap());
         }
