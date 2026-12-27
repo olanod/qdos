@@ -236,12 +236,12 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   to come back as that rests, which the app may be told too. The look and a press come to its buttons where they are on
   no panel, as the last frame had it; the press is dropped if that showed other buttons than there are now. One screen in
   a world shows such a view.
-  Where the world is on a plane of its own, at half the size, the thing with the view is as sharp as
-  the panels ([sharp.rs](../shell/src/gpu/sharp.rs)): it is left out there and drawn on their plane, and what is before
-  it is cut out of it. For that only those triangles of the others are drawn once more that may be before it. One that
-  fills more than a quarter of an eye's view is as coarse as the others, but for the view on it: it would take the
-  GPU too long. Where none is sharp for its view, those with pictures are: first those that are so already, then from
-  the largest on, as long as they take up no more than a third of it together.
+  Where the world is on a plane of its own, at half the size, the things with pictures are as sharp as the panels
+  ([sharp.rs](../shell/src/gpu/sharp.rs)): they are left out there and drawn on their plane, and what is before them is
+  cut out of them. For that only those triangles of the others are drawn once more that may be before them. First come
+  those that are so already, then from the largest on, as long as they take up no more than a third of an eye's view
+  together: more would take the GPU too long. Where none is, the thing with the view is, unless it fills more than a
+  quarter: then it is as coarse as the others, but for the view on it.
 - **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
   the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
   It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its

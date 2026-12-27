@@ -80,8 +80,8 @@ const SMALL: f32 = 0.17;
 /// 2 to 3 that a world leaves it, and longer the larger it is. Between the two it stays as it is, as what moves may go to
 /// and fro.
 const FILLS: [f32; 2] = [0.28, 0.25];
-/// The same of the things with pictures, all of them together. Three before the viewer took that GPU 1.5 ms more, of the 3
-/// that their world left it. How much of the view it can take is not tried yet.
+/// The same of the things with pictures, all of them together, which come before that one. In a room of an app 0.12 took
+/// that GPU 1.5 ms more and 0.345 2.6, with 11.5 for all of the frame: close to the most that it has.
 const PICTURES_FILL: [f32; 2] = [0.35, 0.3];
 /// How much of it any of them takes up at the least, and to become so: what is smaller is not what one looks at.
 const LOOKS: [f32; 2] = [0.01, 0.015];
@@ -938,9 +938,9 @@ impl World {
         if self.step.load(Ordering::Relaxed) < gives.sharp { lock(&self.sharp).clone() } else { Vec::new() }
     }
 
-    /// Finds which of its things are to be sharp to these `eyes`: that with the view, unless it looks small or
-    /// fills theirs; else others with pictures, first those that are so already and then from the largest on, each that
-    /// doesn't fill it with those before.
+    /// Finds which of its things are to be sharp to these `eyes`: those with pictures, first those that are so already and
+    /// then from the largest on, but none that looks small, and each that doesn't fill their view with those before; or
+    /// if there is none, that with the view, unless it looks small or fills theirs.
     pub(super) fn looks(&self, eyes: &[Eye]) {
         let (has_view, stands) = (lock(&self.small).as_ref().map(|small| small.node), lock(&self.stands));
         let mut sharp = lock(&self.sharp);
@@ -950,26 +950,27 @@ impl World {
             let covers = eyes.iter().filter_map(|eye| Covers::of(&eye.world_behind, &on.detail()?.pieces, &on.places));
             covers.map(|covers| covers.share()).fold(0.0, f32::max)
         };
-        let view = stands.iter().find(|on| Some(on.node) == has_view).filter(|on| {
-            let share = share(on);
-            share >= limit(LOOKS, on) && share <= limit(FILLS, on)
+        let filled = lock(&self.filled);
+        let others = filled.iter().map(|on| &stands[on.thing]).filter(|on| Some(on.node) != has_view);
+        let mut pictured: Vec<_> = others.map(|on| (share(on), on)).collect();
+        pictured.retain(|(share, on)| *share >= limit(LOOKS, on));
+        // Those that are so already first: of two alike, the largest may be another in each frame.
+        let was = |on: &Stands| sharp.contains(&on.node);
+        pictured.sort_by(|(a, one), (b, other)| was(other).cmp(&was(one)).then(b.total_cmp(a)));
+        let mut all = 0.0;
+        pictured.retain(|(share, on)| {
+            let fits = all + share <= limit(PICTURES_FILL, on);
+            all += if fits { *share } else { 0.0 };
+            fits
         });
-        let next = view.map(|on| vec![on.node]).unwrap_or_else(|| {
-            let filled = lock(&self.filled);
-            let others = filled.iter().map(|on| &stands[on.thing]).filter(|on| Some(on.node) != has_view);
-            let mut pictured: Vec<_> = others.map(|on| (share(on), on)).collect();
-            pictured.retain(|(share, on)| *share >= limit(LOOKS, on));
-            // Those that are so already first: of two alike, the largest may be another in each frame.
-            let was = |on: &Stands| sharp.contains(&on.node);
-            pictured.sort_by(|(a, one), (b, other)| was(other).cmp(&was(one)).then(b.total_cmp(a)));
-            let mut all = 0.0;
-            pictured.retain(|(share, on)| {
-                let fits = all + share <= limit(PICTURES_FILL, on);
-                all += if fits { *share } else { 0.0 };
-                fits
+        let mut next: Vec<_> = pictured.into_iter().map(|(_, on)| on.node).collect();
+        if next.is_empty() {
+            let view = stands.iter().find(|on| Some(on.node) == has_view).filter(|on| {
+                let share = share(on);
+                share >= limit(LOOKS, on) && share <= limit(FILLS, on)
             });
-            pictured.into_iter().map(|(_, on)| on.node).collect()
-        });
+            next.extend(view.map(|on| on.node));
+        }
         *sharp = next;
     }
 

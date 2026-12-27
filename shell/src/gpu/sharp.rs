@@ -1,6 +1,7 @@
-//! Where the world has a plane of its own, which is coarser than the panels', the thing whose screen shows a view is
-//! drawn on theirs, as sharp as they are, or else those with pictures. What is before one in the world is cut out of it
-//! there, so that the world shows: of the others, only the triangles that may be, as they are drawn once more for that.
+//! Where the world has a plane of its own, which is coarser than the panels', the things with pictures are drawn on
+//! theirs, as sharp as they are, or else the one whose screen shows a view. What is before one in the world is cut out
+//! of it there, so that the world shows: of the others, only the triangles that may be, as they are drawn once more for
+//! that.
 
 use std::ops::Range;
 
