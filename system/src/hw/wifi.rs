@@ -40,7 +40,7 @@ use wifi::{Answer, ELEMENTS_MAX, Name, Network, SYSTEM_FD, Security, SystemEnd};
 use wpa2::Address;
 
 use self::{
-    join::{Ended, Entrance, is_of_password, join},
+    join::{Ended, Entrance, is_of_password, is_silent, join},
     nl80211::{AccessPoint, Nl80211},
 };
 use super::{
@@ -73,7 +73,7 @@ const READ: Duration = Duration::from_secs(5);
 const ENTRIES_MAX: usize = 512;
 
 /// How many access points of each network that we know are tried after one look: anyone can take the
-/// name, and each takes up to 20 s to fail. No less than there are bands.
+/// name, and each takes up to 30 s to fail. No less than there are bands.
 const TRIES: usize = 3;
 
 /// After a connection at least this long, the waits between looks start over. A shorter one counts as
@@ -208,6 +208,8 @@ struct Choice {
     /// It hides its name.
     hidden: bool,
     answer: oneshot::Sender<Reply>,
+    /// Why each access point that was tried didn't let us in, by its key.
+    tried: Vec<((Address, u32), io::Error)>,
 }
 
 /// What requests have a connection end for.
@@ -276,7 +278,7 @@ impl Attendant {
                         .into_iter()
                         .filter(|heard| heard.network.name == chosen.name)
                         .partition(|heard| has_password(heard.network.security));
-                    match joinable.is_empty() {
+                    match joinable.is_empty() && chosen.tried.is_empty() {
                         true if only_wpa2.contains(&chosen.name) => chosen.failed(Failure::OnlyWpa2),
                         true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
                         false => (lasted, choice) = self.join_one(joinable, Some(chosen), &mut failed).await,
@@ -318,7 +320,8 @@ impl Attendant {
 
     /// Joins the first of the networks, those of `choice` if there is one, that keeps us for
     /// `SETTLED`. Returns once we are out of it, or a request ended any, with how long we were in it and
-    /// what the user chose instead. The time is zero if all were shorter and ended by themselves.
+    /// what the user chose instead. The time is zero if all were shorter and ended by themselves. If some
+    /// didn't answer, the `choice` itself is returned, once: after another look those alone are tried again.
     async fn join_one(
         &mut self,
         mut heard: Vec<Heard>,
@@ -326,8 +329,11 @@ impl Attendant {
         failed: &mut Failed,
     ) -> (Duration, Option<Choice>) {
         failed.retain(|key, _| heard.iter().any(|heard| heard.access_point.key() == *key));
+        let tried_before = choice.as_ref().is_some_and(|choice| !choice.tried.is_empty());
+        if tried_before {
+            heard.retain(|heard| choice.iter().any(|choice| choice.was_silent(heard.access_point.key())));
+        }
         in_order(&mut heard, failed);
-        let mut whys = Vec::new();
         let mut once_wpa3 = None;
         for Heard { network, wpa2_too, access_point } in heard {
             if network.security == Security::Wpa2 && once_wpa3.as_ref() == Some(&network.name) {
@@ -339,7 +345,9 @@ impl Attendant {
                 if after.is_zero() {
                     let too = if wpa2_too { "; it has WPA2 too, which isn't tried" } else { "" };
                     warn!("{}: a known network is not joined: {why}{too}", self.info.name);
-                    whys.push(why);
+                    if let Some(choice) = &mut choice {
+                        choice.failed_at(access_point.key(), why);
+                    }
                     break next;
                 }
                 warn!("{}: out of the network after {} s: {why}", self.info.name, after.as_secs());
@@ -374,9 +382,14 @@ impl Attendant {
             }
             failed.insert(access_point.key(), Instant::now());
         }
-        if let Some(choice) = choice {
-            choice.failed(likeliest(&whys));
+        let Some(choice) = choice else { return (Duration::ZERO, None) };
+        // They may only have been slow, and nothing tries later what the user chose. The kernel forgets one that
+        // doesn't answer, so it has to be heard anew.
+        if !tried_before && choice.tried.iter().any(|(_, why)| is_silent(why)) {
+            return (Duration::ZERO, Some(choice));
         }
+        let why = likeliest(choice.tried.iter().map(|(_, why)| why));
+        choice.failed(why);
         (Duration::ZERO, None)
     }
 
@@ -446,7 +459,7 @@ impl Attendant {
         match request {
             Request::List => _ = tokio::spawn(list(self.info.clone(), self.radio.clone(), answer)),
             Request::Join { name, password, hidden } => {
-                let choice = Choice { name, password, hidden, answer };
+                let choice = Choice { name, password, hidden, answer, tried: Vec::new() };
                 // Before we leave the network that we are in.
                 match known().await {
                     Err(e) => choice.failed(failure(&e)),
@@ -469,6 +482,18 @@ impl Attendant {
 }
 
 impl Choice {
+    /// The access point of this `key` was tried, perhaps not for the first time.
+    fn failed_at(&mut self, key: (Address, u32), why: io::Error) {
+        match self.tried.iter_mut().find(|(tried, _)| *tried == key) {
+            Some((_, before)) => *before = why,
+            None => self.tried.push((key, why)),
+        }
+    }
+
+    fn was_silent(&self, key: (Address, u32)) -> bool {
+        self.tried.iter().any(|(tried, why)| *tried == key && is_silent(why))
+    }
+
     fn failed(self, why: Failure) {
         let _ = self.answer.send(Reply::Wifi(why));
     }
@@ -685,13 +710,13 @@ fn band(frequency: u32) -> u8 {
 /// Why none of the access points that were tried has let us in, by what each did, the strongest first. The password is
 /// the likeliest reason if that one shows it, or at least half do. A weak one may be silent for being far away, and
 /// one of several may be another's, or have lost our answer.
-fn likeliest(whys: &[io::Error]) -> Failure {
+fn likeliest<'a>(whys: impl IntoIterator<Item = &'a io::Error>) -> Failure {
     // Not those with WPA3, if the radio can't do it, or not as we do: they weren't asked.
-    let asked: Vec<_> = whys.iter().filter(|why| why.kind() != ErrorKind::Unsupported).collect();
+    let (asked, not_asked): (Vec<_>, Vec<_>) = whys.into_iter().partition(|why| why.kind() != ErrorKind::Unsupported);
     let shown = asked.iter().filter(|why| is_of_password(why)).count();
     match asked.first() {
         Some(strongest) if is_of_password(strongest) || shown * 2 >= asked.len() => Failure::WrongPassword,
-        None if !whys.is_empty() => Failure::Unsupported,
+        None if !not_asked.is_empty() => Failure::Unsupported,
         _ => Failure::NoAnswer,
     }
 }
@@ -922,7 +947,8 @@ mod tests {
     /// A choice of the network `name`, and where its answer comes.
     fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
         let (answer, answered) = oneshot::channel();
-        (Choice { name: Name::try_from(name.as_bytes().to_vec()).unwrap(), password: None, hidden: false, answer }, answered)
+        let name = Name::try_from(name.as_bytes().to_vec()).unwrap();
+        (Choice { name, password: None, hidden: false, answer, tried: Vec::new() }, answered)
     }
 
     /// Whichever comes first: to join another network and to forget the one that we are in are both
