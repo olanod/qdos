@@ -618,6 +618,31 @@ fn wifi_joins_no_wpa2_after_wpa3() {
     }
 }
 
+/// An access point that doesn't answer is tried once more if the user chose its network, after another look: it is
+/// slow here. The impostor, which refused the password, gets nothing more to test it on.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn wifi_waits_for_a_slow_access_point() {
+    for (boot, word) in ["", "wpa=3"].into_iter().enumerate() {
+        let words = format!("rdinit=/apps/granted qd.user-test=granted:slow slow=1 {word}");
+        let mut vm = boot_two_apps(&format!("wifi_waits_for_a_slow_access_point_{boot}"), &words, &[]);
+        let wanted = [
+            "wlan0: a known network is not joined: the access point does not answer",
+            "wlan0: joined a known network",
+            "granted: got: reply 3: Ok",
+        ];
+        if vm.booted() {
+            vm.wait_until(Duration::from_secs(120), |log| log.contains("granted: got: reply 3: "));
+            vm.end("ctrl-alt-delete");
+        }
+        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+        vm.check(&wanted, &[]);
+        let log = vm.log();
+        assert!(log.matches("as with a wrong password").count() <= 1, "the impostor was asked again");
+        assert_no_password(&log);
+    }
+}
+
 /// The log has neither the network's password nor the first bytes of the key made of it.
 fn assert_no_password(log: &str) {
     for secret in [&b"only for tests"[..], &[0xfc, 0xdf, 0x92, 0x70, 0xe7, 0xa2, 0x81, 0xc5]] {

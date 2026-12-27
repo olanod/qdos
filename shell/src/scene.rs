@@ -12,8 +12,8 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! a small reticle on the head, which turns with it, as far as what it is on; and last the
-//! marker that the microphone is open, there too. These two show over everything.
+//! a small reticle on the head, which turns with it, as far as what it is on; and last, there too,
+//! that the battery is nearly empty, and the marker that the microphone is open. These show over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -32,7 +32,7 @@ use std::{
 use glasses::{NECK, Quat};
 use panels::{
     CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Pictured, Pill, Quad, RIM, RING, Raised, Rect, Role, SWAY,
-    SWING, TURN, Target, Uv, Way,
+    SWING, Swipe, TURN, Target, Uv, Way,
 };
 use s4_conduit::{
     panel,
@@ -152,8 +152,8 @@ pub(crate) const PAD: Viewport = {
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
-/// is behind that, the reticle, and the microphone's marker. About 305,500, 7.3 MB of each display buffer's
-/// vertex buffer, which the eyes share.
+/// is behind that, the reticle, and the markers of the microphone and the battery. About 305,900, 7.3 MB of each
+/// display buffer's vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)
         + panels::max_quads(PAD)
@@ -161,7 +161,7 @@ pub(crate) const MAX_VERTICES: usize = 6
         + CHROME_QUADS
         + panels::max_quads(MOST)
         + 3
-        + MARKER_QUADS);
+        + 2 * MARKER_QUADS);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
@@ -177,6 +177,9 @@ const HAIR: f32 = 0.2;
 /// that before a panel at the top (`marker_at`): about 9°, clear of what the reticle is on, and within the
 /// picture.
 pub(crate) const MARKER_UP: f32 = 410.0;
+/// How far below where the head faces it says that the battery is nearly empty, in the same: 7°, in the lower third of
+/// the picture, and above the microphone's marker if that is below too.
+const BATTERY_DOWN: f32 = 330.0;
 /// How much nearer to white the face is of what is pressed down.
 const LIGHT: f32 = 0.35;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
@@ -432,6 +435,8 @@ pub struct Level {
     pub surfaces: Vec<(Rect, f32)>,
     /// Where what goes across in it shows, on the panel, and whether it has more to its left and to its right.
     pub across: Vec<(Rect, [bool; 2])>,
+    /// Where the app is told of swipes, and of which.
+    pub swipes: Vec<(Rect, Vec<Swipe>)>,
     /// How it goes counter to the head, if it does.
     pub(crate) counter: Option<Counter>,
 }
@@ -454,6 +459,7 @@ impl Level {
             pictures: Vec::new(),
             rounds: Vec::new(),
             across: Vec::new(),
+            swipes: Vec::new(),
             counter: None,
         }
     }
@@ -484,7 +490,9 @@ impl Level {
         let pictures = level.pictures.iter().map(|pictured| (pictured.clone(), None)).collect();
         let pills = level.pills.iter().map(|pill| (pill.clone(), true, Went::default())).collect();
         let (rounds, across) = (level.rounds.clone(), level.across().collect());
-        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, ..Level::empty(panel, size) }
+        let swipes = level.swipes().map(|(rect, swipes)| (rect, swipes.to_vec())).collect();
+        let empty = Level::empty(panel, size);
+        Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, swipes, ..empty }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -785,6 +793,17 @@ impl Shown {
         self.levels.iter().flat_map(|level| &level.across).any(|&(rect, has)| more(has) && within(rect, at))
     }
 
+    /// Whether the app is told of this `swipe` where it begins `at` this point of its panel. One sideways is never for
+    /// what something that goes across is in: it is for that alone, also at its end or as all of it shows, so that it
+    /// does the same wherever that is by then.
+    pub fn is_swiped(&self, at: [f32; 2], swipe: Swipe) -> bool {
+        let is_on = |level: &&Level| level.surfaces.iter().any(|(rect, _)| within(*rect, at));
+        let Some(level) = self.levels.iter().rev().find(is_on) else { return false };
+        let is_sideways = matches!(swipe, Swipe::Left | Swipe::Right);
+        let goes_across = is_sideways && level.across.iter().any(|(rect, _)| within(*rect, at));
+        !goes_across && level.swipes.iter().any(|(rect, of)| within(*rect, at) && of.contains(&swipe))
+    }
+
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels
     /// between the eyes.
     fn height(&self, aim: Aim) -> f32 {
@@ -880,6 +899,8 @@ pub struct Scene<'a> {
     /// What says that the microphone is open, if anything is to; and how far its middle is right of
     /// where the head faces, and above it, in the pixels of the panel faced.
     pub marker: Option<(Marker, [f32; 2])>,
+    /// Whether it says that the battery is nearly empty.
+    pub is_battery_empty: bool,
 }
 
 /// How who looks into a window leans.
@@ -1017,6 +1038,7 @@ impl<'a> Scene<'a> {
             background: DARK,
             reticle: Some(FAR),
             marker: None,
+            is_battery_empty: false,
         }
     }
 }
@@ -1054,8 +1076,10 @@ impl Scene<'_> {
             let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
             RETICLE.iter().map(placed).collect()
         });
-        let marker = self.marker.map(|(marker, middle)| before(&marker.ink(), middle).into());
-        let parts: Vec<_> = reticle.into_iter().chain(marker).collect();
+        let battery = self.is_battery_empty.then_some((Marker::BatteryEmpty, [0.0, -BATTERY_DOWN]));
+        let markers = battery.into_iter().chain(self.marker);
+        let markers = markers.map(|(marker, middle)| before(&marker.ink(), middle).into());
+        let parts: Vec<_> = reticle.into_iter().chain(markers).collect();
         if !parts.is_empty() {
             runs.push(Run { kind: Kind::Ink, on_head: true, over_boxes: false, parts });
         }
@@ -2236,6 +2260,23 @@ pub(crate) mod tests {
             let ahead = [0.0, 0.0, panel.top_left[2]];
             let faced = looking(Quat::IDENTITY).eyes(STEREO).into_iter().map(|eye| shown(&eye.world, ahead).0[0]);
             assert!(middles.zip(faced).all(|(marker, panel)| (marker - panel).abs() < 1e-3));
+        }
+    }
+
+    /// That the battery is nearly empty shows over all there is too, in the lower third of what each eye sees, and not
+    /// over the microphone's marker.
+    #[test]
+    fn that_the_battery_is_empty_shows_in_the_lower_third() {
+        let marker = Some((Marker::Opens, [0.0, -MARKER_UP]));
+        let scene = Scene { marker, is_battery_empty: true, ..looking(Quat::IDENTITY) };
+        let last = scene.runs().pop().unwrap();
+        let [_, battery, marker] = &last.parts[..] else { panic!("{} parts", last.parts.len()) };
+        for eye in scene.eyes(STEREO) {
+            let ups = |part: &[Vertex]| Vec::from_iter(part.iter().map(|vertex| shown(&eye.on_head, vertex.at).0[1]));
+            let (battery, marker) = (ups(battery), ups(marker));
+            let highest = battery.iter().copied().fold(f32::MIN, f32::max);
+            let lowest = battery.into_iter().fold(f32::MAX, f32::min);
+            assert!(highest < -1.0 / 3.0 && marker.into_iter().all(|up| up < lowest), "{highest} to {lowest}");
         }
     }
 

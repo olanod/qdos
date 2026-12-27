@@ -59,6 +59,7 @@ pub use client::{CONNECTION_FD, Error, System};
 pub use conduits;
 
 pub mod apps;
+pub mod battery;
 mod client;
 pub mod display;
 pub mod files;
@@ -72,7 +73,7 @@ pub mod system;
 pub mod tokio;
 pub mod wifi;
 
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -246,6 +247,7 @@ pub enum Event {
     Sound(sound::Event),
     Wifi(wifi::Event),
     Apps(apps::Event),
+    Battery(battery::Event),
 }
 
 macro_rules! from {
@@ -259,7 +261,7 @@ macro_rules! from {
 }
 from! {
     System: system, Storage: storage, Network: network, Display: display,
-    Glasses: glasses, Input: input, Sound: sound, Wifi: wifi, Apps: apps
+    Glasses: glasses, Input: input, Sound: sound, Wifi: wifi, Apps: apps, Battery: battery
 }
 
 #[cfg(test)]

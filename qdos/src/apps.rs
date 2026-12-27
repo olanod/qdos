@@ -165,7 +165,8 @@ pub enum Grant {
     Display,
     /// The input events, and a descriptor of each device ([`Update::Input`](crate::Update::Input)).
     Input,
-    /// Shutdown and Reboot: without it they are `Refused`.
+    /// Shutdown and Reboot: without it they are `Refused`. The app is also told how the battery is
+    /// ([`battery::Event`](crate::battery::Event)).
     Power,
     /// The system's network. An app without it has a network namespace of its own, with
     /// nothing in it but a loopback interface that is down: it has no address, and reaches

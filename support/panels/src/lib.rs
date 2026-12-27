@@ -21,7 +21,7 @@ pub use kept::Kept;
 pub use keys::Key;
 pub use kinds::{System, opens_main_menu};
 pub use layout::{GOES, Holds, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
-pub use press::{Part, Target, Way};
+pub use press::{Part, Swipe, Target, Way};
 pub use role::Role;
 pub use typing::{Said, Written};
 pub use view::{Level, MARGIN, Moving, Pictured, Pill, Raised, View};

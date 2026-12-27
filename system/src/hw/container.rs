@@ -3,6 +3,7 @@ use crate::{
     bus::Bus,
     network::{Iface, read_iface},
 };
+use qdos::Power;
 use std::os::fd::OwnedFd;
 use tokio::{
     fs, io,
@@ -15,7 +16,11 @@ pub struct Devices {
     net: mpsc::Sender<Iface>,
 }
 
-pub async fn start(_bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
+pub async fn start(
+    _bus: Bus,
+    net: mpsc::Sender<Iface>,
+    _power: mpsc::Sender<Power>,
+) -> io::Result<(Devices, Option<companion::Companion>)> {
     Ok((Devices { net }, None))
 }
 

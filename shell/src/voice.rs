@@ -50,7 +50,7 @@ use speech::{
     speaker::{self, Said, Utterance},
 };
 
-use crate::{speaker::Speaker, views::NOTICE};
+use crate::{menu::BATTERY_EMPTY, speaker::Speaker, views::NOTICE};
 
 /// What the process that hears sent is read this often, and so many messages of it at once; and the
 /// view that the user speaks in looks as often what came of it.
@@ -244,7 +244,7 @@ pub enum Why {
     Full,
 }
 
-/// What the shell shows of a dictation.
+/// What the shell shows over all else: of a dictation, and as the battery is nearly empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
     /// The microphone is about to open, or did.
@@ -260,6 +260,7 @@ pub enum Marker {
         then: bool,
     },
     Says(Why),
+    BatteryEmpty,
 }
 
 /// The two letters of the `language`.
@@ -592,6 +593,7 @@ impl Marker {
             Marker::Writes { then: false } => ("Writing…".into(), false),
             Marker::Writes { then: true } => ("Writing… then listening".into(), false),
             Marker::Says(why) => (why.text().into(), false),
+            Marker::BatteryEmpty => (BATTERY_EMPTY.into(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
         let bar = if matches!(self, Marker::Listens { .. }) { GAP + BAR[0] } else { 0.0 };
@@ -608,7 +610,7 @@ impl Marker {
             let rect = [[left, -ICON / 2.0], [left + ICON, ICON / 2.0]];
             ink.push(Quad { rect, slant: [0.0; 2], uv: Icon::Microphone.uv(), color: Role::Accent.color() });
         }
-        let role = if open { Role::Text } else { Role::Muted };
+        let role = if open || self == Marker::BatteryEmpty { Role::Text } else { Role::Muted };
         ink.extend(panels::quads(&says, NOTICE, [left + picture, top], role.color()));
         if let Marker::Listens { level, .. } = self {
             let [long, thick] = BAR;
@@ -784,6 +786,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
         // If it fails there may be nothing to read yet, which is seen below.
         let _ = poll(&mut [PollFd::new(conduit, PollFlags::IN), PollFd::new(timer, PollFlags::IN)], None);
         let Some(voice) = state.upgrade().map(Voice) else { return };
+        let mut has_news = false;
         for sent in (0..AT_ONCE).map(|_| conduit.try_recv()) {
             let mut state = voice.lock();
             // Another may have taken its place, and is not to be mistaken for it.
@@ -799,6 +802,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
                 // That message alone is none.
                 _ => {}
             }
+            has_news = true;
         }
         // The time is over, unless it has answered. What it said by now is taken.
         if read_fd(timer, &mut [0; 8]).is_ok() {
@@ -809,7 +813,9 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
         }
         // Not kept while it waits: the last of the shell's ends it.
         drop(voice);
-        wakes();
+        if has_news {
+            wakes();
+        }
         thread::sleep(READS);
     }
 }
@@ -957,7 +963,7 @@ pub(crate) mod tests {
             .into_iter()
             .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 80, hint }));
         let writes = [false, true].map(|then| Marker::Writes { then });
-        [Marker::Opens].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
+        [Marker::Opens, Marker::BatteryEmpty].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
     }
 
     /// As it shows at a level of 90.
@@ -1481,7 +1487,9 @@ pub(crate) mod tests {
         played.dictation.as_ref().unwrap().finish();
         assert!(matches!(played.ear.asked(), Ok(ToVoice::Finish { .. })));
         played.ear.hears(Heard::Closed);
+        played.woken.recv_timeout(SOON).unwrap();
         thread::sleep(CLOSES + 3 * READS);
+        assert!(played.woken.try_recv().is_err(), "the shell is woken by what is new, not by the time");
         assert_eq!(played.marker(), Some(Marker::Writes { then: false }));
         // Its time is its own, not that of the last.
         played.ear.hears(Heard::Ended(Ok(())));

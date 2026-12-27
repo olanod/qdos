@@ -51,8 +51,8 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it; `network`, described above, with which an app can also ask the
-  kernel which Wi-Fi networks were heard, and so learn where the device is;
+  which are `Refused` without it, and how the battery is ("The battery"); `network`, described
+  above, with which an app can also ask the kernel which Wi-Fi networks were heard, and so learn where the device is;
   `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
@@ -301,8 +301,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn after them, at the nearest depth, and last the marker that the
-  microphone is open, if it shows: over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last, over everything, the
+  markers that the battery is nearly empty and that the microphone is open, if they show. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -461,7 +461,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
   opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
   key and select is for the menu. There the user joins a Wi-Fi network, sets how loud each sound card is or mutes
-  them all, mutes the microphone, and restarts the device or switches it off, which take a second press. A keyboard's
+  them all, mutes the microphone, sees how the battery is ("The battery"), if there is one, and restarts the device or
+  switches it off, which take a second press. A keyboard's
   or a headset's keys for the sound set the glasses' card, or else the first, also while the menu is closed. An app
   can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
@@ -469,10 +470,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, or a tab
   at the edge of that menu with the sign alone, which the shell draws, and a press
   there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
-  app says opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the
-  user for 2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a
-  place showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
-  sound is muted, until the user opens the shell's menu.
+  app says opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once
+  the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such place shows 2 s later,
+  until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
+  dot once there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
@@ -583,7 +584,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the markers. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -607,7 +608,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  what is under it goes along, or its app is told of the swipe, if it asks for that there
+  (`panel::swiped`); and a field that it presses has keys on the screen. While it stays another
   may press too, as two thumbs type. A phone has the finger feel what goes down under it, if its
   user wants that; and its own keyboard comes there in place of the keys, and the view keeps clear of it
   ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
@@ -856,6 +858,24 @@ An update bundle is one file, read from the start of a disk:
   speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
   untested remedy), so a trial under load can be lost.
 
+## The battery
+
+A board can be on a PiSugar 3, whose place its device tree names (`pisugar,pisugar3`), on the A7Z the header's I2C
+bus. The system only reads it, every 15 s, and tells the apps granted `power` that it is on the charger, or about how
+many percent of the time that a full one lasts are left, in tens, and whether that is low. That goes by the voltage, by
+a table from one run of one battery, as the PiSugar's own percentage falls much faster at the end
+([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after a minute,
+and that it is low or on the charger within one; how much is left goes by 4 minutes. Once it is low it is read every
+5 s, as the voltage falls ever faster then. If four looks in a row fail there is no battery, and it is asked once a
+minute from then on. The kernel writes each error of the bus to the console.
+
+At 3450 mV the battery is nearly empty. The system tells so, the shell says it over any app, by the sign of its menu and
+in the lower third of the picture, wherever the head turns, and half a minute later the system stops as for a Shutdown,
+unless a charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the
+battery lasts from there under load wasn't tried. The PiSugar's output stays on, as nothing is written to it: to start
+the device again the user switches the PiSugar off and on. One whose output is off doesn't feed the board, and counts as
+none.
+
 ## The network
 
 Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
@@ -903,7 +923,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and the next access point is tried; after the last one it listens again. A connection after
 such a quick return that lasts less than a minute is given up in the same way, as an access point may
 keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over.
+start over. While the user waits to get into the network that they chose, the access points that don't
+answer are tried once more, after another look: they may only have been slow, and the choice is not tried
+again by itself, as the password is kept only once one has let us in.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
 is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
 A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a

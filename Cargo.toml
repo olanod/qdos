@@ -24,6 +24,7 @@ members = [
   "support/panels",
   "support/portal",
   "support/pinned",
+  "support/pisugar",
   "support/pulse",
   "support/sntp",
   "support/spatial",

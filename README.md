@@ -51,6 +51,7 @@ resolver 3).
   ROM's flashing protocol), `tty`,
   `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
   `pinned` (files that are known by their hash), `sntp` (asking a server for the time),
+  `pisugar` (how the battery is),
   `speech` (what the shell and the processes that hear and speak say to each other),
   `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers), `pulse` (a
   desktop's microphone and speakers, from its sound server).
