@@ -307,8 +307,8 @@ impl Page {
             battery::Event::Empty => view::text("Empty, switches off soon"),
             battery::Event::Gone => return None,
         };
-        let row = view::row().align(CrossAlign::Center).child(view::text("Battery").grow(1.0)).child(says);
-        Some(row.build())
+        let label = view::text("Battery").icon(Icon::Battery).grow(1.0);
+        Some(view::row().align(CrossAlign::Center).child(label).child(says).build())
     }
 
     /// What is so, as its sign says it.
