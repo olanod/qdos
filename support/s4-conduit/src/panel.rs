@@ -146,7 +146,7 @@ pub fn system<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// Has a press of this `button` open the app's main menu, which has the [place](system) for the shell's own: the app is
 /// told this `message`. While the button shows on the panel that the user faces, the shell leaves out its own sign, and
 /// has a dot on the button as something of the system's needs notice. If no place shows within 2 s of a press, its sign
-/// is back until one does.
+/// is back until one does; the first press after a place showed doesn't count, as it may close the menu.
 pub fn main_menu<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, BuildError> {
     button.into().command(Command::new(MAIN_MENU, "Menu", message)?)?.invoke(MAIN_MENU)
 }
