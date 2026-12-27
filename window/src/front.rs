@@ -926,14 +926,14 @@ pub(crate) mod tests {
                 _ => view::list(rows, std::convert::identity).build(),
             };
             s4_rui::View::new(match self.place.map(|place| stands(place).unwrap()) {
-                // With nothing in the last two lines, and something open over it after the second row.
+                // With nothing in the last two lines, and something open over it after the second row; then a toast.
                 Some(stands) if self.place == Some(Place::Bottom) => {
                     let rows = (0..4).map(|row| ListItem::new(format!("row {row}"))).collect();
                     let rows = view::list(rows, std::convert::identity);
-                    let rows = if self.pressed.last() == Some(&1) {
-                        view::popover(rows).content(view::text("Moss")).on_dismiss(8).build()
-                    } else {
-                        rows.build()
+                    let rows = match self.pressed.last() {
+                        Some(1) => view::popover(rows).content(view::text("Moss")).on_dismiss(8).build(),
+                        Some(8) => view::column().child(rows).child(view::toast(view::text("It is gone."))).build(),
+                        _ => rows.build(),
                     };
                     view::column().child(view::column().grow(1.0)).child(rows).child(stands).build()
                 }
@@ -1448,8 +1448,9 @@ pub(crate) mod tests {
             front.release();
             until(&mut front, &woken, |front| front.is_open() != is_beside);
         }
+        assert!(front.open[0].as_ref().unwrap().levels.len() > 1);
         front.press();
-        assert!(front.pulls, "with nothing open it turns the ring");
+        assert!(front.pulls, "a toast stays, and the click turns the ring");
     }
 
     /// An app that wants to be at the side is clicked there, and below once the window is high, in

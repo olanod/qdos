@@ -353,10 +353,20 @@ impl Layout {
         if kept.holds_line() || kept.any_opened() {
             return None;
         }
-        let mut live = self.live(&self.stands(kept).0).into_iter().rev().map(|(_, item)| item);
-        let popover = live.find(|item| item.over == Some(Over::Beside(While::There)))?.node?;
+        let popover = self.popover(kept)?;
         let press = Press::new(popover, Part::Whole, Does::Dismiss);
         press.event(None).filter(|_| !view.is_on(popover, at))
+    }
+
+    /// Whether a press beside all that shows closes anything: what the view itself has open, or a popover.
+    pub fn closes(&self, kept: &Kept) -> bool {
+        !kept.holds_line() && (kept.any_opened() || self.popover(kept).is_some())
+    }
+
+    /// The popover that a press beside it takes away: the last that shows and can be pressed.
+    fn popover(&self, kept: &Kept) -> Option<NodeId> {
+        let mut live = self.live(&self.stands(kept).0).into_iter().rev().map(|(_, item)| item);
+        live.find(|item| item.over == Some(Over::Beside(While::There)))?.node
     }
 
     /// Whether an Escape does anything: whether there is something to end, to close or to go back from.

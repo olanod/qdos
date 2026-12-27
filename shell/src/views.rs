@@ -2816,6 +2816,7 @@ impl Viewer {
                     place: self.place,
                     holds_line: self.kept.holds_line(),
                     goes_back: !ended && layout.goes_back(view, &self.kept),
+                    closes: !ended && layout.closes(&self.kept),
                     has_main_menu: !ended && self.has_system && view.has_main_menu(),
                     room: room.filter(|_| !ended),
                 }
