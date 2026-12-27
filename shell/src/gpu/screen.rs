@@ -310,7 +310,7 @@ impl Opening {
     }
 
     /// Where who looks from a place in the world this way, as long as 1, looks on the view, and how far away that is;
-    /// if they look through the opening, and it shows.
+    /// if they look through the opening, and it shows. Beside the view, which lies deeper, that is its nearest pixel.
     pub fn looked_on(&self, [from, towards]: [[f32; 3]; 2]) -> Option<(Looked, f32)> {
         let eye = self.within(from);
         let ahead = self.within(array::from_fn(|n| from[n] + towards[n]));
@@ -324,8 +324,8 @@ impl Opening {
         let is_in = way[2] < 0.0 && self.shows(eye) > 0.5 && beyond[0].hypot(beyond[1]) <= self.radius;
         let room = self.small.glass.room();
         let ([x, y], far) = to(-RADIUS);
-        let middle = [room.pixel_width, room.pixel_height].map(|side| side as f32 / 2.0);
-        let at = [middle[0] + x / PIXEL, middle[1] - y / PIXEL];
+        let on = |side: u32, by: f32| (side as f32 / 2.0 + by / PIXEL).clamp(0.0, side as f32 - 1.0);
+        let at = [on(room.pixel_width, x), on(room.pixel_height, -y)];
         is_in.then_some((Looked { at, nth: self.small.nth }, far))
     }
 
@@ -564,6 +564,32 @@ pub(crate) mod tests {
         );
         for past in [[right + 0.01, 0.0], [0.0, up + 0.01], [right - 0.02, up - 0.02]] {
             assert_eq!(looks(&opening, 1.5, past), None);
+        }
+    }
+
+    /// Who looks through the opening is always on the view, also from the side, where they see past its edge: on what is
+    /// nearest there, as the one of two buttons that is at their height.
+    #[test]
+    fn no_look_through_the_opening_misses_the_view() {
+        let room = glass().room();
+        let buttons = view::column().gap(0.0).button("Water", 1).button("Sow", 2);
+        let root = Box::new(View::new(buttons).into_protocol());
+        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+        let page = Layout::new(&document, room).clear().draw(&mut Kept::default());
+        let &(first, Some([[_, top], [_, bottom]])) = &page.targets()[0] else { panic!() };
+        let up = (room.pixel_height as f32 / 2.0 - (top + bottom) / 2.0) * glass().pixel();
+        for turned in [-0.9f32, 0.0, 0.9] {
+            let (opening, (sin, cos)) = (opening(1.5, turned), turned.sin_cos());
+            let mut edges = [f32::MAX, f32::MIN];
+            for n in -100..=100 {
+                let across = 0.6 * n as f32 / 100.0;
+                // Along the screen, as it is turned.
+                let Some(([x, y], _)) = looks(&opening, 1.5 + across * sin, [across * cos, up]) else { continue };
+                assert!((0.0..room.pixel_width as f32).contains(&x) && (0.0..room.pixel_height as f32).contains(&y));
+                assert_eq!(page.target([x, y]), Some(first), "{turned}: {x} {y}");
+                edges = [edges[0].min(x), edges[1].max(x)];
+            }
+            assert!(edges[0] < 10.0 && edges[1] > room.pixel_width as f32 - 10.0, "{turned}: {edges:?}");
         }
     }
 
