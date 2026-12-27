@@ -205,14 +205,17 @@ fn talk(sys: &System) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        Some(Test::Unready | Test::Hang | Test::Wifi | Test::Hidden | Test::OnlyWpa2 | Test::Loudness | Test::Unmute) | None => {}
+        Some(
+            Test::Unready | Test::Hang | Test::Wifi | Test::Hidden | Test::OnlyWpa2 | Test::Slow | Test::Loudness | Test::Unmute,
+        )
+        | None => {}
     }
     let at_ready = match test {
         Some(Test::Exit) => AtReady::Exit(0),
         Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         Some(Test::Hang) => AtReady::Hang,
-        Some(Test::Wifi | Test::Hidden | Test::OnlyWpa2) => AtReady::Choose,
+        Some(Test::Wifi | Test::Hidden | Test::OnlyWpa2 | Test::Slow) => AtReady::Choose,
         Some(Test::Loudness) => AtReady::SetLoudness,
         Some(Test::Unmute) => AtReady::Unmute,
         _ => AtReady::Say,
@@ -223,6 +226,7 @@ fn talk(sys: &System) {
         // One less, as `ready` counts too then.
         Some(Test::Hidden) => HIDDEN - 1,
         Some(Test::OnlyWpa2) => ONLY_WPA2 - 1,
+        Some(Test::Slow) => SLOW - 1,
         _ => 0,
     };
     let mut given = Given { chosen, ..Given::default() };
@@ -274,9 +278,10 @@ struct Given {
 
 const HIDDEN: usize = 20;
 const ONLY_WPA2: usize = 40;
+const SLOW: usize = 60;
 
 /// The requests about Wi-Fi after so many were answered. Those of `Test::Hidden` begin at `HIDDEN`,
-/// and those of `Test::OnlyWpa2` at `ONLY_WPA2`.
+/// those of `Test::OnlyWpa2` at `ONLY_WPA2`, and those of `Test::Slow` at `SLOW`.
 fn choose(answered: usize) -> Vec<wifi::Request> {
     let join_one = |name: &str, password: Option<&str>, hidden| {
         let name = name.as_bytes().to_vec().try_into().unwrap();
@@ -301,6 +306,9 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         46 => vec![join(NETWORK, Some("a wrong one"))],
         47 => vec![forget],
         48 => vec![join(NETWORK, Some(PASSWORD))],
+        // For as long as the access point takes to open.
+        SLOW..63 => vec![wifi::Request::List],
+        63 => vec![join(NETWORK, Some(PASSWORD))],
         _ => vec![],
     }
 }
@@ -722,6 +730,8 @@ enum Test {
     Hidden,
     /// Joins one that had WPA3 before, and has only WPA2 now.
     OnlyWpa2,
+    /// Joins one whose access point is slow to answer.
+    Slow,
     /// Makes a card louder, and one that isn't there, and mutes all.
     Loudness,
     /// Mutes no more once a card is there.
@@ -751,6 +761,7 @@ impl Test {
             "wifi" => Test::Wifi,
             "hidden" => Test::Hidden,
             "only-wpa2" => Test::OnlyWpa2,
+            "slow" => Test::Slow,
             "loudness" => Test::Loudness,
             "unmute" => Test::Unmute,
             word => {
@@ -935,7 +946,8 @@ fn first() -> std::io::Error {
 /// alone it forgets the system then without a word, and with the second lease somebody else says
 /// goodbye in its name. With `moves` on the kernel command line it sends the system away with the
 /// second lease, and has another network behind it then. Until it does it announces an IPv6 router
-/// with each lease.
+/// with each lease. With `slow` there the access point answers nothing until the system has given it up
+/// once.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
@@ -944,6 +956,9 @@ fn open_access_point() -> std::io::Result<()> {
         open("/high.conf")?;
     }
     let ((mut server, mut lines), mut access_point) = (serve_addresses(0)?, open("/access-point.conf")?);
+    if std::env::var_os("slow").is_some() {
+        answer_late(&access_point)?;
+    }
     let moves = std::env::var_os("moves").is_some();
     let away = if moves { 2 } else { 7 };
     let proves = std::env::var("wpa").is_ok_and(|wpa| wpa == "3");
@@ -991,6 +1006,26 @@ fn open_access_point() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Stops the `access_point` until the system finds that it does not answer. The kernel says for it meanwhile that it
+/// is there.
+fn answer_late(access_point: &Child) -> std::io::Result<()> {
+    // Of the system, which has its interfaces apart.
+    let args = ["nsenter", "-t", "1", "-n", "/usr/sbin/iw", "event"];
+    let mut events = Command::new("/bin/busybox").args(args).stdout(Stdio::piped()).spawn()?;
+    // Not before it is there. The system hears it after that, and tries it seconds later at the soonest.
+    while !String::from_utf8_lossy(&iw(&["dev", "wlan2"], &["info"]).output()?.stdout).contains("ssid") {
+        thread::sleep(Duration::from_millis(50));
+    }
+    kill_process(Pid::from_child(access_point), Signal::STOP)?;
+    for line in BufReader::new(events.stdout.take().unwrap()).lines() {
+        if line?.contains("timed out") {
+            break;
+        }
+    }
+    kill_process(Pid::from_child(access_point), Signal::CONT)?;
+    events.kill()
 }
 
 /// Says goodbye to the system in the access point's name, as anyone can, without proof.
@@ -1193,7 +1228,7 @@ fn know_network() -> std::io::Result<()> {
     while dev("/qdos") == dev("/") {
         thread::sleep(Duration::from_millis(100));
     }
-    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi | Test::Hidden)) {
+    if fs::exists("/qdos/secrets")? || matches!(Test::asked("granted"), Some(Test::Wifi | Test::Hidden | Test::Slow)) {
         return Ok(());
     }
     // The system looks for the file as it mounts `/qdos`, and is to find none in this boot.

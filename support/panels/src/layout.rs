@@ -60,7 +60,7 @@ use crate::{
     kinds::{RATIO, System},
     measure,
     over::{EDGE, Over},
-    press::{Does, Press},
+    press::{Does, Press, Swipe},
     view::shifted,
 };
 
@@ -119,6 +119,8 @@ pub struct Layout {
     pub(crate) shares: Vec<(NodeId, f64, f64)>,
     /// What the place of the shell's own menu shows here, if it has one.
     pub(crate) system: Option<System>,
+    /// The nodes that are told of swipes, and of which.
+    pub(crate) swipes: BTreeMap<NodeId, Vec<Swipe>>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -189,6 +191,8 @@ impl Layout {
             given: kept.shares(),
             shares: Vec::new(),
             system: kept.system,
+            boxed: None,
+            swipes: BTreeMap::new(),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -220,7 +224,7 @@ impl Layout {
             Size { width: AvailableSpace::Definite(metrics.width), height: AvailableSpace::Definite(metrics.height) };
         compute_root_layout(&mut tree, taffy::NodeId::from(0usize), available);
         tree.lay_out_overs();
-        let Tree { mut items, nodes, shares, cut, work, .. } = tree;
+        let Tree { mut items, nodes, shares, swipes, cut, work, .. } = tree;
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
@@ -263,7 +267,7 @@ impl Layout {
         let cut = cut + items.iter().enumerate().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         let (system, asked) = (kept.system, document.focus);
-        (Self { items, version, asked, shares, system, cut, starved, ..Self::empty(viewport) }, work)
+        (Self { items, version, asked, shares, system, swipes, cut, starved, ..Self::empty(viewport) }, work)
     }
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
@@ -993,6 +997,9 @@ pub(crate) struct Tree {
     pub given: BTreeMap<NodeId, f64>,
     pub shares: Vec<(NodeId, f64, f64)>,
     pub system: Option<System>,
+    /// A node that is not yet added and goes in a box of its own, and the style of that.
+    pub boxed: Option<(NodeId, Style)>,
+    pub swipes: BTreeMap<NodeId, Vec<Swipe>>,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,

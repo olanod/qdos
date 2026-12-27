@@ -22,7 +22,7 @@ use s4_protocol::{
 use taffy::{AlignSelf, Dimension, FlexDirection, FlexWrap, JustifyContent, Overflow, Size, Style};
 
 use crate::{
-    Icon, Role, Way,
+    Icon, Role, Way, commands,
     layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
     press::Does,
 };
@@ -81,6 +81,10 @@ impl Tree {
         if self.too_deep(at) {
             return Some(());
         }
+        let at = match self.boxed.take_if(|(boxed, _)| *boxed == node.id) {
+            Some((_, style)) => self.group(style, at)?,
+            None => at,
+        };
         let at = at.zoned(node);
         let item = self.items();
         self.kind(node, at)?;
@@ -101,6 +105,10 @@ impl Tree {
                 Some(())
             };
         };
+        let swipes = commands::swipes(node);
+        if !swipes.is_empty() {
+            self.swipes.insert(node.id, swipes);
+        }
         match kind {
             CoreWidget::AppShell => self.app_shell(node, at),
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),

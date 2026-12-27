@@ -16,6 +16,27 @@ const SYSTEM: &str = "qdos.system";
 /// The command that opens the app's main menu, as the shell knows it.
 const MAIN_MENU: &str = "qdos.menu";
 
+/// Which way the user swipes with a finger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swipe {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Swipe {
+    /// The command for it, as the shell knows it.
+    const fn command(self) -> &'static str {
+        match self {
+            Swipe::Left => "qdos.swipe.left",
+            Swipe::Right => "qdos.swipe.right",
+            Swipe::Up => "qdos.swipe.up",
+            Swipe::Down => "qdos.swipe.down",
+        }
+    }
+}
+
 /// Where a panel stands that is not where any other is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -118,7 +139,8 @@ pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
 /// [main menu](main_menu). What it shows is the shell's, and a press of it opens the shell's menu. The app is told of
 /// neither.
 ///
-/// It is as large as its signs, unless the app gives it a size. Where the shell has no such menu, as on a phone, it is
+/// It looks as a card to press, with signs over a word, "System", and is as large as those, unless the app gives it a
+/// size: at least 8 units wide and 3 high, or they stick out. Where the shell has no such menu, as on a phone, it is
 /// taken out, and leaves no room.
 ///
 /// ```
@@ -149,6 +171,35 @@ pub fn system<M>() -> Result<NodeBuilder<M>, BuildError> {
 /// is back until one does; the first press after a place showed doesn't count, as it may close the menu.
 pub fn main_menu<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, BuildError> {
     button.into().command(Command::new(MAIN_MENU, "Menu", message)?)?.invoke(MAIN_MENU)
+}
+
+/// Has the app told this `message` as the user swipes so with a finger that they put down on this `node`: once for each
+/// swipe, as soon as it is far enough. `label` says what it does. A press there is as ever.
+///
+/// The shell does nothing else with such a swipe, so it is not for what is to be scrolled that way. One sideways that
+/// begins on a scroll that goes across is always for that, though it is in this `node`. While a menu or a popover is open,
+/// nothing beside it is swiped.
+///
+/// Not everyone has a finger there: a mouse, the keys and the glasses don't swipe. So something to press is to do the same.
+///
+/// ```
+/// use s4_conduit::{
+///     panel::{Swipe, swiped},
+///     s4_rui::{BuildError, View, view},
+/// };
+///
+/// #[derive(Clone)]
+/// enum Message {
+///     Next,
+/// }
+///
+/// fn bed() -> Result<View<Message>, BuildError> {
+///     let bar = view::row().text("Beans").child(view::button("Next bed", Message::Next));
+///     Ok(View::new(view::column().child(swiped(bar, Swipe::Left, "Next bed", Message::Next)?)))
+/// }
+/// ```
+pub fn swiped<M>(node: impl Into<Node<M>>, to: Swipe, label: &str, message: M) -> Result<Node<M>, BuildError> {
+    node.into().command(Command::new(to.command(), label, message)?)
 }
 
 /// Its kind, for both sides to say that they speak it.

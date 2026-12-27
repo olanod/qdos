@@ -122,7 +122,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, System, Target, View, Way, Written};
+use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, Swipe, System, Target, View, Way, Written};
 use qdos::{Event, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -133,7 +133,7 @@ use rustix::{
 use s4_conduit::{
     AHEAD_BYTES, AHEAD_FILES, Bytes, CLOSE, Client, Drawing, Error, Offers, Received, VIEW_FILES, VIEW_PIXELS, panel,
     s4_protocol::{PictureRef, UiEvent, Viewport},
-    world::Pull,
+    world::{Move, Pull},
 };
 use spatial::{Cuboid, Volumes};
 use speech::{
@@ -524,6 +524,8 @@ enum Input {
     Seen(bool),
     /// What goes across there is to go on that way (`Views::swipe`).
     Swipe { gaze: [f32; 2], way: Way, pressed: bool },
+    /// The app is told of one there (`Views::swiped`).
+    Swiped { gaze: [f32; 2], swipe: Swipe },
     /// Where the user looks on the view that shows on a screen in its world; none once they left.
     Behind(Option<Looked>),
     /// A press of what they look at there.
@@ -939,12 +941,23 @@ impl Views {
         }
     }
 
-    /// Presses what they look at there, as told last, if they do. It cuts what is said, as a key does.
-    pub fn press_behind(&mut self) {
+    /// Presses what they look at there, as told last, and says whether they do. It cuts what is said, as a key does.
+    pub fn press_behind(&mut self) -> bool {
         self.voice.hush(Instant::now());
-        if let Some(view) = self.views.iter().flatten().find(|view| view.told_behind.is_some()) {
-            view.inputs.give(Input::PressBehind);
-            self.goes_on();
+        let looked_on = self.views.iter().flatten().find(|view| view.told_behind.is_some());
+        let Some(view) = looked_on else { return false };
+        view.inputs.give(Input::PressBehind);
+        self.goes_on();
+        true
+    }
+
+    /// The same for who cannot pull at the world, as with the glasses: to its app a press beside all that takes one
+    /// there is a pull with no way, as a finger's is. Unless one `tracks` where they look, nobody knows
+    /// what it is beside.
+    pub fn press_beside(&mut self, tracks: bool) {
+        if !self.press_behind() && tracks {
+            self.begins_pull();
+            self.pulled(Pull { by: Move::default(), speed: Some(Move::default()) });
         }
     }
 
@@ -1137,6 +1150,19 @@ impl Views {
         if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
             view.inputs.give(Input::Swipe { gaze, way, pressed });
         }
+    }
+
+    /// Tells the app of the view on the panel `ahead` of this `swipe`, which began at the `gaze`, if that is on something
+    /// that is told of it.
+    pub fn swiped(&mut self, ahead: usize, gaze: [f32; 2], swipe: Swipe) {
+        if let Some(view) = self.views.get_mut(ahead).and_then(Option::as_mut) {
+            view.give(Input::Swiped { gaze, swipe });
+        }
+    }
+
+    /// Whether there is a view on this `panel` whose app hasn't ended.
+    pub fn is_there(&self, panel: usize) -> bool {
+        self.views.get(panel).and_then(Option::as_ref).is_some_and(|view| !view.ended())
     }
 
     /// The user has the `panel` before them: only its app is to speak, and none while the menu shows alone. A pointer
@@ -1956,6 +1982,10 @@ impl Viewer {
                     layout.swipe(view, &mut self.kept, gaze, way);
                 }
                 drawn |= self.draw();
+            }
+            Input::Swiped { gaze, swipe } => {
+                drawn |=
+                    self.does(client, now, false, |Laid { layout, view, .. }, _| layout.swiped(view, gaze, swipe))?;
             }
             Input::Behind(at) => {
                 if let Some(screen) = &mut self.on_screen {
@@ -2896,7 +2926,7 @@ pub(crate) mod tests {
             self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Picture, ScrollAxis,
             Subscriptions, Tone, ViewContext, view,
         },
-        world::{Body, Move, arrives, goes, pulled, thing, without_floor, world},
+        world::{Body, arrives, goes, pulled, thing, without_floor, world},
     };
     use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
 
@@ -3374,6 +3404,26 @@ pub(crate) mod tests {
         assert_eq!(two.1.take().unwrap(), told);
     }
 
+    /// With the glasses a press is for what one looks at in the world, and only beside that a pull with no way: not
+    /// while nobody knows where they look.
+    #[test]
+    fn a_press_beside_all_in_the_world_is_a_pull() {
+        let (mut views, (give, takes)) = (Views::default(), inputs().unwrap());
+        let view = unserved(1, give);
+        (*view.shared.world(), *view.shared.pulls()) = (Some(Things::default()), Some(Pulls::default()));
+        views.views[1] = Some(view);
+        let looks = Some(Looked { at: [5.0; 2], nth: 0 });
+        let on = (looks, true, vec![Input::Behind(looks), Input::PressBehind], vec![]);
+        let lost = (None, false, vec![Input::Behind(None)], vec![]);
+        for (at, tracks, told, pulled) in [on, lost, (None, true, vec![], vec![ends(0.0)])] {
+            views.looks_behind(at);
+            views.press_beside(tracks);
+            assert_eq!(takes.take().unwrap(), told);
+            let pulls = views.views[1].as_ref().unwrap().shared.pulls();
+            assert_eq!(pulls.as_ref().unwrap().waits, pulled);
+        }
+    }
+
     /// A world shows while an app that may have one says so, however often it changes that, and no
     /// longer than its view and the app last, whatever the others do or say. What stands in it comes too.
     #[test]
@@ -3449,7 +3499,8 @@ pub(crate) mod tests {
         let ink = |shown: &Frame| levels_on(shown, 1).map_or(0, |levels| levels[0].ink.len());
         let none =
             ink(&until(&views, &mut [&mut demo], |shown| views.world().is_some() && says(shown, 1, "demo", None)));
-        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>| {
+        // It has heard so `often` by then: each time shows as a dot, of one quad.
+        let mut goes = |to: Option<(f32, bool)>, rests: Option<f32>, often: usize| {
             if let Some((to, follows)) = to {
                 tell.send((to, follows)).unwrap();
                 let goes = || views.world()?.seen?.way.last().copied();
@@ -3457,19 +3508,25 @@ pub(crate) mod tests {
                 until(&views, &mut [&mut demo], |_| goes().is_some_and(is));
             }
             views.rests(rests.map(right));
+            let heard = |shown: &Frame| (ink(shown) - none) / 6;
+            until(&views, &mut [&mut demo], |shown| heard(shown) == often);
             // Long enough for a second word to come.
             let until_then = Instant::now() + Duration::from_millis(300);
-            ink(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)) - none
+            assert_eq!(heard(&until(&views, &mut [&mut demo], |_| Instant::now() > until_then)), often);
         };
-        assert_eq!(goes(Some((2.0, true)), Some(2.0)), 0, "it only follows");
-        let mut hears = |to: Option<f32>, rests| goes(to.map(|to| (to, false)), rests);
-        assert_eq!(hears(Some(0.0), None), 0);
-        let dot = hears(None, Some(0.0));
-        assert!(dot > 0);
-        assert_eq!([hears(None, None), hears(None, Some(0.0))], [dot; 2], "it goes nowhere else since");
-        assert_eq!(hears(Some(1.0), Some(0.0)), dot, "it is not there yet");
-        assert_eq!(hears(Some(0.0), Some(0.0)), 2 * dot, "it goes back before it set out");
-        assert_eq!([hears(Some(1.0), None), hears(None, Some(1.0))], [2 * dot, 3 * dot]);
+        // It only follows.
+        goes(Some((2.0, true)), Some(2.0), 0);
+        let mut hears = |to: Option<f32>, rests, often| goes(to.map(|to| (to, false)), rests, often);
+        hears(Some(0.0), None, 0);
+        hears(None, Some(0.0), 1);
+        // It goes nowhere else since.
+        hears(None, None, 1);
+        hears(None, Some(0.0), 1);
+        // It is not there yet, and goes back before it set out.
+        hears(Some(1.0), Some(0.0), 1);
+        hears(Some(0.0), Some(0.0), 2);
+        hears(Some(1.0), None, 2);
+        hears(None, Some(1.0), 3);
     }
 
     /// Whose world is pulled at, whom it tells how, whether it asks to be told, and how long it shows: it goes
@@ -6443,13 +6500,15 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
         for percent in [50, 55, 60] {
             two.keys(0, &[Key::Enter]);
-            waits(&mut two);
-            let mut asked = Vec::new();
-            let asks = two.views.asks(|request| {
-                asked.push(request);
-                Ok::<_, ()>(1)
-            });
-            asks.unwrap();
+            let (mut asked, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+            while asked.is_empty() && Instant::now() < deadline {
+                waits(&mut two);
+                let asks = two.views.asks(|request| {
+                    asked.push(request);
+                    Ok::<_, ()>(1)
+                });
+                asks.unwrap();
+            }
             let [Request::Sound(sound::Request::Loudness { card: 2, to })] = asked[..] else { panic!("{asked:?}") };
             assert_eq!(u8::from(to), percent);
             two.views.hears(output(percent));
@@ -6625,8 +6684,8 @@ pub(crate) mod tests {
             }
             until(&views, &mut [&mut server], |_| closes.elapsed() > Duration::from_millis(100));
             // The app takes no more: once the user does something there, they have the sign again.
-            views.key(0, Key::BackTab, false);
             let hangs = Instant::now();
+            views.key(0, Key::BackTab, false);
             until(&views, &mut [], |_| has_sign(&views));
             assert!(hangs.elapsed() >= HANGS);
             until(&views, &mut [&mut server], |_| !has_sign(&views));

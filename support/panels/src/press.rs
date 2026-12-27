@@ -46,6 +46,29 @@ pub enum Way {
     Down,
 }
 
+/// Which way a finger swipes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swipe {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Swipe {
+    pub(crate) const ALL: [Swipe; 4] = [Swipe::Left, Swipe::Right, Swipe::Up, Swipe::Down];
+
+    /// The command that a node declares for one that begins on it, as qdos's apps know it (`s4_conduit::panel`).
+    pub(crate) const fn command(self) -> &'static str {
+        match self {
+            Swipe::Left => "qdos.swipe.left",
+            Swipe::Right => "qdos.swipe.right",
+            Swipe::Up => "qdos.swipe.up",
+            Swipe::Down => "qdos.swipe.down",
+        }
+    }
+}
+
 /// A target of the layout.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Press {

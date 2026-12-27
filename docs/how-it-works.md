@@ -466,11 +466,11 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
   it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
   An app that may have a world can give the menu a place in its own main menu
-  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign, which the shell draws, and a press there
-  opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its app says
-  opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the user for
-  2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a place
-  showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
+  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, which the shell draws, and a press
+  there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
+  app says opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the
+  user for 2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a
+  place showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s or the
   sound is muted, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
@@ -606,14 +606,16 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
   one ahead, but over a scroll across either has that go on by a page
   ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along; and a field that it presses has keys on the screen. While it stays another
+  what is under it goes along, or its app is told of the swipe, if it asks for that there
+  (`panel::swiped`); and a field that it presses has keys on the screen. While it stays another
   may press too, as two thumbs type. A phone has the finger feel what goes down under it, if its
   user wants that; and its own keyboard comes there in place of the keys, and the view keeps clear of it
   ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
   there: it is asked to learn nothing of that, and told which field is for a password. If its app asks to be told of that
   (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
   or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. It hears of a finger there as that is put down, to hold the world still under it. Where the
+  follows. It hears of a finger there as that is put down, to hold the world still under it. With the
+  glasses it hears of a press on no panel and on no screen in the world, as of a pull with no way. Where the
   pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
   whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
   is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
@@ -911,7 +913,9 @@ still counts. If joining fails, the interface is taken down, so that no address 
 is left, and the next access point is tried; after the last one it listens again. A connection after
 such a quick return that lasts less than a minute is given up in the same way, as an access point may
 keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over.
+start over. While the user waits to get into the network that they chose, the access points that don't
+answer are tried once more, after another look: they may only have been slow, and the choice is not tried
+again by itself, as the password is kept only once one has let us in.
 Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
 is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
 A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
