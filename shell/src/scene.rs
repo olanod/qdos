@@ -781,10 +781,18 @@ impl Shown {
     /// surface of its own where nothing stands, unless something is open there, which a press beside it closes, or
     /// the user holds a line, which goes with the look.
     pub fn is_on(&self, at: [f32; 2]) -> bool {
-        let has_no_surface = self.place.is_some_and(panel::Place::is_clear);
-        let is_clear = has_no_surface && self.levels.len() == 1 && !self.holds_line;
         let mut on = self.levels.iter().flat_map(|level| &level.surfaces);
-        !is_clear || on.any(|(rect, _)| within(*rect, at))
+        !self.has_no_surface() || self.is_open() || self.holds_line || on.any(|(rect, _)| within(*rect, at))
+    }
+
+    /// Whether something is open there that a press beside it closes wherever that is, also beside its panel: nobody
+    /// sees where one with no surface of its own ends.
+    pub fn is_open(&self) -> bool {
+        self.has_no_surface() && self.levels.len() > 1
+    }
+
+    fn has_no_surface(&self) -> bool {
+        self.place.is_some_and(panel::Place::is_clear)
     }
 
     /// Whether something that goes across is `at` this point of its panel, with more that `way`.

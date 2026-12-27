@@ -967,6 +967,17 @@ impl Views {
         }
     }
 
+    /// Closes what is open on the panel `ahead`, for a press beside all that shows, which does nothing else then: whether
+    /// there is any ([`Shown::is_open`]).
+    pub fn closes(&mut self, ahead: usize) -> bool {
+        let beside = Aim::from([-1.0; 2]);
+        let view = self.views.get_mut(ahead).and_then(Option::as_mut);
+        let Some(view) = view.filter(|view| lock(&view.shared).shown.is_open()) else { return false };
+        view.look(Some(beside));
+        self.select(ahead, beside, None);
+        true
+    }
+
     /// Whether a select put anything down since this was last asked, on a panel or on a screen in the world: a phone
     /// has the finger feel that.
     pub fn went_down(&self) -> bool {

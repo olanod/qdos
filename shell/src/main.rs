@@ -302,6 +302,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             if !views.select_menu(on_menu, keyboards.on_screen()) {
                 match gaze {
                     Some(gaze) => views.select(ahead, gaze, keyboards.on_screen()),
+                    None if views.closes(ahead) => {}
                     None => views.press_beside(tracks),
                 }
             }

@@ -1,7 +1,8 @@
 //! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
 //! over the rest: a popover's as long as the app has it there, with a × that asks the app to
-//! take it away, as a press beside it does; and a tooltip's while the focus is on the trigger. The × is beside the first
-//! of what a column has in it, and the rest is as wide as the popover. One with tabs has none (`tabbed`).
+//! take it away, as a press beside it does; and a tooltip's while the focus is on the trigger.
+//! The × is beside the first of what a column has in it, and the rest is as wide as the popover.
+//! One with tabs has none (`tabbed`).
 
 use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
 use taffy::{
@@ -173,6 +174,15 @@ mod tests {
         app.select(None);
         assert_eq!(app.beside(corner), Some(Did::Close));
         assert_eq!(Used::new(|| page(popover(false))).beside(corner), None);
+
+        // Beside it is also what it is in, as a dialog.
+        let within = || {
+            let tools = view::column().text("Tools").child(popover(true)).build();
+            view::dialog().body(tools.height_units(9.0))
+        };
+        let mut app = Used::new(within);
+        let [dialog, on] = [1, 2].map(|nth| app.view().levels()[nth].rect[0].map(|side| side + 8.0));
+        assert_eq!((app.beside(on), app.beside(dialog)), (None, Some(Did::Close)));
     }
 
     /// A tooltip shows while the focus is on its trigger, and the gaze goes through it.
