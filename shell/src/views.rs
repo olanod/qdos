@@ -313,6 +313,8 @@ struct Pulls {
     goes_on: bool,
     /// What the app has yet to take, in order: it may have been told of the first already.
     waits: VecDeque<Pull>,
+    /// How many of these were there before the thread last took its inputs, and with these all that was pressed before.
+    due: usize,
 }
 
 impl Pulls {
@@ -323,7 +325,10 @@ impl Pulls {
         self.goes_on = pull.speed.is_none();
         let is_full = self.waits.len() >= PULLS;
         match self.waits.back_mut() {
-            Some(last) if last.speed.is_none() || is_full => *last = pull,
+            Some(last) if last.speed.is_none() || is_full => {
+                *last = pull;
+                self.due = self.due.min(self.waits.len() - 1);
+            }
             _ => self.waits.push_back(pull),
         }
     }
@@ -1405,9 +1410,14 @@ impl Viewer {
             if given.contains(PollFlags::HUP) {
                 return Ok(());
             }
+            // Before the inputs are taken: what was pressed before these pulls is then among those.
+            if let Some(pulls) = &mut *self.shared.pulls() {
+                pulls.due = pulls.waits.len();
+            }
             // First, as the user saw the view as last drawn.
+            let given = inputs.take()?;
             if !given.is_empty() {
-                self.input(&mut client, inputs.take()?, Instant::now())?;
+                self.input(&mut client, given, Instant::now())?;
             }
             if !sent.is_empty() {
                 self.receive(&mut client)?;
@@ -1435,6 +1445,7 @@ impl Viewer {
             self.dwelt(Instant::now());
             self.watch(Instant::now());
             self.report(&mut client)?;
+            self.tells_pulls(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
@@ -2497,13 +2508,6 @@ impl Viewer {
         {
             self.goes.1 = true;
         }
-        if let Some(Pulls { waits, .. }) = &mut *self.shared.pulls() {
-            while let Some(&pull) = waits.front()
-                && client.pulled(pull).map_err(|e| ended(&e))?
-            {
-                waits.pop_front();
-            }
-        }
         while let Some(event) = self.kept.report() {
             // Nothing pressed goes by what shows of a collection.
             let may_wait = matches!(event, UiEvent::Scrolled { .. });
@@ -2512,6 +2516,21 @@ impl Viewer {
             }
         }
         Ok(true)
+    }
+
+    /// Tells the app how the user pulls at its world, after all that they pressed before: a press that is a pull too
+    /// is for what they saw, whatever the app does once they let go.
+    fn tells_pulls(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        if let Some(Pulls { waits, due, .. }) = &mut *self.shared.pulls() {
+            while *due > 0
+                && let Some(&pull) = waits.front()
+                && client.pulled(pull).map_err(|e| ended(&e))?
+            {
+                waits.pop_front();
+                *due -= 1;
+            }
+        }
+        Ok(())
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
@@ -3174,27 +3193,29 @@ pub(crate) mod tests {
         assert!(world(&steps).are(&first));
     }
 
-    /// The whole of a screen in the world, to press.
-    struct Pane;
+    /// The whole of a screen in the world, to press. It tells of each press, and of how the user pulls at that world.
+    struct Pane(mpsc::Sender<Option<Pull>>);
 
     impl App for Pane {
-        type Message = ();
+        type Message = Option<Pull>;
 
-        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<Pull>> {
             let (model, groups) = board();
             let body = Body::new(&model, &groups.each_ref()).unwrap();
-            let pane = view::column().width_fraction(1.0).height_fraction(1.0).text("Beans").on_press("Open", ());
+            let pane = view::column().width_fraction(1.0).height_fraction(1.0).text("Beans").on_press("Open", None);
             let thing = thing(&body, models::Pose::IDENTITY).unwrap().screen("front", pane);
-            s4_rui::View::new(view::column().child(world().unwrap().child(thing)))
+            s4_rui::View::new(view::column().child(pulled(world().unwrap(), Some).unwrap().child(thing)))
         }
 
-        fn update(&mut self, _pressed: (), _cx: &mut Cx<()>) {}
+        fn update(&mut self, told: Option<Pull>, _cx: &mut Cx<Option<Pull>>) {
+            self.0.send(told).unwrap();
+        }
     }
 
     /// What has no surface has none as it is pressed either: what is behind the screen shows all the time.
     #[test]
     fn a_press_covers_nothing_of_the_world() {
-        let mut steps = Steps::connecting(0, Pane);
+        let mut steps = Steps::connecting(0, Pane(mpsc::channel().0));
         steps.settle();
         steps.lay_out();
         steps.settle();
@@ -3219,13 +3240,12 @@ pub(crate) mod tests {
         let [.., next, _] = steps.viewer.on_screen.as_ref().unwrap().targets()[..] else { panic!() };
         *steps.viewer.shared.pulls() = Some(Pulls { goes_on: true, ..Pulls::default() });
         steps.viewer.shared.pulls().as_mut().unwrap().goes(pulls(0.0));
-        steps.viewer.report(&mut steps.client).unwrap();
+        steps.viewer.shared.pulls().as_mut().unwrap().due = 1;
+        steps.viewer.tells_pulls(&mut steps.client).unwrap();
         // The app has said so before the press comes, and the view not taken that in.
         (0..4).for_each(|_| assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(())));
         let looks = Input::Behind(Some(Looked { at: next, nth }));
         steps.viewer.input(&mut steps.client, [looks, Input::PressBehind], now).unwrap();
-        steps.viewer.shared.pulls().as_mut().unwrap().goes(ends(0.0));
-        steps.viewer.report(&mut steps.client).unwrap();
         steps.settle();
         let root = format!("{:?}", steps.client.documents().document().unwrap().root);
         assert!(root.contains("1 of 5, 0 back"), "{root}");
@@ -3414,6 +3434,32 @@ pub(crate) mod tests {
             });
         }
         assert_eq!(heard, (0..100).map(|nth| ends(nth as f32)).collect::<Vec<_>>());
+    }
+
+    /// A press on a screen in the world is told before the end of the pull that it is too, however soon that comes.
+    #[test]
+    fn a_press_is_told_before_its_pull_ends() {
+        let mut views = Views::default();
+        let ((shell, view), (tells, told)) = (pair(SocketType::SEQPACKET), mpsc::channel());
+        views.connect("demo", shell, May { have_world: true, ..May::default() });
+        let mut demo = Server::new(view, Pane(tells)).unwrap();
+        let small = |views: &Views| views.world().and_then(|things| things.small);
+        until(&views, &mut [&mut demo], |_| views.is_pulled() && small(&views).is_some());
+        let room = small(&views).unwrap().glass.room();
+        let at = [room.pixel_width, room.pixel_height].map(|long| long as f32 / 2.0);
+        for nth in 0..100 {
+            views.looks_behind(Some(Looked { at, nth: small(&views).unwrap().nth }));
+            views.begins_pull();
+            views.pulled(pulls(0.0));
+            views.press_behind();
+            views.pulled(ends(0.0));
+            let mut heard = Vec::new();
+            until(&views, &mut [&mut demo], |_| {
+                heard.extend(told.try_iter().filter(|told| *told != Some(pulls(0.0))));
+                heard.len() == 2
+            });
+            assert_eq!(heard, [None, Some(ends(0.0))], "{nth}");
+        }
     }
 
     /// Of what goes on an app hears the last, but how each pull ended, and of too many the first and the last; and
