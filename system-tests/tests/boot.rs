@@ -445,8 +445,13 @@ fn wifi_joins_a_hidden_network() {
     let asks = "wlan0: asks for 1 hidden network(s) on 1 channel(s)";
     let not_heard = "granted: got: reply ";
     let joined = "wlan0: joined a known network";
-    let told = "granted: got: in \"qdos-test\" on wlan0";
-    let itself = ["wlan0: listens for 1 known network(s)", joined, told, "addresses back in it: 10.9.0.2 20010db8"];
+    let itself = [
+        "wlan0: listens for 1 known network(s)",
+        joined,
+        "granted: got: in \"qdos-test\" on wlan0",
+        "granted: got: in no network on wlan0",
+        "addresses back in it: 10.9.0.2 20010db8",
+    ];
     let in_it = "networks: \"qdos-test\" Wpa2, strength Some(4), known true, joined true";
     for (boot, (words, wanted)) in [
         ("qd.user-test=granted:hidden hidden=1", vec![asks, "Wifi(WrongPassword)", joined, in_it]),

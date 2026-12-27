@@ -171,21 +171,26 @@ struct Attendant {
     radio: Radio,
 }
 
-/// That an interface is in a network, for as long as this is there: told to the app that chooses the networks.
+/// That the `radio` of an interface is in a network, for as long as this is there: told to the app that chooses the
+/// networks.
 struct InNetwork<'a> {
     bus: &'a Bus,
     interface: &'a str,
+    radio: &'a Radio,
 }
 
 impl<'a> InNetwork<'a> {
-    fn new(bus: &'a Bus, interface: &'a str, name: Name) -> Self {
-        bus.lock().retain(joined_key(interface), Event::Joined { interface: interface.into(), name });
-        Self { bus, interface }
+    fn new(bus: &'a Bus, interface: &'a str, radio: &'a Radio, network: &Network) -> Self {
+        radio.joined.send_replace(Some(network.clone()));
+        let joined = Event::Joined { interface: interface.into(), name: network.name.clone() };
+        bus.lock().retain(joined_key(interface), joined);
+        Self { bus, interface, radio }
     }
 }
 
 impl Drop for InNetwork<'_> {
     fn drop(&mut self) {
+        self.radio.joined.send_replace(None);
         self.bus.lock().forget(&joined_key(self.interface), Event::Left { interface: self.interface.into() });
     }
 }
@@ -386,8 +391,7 @@ impl Attendant {
                 // First that we got in, then that we are out.
                 biased;
                 Some(()) = entered.recv() => {
-                    self.radio.joined.send_replace(Some(network.clone()));
-                    in_network = Some(InNetwork::new(&self.bus, &self.info.name, network.name.clone()));
+                    in_network = Some(InNetwork::new(&self.bus, &self.info.name, &self.radio, network));
                     keep(network, choice.take()).await;
                 }
                 ended = &mut joined => break ended,
@@ -402,7 +406,6 @@ impl Attendant {
             }
         };
         drop((leave, in_network));
-        self.radio.joined.send_replace(None);
         (ended.unwrap_or_else(|e| Ended { after: Duration::ZERO, why: io::Error::other(e) }), next)
     }
 
@@ -826,7 +829,9 @@ mod tests {
     async fn a_network_is_told_for_as_long_as_we_are_in_it() {
         let bus = Bus::new(4);
         let mut told = bus.subscribe();
+        let radio = Radio::default();
         let named = |name: &str| Name::try_from(name.as_bytes().to_vec()).unwrap();
+        let network = |name| Network { name: named(name), security: Security::Wpa2 };
         let mut heard = || match told.try_recv().map(|(_, event)| event) {
             Ok(qdos::Event::Wifi(Event::Joined { interface, name })) => Some((interface, Some(name))),
             Ok(qdos::Event::Wifi(Event::Left { interface })) => Some((interface, None)),
@@ -834,14 +839,16 @@ mod tests {
             Err(_) => None,
         };
         for name in ["one", "other"] {
-            let in_network = InNetwork::new(&bus, "wlan0", named(name));
+            let in_network = InNetwork::new(&bus, "wlan0", &radio, &network(name));
             assert_eq!((bus.lock().snapshot().1.len(), heard()), (1, Some(("wlan0".into(), Some(named(name))))));
+            assert!(radio.joined.borrow().as_ref().is_some_and(|joined| joined.name == named(name)));
             drop(in_network);
             assert_eq!((bus.lock().snapshot().1.len(), heard()), (0, Some(("wlan0".into(), None))));
+            assert!(radio.joined.borrow().is_none());
         }
-        let on = bus.clone();
+        let (on, of, one) = (bus.clone(), radio.clone(), network("one"));
         let task = tokio::spawn(async move {
-            let _in_network = InNetwork::new(&on, "wlan0", named("one"));
+            let _in_network = InNetwork::new(&on, "wlan0", &of, &one);
             pending::<()>().await;
         });
         tokio::task::yield_now().await;

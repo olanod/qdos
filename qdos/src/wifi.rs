@@ -103,8 +103,9 @@ pub enum Security {
 pub const NAME_MAX: usize = 32;
 
 /// A network's name: 1 to 32 bytes, not all zero. Any bytes, so not always text, and as text
-/// not always fit to be shown or logged: whoever is in reach can choose one.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// not always fit to be shown or logged: whoever is in reach can choose one, and it tells where the
+/// device is. So `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Vec<u8>")]
 pub struct Name(Vec<u8>);
 
@@ -116,6 +117,12 @@ impl TryFrom<Vec<u8>> for Name {
             true => Ok(Self(bytes)),
             false => Err("no name of a network"),
         }
+    }
+}
+
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Name")
     }
 }
 
@@ -159,6 +166,11 @@ impl fmt::Debug for Password {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_not_shown() {
+        assert_eq!(format!("{:?}", Name::try_from(b"Upstairs".to_vec()).unwrap()), "Name");
+    }
 
     #[test]
     fn a_password_is_8_to_63_characters_of_ascii_and_not_shown() {
