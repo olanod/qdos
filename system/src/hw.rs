@@ -145,7 +145,6 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         commit_by: trial_deadline(&args, slot, Instant::now()),
         ifaces: HashMap::new(),
         net,
-
         uevents,
         links,
     };
