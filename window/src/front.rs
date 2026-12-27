@@ -6,7 +6,8 @@
 //!
 //! A finger presses as it is lifted, unless it went on from where it was put down: then what is under it goes
 //! along, as by a swipe. A field that it presses has keys on the screen, but on a phone, which has its own. While it
-//! stays another may press too, each in its turn, as two thumbs type.
+//! stays another may press too, each in its turn, as two thumbs type. If the app is told of swipes there, one that goes
+//! that way moves nothing: the app hears of it, once it is far enough.
 //!
 //! If its app is told of that, the world is pulled instead: along by a finger or the button from where no panel is; and
 //! nearer by two fingers that go apart, or the wheel where no panel is, or farther off the other way. The app hears of
@@ -23,7 +24,7 @@ use std::{
 };
 
 use models::Pose;
-use panels::{Key, Way};
+use panels::{Key, Swipe, Way};
 use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
@@ -48,7 +49,7 @@ const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
 /// How long after a swipe's last step the ring is still held where it is, or the world after the wheel's.
 const HELD: Duration = Duration::from_millis(150);
 /// How far a swipe goes, or what is pressed is pulled, for what goes across there to go on, in the window's
-/// pixels.
+/// pixels; and for the app to be told of it, where one of them is one on the screen.
 const SWIPED: f32 = 40.0;
 /// How far sideways a swipe goes over what goes across until it is told which way that is: a finger's first pixels may
 /// go the other.
@@ -354,9 +355,9 @@ impl Front {
                 self.lifted(id, false);
                 self.put_down(id, at);
             }
-            TouchPhase::Moved => self.moved(id, at, STAYS * scale),
+            TouchPhase::Moved => self.moved(id, at, scale),
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                self.moved(id, at, STAYS * scale);
+                self.moved(id, at, scale);
                 self.lifted(id, phase == TouchPhase::Ended);
             }
         }
@@ -365,7 +366,7 @@ impl Front {
 
     fn put_down(&mut self, id: u64, at: [f32; 2]) {
         let pulls = self.pinch.as_ref().is_some_and(|pinch| pinch.pulls);
-        let is_alone = !pulls && self.fingers.iter().all(|finger| !matches!(finger.does, Does::Moves | Does::Pulls));
+        let is_alone = !pulls && self.fingers.iter().all(|finger| matches!(finger.does, Does::Presses | Does::Nothing));
         let does = if is_alone { Does::Presses } else { Does::Nothing };
         let holds = is_alone && self.may_pull(at);
         if self.fingers.is_empty() {
@@ -385,12 +386,23 @@ impl Front {
         }
     }
 
-    /// It moved, and if that is as far as `stays`, it doesn't press any more.
-    fn moved(&mut self, id: u64, at: [f32; 2], stays: f32) {
+    /// It moved, and if that is as far as `STAYS`, it doesn't press any more.
+    fn moved(&mut self, id: u64, at: [f32; 2], scale: f32) {
         let Some(nth) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         let Finger { from, at: last, does, holds, .. } = self.fingers[nth];
         self.fingers[nth].at = at;
+        let stays = STAYS * scale;
         if self.pinches(stays) {
+            return;
+        }
+        let (swipe, [far, aside]) = swipe([from, at]);
+        if let Does::Swipes(begun) = does {
+            if swipe == begun && far >= (SWIPED * scale).max(2.0 * aside) {
+                self.fingers[nth].does = Does::Nothing;
+                if let Some((panel, gaze)) = self.panel_at(from) {
+                    self.views.swiped(panel, gaze, swipe);
+                }
+            }
             return;
         }
         let last = match does {
@@ -404,6 +416,12 @@ impl Front {
             return;
         }
         self.fingers.iter_mut().for_each(|finger| finger.does = Does::Nothing);
+        let is_swiped =
+            |(panel, gaze): (usize, _)| self.open[panel].as_ref().is_some_and(|shown| shown.is_swiped(gaze, swipe));
+        if does == Does::Presses && !holds && self.panel_at(from).is_some_and(is_swiped) {
+            self.fingers[nth].does = Does::Swipes(swipe);
+            return;
+        }
         self.fingers[nth].does = if holds { Does::Pulls } else { Does::Moves };
         let [right, down] = [at[0] - last[0], at[1] - last[1]];
         if !holds {
@@ -735,6 +753,8 @@ enum Does {
     Moves,
     /// It pulls the world. What it passes over is not looked at.
     Pulls,
+    /// It swipes so where the app is told of that, but not yet far enough. Nor is what it passes over looked at.
+    Swipes(Swipe),
     /// Nothing by itself: it pressed already, or another moves something, or two pull the world.
     Nothing,
 }
@@ -745,7 +765,7 @@ impl Finger {
         match self.does {
             Does::Presses => Some(self.from),
             Does::Moves => Some(self.at),
-            Does::Pulls | Does::Nothing => None,
+            Does::Pulls | Does::Swipes(_) | Does::Nothing => None,
         }
     }
 }
@@ -791,6 +811,15 @@ enum Of {
     Ring,
 }
 
+/// Which way that is most of all, how far it is that way, and how far aside.
+fn swipe([[x, y], [right, down]]: [[f32; 2]; 2]) -> (Swipe, [f32; 2]) {
+    let [right, down] = [right - x, down - y];
+    match right.abs() > down.abs() {
+        true => (if right < 0.0 { Swipe::Left } else { Swipe::Right }, [right.abs(), down.abs()]),
+        false => (if down < 0.0 { Swipe::Up } else { Swipe::Down }, [down.abs(), right.abs()]),
+    }
+}
+
 /// The way on, for what is there to move right, or left if negative.
 fn way(right: f32) -> Way {
     if right > 0.0 { Way::Up } else { Way::Down }
@@ -815,7 +844,7 @@ pub(crate) mod tests {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         CLOSE, Host, Server,
-        panel::{Place, stands},
+        panel::{self, Place, stands, swiped},
         s4_rui::{self, App, Cx, ListItem, ScrollAxis, Subscriptions, ViewContext, view},
         world::{Move, Pull, pulled, world},
     };
@@ -854,7 +883,8 @@ pub(crate) mod tests {
         pressed: Vec<u64>,
         /// Where its panel stands, if not as any other.
         place: Option<Place>,
-        /// Whether it is three cards side by side instead, each with a button.
+        /// Whether it is three cards side by side instead, each with a button, over one alone, and all of it is swiped,
+        /// to the left for the eleventh row and up for the twelfth.
         in_cards: bool,
     }
 
@@ -871,7 +901,10 @@ pub(crate) mod tests {
                 _ if self.in_cards => {
                     let cards = view::row().gap(1.0).child(card(0)).child(card(1)).child(card(2));
                     let cards = view::scroll().axis(ScrollAxis::Horizontal).child(cards);
-                    view::column().child(view::column().height_units(4.0)).child(cards).build()
+                    let page = view::column().child(view::column().height_units(4.0)).child(cards);
+                    let page = page.child(view::card().body(view::text("All of them")).build());
+                    let page = swiped(page, panel::Swipe::Left, "Next", 10).unwrap();
+                    swiped(page, panel::Swipe::Up, "Menu", 11).unwrap()
                 }
                 Some(0) => view::column().child(view::spinner()).build(),
                 Some(3) => {
@@ -1115,6 +1148,36 @@ pub(crate) mod tests {
         tap(&mut front, 0.0);
         let row = pressed.recv_timeout(SOON).unwrap();
         assert!((3..12).contains(&row), "what goes with the finger, and not far on by itself: {row}");
+    }
+
+    /// An app is told once of a finger's swipe that is far enough and goes the way that it asked for, but not of one
+    /// sideways that begins on what goes across, which only turns that. A press there is as ever.
+    #[test]
+    fn a_finger_swipes() {
+        use TouchPhase::*;
+        let (mut front, woken, _apps, [pressed]) = rows(["cards"], SIZE);
+        let [[left, top], [_, bottom]] = front.open[0].as_ref().unwrap().levels[0].across[0].0;
+        let (button, below) = ([left + 250.0, top + 60.0], [left + 250.0, bottom + 30.0]);
+        let mut told = |at, [right, down]: [f32; 2], last| {
+            let [x, y] = seen(&front.look, SIZE, 0, VIEWPORT, at);
+            front.touch(1, Started, [x, y], 1.0);
+            for step in 1..=5 {
+                front.touch(1, Moved, [x + right * step as f32 / 5.0, y + down * step as f32 / 5.0], 1.0);
+            }
+            front.touch(1, last, [x + right, y + down], 1.0);
+            assert!(front.held <= Instant::now(), "it turns the ring");
+            rest(&mut front, &woken);
+            pressed.try_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(told(below, [-150.0, 20.0], Ended), [10]);
+        assert_eq!(told(below, [20.0, -150.0], Ended), [11]);
+        assert_eq!(told(button, [0.0, -60.0], Ended), [11]);
+        assert_eq!(told(below, [0.0, -30.0], Ended), [], "it is short");
+        assert_eq!(told(below, [-70.0, -60.0], Ended), [], "it goes both ways");
+        assert_eq!(told(below, [0.0, 0.0], Cancelled), []);
+        assert_eq!(told(button, [0.0, 0.0], Ended), [0]);
+        assert_eq!(told(button, [-150.0, 0.0], Ended), []);
+        assert_eq!(told(button, [0.0, 0.0], Ended), [1], "the next card");
     }
 
     /// One put down on the strip of a pill, which is as wide as the list, moves the list as anywhere in it, and

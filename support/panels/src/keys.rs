@@ -62,14 +62,14 @@
 
 use std::collections::BTreeSet;
 
-use s4_protocol::{NodeId, UiEvent};
+use s4_protocol::{Identifier, NodeId, UiEvent};
 
 use crate::{
     Kept, Layout, Part, Target, View, Way,
     kept::Given,
     layout::{Field, Holds, Item, first},
     over::Over,
-    press::{Does, Press},
+    press::{Does, Press, Swipe},
     typing::{Said, Written},
 };
 
@@ -431,6 +431,13 @@ impl Layout {
         if let Some(scroll) = scroll {
             self.scroll(kept, scroll, way, By::Page);
         }
+    }
+
+    /// What tells the app that the user swiped so `at` this point of the panel, if anything there is to be told: it
+    /// runs the command of that. The focus stays.
+    pub fn swiped(&self, view: &View, at: [f32; 2], swipe: Swipe) -> Option<UiEvent> {
+        let command = Identifier::new(swipe.command()).ok()?;
+        Some(UiEvent::Invoke { node: view.swiped(at, swipe)?, command, pressed: None })
     }
 
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that goes so and has a
