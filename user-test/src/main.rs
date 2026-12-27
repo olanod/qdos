@@ -595,6 +595,7 @@ fn line(update: &Update) -> String {
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
         Event::Battery(battery::Event::OnCharger) => "battery on its charger".into(),
         Event::Battery(battery::Event::Left { percent, low }) => format!("battery about {percent} %, low {low}"),
+        Event::Battery(battery::Event::Empty) => "battery empty".into(),
         Event::Battery(battery::Event::Gone) => "battery gone".into(),
     }
 }

@@ -13,8 +13,9 @@ use std::{
 };
 
 use pisugar::{Battery, EVERY, State};
-use qdos::battery::Event;
+use qdos::{Power, battery::Event};
 use rustix::ioctl::{Opcode, Updater, ioctl};
+use tokio::sync::mpsc::Sender;
 use tracing::{debug, info, warn};
 
 use crate::bus::Bus;
@@ -25,13 +26,18 @@ const DEVICES: &str = "/sys/bus/i2c/devices";
 
 /// How often it is looked at while it doesn't answer, as one that isn't there.
 const SILENT: Duration = Duration::from_secs(60);
+/// How often once it is low, as the voltage falls ever faster then; and after how many such looks at an empty one the
+/// device is switched off: half a minute, as long as none sees a charger.
+const LOW: Duration = Duration::from_secs(5);
+const GRACE: usize = 6;
 
 /// Looks after the battery on a thread of its own, as a bus that hangs blocks for a second, if the board has a place
-/// for one.
-pub fn start(bus: Bus) {
+/// for one. Asks for the device to be switched off, by `power`, before the battery is empty.
+pub fn start(bus: Bus, power: Sender<Power>) {
     let Some(device) = find(Path::new(DEVICES)) else { return };
     let started = Device::open(&device).and_then(|device| {
-        thread::Builder::new().name("battery".into()).spawn(move || run(&bus, |register| device.read(register)))
+        let run = move || run(&bus, &power, |register| device.read(register), thread::sleep);
+        thread::Builder::new().name("battery".into()).spawn(run)
     });
     if let Err(e) = started {
         warn!("The battery at {device} is not looked after: {e}");
@@ -48,15 +54,27 @@ fn find(devices: &Path) -> Option<String> {
     entries.filter(is_it).find_map(|device| device.file_name().into_string().ok())
 }
 
-fn run(bus: &Bus, read: impl Fn(u8) -> io::Result<u8>) {
+fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sleep: impl Fn(Duration)) {
     let error = Cell::new(None);
     let mut battery = Battery::new(|register| read(register).map_err(|e| error.set(Some(e))).ok());
-    let (mut told, mut silent) = (None, false);
+    let (mut told, mut silent, mut empty) = (None, false, 0);
     loop {
         let state = battery.look();
         if state != told {
             tell(bus, state);
             told = state;
+        }
+        empty = match state {
+            // Until it is sure that the charger is there.
+            Some(State::Empty) if battery.may_charge() => empty,
+            Some(State::Empty) => empty + 1,
+            _ => 0,
+        };
+        if empty > GRACE {
+            warn!("The battery is empty: the device is switched off");
+            // Full only if a stop was asked for already.
+            let _ = power.try_send(Power::Shutdown);
+            return;
         }
         // One line for each look that failed, and one for all once there may be none.
         let is_new = battery.failed() && !silent;
@@ -67,7 +85,11 @@ fn run(bus: &Bus, read: impl Fn(u8) -> io::Result<u8>) {
             true => debug!("The battery is not read: {why}"),
             false => {}
         }
-        thread::sleep(if silent { SILENT } else { EVERY });
+        sleep(match state {
+            _ if silent => SILENT,
+            Some(State::Left { low: true, .. } | State::Empty) => LOW,
+            _ => EVERY,
+        });
     }
 }
 
@@ -82,6 +104,10 @@ fn tell(bus: &Bus, state: Option<State>) {
         Some(State::Left { percent, low }) => {
             info!("The battery has about {percent} % left{}", if low { ", which is low" } else { "" });
             bus.lock().retain(KEY, Event::Left { percent, low });
+        }
+        Some(State::Empty) => {
+            warn!("The battery is nearly empty");
+            bus.lock().retain(KEY, Event::Empty);
         }
     }
 }
@@ -153,6 +179,38 @@ mod tests {
         fs::remove_dir_all(devices).unwrap();
     }
 
+    /// Once it is empty, which shows soon as it was low, the device is switched off half a minute later, but not if the
+    /// charger comes within it.
+    #[test]
+    fn an_empty_battery_switches_off_unless_it_is_charged() {
+        let (bus, now) = (Bus::new(8), Cell::new(Duration::ZERO));
+        let (mut events, (power, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
+        let read = |register| {
+            let (millivolts, control) = match now.get().as_secs() {
+                0..150 => (3600_u16, 1 << 5),
+                // As the stop would come.
+                190..300 => (3600, 1 << 7 | 1 << 5),
+                _ => (3390, 1 << 5),
+            };
+            let [high, low] = millivolts.to_be_bytes();
+            Ok(match register {
+                0x22 => high,
+                0x23 => low,
+                _ => control,
+            })
+        };
+        run(&bus, &power, read, |time| now.set(now.get() + time));
+        let told = std::iter::from_fn(|| match events.try_recv().ok()?.1 {
+            qdos::Event::Battery(event) => Some(event),
+            _ => None,
+        });
+        let low = Event::Left { percent: 10, low: true };
+        assert_eq!(Vec::from_iter(told), [low, Event::Empty, Event::OnCharger, Event::Empty]);
+        // It is told after three readings.
+        assert_eq!(now.get(), Duration::from_secs(305 + 2 * 15 + 30));
+        assert_eq!(asked.try_recv(), Ok(Power::Shutdown));
+    }
+
     /// Each is told once, and the state goes with it.
     #[test]
     fn what_is_told_is_the_state_too() {
@@ -162,6 +220,7 @@ mod tests {
         for (state, event) in [
             (Some(State::OnCharger), Event::OnCharger),
             (Some(State::Left { percent: 10, low: true }), left),
+            (Some(State::Empty), Event::Empty),
             (None, Event::Gone),
         ] {
             tell(&bus, state);

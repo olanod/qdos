@@ -49,6 +49,7 @@ const WIDE: f64 = 33.5;
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
+pub(crate) const BATTERY_EMPTY: &str = "Battery empty, switches off soon";
 /// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
 /// first too; and how long after it, in ms, it is a first one again.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
@@ -67,6 +68,8 @@ pub(crate) struct Menu {
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
     alone: AtomicBool,
+    /// Whether the battery is nearly empty, which its sign says over any app.
+    is_empty: AtomicBool,
     /// What shows of it in an app's main menu.
     system: Mutex<System>,
     /// What the system told.
@@ -90,8 +93,8 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, over_place, alone] = [false; 4].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
+        let [open, closed, over_place, alone, is_empty] = [false; 5].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (menu_too, power) = (menu.clone(), Asks::Nothing);
@@ -137,6 +140,11 @@ impl Menu {
 
     pub(crate) fn is_alone(&self) -> bool {
         self.is_open() && self.alone.load(Ordering::Relaxed)
+    }
+
+    /// Whether its sign says that the battery is nearly empty.
+    pub(crate) fn is_battery_empty(&self) -> bool {
+        self.is_empty.load(Ordering::Relaxed)
     }
 
     pub(crate) fn system(&self) -> System {
@@ -273,7 +281,11 @@ impl Page {
     }
 
     fn is_low(&self) -> bool {
-        matches!(self.battery, Some(battery::Event::Left { low: true, .. }))
+        matches!(self.battery, Some(battery::Event::Left { low: true, .. } | battery::Event::Empty))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.battery == Some(battery::Event::Empty)
     }
 
     /// The row for the battery, if there is one.
@@ -282,6 +294,7 @@ impl Page {
             battery::Event::OnCharger => muted("On the charger"),
             battery::Event::Left { percent, low: false } => muted(format!("About {percent} %")),
             battery::Event::Left { percent, low: true } => view::text(format!("Low, about {percent} %")),
+            battery::Event::Empty => view::text("Empty, switches off soon"),
             battery::Event::Gone => return None,
         };
         let row = view::row().align(CrossAlign::Center).child(view::text("Battery").grow(1.0)).child(says);
@@ -314,7 +327,9 @@ impl Page {
             let is_well = matches!(icon, Icon::Wifi | Icon::Settings);
             signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
         }
-        if self.is_low() {
+        if self.is_empty() {
+            signs = signs.child(view::text(BATTERY_EMPTY));
+        } else if self.is_low() {
             signs = signs.child(view::text("Battery low"));
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
@@ -458,6 +473,7 @@ impl App for Page {
             cx.focus(Id::root(self.wifi.first().unwrap_or(CLOSES)));
         }
         self.menu.alone.store(self.wifi.is_typed_in(), Ordering::Relaxed);
+        self.menu.is_empty.store(self.is_empty(), Ordering::Relaxed);
         self.shows_system();
     }
 
@@ -487,8 +503,8 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [open, closed, over_place, alone] = [true, false, false, false].map(AtomicBool::new);
-        let menu = Arc::new(Menu { open, closed, over_place, alone, system: Mutex::default(), says, wake });
+        let [open, closed, over_place, alone, is_empty] = [true, false, false, false, false].map(AtomicBool::new);
+        let menu = Arc::new(Menu { open, closed, over_place, alone, is_empty, system: Mutex::default(), says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
         (Page { menu, said, voice, asks, open: true, came: None, stood, wifi, sound, battery, power, off }, asked)
@@ -625,13 +641,15 @@ mod tests {
         }
     }
 
-    /// The battery's row is there as long as one tells, and says no number on the charger.
+    /// The battery's row is there as long as one tells, and says no number on the charger. The sign says too that it is
+    /// nearly empty.
     #[test]
     fn the_battery_has_a_row_once_it_tells() {
         let (mut page, _asked) = page(Voice::default());
         for (told, says) in [
             (Told::Event(battery::Event::Left { percent: 40, low: false }.into()), Some("About 40 %")),
             (Told::Event(battery::Event::Left { percent: 10, low: true }.into()), Some("Low, about 10 %")),
+            (Told::Event(battery::Event::Empty.into()), Some("Empty, switches off soon")),
             (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
             (Told::Event(battery::Event::Gone.into()), None),
             (Told::Event(battery::Event::OnCharger.into()), Some("On the charger")),
@@ -642,6 +660,9 @@ mod tests {
             let shows = page.battery().map(|row| format!("{:?}", View::new(row).into_protocol()));
             assert_eq!(shows.is_some(), says.is_some());
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
+            let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
+            let is_empty = says == Some("Empty, switches off soon");
+            assert_eq!(sign.contains(BATTERY_EMPTY), is_empty);
         }
     }
 

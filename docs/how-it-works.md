@@ -301,8 +301,8 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   with greater, as the depth is 0.1 m over the distance.
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn after them, at the nearest depth, and last the marker that the
-  microphone is open, if it shows: over everything. A frame draws
+  The reticle is drawn after them, at the nearest depth, and last, over everything, the
+  markers that the battery is nearly empty and that the microphone is open, if they show. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -469,10 +469,10 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   An app that may have a world can give the menu a place in its own main menu
   ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, which the shell draws, and a press
   there opens the shell's menu before it. The app is told of neither. While the panel ahead shows the button that its
-  app says opens its main menu, the shell's own sign is not there. It is back once the app ends or hasn't answered the
-  user for 2 s, or if the button was pressed and no such place shows 2 s later, until one does; the first press after a
-  place showed doesn't count, as it may close the app's menu. The button gets a dot once there was no Wi-Fi for 15 s,
-  the sound is muted or the battery low, until the user opens the shell's menu.
+  app says opens its main menu, the shell's own sign is not there, unless the battery is nearly empty. It is back once
+  the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such place shows 2 s later,
+  until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
+  dot once there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
   nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
@@ -583,7 +583,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the markers. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -864,8 +864,16 @@ bus. The system only reads it, every 15 s, and tells the apps granted `power` th
 many percent of the time that a full one lasts are left, in tens, and whether that is low. That goes by the voltage, by
 a table from one run of one battery, as the PiSugar's own percentage falls much faster at the end
 ([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after a minute,
-and that it is low or on the charger within one; how much is left goes by 4 minutes. If four looks in a row fail there
-is no battery, and it is asked once a minute from then on. The kernel writes each error of the bus to the console.
+and that it is low or on the charger within one; how much is left goes by 4 minutes. Once it is low it is read every
+5 s, as the voltage falls ever faster then. If four looks in a row fail there is no battery, and it is asked once a
+minute from then on. The kernel writes each error of the bus to the console.
+
+At 3450 mV the battery is nearly empty. The system tells so, the shell says it over any app, by the sign of its menu and
+in the lower third of the picture, wherever the head turns, and half a minute later the system stops as for a Shutdown,
+unless a charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the
+battery lasts from there under load wasn't tried. The PiSugar's output stays on, as nothing is written to it: to start
+the device again the user switches the PiSugar off and on. One whose output is off doesn't feed the board, and counts as
+none.
 
 ## The network
 
