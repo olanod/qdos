@@ -291,7 +291,7 @@ write a profile.
    spaces, in the slot's text, which would hand those parameters to `/init`. That
    guards against a slot's mistake only: a slot can still hide them, with an open
    quote say; its text comes from a signed bundle, or from whoever holds the card
-   ("Trust"). Before `booti` it runs the board's `before_booti`
+   ("Trust"). Before the first `booti` it runs the board's `before_booti`
    command: on the A7Z `sunxi_boot_arisc`, which starts the ARISC, the
    power-management core, without which power-off and restart hang. If a slot does
    not load, the script tries the other; if neither loads, it resets.

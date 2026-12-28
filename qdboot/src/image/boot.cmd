@@ -82,9 +82,11 @@ for s in ${qd_order}; do
     # sets above this script. On the A7Z it starts the power-management core and writes
     # the trained DRAM parameters into the device tree at fdt_addr_r; without it Linux's
     # power-off and restart hang. So it runs only with the slot's own tree there, and
-    # the boot goes on if it fails.
+    # the boot goes on if it fails. Only once: a second time it hangs the A7Z, so a slot
+    # tried after one whose kernel was refused starts without those parameters.
     if test -n "${qd_before_booti}" && test "${qd_fdt}" = "${fdt_addr_r}"; then
       run qd_before_booti || echo "QD: ${qd_before_booti} failed"
+      setenv qd_before_booti
     fi
     echo "QD: booting slot ${s}: ${bootargs}"
     booti ${kernel_addr_r} ${qd_initrd} ${qd_fdt}
