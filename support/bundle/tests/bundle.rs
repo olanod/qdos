@@ -137,7 +137,7 @@ fn a_good_bundle_is_written_and_nothing_beyond_it() {
     }
 }
 
-/// The order of "Writing a slot": the wipe is synced before the rest is written, the
+/// The order: the wipe is synced before the rest is written, the
 /// rest is synced and read back before the first block is written, and that is synced.
 #[test]
 fn the_slot_is_written_in_order() {
