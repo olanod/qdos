@@ -1547,7 +1547,7 @@ impl Viewer {
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
             self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
-            if self.shown.as_ref().is_some_and(|shown| shown.view.has_system()) {
+            if self.shown.as_ref().is_some_and(|shown| shown.view.system().is_some()) {
                 (self.lacks, self.had_place) = (None, true);
             }
             let sign = self.sign_at();
@@ -2724,7 +2724,7 @@ impl Viewer {
             Ok(Some(sequence)) => {
                 self.sent.get_or_insert((sequence, Instant::now()));
                 if panels::opens_main_menu(&event) {
-                    let had_place = mem::take(&mut self.had_place) || shown.view.has_system();
+                    let had_place = mem::take(&mut self.had_place) || shown.view.system().is_some();
                     self.lacks = self.lacks.or_else(|| (!had_place).then(Instant::now));
                 }
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -2801,13 +2801,16 @@ impl Viewer {
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
                 let room = match self.menu {
                     Some((_, spot)) => Some(spot).filter(|spot| spot.room.is_some()),
-                    None => view.room().map(|room| Spot { stand: place, size: self.size, room: Some(room) }),
+                    None => view.room().map(|room| {
+                        let tab = view.system();
+                        Spot { stand: place, size: self.size, room: Some(room), tab }
+                    }),
                 };
-                // All of the room is the menu's, also where nothing stands in it.
-                if self.menu.is_some()
-                    && let Some((first, all)) = levels.first_mut().zip(room.and_then(|spot| spot.room))
-                {
-                    first.surfaces.insert(0, (all, layout.height));
+                // All of the room is the menu's, also where nothing stands in it, and so is its tab while that shows.
+                if let Some(((menu, spot), first)) = self.menu.as_ref().zip(levels.first_mut()) {
+                    let tab = spot.tab.filter(|_| !menu.is_alone());
+                    let all = spot.room.into_iter().chain(tab).map(|rect| (rect, layout.height));
+                    first.surfaces.splice(0..0, all);
                 }
                 Shown {
                     levels: levels.into(),
@@ -6795,8 +6798,8 @@ pub(crate) mod tests {
     }
 
     /// Where an app's main menu has tabs, the shell's own opens inside of it, in place of the page and at the same
-    /// depth, whatever another app has open. An Escape there leads back to the page, and a select beside it is for the
-    /// app too. It has a card of its own once the app has no more room for it.
+    /// depth, whatever another app has open. A select on its tab does nothing then. An Escape there leads back to the
+    /// page, and a select beside it is for the app too. It has a card of its own once the app has no more room for it.
     #[test]
     fn the_menu_opens_inside_of_an_apps() {
         let mut views = Views::default();
@@ -6845,6 +6848,13 @@ pub(crate) mod tests {
             let [(room, height), (over, its_height)] =
                 [&menu, &shown].map(|shown| shown.levels.last().unwrap().surfaces[0]);
             assert!(height == its_height && (0..2).all(|n| over[0][n] < room[0][n] && room[1][n] < over[1][n]));
+            // A select on its tab is for it, and does nothing; one on the tab above is for the app.
+            let [right, bottom] = over[1];
+            let [tab, above] = [40.0, 130.0].map(|up| [right - 40.0, bottom - up]);
+            assert!(menu.is_on(tab) && !menu.is_on(above));
+            assert!(views.select_menu(Some(tab.into()), None));
+            wait(views, &|views, _| views.menu.as_ref().unwrap().view.shared.waiting.load(Ordering::Relaxed) == 0);
+            assert!(views.open_menu().is_some() && is_inside(views));
         };
         let closes: [&dyn Fn(&mut Views); 2] =
             [&|views| views.key(1, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
