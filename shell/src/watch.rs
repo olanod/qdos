@@ -202,7 +202,8 @@ impl Watch {
                 self.waits[wait] = (2 * self.waits[wait]).min(LONGEST[wait]);
             }
             let last = self.back.iter().find(|left| left.step == step);
-            self.left.push(Left { step, at: now, again: last.is_some(), saved: last.and_then(|left| left.saved) });
+            let again = last.is_some() && since < LONGEST[1];
+            self.left.push(Left { step, at: now, again, saved: last.and_then(|left| left.saved) });
             self.takes(now, false);
             // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with
             // more room.
@@ -221,7 +222,9 @@ impl Watch {
         let most = took[took.len() - 1 - took.len() / 10];
         let mut room = ROOM.checked_sub(most)?;
         let sharp = self.left.iter().find(|left| left.step == Step::Sharp);
-        let sharp = sharp.filter(|left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room + READS);
+        // It is tried once without: a load that ended just as it went looks as if sharpness had saved all of that.
+        let fits = |left: &&Left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room + READS;
+        let sharp = sharp.filter(|left| !left.again || fits(left));
         // Where nothing is sharp nothing waits for that.
         let sharp_waits = sharp.is_some() && gives.steps.contains(&Step::Sharp);
         let missing = self.left.iter().filter(|left| match left.step {
@@ -425,14 +428,15 @@ mod tests {
         }
     }
 
-    /// Sharpness comes back only with room for what it takes, also if that isn't known, as after a load that ended just
-    /// as the step was taken, or in the next world: else it would be too much again.
+    /// Sharpness is tried once without room for what it takes, as a load may have ended just as the step was taken. After that
+    /// it comes back only with room, also in the next world: else it would be too much again.
     #[test]
     fn sharpness_comes_back_only_with_room_for_it() {
         for load in [0.0, 10.0] {
             let mut row = Row::of(vec![Step::Sharp]);
             assert_eq!(row.goes(6.0 / 60.0, |_, _| Some(14.2 + load)).len(), 1);
-            assert_eq!(row.goes(1200.0, |_, step| Some([14.2, 11.7][step])), [], "{load}");
+            assert_eq!(row.goes(20.0, |_, step| Some([14.2, 11.7][step])).len(), 2, "{load}");
+            assert_eq!(row.goes(3600.0, |_, step| Some([14.2, 11.7][step])), [], "{load}");
             assert_eq!(row.goes(60.0, |_, step| Some([12.9, 10.4][step])).len(), 1, "{load}");
         }
     }
@@ -471,7 +475,7 @@ mod tests {
     }
 
     /// A card that one reads stays sharp with the menu open too, and is so again after a load, as long as it takes the A733:
-    /// 13.2 ms, and 0.65 less if it is soft.
+    /// 13.2 ms, and 0.65 less if it is soft. That goes for the next card too, and for a load of a few frames.
     #[test]
     fn what_one_reads_is_sharp_again() {
         let mut row = Row::of(vec![Step::Sharp]);
@@ -480,6 +484,13 @@ mod tests {
         assert_eq!(row.goes(10.0, takes(1.0)).len(), 1);
         let back = row.goes(600.0, takes(0.0));
         assert!(back.len() == 1 && back[0].0 < 11_000, "{back:?}");
+        for long in 5..=12 {
+            let mut row = Row::of(vec![Step::Sharp]);
+            for card in 0..2 {
+                let steps = row.goes(45.0, |nth, step| takes(if nth < long { 3.0 } else { 0.0 })(nth, step));
+                assert!(steps.len() == 2 && steps[1].0 < 11_000, "{long}, {card}: {steps:?}");
+            }
+        }
     }
 
     /// Detail and shades don't stay away if even that makes no room for sharpness.
@@ -583,7 +594,7 @@ mod tests {
         row.2.steps.insert(0, Step::Sharp);
         assert_eq!(row.goes(1.0, |_, step| Some([15.0, 14.2, 10.4][step])).len(), 1);
         assert_eq!(row.0.left(), [Step::Thing(0), Step::Sharp]);
-        assert!(row.goes(29.0, |_, step| Some([15.0, 11.4, 10.4][step])).len() == 1);
+        assert_eq!(row.goes(29.0, |_, step| Some([15.0, 11.4, 10.4][step]))[0].1, 1);
         assert_eq!(row.0.left(), [Step::Sharp]);
         let mut row = Row::new(2);
         assert_eq!(row.goes(1.0, |_, step| Some([25.0, 24.0, 13.0][step])).len(), 2);
