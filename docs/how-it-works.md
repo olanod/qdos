@@ -533,4 +533,4 @@ to date. The system runs without it, too.
 - **Privileges:** each app, the companion and each Wi-Fi process has its own uid, no
   capabilities, no network but by the grant `network`, and its own cgroup with its own
   limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
-  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for `just sysrq`.

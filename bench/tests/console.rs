@@ -1,7 +1,7 @@
 //! The console's engine against pseudo-terminals, whose master plays the board.
 //!
 //! A BREAK cannot be seen from a pty's master (its driver has no break control, so
-//! `tcsendbreak` does nothing there): the SysRq test checks the key and its timing only.
+//! `tcsendbreak` does nothing there): the SysRq tests check the keys and what the run says it sent.
 
 use bench::console::{self, Port, Steps};
 use regex::bytes::Regex;
@@ -188,14 +188,60 @@ fn u_boot_alone_ends_at_the_prompt() {
 }
 
 #[test]
-fn a_sysrq_key_follows_the_break() {
+fn a_sysrq_key_that_is_answered_is_sent_once() {
     let (run, screen, master) =
         start_on_pty(Steps { sysrq: Some(b'w'), until: regex("Show Blocked"), span: SPAN, ..Steps::default() });
+    // The answer to an earlier key.
+    write(&master, b"sysrq: HELP\r\n").unwrap();
     assert_eq!(drain(&master, Duration::from_millis(150)), b"", "no pause after the BREAK");
-    assert_eq!(drain(&master, Duration::from_millis(500)), b"w");
+    screen.wait("sent 'w'", 1);
     write(&master, b"sysrq: Show Blocked State\r\n").unwrap();
     assert_eq!(finish(run).0, Ok(()));
-    assert!(screen.text().contains("--- BREAK and 'w'"));
+    assert_eq!(sent(&screen), ["a BREAK", "'w'"]);
+}
+
+#[test]
+fn a_sysrq_key_without_an_answer_is_sent_as_the_a7z_needs_it() {
+    let (run, screen, master) =
+        start_on_pty(Steps { sysrq: Some(b'w'), until: regex("Show Blocked"), span: SPAN, ..Steps::default() });
+    screen.wait("sent 'w'", 3);
+    assert_eq!(drain(&master, Duration::from_millis(100)), b"www");
+    write(&master, b"sysrq: Show Blocked State\r\n").unwrap();
+    assert_eq!(finish(run).0, Ok(()));
+    assert_eq!(sent(&screen), ["a BREAK", "'w'", "a BREAK", "a BREAK", "'w'", "'w'"]);
+}
+
+/// The other side closes in the middle: the key starts anew if it has not gone out, and is let be if it has.
+#[test]
+fn a_sysrq_key_cut_short_is_sent_whole_or_not_again() {
+    let (first, path) = pty();
+    let (tx, rx) = mpsc::channel();
+    tx.send(path).unwrap();
+    let (run, screen) =
+        start(Steps { sysrq: Some(b'b'), until: regex("U-Boot"), span: SPAN, ..Steps::default() }, rx);
+    let reopened = |gone: OwnedFd, times| {
+        drop(gone);
+        screen.wait("closed", times);
+        let (next, path) = pty();
+        tx.send(path).unwrap();
+        next
+    };
+    screen.wait("sent a BREAK", 1);
+    let second = reopened(first, 1);
+    screen.wait("sent 'b'", 1);
+    assert_eq!(sent(&screen), ["a BREAK", "a BREAK", "'b'"]);
+    let third = reopened(second, 2);
+    screen.wait("opened", 3);
+    assert_eq!(drain(&third, Duration::from_millis(1000)), b"");
+    write(&third, b"U-Boot 2026.04\r\n").unwrap();
+    assert_eq!(finish(run).0, Ok(()));
+    assert_eq!(sent(&screen), ["a BREAK", "a BREAK", "'b'"]);
+    assert!(screen.text().contains("--- the SysRq key was not sent in full"));
+}
+
+/// What the run says it sent.
+fn sent(screen: &Screen) -> Vec<String> {
+    screen.text().lines().filter_map(|line| Some(line.split_once("--- sent ")?.1.to_string())).collect()
 }
 
 #[test]
