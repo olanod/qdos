@@ -750,18 +750,19 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
 }
 
 /// Where the shell's own menu is to be: on a panel of this size that stands there, in all of it if it is its own, or
-/// else in the room that an app's main menu there has for it.
+/// else in the room that an app's main menu there has for it, beside its tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub stand: Stand,
     pub size: Viewport,
     pub room: Option<Rect>,
+    pub tab: Option<Rect>,
 }
 
 impl Spot {
     /// On its own panel, where that [`stands`](Stand::of_menu).
     pub(crate) fn of_menu(nth: usize, over: Option<f32>) -> Spot {
-        Spot { stand: Stand::of_menu(nth, over), size: MENU, room: None }
+        Spot { stand: Stand::of_menu(nth, over), size: MENU, room: None, tab: None }
     }
 }
 
