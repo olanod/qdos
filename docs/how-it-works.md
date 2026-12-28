@@ -163,250 +163,44 @@ get the stop at once, and none is started again.
 
 ## The shell
 
-The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
-around the viewer, in the world, each showing an app's view and the lit boxes of its
-volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
-on the head. It draws on the first display with a connected
-connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
-distro runs it with `display`, `gpu`, `glasses`, `input` and `power`, as an optional app,
-beside the demo app, optional too, whose view it shows, `voice` with `microphone`, which
-hears for it ("Dictation"), `speaker` with the grant of that name, which speaks for it ("Speech"),
-and the stand-in with `power`; `stress` runs it with eight
-stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it draws with.
+The shell draws what the user sees in the glasses: panels in a ring around them, each with the view
+of one app, and a small ring where the head looks. It is an app like the others, with grants of its
+own. The distro `shell` runs it on the A7Z, beside the demo app and the two apps that hear and speak
+for it. If the GPU, the display or the glasses' sensor fails, the shell ends with a line in the log
+that says why, and is started again.
 
-- **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
-  `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
-  calls its `vk_icdGetInstanceProcAddr`. The shell sets the driver's one variable,
-  `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`, in its own environment, which the system
-  cleared, before it starts a thread.
-- **Drawing:** the display allocates two dumb buffers of the mode, linear XRGB8888,
-  the only layout its planes read, in memory it can scan out. The GPU imports each
-  as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
-  commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
-  next frame drawn once the last is shown. The first sets the mode, after one that
-  turns the display off, so that its link is started even if the display was left on
-  in that mode. Each display buffer has a vertex buffer of its own, of about 6 MB,
-  which its frame's boxes and then its quads' vertices are copied into, once its last
-  frame is drawn: every box and every panel at its most.
-- **A world** is behind the panels while the view of the app that holds the grant `world`
-  says so, by a node of a kind of ours in its root
-  ([world.rs](../support/s4-conduit/src/world.rs)); a view of any other app is as if it had
-  not said it. The world is the shell's own, a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), and on it the things that the app names there:
-  each a model, whose files S4 sends as it sends pictures, and where it stands. An app may
-  leave out the floor, and with it the hills and the shades, and bring its own ground as a
-  thing, from under the feet to its horizon and beyond. A thing shows
-  once all its files are there ([things.rs](../shell/src/things.rs)). In our
-  distro `shell` the demo has the grant, a switch for the world, and a globe in it. A frame
-  then has two images, drawn in one go: the world at half the width and height, a quarter of the work, which the display
-  scales up on its primary plane; and the panels over nothing, with their alpha, which an
-  overlay plane lays over it (`Apart` in [display.rs](../shell/src/display.rs)). Without
-  a world all is nearly black, which glasses show as clear. Once an app
-  asks for a world the planes are parted, and they stay so. A display shows no world, and
-  the log says why, if it has no second plane or refuses the two, by a test commit or as
-  the world comes, as a world drawn at the frame's full size is too much for the A733's
-  GPU; or if its primary plane has no property `SCALING_FILTER`: the A733's scales only
-  with our module, and without it shows black where a test commit says that all is well.
-  A thread makes the world, beside the frames, and these copy its pictures, 31 MB, to the GPU
-  1 MB each, before those of apps: it shows some half a second after it is made. It and the
-  display's two buffers for it then stay until the shell ends. As its things change a thread
-  makes these alone, and the last ones show until then.
-- **The things** in a world are models in the format of
-  [`models`](../support/models/src/lib.rs), each with a place, a turn and a size. They are
-  lit by a small picture of the light, looked up by which way a corner faces the eye, and
-  the floor has a soft shade under each. One that looks small is drawn in low detail, and
-  the nearest first have high detail as far as there is room; one that is wholly out of an eye's view
-  is not drawn. All of them together have so many corners, triangles and parts at the most, and one past
-  that is not drawn, and the log says so. That is an outer limit and no promise of 60 frames a second:
-  the worst that it lets through takes the A733's GPU more than a frame has.
-- **A thing moves** by the clips of its model ([moves.rs](../shell/src/gpu/moves.rs)). The app names one, the
-  one that is to follow it once it ends, and a number that it changes for the clip to play again; the shell keeps
-  the time. Or it names a place in the clip, in place of playing that, and how long the thing takes to come there: so
-  a clip is a way along which a user pushes something. One clip goes over into the next in 0.3 s, and one named
-  meanwhile waits for that. What repeats begins at another moment for each thing. No world is made for it: the GPU
-  has the corners of each part in the part's own frame, and each frame's buffer has where the parts are, an instance
-  for each. As its place or its body changes, and with that the world, a thing goes on from where it is, by its node.
-  What it is to play in another body begins as that is whole: until then the last one goes on in what it played. What
-  is reckoned of a thing, its detail and its shade, is as it rests, but how far it reaches is by all its clips.
-- **A thing's screen shows a small view** if its app names one with the thing, in the same document
-  ([on_screen.rs](../shell/src/on_screen.rs)). The view's thread lays it out by itself, for the screen of that name in
-  the thing's model, and the panel leaves it out. The GPU draws it with the panels' quads, as sharp as those, under them
-  and over the whole world ([screen.rs](../shell/src/gpu/screen.rs)): some way behind an opening as round as the
-  screen, so that each eye sees another part of it past the edge. Its text is as large as 18 characters across make
-  it, or smaller if the app says so. Its ground is drawn with the world, over the model's own screen, but nothing in
-  the world is before its text: so it shows only from near by, and goes while the world does, to come back as that
-  rests, which the app may be told too. The look and a press come to its buttons where they are on no panel, as the
-  last frame had it; the press is dropped if that showed other buttons than there are now. One screen in a world shows
-  such a view.
-  Where the world is on a plane of its own, at half the size, the things with pictures are as sharp as the panels
-  ([sharp.rs](../shell/src/gpu/sharp.rs)): they are left out there and drawn on their plane, and what is before them is
-  cut out of them. For that only those triangles of the others are drawn once more that may be before them. First come
-  those that are so already, then from the largest on, as long as they take up no more than a third of an eye's view
-  together: more would take the GPU too long. Where none is, the thing with the view is, unless it fills more than a
-  quarter: then it is as coarse as the others, but for the view on it.
-- **A picture alone fills a thing's screen**, on any number of things. It is drawn with the world, over the triangles of
-  the model's own screen, opaque and with a depth: so the model's outline cuts it, and what stands before it hides it.
-  It is the same texture as on a panel, and comes the same way, as below; until then the model's own screen shows. Its
-  smaller levels keep thin lines calm, also as they are seen aslant.
-- **In a window a world sways** a little, 2.7° at the most, about the middle of a screen that shows a view
-  ([sway.rs](../shell/src/gpu/sway.rs)): on one picture for both eyes only what goes past the screen's edge says how deep
-  it is behind that. It swings once as the view comes, slowly, and then leans with the mouse, or as a phone is tilted
-  from how it is held, all the way at some 11° of that; near the middle a hand that trembles is still. The gyroscope
-  is at work only while the world sways. Where no view can be read, it does so about a picture on a screen: the one in
-  view that looks largest as the world comes to rest, and that one until it is gone or looks small, also as the app gives
-  it another picture. What is in the sky stays. All rests under a finger, while the world goes elsewhere, and with the
-  shell's floor in the world; and if the user wants no motion, as the system says, or `Settings::sways`. In glasses the
-  eyes see it, and nothing sways.
-- **A world is seen from elsewhere** if its app, which then brings its own ground, says where the world's
-  origin is from the eye, turned and scaled as a whole ([sight.rs](../shell/src/gpu/sight.rs)). It goes there
-  by a way of up to eight places, each with its time, or in a haze. It passes the places without a stop, about its
-  origin, so that who is over a round ground stays over it. A place without a time it only follows: it is there in a
-  few frames, and what a screen in it shows stays. Only as an app first says so is a world made for it,
-  which keeps the high detail of all things: from then on each frame reckons the places of the parts, and which
-  things are near enough for that. If things are named with it, it goes once the world with these shows. So that this
-  is soon, an app names ahead what it may need next: the files of that come after all others, and nothing else does.
-  An app that asks for it is told once the world is there. A thing that the app says is in the sky goes nowhere with
-  the world: its place and its size are from the eye.
-- **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
-  the GPU takes for each of its frames. Once half of the last eight took over 13.5 ms, or three within a
-  second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: that what shows a view or a picture is as sharp as the panels, the high detail of others but the
-  nearest thing, the shades, then thing by thing, what is in the sky first and then what looks smallest.
-  What one looks at is never left out: the last two things with a view, those with pictures, the nearest, what is as
-  near as it is large, and what is under the viewer's feet. Nor are floor and sky. If the rest isn't enough, frames
-  come late. What is left out stays so in the app's next world if it is in that too, and what is new there is drawn.
-  While the world goes somewhere by itself no step is taken, but in a flight of over 5 s.
-  With room again for 5 s, all is back that is missing and that there is room for, by what the GPU saved as it went;
-  and what there seems to be none for is tried, each once a minute and all together twice at the most. After that
-  comes sharpness. It waits longer each time that this was too soon: up to 5 minutes for sharpness, and half a
-  minute for all else.
-  The log says how far it gives way, which thing is gone, and why.
-- **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
-  ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the
-  shell's log slowly, and a full pipe would hold the panels up.
-- **Quads:** the panels, their text and the reticle are quads the CPU builds
-  (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
-  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
-  round corner's. Its edge fades over about a pixel, so that a stem of text two pixels
-  wide is solid, and it blends by straight alpha. Solid quads are drawn by a pipeline
-  that neither samples nor blends, over ten times as cheap by area. A panel's quads
-  are in levels, each on a plane of its own, in front of the panel,
-  its solid quads under its ink: one, and one more for each thing open over the rest,
-  eight at most. A frame draws a level of every panel at once, solid then ink, and the
-  reticle last: three draws an eye with nothing open. The reticle is a brass ring from
-  the atlas, 0.4° across, for a small letter to show in it, over a dark rim, to be seen
-  on what is bright.
-- **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
-  once, an instance for each box, which reads its model matrix and its colour from
-  the display buffer's vertex buffer. They are opaque, lit by one light in the
-  world and an ambient light, by a wrapped Lambert: a face turned from the light
-  is still shaded by how far. Each display buffer has a depth buffer of
-  floats, or of 24 bits where the GPU can't draw with those, cleared to 0 and tested
-  with greater, as the depth is 0.1 m over the distance.
-  The boxes write it; the quads are tested against it but do not write it, so a
-  box hides a panel behind it while text still blends over its panel in order.
-  The reticle is drawn after them, at the nearest depth, and last, over everything, the
-  markers that the battery is nearly empty and that the microphone is open, if they show. A frame draws
-  at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
-  shows that many, to measure the budget: eight stress apps (`stress/`), a view on
-  each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
-  often as S4's pacing lets 256 poses go. That is the most the GPU draws, not the
-  most a view's thread does. Every build logs the frames' pace every 30 s: how far
-  apart they were, and for each, the whole CPU time of the frame thread and of
-  each view's thread.
-- **Text:** the crate `panels`, pure and held to the rules for untrusted input,
-  sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
-  carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the
-  font's SHA-256 and bakes it into the atlas: 48 texels to an em, the field
-  reaching 6 texels either side of an edge, for Latin-1, the font's General
-  Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
-  font's box, which any other character shows (it has no arrows and no check
-  mark); and with them the icons, from strokes written there. A character is a
-  glyph, with no kerning or shaping. Text is measured and
-  wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
-  about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. A strong text is of the same glyphs, their edge a texel further out, and
-  a bit further apart. An app names an icon by S4's name for it, to be before a text or a label
-  ([icons.rs](../support/panels/src/kinds/icons.rs)). A button that shows its icon alone
-  still gets its label from the app: that is its name, and it shows if the icon is not known.
-- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`), but for
-  `voice` and `speaker`, gets a panel, the first ahead, and a new conduit replaces its view there; with no panel
-  free, it takes one whose view ended, or else its conduit is closed
-  ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
-  view's S4 viewport, 83 `ch` by 28 lines, on a background that goes 24 pixels
-  beyond it. `panels::Layout` lays the app's document out once a revision, by taffy's
-  flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
-  each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
-  a chart's values as lines or bars ([plot.rs](../support/panels/src/view/plot.rs)),
-  and one not drawn as itself yet as its kind's name and its text, but one of a kind that
-  is not S4's not at all. It draws them as
-  quads clipped to the panel, what is blended at most twice its area and the solid
-  quads six times, and says where its targets are
-  ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
-  may, is one target around those in it
-  ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
-  glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box, and the chosen one of several cards or rows
-  a thick green frame. What is a thing of its own, as a card or
-  what is to press on its own surface, stands out of the panel towards the viewer, with a
-  weak shade around it and an edge that catches the light, and with the focus it comes
-  nearer; pressed it is below its base, and lighter, for a moment, and springs up, and the page
-  the press brings comes once it has been down ([raised.rs](../support/panels/src/view/raised.rs)).
-  What opens over the rest, as a menu or a dialog, stands further in front. How far each is, is in
-  [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its panel, a
-  dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it is laid
-  out over. What is under a dialog is dimmed, and can't be looked at or pressed: the
-  dialog's × stands for S4's backdrop, as a slip of the head beside it is no answer
-  ([over.rs](../support/panels/src/over.rs)).
-  A view says which of its quads move, and how, and is neither laid out nor drawn again
-  for it: each frame copies those where they are by then, a spinner turned or a switch's
-  knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
-  over to a place, as a knob, the pill of the tab chosen or what comes nearer, is there in
-  130 ms. At most 64 things of a view move, and none once its app has stopped.
-  `just pictures` draws views as PNGs, to look at.
-  Each view has a thread of its own, apart from the frames: it takes in what the
-  app sends, lays the document out at most once in 33 ms, always of the latest
-  document (one took up to about 65 ms on the A733 when last measured, before
-  widgets had surfaces, which are more to lay out), and hands the frames
-  the view placed in the world. Chrome above each panel has the app's name as the
-  distro has it, muted, and after it, bright, "content left out", or "stopped" once its
-  view ended; why is in the log. Until its view's first layout a panel has one quiet
-  line, that the app is starting, or that it stopped before it showed anything. Both are
-  on plates of the panels' colour, to be read whatever is behind them. A panel
-  with no view is empty; with no view at all, the first says "Nothing is open yet", as
-  the shell is not told which apps will have one, and cannot tell a late one from none.
-- **Pictures:** an app's image, or an avatar's photo, which fills its disc from the middle, names a PNG
-  by its hash and its size, and the file comes after the page, at most 1 MiB. A view has at most 64 of
-  them, of 4 million pixels in all ([s4-conduit](../support/s4-conduit/src/lib.rs)); the log says if a
-  page names more. Until one is there an image's alt shows in its place, or an avatar's initials.
-  The first frame that is to draw it has a thread read it, which takes the panels in turn
-  ([pictures](../support/pictures/src/lib.rs), held to the rules for untrusted input), and the frames
-  after that copy it to the GPU, 1 MiB each ([picture.rs](../shell/src/gpu/picture.rs)). With its smaller
-  levels it takes up to 21 MiB there, for as long as the page names it: also while its panel is behind
-  the viewer, and as a view that stopped goes on showing it, until another takes the panel. So all 8
-  panels have 171 MiB at the most, and as much again until it is copied; what a page names no more is
-  freed before the next is read. One that no frame had to draw is only its file: one scrolled out of its
-  panel, or in a window one on a panel that does not show. Of such files a view keeps 16 MiB.
-  A frame draws a level's text and shapes first, of all panels, then each picture once, for all places
-  of one size together; only something that goes over a picture, or a page with very many places to
-  compare, begins this anew ([rounds.rs](../support/panels/src/view/rounds.rs)). By a run on the A7Z each such step costs its GPU
-  some 15 µs, and nothing bounds them yet: one picture in 400 sizes may take 6 ms of each frame.
-- **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
-  lays out, draws nothing on, and reports while all of it shows. The crate
-  `spatial`, pure and held to the rules for untrusted input, keeps on the view's
-  thread each volume's boxes, taken at each change of the document, and their
-  latest poses from the app's pose flows. It fits each volume, unturned and in its
-  shape, into the pyramids through its rect from anywhere a turning head can put
-  either eye, its back 5 mm in front of the panel, and gives each box as the model
-  matrix of a unit cube and a colour: at most 256 placed a view, covering at most
-  6 rects. A box whose bounds leave its volume is left out, so none is seen over
-  what is around the rect, by either eye, however the head turns
-  ([lib.rs](../support/spatial/src/lib.rs)), and the chrome says content was
-  left out. The view's thread draws the boxes whenever it draws the view, and
-  again when poses arrive, at most once in 17 ms; a pose replaces only the boxes,
-  and the view is not laid out again ([views.rs](../shell/src/views.rs)). The
-  demo's box turns by its pose flow, at an angle from the time elapsed, and its ‹
-  and › move it.
+### Panels
+
+- **A view** is a document that an app sends, over the conduit to the shell that its distro gives it
+  (`conduits = ["shell"]`). The shell lays it out and draws it, about 83 characters wide and 28
+  lines high; what is longer scrolls. A widget that it can't draw yet shows as its kind's name and
+  its text. How widgets look and behave is in [support/panels](../support/panels/src/lib.rs).
+- **Above each panel** is the app's name as the distro has it, not as the app says. There it says
+  too if something was left out, or if the app stopped; the log says why.
+- **There are 8 panels.** One more app gets the panel of one that ended, or else none.
+- **An app that is slow holds nobody up:** each view is worked on by itself, and the frames go on
+  meanwhile. A view has at most 256 boxes in 3D, and 64 pictures of 4 million pixels in all, each a
+  PNG of at most 1 MiB ([support/s4-conduit](../support/s4-conduit/src/lib.rs)).
+- **Text** has the characters of Latin-1 and a few more signs. Any other shows as an empty box.
+- **Black is clear** in the glasses, so the room shows wherever nothing is drawn.
+
+### A world
+
+The app with the grant `world` can have a world behind the panels. The shell makes the floor and the
+sky, and the app says which things stand there: models in a format of ours
+([support/models](../support/models/src/lib.rs)), which move by the clips in them. The things'
+screens can show pictures, and one of them a small view with buttons, which is there only from near
+by and while the world rests. The app can also bring its own ground, and take the user elsewhere in
+its world ([world.rs](../support/s4-conduit/src/world.rs)).
+
+The panels come first. If frames take the GPU too long, the world gives way: it loses fine detail,
+then thing by thing what is seen least, and gets all back once there is room. What the user looks at
+stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world has limits too,
+but the most that they let through is more than the A7Z's GPU can draw smoothly.
+
+On the glasses there is a world only if their display can lay the panels over it by itself, as on
+the A7Z with the driver that we build. Else the log says why there is none.
+
 - **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
   and each key goes to the view's thread on the panel the head faces, which moves
   the focus or presses what it is on. The key model, simpler than that of S4's own
