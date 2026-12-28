@@ -484,8 +484,9 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   low, until the user opens the shell's menu.
 - **Dictation:** a text field that the user picks, by a press, a click or a key, listens
   until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
-  nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
-  has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
+  nor one for a password or a number. Ctrl+Space mutes it in any language, for all fields until the shell
+  starts again, and has it listen again, in English; Ctrl+Shift+Space has it listen in Spanish, and mutes only
+  that. The words
   so far show in the field, and at a pause the app is told of the whole sentence at once
   ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
   types meanwhile goes in after what they said by then. A press that sends the text or leaves
