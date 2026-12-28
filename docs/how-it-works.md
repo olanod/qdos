@@ -287,8 +287,9 @@ From power to the picture there are four steps, here on the A7Z:
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`. On the A7Z it
    first sets the card's clock to the 25 MHz that U-Boot means it to have.
-   To have less to read from the card, which is slow, the initrd is compressed, and on the A7Z the
-   kernel too. If a slot doesn't load, the script tries the other, and if neither does, it resets.
+   To have less to read from the card, which is slow, the initrd is compressed, its kernel modules
+   come without debug information, and on the A7Z the kernel is compressed too. If a slot doesn't
+   load, the script tries the other, and if neither does, it resets.
 3. **The kernel** unpacks the initrd into memory and starts `/init` from it.
 4. **The system process** loads the drivers that the image names and then turns module loading off. It
    opens the watchdog, starts its services and the apps, and mounts the `data` partition of the disk it

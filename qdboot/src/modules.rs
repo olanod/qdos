@@ -1,8 +1,8 @@
 //! The kernel modules a board loads: the ones its profile lists, each after what it
 //! needs according to the package's own `modules.dep`, or, of an extra one that the package
-//! hasn't, according to the module itself. They are stored unpacked as
-//! `lib/modules/<name>.ko`, with `lib/modules/order` naming them in load order: the
-//! daemon loads exactly those, whatever a device plugged in asks for.
+//! hasn't, according to the module itself. They are stored unpacked and without their debug
+//! information as `lib/modules/<name>.ko`, with `lib/modules/order` naming them in load
+//! order: the daemon loads exactly those, whatever a device plugged in asks for.
 
 use crate::{
     apk::{Entry, Package},
@@ -10,7 +10,14 @@ use crate::{
 };
 use flate2::read::GzDecoder;
 use lzma_rust2::XzReader;
+use object::{
+    LittleEndian,
+    elf::{FileHeader64, SHT_NULL, SectionHeader64},
+    pod::bytes_of,
+    read::elf::{FileHeader, SectionHeader},
+};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -137,6 +144,43 @@ pub fn unpack(path: &Path, mut file: impl Read) -> io::Result<Vec<u8>> {
     Ok(ko)
 }
 
+/// The module `ko` without its debug information, which nothing on the device reads. A
+/// section with it, or with relocations for it, becomes an unused one, which the kernel
+/// skips: so every other keeps its number, by which symbols and sections name each other.
+/// A module that has none stays as it is, with the signature that may follow its sections.
+pub fn without_debug(ko: &[u8]) -> object::Result<Cow<'_, [u8]>> {
+    let endian = LittleEndian;
+    let mut header = *FileHeader64::parse(ko)?;
+    let sections = header.sections(endian, ko)?;
+    let mut out = bytes_of(&header).to_vec();
+    let mut table = Vec::new();
+    let mut found = false;
+    for section in sections.iter() {
+        let name = sections.section_name(endian, section)?;
+        let debug = name.strip_prefix(b".rela").unwrap_or(name).starts_with(b".debug_");
+        found |= debug;
+        if debug || section.sh_type(endian) == SHT_NULL {
+            table.extend([0; size_of::<SectionHeader64<LittleEndian>>()]);
+            continue;
+        }
+        let mut section = *section;
+        let data = section.data(endian, ko)?;
+        let align = section.sh_addralign(endian).max(1) as usize;
+        out.resize(out.len().next_multiple_of(align), 0);
+        section.sh_offset.set(endian, out.len() as u64);
+        out.extend(data);
+        table.extend(bytes_of(&section));
+    }
+    if !found {
+        return Ok(ko.into());
+    }
+    out.resize(out.len().next_multiple_of(8), 0);
+    header.e_shoff.set(endian, out.len() as u64);
+    out[..size_of_val(&header)].copy_from_slice(bytes_of(&header));
+    out.extend(table);
+    Ok(out.into())
+}
+
 /// Fails unless `built`, a module built apart, has the `vermagic` of `ko`, a module of the
 /// package: the kernel release and options it is for.
 pub fn same_vermagic(built: &[u8], ko: &[u8]) -> Result<(), String> {
@@ -173,8 +217,46 @@ fn module_name(path: &str) -> String {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use object::{
+        LittleEndian,
+        elf::{ELFMAG, FileHeader64, SHT_PROGBITS, SectionHeader64},
+        pod::from_bytes_mut,
+    };
+
+    /// A module of these sections, each with its name and contents, and of one with the
+    /// names. Each is linked to the one after it.
+    pub fn module(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let names: String = ["", ".shstrtab"].into_iter().chain(sections.iter().map(|s| s.0)).flat_map(|name| [name, "\0"]).collect();
+        let (mut out, mut table, mut name_at) = (vec![0; 64], vec![0; 64], 1);
+        for (n, (name, data)) in (1..).zip([&[(".shstrtab", names.as_bytes())], sections].concat()) {
+            let mut raw = [0; 64];
+            let (section, _) = from_bytes_mut::<SectionHeader64<LittleEndian>>(&mut raw).unwrap();
+            section.sh_name.set(LittleEndian, name_at);
+            section.sh_type.set(LittleEndian, SHT_PROGBITS);
+            section.sh_offset.set(LittleEndian, out.len() as u64);
+            section.sh_size.set(LittleEndian, data.len() as u64);
+            section.sh_link.set(LittleEndian, n + 1);
+            section.sh_addralign.set(LittleEndian, 8);
+            table.extend(raw);
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(8), 0);
+            name_at += name.len() as u32 + 1;
+        }
+        let at = out.len() as u64;
+        let (header, _) = from_bytes_mut::<FileHeader64<LittleEndian>>(&mut out).unwrap();
+        (header.e_ident.magic, header.e_ident.class, header.e_ident.data, header.e_ident.version) = (ELFMAG, 2, 1, 1);
+        header.e_shoff.set(LittleEndian, at);
+        header.e_shentsize.set(LittleEndian, 64);
+        header.e_shnum.set(LittleEndian, sections.len() as u16 + 2);
+        header.e_shstrndx.set(LittleEndian, 1);
+        [out, table].concat()
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{testing::module, *};
     use flate2::{Compression, write::GzEncoder};
     use lzma_rust2::{XzOptions, XzWriter};
     use std::io::Write;
@@ -273,6 +355,40 @@ kernel/b.ko.gz: kernel/a.ko.gz
             let err = unpack(Path::new(name), bytes).unwrap_err().to_string();
             assert!(err.contains(expected), "{err}");
         }
+    }
+
+    /// The name, contents and link of each section, by number.
+    fn sections(ko: &[u8]) -> Vec<(&str, &[u8], u32)> {
+        let header = FileHeader64::<LittleEndian>::parse(ko).unwrap();
+        let table = header.sections(LittleEndian, ko).unwrap();
+        let section = |s: &SectionHeader64<_>| {
+            let name = str::from_utf8(table.section_name(LittleEndian, s).unwrap()).unwrap();
+            (name, s.data(LittleEndian, ko).unwrap(), s.sh_link(LittleEndian))
+        };
+        table.iter().map(section).collect()
+    }
+
+    /// Only the debug sections go, and the others keep their numbers; a module without any
+    /// stays as it is, signature and all.
+    #[test]
+    fn drops_the_debug_information() {
+        let ko = module(&[
+            (".debug_info", b"types"),
+            (".text", b"code"),
+            (".rela.debug_info", b"moves"),
+            (".rela.text", b"calls"),
+        ]);
+        let mut expected = sections(&ko);
+        (expected[2], expected[4]) = (expected[0], expected[0]);
+        assert_eq!(expected[3], (".text", &b"code"[..], 4));
+        let small = without_debug(&ko).unwrap();
+        assert_eq!(sections(&small), expected);
+        assert!(small.len() < ko.len());
+
+        let mut signed = module(&[(".text", b"code"), (".BTF", b"types")]);
+        signed.extend(b"~Module signature appended~\n");
+        assert_eq!(without_debug(&signed).unwrap(), signed);
+        assert!(without_debug(ELF).is_err());
     }
 
     /// Every module of the locked Pi kernel, which ships them xz-compressed, unpacks
