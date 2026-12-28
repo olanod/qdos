@@ -22,144 +22,87 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## Apps
 
-A distro declares its apps, each with a cargo package or a program built elsewhere, its
-grants, whether it is optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
-carries each program at `/apps/<name>` and a manifest of the apps at
-`/etc/qdos/apps` (`postcard`, `qdos::apps`). The system process starts every app
-of the manifest, unless the manifest cannot be read or decoded, or fails the check
-qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
-ends ("Health and the watchdog").
+A distro (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)) names the apps of an image,
+and for each its grants, the apps it talks to, and whether it is optional. The system process starts
+them all. An app links the crate [qdos](../qdos/src/lib.rs), whose docs have an example.
 
-- **As its own user:** a uid and gid from 10000 to 59999 that follows from its name alone
-  (`Name::id`), so what it keeps stays its own whatever apps come and go. Two apps with one
-  number fail `apps::check`. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
-  equal share of the apps' log rate and burst, so that together their lines cannot
-  hold up a stop, and one app's flood holds back no other.
-- **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
-  with limits of its own: at most 1024 processes, and an equal share of the apps'
-  memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
-  them later.
-- **In a network namespace of its own,** unless it has the grant `network`, which leaves it
-  in the system's, and in group 998, which may read the name servers. Nothing is in its
-  own but a loopback interface that is down, so it has no address, and reaches neither
-  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
-  still shows it the names, MAC addresses and traffic counters of the system's
-  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
-  app does not start. A socket belongs to the network it was made in: conduits cross, and
-  an app that has the network and hands on a socket of it shares it.
-- **With what its grants allow,** and nothing else: `display`, the display events and
-  a lease of each card that sets modes (not a GPU that only renders), which holds
-  every CRTC, connector and plane; `input`, the input
-  events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it, and how the battery is ("The battery"); `network`, described
-  above, with which an app can also ask the kernel which Wi-Fi networks were heard, and so learn where the device is;
-  `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
-  which a driver opens by path: at each start of the app the system makes them its
-  user's, mode 0600 as the kernel makes them, and a node that appears later is given
-  at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
-  their USB device that holds their model's interfaces, claimed from their drivers
-  (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
-  `speaker`, the sound streams, described below; `world`, to fill all that the user sees
-  around the panels: the system tells each app that has a conduit to its holder, so that
-  the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
-  told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
-  an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it, and to be
-  told which we are in ("Wi-Fi"); `loudness`, to set how loud each sound card is and to mute them all, described below.
-  The events of the system, storage, the network and the apps reach every app. Each grant but `power`,
-  `network`, `say` and `keep` has one holder at most:
-  qdboot refuses a distro that gives one to two apps (#13). An app can
-  pass what it holds to another over a conduit, and a device taken back is taken
-  from the copies passed on too: a revoke acts on the open file, a lease ends with
-  its master, and the glasses' file loses their interfaces and the right to claim
-  one.
-- `microphone` gives an app the streams of every sound card that record, and `speaker`
-  those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
-  names the glasses it is part of: an app that wants one stream takes theirs first. A
-  stream that another process has open as it comes is not announced, and the log says
-  so. No app gets a card's controls, which reach all its streams ("Loudness"). A sound stream is
-  not taken back: the kernel ends its copies only with the card, and opens most, USB's
-  among them, only once at a time. So the system keeps the one open file as long as the
-  stream is there, and a holder that passes a copy on trusts the other app with it for
-  good: if the holder then starts again, the stream is busy, and comes to it only once
-  its card comes anew.
-- **Loudness:** the system sets the volume of each card that plays, so it holds for whatever app plays
-  there. The app granted `loudness`, the shell, says how loud, from 0 to 100, or mutes all, and is told of
-  each card and each change, also one made at the device itself. The volume goes there in small steps, and
-  by the scale that the device tells. What the user set is kept in `/qdos/sound`, by the card's model, and
-  whether all is muted; if that is damaged, all is. A card's streams that play are announced only once it
-  was muted and what was kept is known; then it gets as loud as it was last, or 30 if it was never set. A
-  card that has no switch may still be heard, very quietly, while it is muted: the shell is told so. One
-  without a volume that is known to be of what plays, such as most HDMI ones, can't be made quieter, so no
-  app gets its sound (#316). One that fails later is muted again and again until it is unplugged, as an
-  app that plays there goes on.
-- `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
-  directory that comes with the event of the root: before that the app cannot know what it
-  kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's
-  alone, so no app gets into another's by path or symlink, and the directory is the top of a
-  mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
-  Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
-  included. An update from a drive is recorded there first, so none can be installed then, not even
-  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
+Each app runs apart from the others:
 
-Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
-the system makes once both have said their Hello, and never reads. Each app gets
-one socket over its connection and speaks `conduits::Conduit` over it; a new run
-of either gets a new conduit. The rules are in `qdos::apps`, "Conduits"
-([qdos/src/apps.rs](../qdos/src/apps.rs)).
+- **As a user of its own,** with no capabilities. The number follows from the app's name, so what it
+  keeps stays its own whatever other apps come and go.
+- **In a cgroup of its own:** at most 1024 processes, and an equal share of all memory but 256 MiB. It
+  is killed with all that it started.
+- **In a network of its own,** which is empty, unless it has the grant `network`. It can still read the
+  names, MAC addresses and traffic counters of the system's interfaces in `/sys/class/net`.
+- **With an equal share of the log,** so that one app's flood doesn't hold back the others.
 
-An app shows its view through the shell in [S4](https://codeberg.org/Virto/s4), a
-semantic UI protocol: a document of widgets from the app, and the user's events
-back. `support/s4-conduit` binds it to a conduit between the two: one S4 message a
-datagram, under the shell's limits (`LIMITS`), and the whole document must fit one
-message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/src/lib.rs).
+### Grants
 
-- **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
-  is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
-  shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
-  came from elsewhere, as from a program of its own. An app with something unsaved declares
-  `CLOSE`, to be asked before the user closes its window.
-- **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
-  volume, a rect of the view with boxes in it, shows its fallback where it is not.
-  The app's pose flows move the boxes, one for each volume, on the conduit beside
-  the documents. A chunk the conduit has no room for is dropped. A pose changes no
-  document, so `Client::try_recv` says `Poses`, apart from `Document`.
-- **Links:** the app's side acknowledges a link that is pressed, and does no more yet:
-  only S4's SSH server has routes, where an address such as `s4:/notes` leads, and
-  nothing here opens an address of the web.
-- **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
-  program that links it is under the AGPL's §13 as a whole and must ship its text,
-  `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a
-  list and a turning box), the stress app (`stress/`) and the shell. The system
-  daemon links none of it, which `just test` checks.
+What an app may use is what its distro grants it. Every app hears of the system's, the disks', the
+network's and the apps' events.
 
-An app may ask for a file of the user's to read, by the endings of the names it knows
-(`Request::File`, or in an S4 app the `Files` of its `Host`). It needs no grant, as the
-user is to choose the file. It gets a read-only descriptor and the file's name, but never
-where the file is; or else the reason why there is none. The system has nothing yet to let
-the user choose with, and answers `NoPicker`.
+| Grant | What it gives |
+|---|---|
+| `display` | a lease of each display card, to draw on all its screens |
+| `input` | each input device, to read |
+| `gpu` | the GPUs, to draw with; one that appears later comes at the app's next start |
+| `glasses` | each pair of glasses' own USB interfaces |
+| `microphone`, `speaker` | the sound streams that record, or those that play |
+| `loudness` | to set how loud each sound card is, and to mute them all |
+| `wifi` | to list the Wi-Fi networks, join one and forget it, and to be told which one we are in |
+| `world` | to fill all that the user sees around the panels ("The shell") |
+| `say` | to have the shell say texts aloud; it does so only while no microphone is open |
+| `network` | the system's network. The app can also ask the kernel which Wi-Fi networks are near, and so learn where the device is |
+| `power` | to shut down and restart, and to know how the battery is |
+| `keep` | a folder of its own, for its files |
 
-An app says it is ready with `Ready`, which is not answered; a second changes
-nothing. Every app is essential unless the distro marks it optional: a consumed trial
-commits only once every essential app has said it ("Health and the watchdog").
+Each grant has one holder at most, but for `say`, `network`, `power` and `keep` (#13). An app can pass
+on what it holds to another. When the system takes back a screen, an input device or glasses, the
+copies are taken back too. A sound stream isn't taken back: whoever got a copy has it until the sound
+card goes.
 
-The system process is the apps' supervisor. An app that ends, breaks the protocol
-and is killed, or does not start is started again as the companion is: after 1 s,
-doubled after each run shorter than 60 s, up to 32 s. An app that exits with
-`qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
-again after 1 s, however often it asks. So is one that has the microphone and is
-killed as a conduit of its own ended. Each start is afresh: a new process in a
-new cgroup, with a new connection, over which it gets the state again after its
-Hello, and its devices; the last run's cgroup was killed whole and is removed
-first, or the start fails, and its devices were revoked. All its runs write
-to one pipe, read at its share of the log. Every app is told whether each app runs
-or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
-end never restarts or powers off the machine: the fix for an app that fails is the
-next update, and a distro that wants a harder policy, such as a reboot, gives an
-app `power`, which can watch these events and ask for it. In a consumed trial that
-has not committed, an essential app's failure is final: the trial ends ("Health and
-the watchdog"), and starting it again meanwhile changes nothing. At a stop all apps
-get the stop at once, and none is started again.
+- **Sound:** no app gets a card's controls, as they reach all its streams. The system sets the volume,
+  for the holder of `loudness`, and keeps it in `/qdos/sound`. A card that was never set starts at 30 of
+  100. A card without a switch may still be heard, very quietly, while it is muted. One whose volume
+  can't be set, such as most HDMI ones, plays nothing at all (#316).
+- **The folder** is `/qdos/kept/<app>`. No other app can reach it, and no program runs from it. Nothing
+  bounds what an app keeps: one can fill the disk for all, and then no update can be installed, not
+  even one that would mend the app. The folder of an app that is renamed or removed stays.
+
+### Conduits
+
+Two apps that the distro joins get a conduit: a pair of sockets that the system makes and never reads.
+The apps send each other messages of their own over it, and files with them. The rules are in
+[qdos/src/apps.rs](../qdos/src/apps.rs).
+
+An app shows its view through a conduit to the shell, in [S4](https://codeberg.org/Virto/s4): the app
+sends a document of widgets, and the shell sends back what the user does. The view can have 3D boxes
+in it, pictures, and a world around it. An app's author uses
+[support/s4-conduit](../support/s4-conduit/src/lib.rs), which has the limits, too. A link in a view
+leads nowhere yet.
+
+S4 is under the AGPL-3.0-or-later. A program that links it, as the shell and the demo app do, is under
+the AGPL's §13 as a whole, as §13 of qdos's own GPL-3.0 allows, and has to ship
+[its text](../support/s4-conduit/AGPL-3.0.txt). The system process doesn't link it, and `just test`
+checks that.
+
+### An app's life
+
+An app says when it is ready. After an update the system waits for that from every app that isn't
+optional, before it keeps the new version ("Health and the watchdog").
+
+An app that ends, or breaks the protocol, is started again after 1 s, and after a longer wait each
+time it fails within a minute, up to 32 s, unless it asked to be started again. It starts afresh,
+with its devices and the state as it is then. Every app is told which apps run, so the shell can
+show one that keeps failing. Only in an update's trial does the machine restart for that, with the
+old version, if the app isn't optional. Otherwise the way to mend an app is the next update.
+
+The app with the microphone is also ended, and started again, as soon as one of its conduits ends:
+then nobody shows the user any more that the microphone is open.
+
+Any app may ask for a file of the user's, without a grant. It is to get only the one that the user
+chooses, to read, and its name, but not where it is. There is nothing yet to choose with, so the
+answer is always that there is none.
 
 ## The shell
 
@@ -759,72 +702,49 @@ The development loop (`just run`, `just smoke`) boots the kernel directly with o
 
 ## The boot state
 
-The state is three variables: `slot` (the committed slot), `next` (the slot to boot
-next; it differs from `slot` only while a trial is pending) and `seq`, a hex counter.
-Each copy is a U-Boot environment blob: a CRC-32, then `key=value` entries, padded to
-4 KiB, which the script reads with one `env import -c`. Readers take the valid copy
-with the higher `seq`; writers overwrite the other copy with `seq + 1`, so a torn
-write loses that one change. `support/bootstate` owns the format.
-
-An update makes three writes:
+An image has two slots, A and B, each with a whole system. Two values say which one starts:
+`slot`, the committed one, and `next`, the one to start next. They differ only while an update waits
+for its trial: a start of a slot that is not committed yet. An update makes three writes:
 
 | Step | Who | Write |
 |---|---|---|
-| arm | the updater, once the inactive slot is written and checked | `next` = the other slot |
-| consume | `boot.scr`, when `next` ≠ `slot` | `next` = `slot`, then it boots the trial slot with `qd.trial` |
-| commit | the system process, in the trial slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
+| arm | the system, once the other slot is written and checked | `next` = the other slot |
+| consume | `boot.scr`, before it starts that slot | `next` = `slot` |
+| commit | the system in the new slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
 
-A normal boot finds `next` = `slot`, boots it and writes nothing. A boot is a trial
-whenever the running slot is not the committed one: a consumed trial, a fallback
-because the committed slot did not load, or lost state (no valid copy: the script
-tries A, then B, with `qd.state=lost`, and the commit writes a fresh state).
+Each time it is armed, a slot gets one attempt: if it doesn't commit, the next boot is the old one's.
+U-Boot tells the system that it is a trial by `qd.trial` on the kernel's command line. A normal boot
+writes nothing.
+
+The state is kept twice, with a counter that tells which copy is newer. Each write goes to the older
+copy, so one that is cut short loses that change and no more. If the committed slot doesn't load,
+U-Boot starts the other; if both copies are damaged, the state is lost, and it tries A, then B. The
+slot that comes up then is committed once it is healthy. The format is in
+[support/bootstate](../support/bootstate/src/lib.rs).
 
 ## Updates
 
-An update bundle is one file, read from the start of a disk:
+An update is one file, a bundle: a signed manifest, which names the board and a version, and the
+image of a slot ([support/bundle](../support/bundle/src/lib.rs)). `qdboot` makes it
+([qdboot/README.md](../qdboot/README.md)), and `just stick` writes it to the start of a USB stick or
+a card, over what was there. The system looks there on every disk but its own, as it appears.
 
-| Bytes | Content |
-|---|---|
-| 8 | the tag `QDSLOT02` |
-| 2 | the manifest's length, at most 1024 |
-| n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
-| 29792 | an SLH-DSA-SHA2-256s (FIPS 205) signature over the tag and the manifest |
-| the rest | the slot image: the slot partition up to its last used block |
-
-- Before the signature holds, the reader (`support/bundle`) looks at nothing but the
-  10-byte header. Then the manifest must decode with no byte left over, name the
-  image's board, and give a length of whole blocks that fits the slot. The key and
-  the board are `/etc/qdos/bundle.pub` and `/etc/qdos/board` in the initrd; an image
-  built without a key takes no updates. Any validly signed version is taken.
-- **Where bundles come from:** any whole disk other than the root's that starts with
-  the tag, such as a USB stick or an SD card in a reader. Disks are looked at when
-  they appear and once the root is mounted. The kernel is asked to check removable
-  disks for media every 2 s, so a card put into an attached reader is seen too.
-- **Writing a slot:** only the slot that is not running, and only while the running
-  slot is the committed one; during a trial bundles are ignored. The updater first
-  reads the image on the drive and compares its hash, writing nothing, so a bad copy,
-  such as a stick pulled out in the middle of its write, is skipped. Then it wipes
-  the slot's first block and syncs, writes the rest while hashing it, compares the
-  hash, reads the slot back and compares again, and writes the first block last. The
-  read-back goes through the page cache, which still holds what was written, so it
-  catches little more than a write that went elsewhere, not a bad medium. With its
-  first block last, a slot cut short has no filesystem and U-Boot does not load it.
-  Then it arms the slot, and the next boot, whenever it comes, tries it.
-- **The record**, `/qdos/update/record`, is replaced whole on every change: what each
-  slot holds, the pending install with the `seq` of its arm, and the last 8 failed
-  bundles: those whose image does not fit the slot, and those whose trials gave up.
-  Every copy of a bundle has its id, so a bad copy or a write that went wrong does
-  not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
-  trial that ran and did not commit (switched off, a panic, a failure, an essential
-  app that failed or was not ready) has its slot's
-  hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
-  A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
-  The slot's hash is checked for that, as a card written anew keeps the record but not the
-  slots.
-  A boot that fell back from the other slot forgets what that slot held, so the
-  bundle on a stick left in is offered again.
-- **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`
-  (committed) and `keys/dev.key` (kept out of git).
+- **What it takes:** a bundle for its board, signed with the key whose public half is in the image.
+  Until the signature holds, it makes sense of nothing but a header of 10 bytes. Any signed version
+  counts, also an older one. An image built without a key takes no updates.
+- **How it is installed:** into the slot that isn't running. A bundle that comes during a trial is
+  ignored, until its disk is plugged in again or the next boot. The bundle is read through and
+  checked before anything is written, so a bad copy does no harm. The slot's first block goes last:
+  without it U-Boot finds nothing to start in a slot that was cut short. What was written is read
+  back, but from memory, so a bad card isn't noticed. Then the slot is armed, and the next boot
+  tries it, whenever that is.
+- **If a trial doesn't commit,** the old slot is back at the next boot, and the update is armed
+  again, for three trials in all. Then it counts as failed and is skipped. A stick that is left in
+  installs its bundle once.
+- **What was done** is written down in `/qdos/update/record`: what each slot holds, what is under
+  way, and what failed. The rules are in [record.rs](../system/src/hw/update/record.rs).
+- **Keys:** `qdboot keygen` makes a pair. The one for development is `keys/dev.pub`, and
+  `keys/dev.key`, which is not in git.
 
 ## Health and the watchdog
 
@@ -869,160 +789,101 @@ none.
 
 ## The network
 
-Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
-the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
-half the lease on it asks for the lease again. If none is given by its end, or its server
-refuses, the addresses go, IPv6's too, and with them the routes, and it starts over. An
-interface that has an address already, as in a container, is left as it is.
+Every Ethernet interface gets its address by DHCP, for as long as it is there, unless it has one
+already, as in a container. If that fails, the system waits 32 s at most and tries again. When a
+cable is pulled, its addresses go. With a cable and Wi-Fi both connected the cable goes first, and
+Wi-Fi is there when it is pulled.
 
-Without a cable the system waits for one. If it is pulled, the addresses go at once. When
-one is plugged in, the system asks for a new lease, as it may lead to another network.
+Every app is told when the network comes and goes. The name servers are in `/etc/resolv.conf`, for apps
+with the grant `network` only. A program built with eyra can't look names up through Rust's standard
+library, as that would run `getent`, which no image has.
 
-With a cable and Wi-Fi both connected, the cable goes first, for its name servers too. When it
-is pulled, Wi-Fi is there already.
-
-The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
-`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
-names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
-has.
-
-**The clock** starts at the date of the commit the image was built from, unless the board's
-own clock says a later one. Once an interface is connected the system asks
-`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
-apps get `ClockSet` the first time, for what needs the right time, such as a certificate's
-check. They aren't told of later corrections, which can go backwards. It may never come, as
-without a network, even if the clock is right, so no app should wait for it for ever.
-
-An answer from before the image's date is refused. Any later one is believed, so who
-controls the network can still set the clock ahead. The board's own clock then keeps that
-time through a restart, until an honest answer.
+**The clock** starts at the date of the commit that the image was built from, or at what the board's own
+clock says, if that is later. Once there is a network the system asks `time.cloudflare.com`, and again
+every day. The apps are told the first time, for what needs the right time, such as a certificate's
+check. That may never come, so no app should wait for it for ever. An answer from before the image's
+date is refused, but any later one is believed: who controls the network can set the clock ahead, and it
+stays so, also through a restart, until an honest answer. The apps aren't told of later corrections,
+which can go backwards.
 
 ### Wi-Fi
 
-The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
-there are none, no radio listens unless an app asks for a list. Then each wireless interface
-listens on every channel that the rules for the radio leave open, until a known network is
-heard, with a wait between two looks of 1 s and up to 32 s. It tries three access points of each known
-network: the strongest, then the strongest of each other band that has it, and then the next. After another
-look, or when an app asks again, those that have just failed let the others go first, all but the strongest. It is
-configured as an Ethernet interface is once one let it in.
-When a connection ends, it joins the same access point again at once, and keeps its addresses
-if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
-may be another network behind the access point by now, a server is asked whether the lease
-still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and the next access point is tried; after the last one it listens again. A connection after
-such a quick return that lasts less than a minute is given up in the same way, as an access point may
-keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over. While the user waits to get into the network that they chose, the access points that don't
-answer are tried once more, after another look: they may only have been slow, and the choice is not tried
-again by itself, as the password is kept only once one has let us in.
-Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
-A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
-network, as that would tell where the device is.
+The system joins the networks whose password it has, and tries again whenever it is out of one. Only
+networks with a password count, by WPA2 or WPA3: nothing would prove that an open one is ours. While
+it knows none, no radio listens unless an app asks for a list.
 
-**A hidden network** leaves its name out of what it sends, or sends zeros, so listening doesn't
-find it. The user has to type its name, and say that it is hidden, which is kept with the password.
-If a look hears an access point that hides its name and has a password, the radio asks for the network
-by its name on that channel, if the rules let it send there; and again after each look, unless that
-access point has told its name. Without a known country the kernel opens the channels 12 and 13 and those of
-5 GHz only once an access point is heard there, and those shared with radar never: a hidden network that is
-only there isn't found. Where no access point hides its name nothing is asked, nor while we
-are in a network, nor for a list.
+**Choosing a network** is for the app with the grant `wifi`, the shell, so no other app sees a
+password. The names around tell where the device is: only the app that asks gets the list, but an
+app with the grant `network` can ask the kernel for them. The log never names a network. A password
+is kept only once it has let us in ([qdos/src/wifi.rs](../qdos/src/wifi.rs)).
 
-This gives away more than an open name does. Whoever puts up an access point without a name, or is near
-one, reads the names of all the hidden networks that we know, after each look: about every half minute
-once the waits have grown. The radio's address in it is always the same, so the device can be followed.
-And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
-something to test passwords on, for as long as they like, unless we joined the real network by WPA3
-before. So a hidden network needs a long password. Hiding protects nothing: whoever joins a network
-sends its name for all to read.
+**Listening sends nothing,** so nobody learns that we are there, unless we know a hidden network (below).
+Whether the A7Z's chip keeps to that isn't shown yet: its firmware can't be read.
 
-**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
-it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
-what one look hears, and the known networks; only the app that asks gets it, as it tells where
-the device is. That app is also told the name of the network that a radio is in, from when that let us
-in, also if the system joined it by itself, until we are out of it. To join a network ends the
-connection before it. The password goes to the store
-once it has let us in: a wrong one is never kept. A request that fails says why: that the password is wrong
-only if the strongest of the access points that were tried shows it, or at least half do. If the store is damaged that
-is told too, and the app can ask to begin anew: the damaged file is put aside
-(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
+**A network needs a long password.** Whoever records how we join by WPA2 can test passwords on that for
+as long as they like.
 
-**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has
-WPA2 too and the radio can't do WPA3, it is joined with that. If the exchange fails, WPA2 isn't tried
-at that access point, and the log says so: whoever records a handshake of WPA2 can try passwords on it
-for as long as they like. With the exchange each try takes one with us or the access point. It makes
-the handshake's key, new each time. The access point's orders, such as to leave, are proven with a key
-of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
-access point with the newer way to use the password (hash to element): how long the older one takes
-tells of the password.
+**A hidden network** isn't found by listening. The user types its name and says that it is hidden. From
+then on, until they forget it, and while we are in no network, the radio asks for it by name after each
+look, about every half minute, wherever it hears a network that hides its own. That gives away more
+than an open name does:
+
+- Whoever is near such a network, or puts one up, reads the names of all the hidden networks that we know,
+  and can follow the device by the radio's address, which is always the same.
+- Who has a name can pretend to be that network. We don't join it, but our try by WPA2 gives them
+  something to test passwords on, for as long as they like. Only one that we joined by
+  WPA3 before is safe from this.
+- Hiding protects nothing: whoever joins a network sends its name for all to read.
+
+On the channels shared with radar the radio never asks, so a hidden network that is only there isn't
+found. Until the radio's country is known, it asks on 12, 13 and those of 5 GHz only once it has
+heard an access point there.
+
+**WPA3** goes before WPA2 where a network has both. It gives nobody anything to test passwords on at
+leisure: each try takes one with us or the access point. If it fails, WPA2 isn't tried at that
+access point. But WPA2 is used, the first time, if the radio can't do WPA3, or if the access point
+lacks what we need for it, such as the newer way to use the password: how long the older one takes
+tells of the password. A network that has only WPA3, and lacks that, can't be joined.
 
 **Once joined by WPA3, a network isn't joined by WPA2 any more,** as anyone could pretend to be it with
-only WPA2. That is kept with its password, and holds for every access point of that name and every radio
-of ours, also one that can't do WPA3. If the network is heard with only WPA2, its access point may have
-been changed, so an app that asks to join it is told, also one that gives the password anew: somebody
-who pretends to be the network can have the user asked for it. Only to forget the network lifts this. If
-that WPA3 let us in can't be written down, the network is not protected until it does so again. Of a
-name that is heard with both, access points with WPA3 are tried first.
+only WPA2: at no access point of its name, and also not by a radio that can't do WPA3. If it is heard
+only so, the app that asks to join it is told. Somebody may be pretending to be it then, to have the
+password typed again. Only forgetting the network lifts this, so forget it only if you know that its
+access point was changed. If it can't be written down that WPA3 let us in, the network isn't protected
+until the next time.
 
-An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
-and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
-Query). If five questions in a second get no answer, the connection has ended. If it does know us, such
-goodbyes change nothing for 10 s.
+**What access points send** anyone in reach can make up, so the system process doesn't look at it. It
+hands it to processes that have a socket to it and nothing else: one reads what was heard, and one stays
+with the connection. That one knows the key made from the password of the network that is joined, but no
+password ([wifi/src/lib.rs](../wifi/src/lib.rs)). An access point that repeats a frame can't have a key
+installed twice (the KRACK attack).
 
-**The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
-makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
-dormant. A key is installed once: an access point that repeats a frame is answered, but the
-key that came with it isn't installed again, which would have the radio repeat itself (the
-KRACK attack). If a request to install one gets no answer, the connection ends. The handshake's last
-answer has to go out before its key is there, as the access point can't read it otherwise. So we wait
-until the driver has sent it, or for 200 ms.
-
-Anyone in reach can make up what an access point sends. So the system process doesn't look at
-it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no
-capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
-or takes over 5 s, the look or the connection has failed. There are two:
-
-- **One reads what a look heard,** the network's name and how it is secured, one access point after
-  the other, and is killed then. The strength comes from the kernel. A look reads the 512
-  strongest access points, each up to 8 KiB, and logs how many it left out.
-- **One does the exchange and the handshake,** and stays as long as the connection, for new keys. It
-  knows what is made of the network's password, but not the password, and only of the network that
-  is joined. So it has a uid of its own.
+How a network and its access points are chosen is in
+[system/src/hw/wifi.rs](../system/src/hw/wifi.rs), how one is joined in
+[join.rs](../system/src/hw/wifi/join.rs), and the two exchanges in
+[support/sae](../support/sae/src/lib.rs) and [support/wpa2](../support/wpa2/src/lib.rs).
 
 ## The companion
 
-- **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
-  `303a:1001`). A frame is a zero byte, the COBS encoding of `kind | body | CRC-32`
-  (at most 254 bytes) and a zero byte; bad frames, such as the ROM's boot text, are
-  skipped. The frozen part is the hello: `QDLK`, the version, the sender's random
-  session id, the one it last heard, and a 32-byte identity, for the MCU the SHA-256
-  espflash appends to the app image. Each side sends one every second, is up while
-  it holds a hello of its version that heard its session, and calls the peer silent
-  after 3 s without one.
-- **The companion process** starts when the board's tty appears, with the tty (raw)
-  and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
-  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
-  for anything else. It is started again after it ends, after 1 s and up to 32 s.
-- **Firmware updates:** the image carries the MCU's firmware
-  (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
-  that says another identity, or nothing for 10 s, is flashed. The system process
-  counts the flash on `/qdos/companion/record`, then hands the image over as a
-  read-only descriptor, never a path. With `support/esprom` the companion puts the
-  chip into the ROM's download mode through the DTR and RTS lines, turns the RTC
-  watchdog off, writes, checks the ROM's MD5 and resets the chip into its firmware.
-  `esprom` can send eight of the ROM's commands and no other: no eFuse write.
-- **Rollback:** each image gets two flashes. The carried image is kept as the last
-  good one (`/qdos/companion/good`) once the MCU says its identity. A carried
-  firmware that never comes up is followed by the last good one, with two flashes of
-  its own; then the MCU is left alone, with a warning. A failed MCU update does not
-  roll the SBC back. `/qdos/companion/manual` turns flashing off.
-- **The firmware** (`firmware/`, Rust on esp-hal and embassy) holds no update code:
-  the ROM, which cannot be erased, is the recovery path. Its RTC watchdog resets the
-  chip after 4 s and is fed every second, which leaves the flasher over a second.
+A small microcontroller (the MCU) with a screen can stand beside the board: the LilyGO T4-S3, over
+USB. So far the two only say hello to each other, and the system keeps the companion's firmware up
+to date. The system runs without it, too.
+
+- **The link:** each side says hello every second, and the companion's hello names its firmware. One
+  that is silent for 3 s counts as gone. The frames are in
+  [support/link](../support/link/src/lib.rs).
+- **The companion process** has the serial port and a socket to the system process, and nothing
+  else: no capabilities, no network, one process and 16 MiB of memory. If it says anything but its
+  few small messages it is killed, and it is started again whenever it ends.
+- **The companion's firmware** comes with the image. Once the running slot is committed, a companion
+  with another firmware, or one that says nothing for 10 s, is flashed through its chip's ROM. That
+  can't be erased, so it is the way back from a bad firmware, as long as that leaves the USB port
+  alone. The system counts the tries, and hands the companion process only a file to read. The code
+  that speaks to the ROM gives no way to burn one of the chip's fuses
+  ([support/esprom](../support/esprom/src/lib.rs)).
+- **If a firmware never comes up** in two flashes, the last good one is flashed again, twice at
+  the most. Then the companion is left alone, with a warning. The system isn't rolled back for that.
+  The file `/qdos/companion/manual` turns flashing off.
 
 ## Trust
 
