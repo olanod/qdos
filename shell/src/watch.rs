@@ -53,11 +53,6 @@ impl Step {
     fn is_thing(self) -> bool {
         matches!(self, Step::Thing(_))
     }
-
-    /// Which of the waits it has.
-    fn wait(self) -> usize {
-        usize::from(self != Step::Sharp)
-    }
 }
 
 /// How a world can give way now.
@@ -100,6 +95,8 @@ pub struct Watch {
     taken: Option<(Duration, bool)>,
     back: Vec<Left>,
     waits: [Duration; 2],
+    /// When sharpness was last taken back, as others may have been since.
+    sharp: Option<Duration>,
     room: Room,
     /// Since when the world flies.
     flies: Option<Duration>,
@@ -126,6 +123,7 @@ impl Watch {
             taken: None,
             back: Vec::new(),
             waits: [WAIT; 2],
+            sharp: None,
             room: Room::default(),
             flies: None,
         }
@@ -158,9 +156,8 @@ impl Watch {
         }
         let (since, up) = self.taken.map_or((Duration::MAX, false), |(at, up)| (now.saturating_sub(at), up));
         // A step up that held for so long doesn't prove any more that the next one will fail.
-        let wait = self.back.first().map_or(0, |left| left.step.wait());
-        if up && since >= LONGEST[wait] {
-            self.waits[wait] = WAIT;
+        if up && since >= LONGEST[1] {
+            self.waits[1] = WAIT;
             self.back.clear();
         }
         self.room.frames += 1;
@@ -198,12 +195,14 @@ impl Watch {
             left.saved = Some(left.saved.map_or(saved, |last| last.min(saved)));
         }
         if too_much && let Some(step) = next {
-            if up && !self.back.is_empty() {
-                self.waits[wait] = (2 * self.waits[wait]).min(LONGEST[wait]);
+            if step == Step::Sharp {
+                let held = self.sharp.is_none_or(|at| now.saturating_sub(at) >= LONGEST[0]);
+                self.waits[0] = if held { WAIT } else { (2 * self.waits[0]).min(LONGEST[0]) };
+            } else if up && !self.back.is_empty() {
+                self.waits[1] = (2 * self.waits[1]).min(LONGEST[1]);
             }
             let last = self.back.iter().find(|left| left.step == step);
-            let again = last.is_some() && since < LONGEST[1];
-            self.left.push(Left { step, at: now, again, saved: last.and_then(|left| left.saved) });
+            self.left.push(Left { step, at: now, again: last.is_some(), saved: last.and_then(|left| left.saved) });
             self.takes(now, false);
             // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with
             // more room.
@@ -256,6 +255,9 @@ impl Watch {
             return None;
         }
         self.back = self.left.extract_if(.., |left| back.contains(&left.step)).collect();
+        if back.contains(&Step::Sharp) {
+            self.sharp = Some(now);
+        }
         self.takes(now, true);
         Some(most)
     }
@@ -541,6 +543,22 @@ mod tests {
         row.goes(700.0, |_, _| Some(8.0));
         let again = row.goes(30.0, looks);
         assert!(again[1].0 - again[0].0 < 11_000, "{again:?}");
+    }
+
+    /// So it is where detail and shades come back after it: a load every 36 s doesn't make it soft and sharp each time.
+    #[test]
+    fn sharpness_waits_longer_beside_others() {
+        let costs = [(Step::Detail, 0.3), (Step::Shades, 0.6), (Step::Sharp, 2.1)];
+        let mut row = Row::of(costs.map(|(step, _)| step).to_vec());
+        let mut goes = 0;
+        for nth in 0..60 * 60 * 60 {
+            let left = row.0.left();
+            let here = costs.iter().filter(|(step, _)| !left.contains(step)).map(|(_, cost)| cost).sum::<f32>();
+            let load = if nth % (36 * 60) < 15 { 3.0 } else { 0.0 };
+            row.goes(1.01 / 60.0, |_, _| Some(9.0 + here + load));
+            goes += usize::from(row.0.left().contains(&Step::Sharp) && !left.contains(&Step::Sharp));
+        }
+        assert!((10..=17).contains(&goes), "{goes}");
     }
 
     /// What is missing is back within half a minute of room, however often that failed.
