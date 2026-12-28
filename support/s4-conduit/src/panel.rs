@@ -142,8 +142,8 @@ pub fn goes_back<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
 ///
 /// It looks as a card to press, with signs over a word, "System", and is as large as those, unless the app gives it a
 /// size: at least 8 units wide and 3 high, or they stick out. Among the [tabs](tabbed) of a popover it is as those, its
-/// signs alone. Where the shell has no such menu, as on a phone, it is
-/// taken out, and leaves no room.
+/// signs alone; the shell's menu then stands in the page's place until a press on another, and one on its own does
+/// nothing. Where the shell has no such menu, as on a phone, it is taken out, and leaves no room.
 ///
 /// ```
 /// use s4_conduit::{

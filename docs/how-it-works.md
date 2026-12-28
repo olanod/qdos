@@ -175,10 +175,10 @@ A text field that the user picks listens until they leave it or mute it. The wor
 spoken, and the app gets each sentence at a pause. Ctrl+Z takes the last one back. A field that the
 app picks doesn't listen, nor does one for a password or a number.
 
-Ctrl+Space listens in English and Ctrl+Shift+Space in Spanish. The key of the language that is being
-heard mutes; the other one changes the language and goes on listening. Muting holds for all fields,
-until the user has one listen again or the shell starts anew. The keys on the screen can mute,
-change the language and take a sentence back too.
+Ctrl+Space listens in English and Ctrl+Shift+Space in Spanish. While a field listens, or is about to,
+Ctrl+Space mutes it in any language; Ctrl+Shift+Space mutes Spanish, and turns English into Spanish.
+Muting holds for all fields, until the user has one listen again or the shell starts anew. The keys on
+the screen can mute, change the language and take a sentence back too.
 
 - **All is done on the device,** by the app `voice`, which alone has the microphone. Nothing that is
   said is logged, and no app is told that the user speaks: it gets only the text of its own field.
@@ -385,12 +385,12 @@ and that it is low or on the charger within one; how much is left goes by 4 minu
 5 s, as the voltage falls ever faster then. If four looks in a row fail there is no battery, and it is asked once a
 minute from then on. The kernel writes each error of the bus to the console.
 
-At 3450 mV the battery is nearly empty. The system tells so, the shell says it over any app, by the sign of its menu and
-in the lower third of the picture, wherever the head turns, and half a minute later the system stops as for a Shutdown,
-unless a charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the
-battery lasts from there under load wasn't tried. The PiSugar's output stays on, as nothing is written to it: to start
-the device again the user switches the PiSugar off and on. One whose output is off doesn't feed the board, and counts as
-none.
+At 3450 mV the battery is nearly empty. The system tells so, and half a minute later stops as for a Shutdown, unless a
+charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the battery
+lasts from there under load wasn't tried. The shell shows it over any app, by its menu's sign: a small battery there, as
+when it is low, with a warning beside it. In words only the open menu says so. The PiSugar's output stays on, as nothing
+is written to it: to start the device again the user switches the PiSugar off and on. One whose output is off doesn't
+feed the board, and counts as none.
 
 ## The network
 
