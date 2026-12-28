@@ -134,7 +134,7 @@ path = "lib/firmware/powervr/LICENSE.powervr"
 [boot]
 image = "qdos-a7z.img"
 kernel = "Image"
-# U-Boot reads the card at 6 MB/s, and unpacks the kernel in 0.6 s.
+# U-Boot reads the card at 11 MB/s, and unpacks the kernel in 0.6 s.
 compressed_kernel = true
 # a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
 # lines of a7z.dts say when it can shrink; it needs its empty /dram node for
@@ -155,6 +155,9 @@ cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unu
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
+# Sets the card's clock to 25 MHz, as any card allows. U-Boot means to, but leaves out a divider
+# by 2 that the chip has, and would read at half that speed. Each `mmc dev` sets the clock back.
+after_dev = "mw 0x2002d00 0x81000007"
 # Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
 # the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
 # does: the tree needs a /dram node for it. Without it Linux's power-off and restart

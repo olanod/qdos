@@ -187,20 +187,20 @@ pub fn create(
 /// `boot.cmd` as U-Boot's `source` takes it, and as `mkimage -A arm64 -O linux -T script
 /// -C none` would write it: a 64-byte legacy image header (`include/image.h`, all
 /// fields big-endian), then the script's length, a zero ending the list of lengths, and
-/// the script, padded to 4 bytes. The time is 0, so builds are reproducible. A line
-/// before the script sets the board's `before_booti` command, which the script runs, or
-/// clears it, so a value saved in U-Boot's environment is never run.
-pub fn boot_scr(before_booti: Option<&str>) -> Vec<u8> {
+/// the script, padded to 4 bytes. The time is 0, so builds are reproducible. Lines
+/// before the script set the board's `after_dev` and `before_booti` commands, which the
+/// script runs, or clear them, so a value saved in U-Boot's environment is never run.
+pub fn boot_scr(after_dev: Option<&str>, before_booti: Option<&str>) -> Vec<u8> {
     const MAGIC: u32 = 0x2705_1956;
     const OS_LINUX: u8 = 5;
     const ARCH_ARM64: u8 = 22;
     const TYPE_SCRIPT: u8 = 6;
     const COMP_NONE: u8 = 0;
-    let mut script = match before_booti {
-        Some(c) => format!("setenv qd_before_booti \"{c}\"\n"),
-        None => "setenv qd_before_booti\n".to_owned(),
-    }
-    .into_bytes();
+    let set = |name: &str, command: Option<&str>| match command {
+        Some(c) => format!("setenv {name} \"{c}\"\n"),
+        None => format!("setenv {name}\n"),
+    };
+    let mut script = [set("qd_after_dev", after_dev), set("qd_before_booti", before_booti)].concat().into_bytes();
     script.extend_from_slice(include_bytes!("boot.cmd"));
     let mut payload = [(script.len() as u32).to_be_bytes(), [0; 4]].concat();
     payload.extend_from_slice(&script);
@@ -221,15 +221,15 @@ pub fn boot_scr(before_booti: Option<&str>) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// `boot.scr` is the script in a legacy image with valid CRCs: a line that sets the
-    /// board's command, if any, then `boot.cmd` unchanged.
+    /// `boot.scr` is the script in a legacy image with valid CRCs: the lines that set
+    /// the board's commands, if any, then `boot.cmd` unchanged.
     #[test]
-    fn boot_scr_sets_the_board_command() {
-        for (command, line) in [
-            (None, &b"setenv qd_before_booti\n"[..]),
-            (Some("sunxi_boot_arisc"), b"setenv qd_before_booti \"sunxi_boot_arisc\"\n"),
+    fn boot_scr_sets_the_board_commands() {
+        for (after_dev, before_booti, lines) in [
+            (None, None, "setenv qd_after_dev\nsetenv qd_before_booti\n"),
+            (Some("mw 0x1 2"), Some("arisc"), "setenv qd_after_dev \"mw 0x1 2\"\nsetenv qd_before_booti \"arisc\"\n"),
         ] {
-            let scr = boot_scr(command);
+            let scr = boot_scr(after_dev, before_booti);
             let be32 = |at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap());
             let mut header = scr[..64].to_vec();
             header[4..8].fill(0);
@@ -237,7 +237,7 @@ mod tests {
             assert_eq!(be32(12) as usize, scr.len() - 64);
             assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
             let script = &scr[72..72 + be32(64) as usize];
-            assert_eq!(script, [line, include_bytes!("boot.cmd")].concat(), "{command:?}");
+            assert_eq!(script, [lines.as_bytes(), include_bytes!("boot.cmd")].concat());
         }
     }
 
@@ -284,7 +284,7 @@ mod tests {
             assert!(!path.exists(), "written before the refusal");
         }
         let env: Vec<u8> = (0..0x10000u32).map(|i| (i % 253) as u8 | 0x80).collect();
-        let files = [("boot.scr", boot_scr(None)), ("uboot.env", env)];
+        let files = [("boot.scr", boot_scr(None, None)), ("uboot.env", env)];
         create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), files.to_vec(), BTreeMap::new()).unwrap();
         let mut f = File::open(&path).unwrap();
         let mut read = |at: u64, len: u64| {

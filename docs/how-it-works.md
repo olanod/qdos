@@ -284,7 +284,8 @@ From power to the picture there are four steps, here on the A7Z:
    initrd's address above a word that TF-A changes later, and runs `boot.scr` from
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
-   slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
+   slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`. On the A7Z it
+   first sets the card's clock to the 25 MHz that U-Boot means it to have.
    To have less to read from the card, which is slow, the initrd is compressed, and on the A7Z the
    kernel too. If a slot doesn't load, the script tries the other, and if neither does, it resets.
 3. **The kernel** unpacks the initrd into memory and starts `/init` from it.
@@ -293,13 +294,13 @@ From power to the picture there are four steps, here on the A7Z:
    started from at `/qdos`, and `models` at `/models`. The shell shows a first picture, and once the
    glasses have changed to their stereo mode it starts afresh for that.
 
-**Where the time goes:** 33.5 s from the start of the first stage to the stereo picture, on an A7Z with a
-newly written card, as measured in four restarts in December 2026. The parts are rounded.
+**Where the time goes:** 30.6 s from the start of the first stage to the stereo picture, on an A7Z with a
+newly written card, as measured in two restarts in December 2026. The parts are rounded.
 
 | Until | Takes |
 |---|---|
 | the first stage, most of it to find and train the memory, hands over to U-Boot | 16.8 s |
-| U-Boot has read the slot from the card and starts the kernel | 9.6 s |
+| U-Boot has read the slot from the card and starts the kernel | 6.6 s |
 | the system has its drivers and starts the apps | 1.0 s |
 | the shell shows its first picture | 1.6 s |
 | the picture is in stereo | 4.6 s |
