@@ -6815,7 +6815,9 @@ pub(crate) mod tests {
         let wait = |views: &mut Views, done: &dyn Fn(&Views, &Shown) -> bool| {
             let since = Instant::now();
             loop {
+                // As at each frame.
                 views.gaze_menu(1, None);
+                views.gaze(1, None);
                 for server in servers.borrow_mut().iter_mut() {
                     assert_eq!(server.turn().unwrap(), ControlFlow::Continue(()));
                 }
@@ -6855,6 +6857,8 @@ pub(crate) mod tests {
             assert!(views.select_menu(Some(tab.into()), None));
             wait(views, &|views, _| views.menu.as_ref().unwrap().view.shared.waiting.load(Ordering::Relaxed) == 0);
             assert!(views.open_menu().is_some() && is_inside(views));
+            // The app's focus is on it, but doesn't show, as the keys are for the menu.
+            wait(views, &|_, shown| shown.levels.last().unwrap().rising.is_empty());
         };
         let closes: [&dyn Fn(&mut Views); 2] =
             [&|views| views.key(1, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
