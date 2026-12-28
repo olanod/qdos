@@ -805,128 +805,79 @@ none.
 
 ## The network
 
-Each Ethernet interface is configured by DHCP for as long as it is there. After a failure
-the system tries again, after 1 s and up to 32 s, so a slow switch needs no restart. From
-half the lease on it asks for the lease again. If none is given by its end, or its server
-refuses, the addresses go, IPv6's too, and with them the routes, and it starts over. An
-interface that has an address already, as in a container, is left as it is.
+Every Ethernet interface gets its address by DHCP, for as long as it is there, unless it has one
+already, as in a container. If that fails, the system waits 32 s at most and tries again. When a
+cable is pulled, its addresses go. With a cable and Wi-Fi both connected the cable goes first, and
+Wi-Fi is there when it is pulled.
 
-Without a cable the system waits for one. If it is pulled, the addresses go at once. When
-one is plugged in, the system asks for a new lease, as it may lead to another network.
+Every app is told when the network comes and goes. The name servers are in `/etc/resolv.conf`, for apps
+with the grant `network` only. A program built with eyra can't look names up through Rust's standard
+library, as that would run `getent`, which no image has.
 
-With a cable and Wi-Fi both connected, the cable goes first, for its name servers too. When it
-is pulled, Wi-Fi is there already.
-
-The apps get `Connected` and `Disconnected`, and are told on connecting which interfaces
-there are. `LinkChanged` tells of a cable pulled or plugged in. The name servers are in
-`/etc/resolv.conf`, for apps with the grant `network` only. Our own programs cannot look
-names up through the standard library: eyra's `getaddrinfo` runs `getent`, which no image
-has.
-
-**The clock** starts at the date of the commit the image was built from, unless the board's
-own clock says a later one. Once an interface is connected the system asks
-`time.cloudflare.com` for the time (SNTP), sets both clocks, and asks again every day. The
-apps get `ClockSet` the first time, for what needs the right time, such as a certificate's
-check. They aren't told of later corrections, which can go backwards. It may never come, as
-without a network, even if the clock is right, so no app should wait for it for ever.
-
-An answer from before the image's date is refused. Any later one is believed, so who
-controls the network can still set the clock ahead. The board's own clock then keeps that
-time through a restart, until an honest answer.
+**The clock** starts at the date of the commit that the image was built from, or at what the board's own
+clock says, if that is later. Once there is a network the system asks `time.cloudflare.com`, and again
+every day. The apps are told the first time, for what needs the right time, such as a certificate's
+check. That may never come, so no app should wait for it for ever. An answer from before the image's
+date is refused, but any later one is believed: who controls the network can set the clock ahead, and it
+stays so, also through a restart, until an honest answer. The apps aren't told of later corrections,
+which can go backwards.
 
 ### Wi-Fi
 
-The system joins the networks whose password it has (`/qdos/secrets`, under "Trust"). While
-there are none, no radio listens unless an app asks for a list. Then each wireless interface
-listens on every channel that the rules for the radio leave open, until a known network is
-heard, with a wait between two looks of 1 s and up to 32 s. It tries three access points of each known
-network: the strongest, then the strongest of each other band that has it, and then the next. After another
-look, or when an app asks again, those that have just failed let the others go first, all but the strongest. It is
-configured as an Ethernet interface is once one let it in.
-When a connection ends, it joins the same access point again at once, and keeps its addresses
-if that takes no more than 3 s. The apps see the link go and come, but stay connected. As there
-may be another network behind the access point by now, a server is asked whether the lease
-still counts. If joining fails, the interface is taken down, so that no address of the network
-is left, and the next access point is tried; after the last one it listens again. A connection after
-such a quick return that lasts less than a minute is given up in the same way, as an access point may
-keep sending us away. But if we were in the network for 10 s or more, it listens first, and the waits
-start over. While the user waits to get into the network that they chose, the access points that don't
-answer are tried once more, after another look: they may only have been slow, and the choice is not tried
-again by itself, as the password is kept only once one has let us in.
-Only networks with a password count, by WPA2 or WPA3, as nothing would prove that an open one
-is ours. A radio that listens sends nothing, so nobody learns that we are there; whether the
-A7Z's chip keeps to that is not shown yet, as its firmware can't be read. The log never names a
-network, as that would tell where the device is.
+The system joins the networks whose password it has, and tries again whenever it is out of one. Only
+networks with a password count, by WPA2 or WPA3: nothing would prove that an open one is ours. While
+it knows none, no radio listens unless an app asks for a list.
 
-**A hidden network** leaves its name out of what it sends, or sends zeros, so listening doesn't
-find it. The user has to type its name, and say that it is hidden, which is kept with the password.
-If a look hears an access point that hides its name and has a password, the radio asks for the network
-by its name on that channel, if the rules let it send there; and again after each look, unless that
-access point has told its name. Without a known country the kernel opens the channels 12 and 13 and those of
-5 GHz only once an access point is heard there, and those shared with radar never: a hidden network that is
-only there isn't found. Where no access point hides its name nothing is asked, nor while we
-are in a network, nor for a list.
+**Choosing a network** is for the app with the grant `wifi`, the shell, so no other app sees a
+password. The names around tell where the device is: only the app that asks gets the list, but an
+app with the grant `network` can ask the kernel for them. The log never names a network. A password
+is kept only once it has let us in ([qdos/src/wifi.rs](../qdos/src/wifi.rs)).
 
-This gives away more than an open name does. Whoever puts up an access point without a name, or is near
-one, reads the names of all the hidden networks that we know, after each look: about every half minute
-once the waits have grown. The radio's address in it is always the same, so the device can be followed.
-And who has a name can pretend to be that network. We don't get in there, but our try by WPA2 gives them
-something to test passwords on, for as long as they like, unless we joined the real network by WPA3
-before. So a hidden network needs a long password. Hiding protects nothing: whoever joins a network
-sends its name for all to read.
+**Listening sends nothing,** so nobody learns that we are there, unless we know a hidden network (below).
+Whether the A7Z's chip keeps to that isn't shown yet: its firmware can't be read.
 
-**Choosing a network:** the app with the grant `wifi`, which is the shell's, has requests for
-it ([qdos/src/wifi.rs](../qdos/src/wifi.rs)), so no other app sees a password. The list has
-what one look hears, and the known networks; only the app that asks gets it, as it tells where
-the device is. That app is also told the name of the network that a radio is in, from when that let us
-in, also if the system joined it by itself, until we are out of it. To join a network ends the
-connection before it. The password goes to the store
-once it has let us in: a wrong one is never kept. A request that fails says why: that the password is wrong
-only if the strongest of the access points that were tried shows it, or at least half do. If the store is damaged that
-is told too, and the app can ask to begin anew: the damaged file is put aside
-(`wifi.damaged`), and deleted when a network is forgotten or the app begins anew once more.
+**A network needs a long password.** Whoever records how we join by WPA2 can test passwords on that for
+as long as they like.
 
-**WPA3's exchange** (`support/sae`) goes before the handshake if a network has WPA3; but if it has
-WPA2 too and the radio can't do WPA3, it is joined with that. If the exchange fails, WPA2 isn't tried
-at that access point, and the log says so: whoever records a handshake of WPA2 can try passwords on it
-for as long as they like. With the exchange each try takes one with us or the access point. It makes
-the handshake's key, new each time. The access point's orders, such as to leave, are proven with a key
-of their own then. All this needs a driver that leaves the exchange to us and takes that key, and an
-access point with the newer way to use the password (hash to element): how long the older one takes
-tells of the password.
+**A hidden network** isn't found by listening. The user types its name and says that it is hidden. From
+then on, until they forget it, and while we are in no network, the radio asks for it by name after each
+look, about every half minute, wherever it hears a network that hides its own. That gives away more
+than an open name does:
+
+- Whoever is near such a network, or puts one up, reads the names of all the hidden networks that we know,
+  and can follow the device by the radio's address, which is always the same.
+- Who has a name can pretend to be that network. We don't join it, but our try by WPA2 gives them
+  something to test passwords on, for as long as they like. Only one that we joined by
+  WPA3 before is safe from this.
+- Hiding protects nothing: whoever joins a network sends its name for all to read.
+
+On the channels shared with radar the radio never asks, so a hidden network that is only there isn't
+found. Until the radio's country is known, it asks on 12, 13 and those of 5 GHz only once it has
+heard an access point there.
+
+**WPA3** goes before WPA2 where a network has both. It gives nobody anything to test passwords on at
+leisure: each try takes one with us or the access point. If it fails, WPA2 isn't tried at that
+access point. But WPA2 is used, the first time, if the radio can't do WPA3, or if the access point
+lacks what we need for it, such as the newer way to use the password: how long the older one takes
+tells of the password. A network that has only WPA3, and lacks that, can't be joined.
 
 **Once joined by WPA3, a network isn't joined by WPA2 any more,** as anyone could pretend to be it with
-only WPA2. That is kept with its password, and holds for every access point of that name and every radio
-of ours, also one that can't do WPA3. If the network is heard with only WPA2, its access point may have
-been changed, so an app that asks to join it is told, also one that gives the password anew: somebody
-who pretends to be the network can have the user asked for it. Only to forget the network lifts this. If
-that WPA3 let us in can't be written down, the network is not protected until it does so again. Of a
-name that is heard with both, access points with WPA3 are tried first.
+only WPA2: at no access point of its name, and also not by a radio that can't do WPA3. If it is heard
+only so, the app that asks to join it is told. Somebody may be pretending to be it then, to have the
+password typed again. Only forgetting the network lifts this, so forget it only if you know that its
+access point was changed. If it can't be written down that WPA3 let us in, the network isn't protected
+until the next time.
 
-An access point that has forgotten us, after a restart for example, can't prove its goodbye any more,
-and anyone can send one like it. So we ask then whether it still knows us, which it can prove (an SA
-Query). If five questions in a second get no answer, the connection has ended. If it does know us, such
-goodbyes change nothing for 10 s.
+**What access points send** anyone in reach can make up, so the system process doesn't look at it. It
+hands it to processes that have a socket to it and nothing else: one reads what was heard, and one stays
+with the connection. That one knows the key made from the password of the network that is joined, but no
+password ([wifi/src/lib.rs](../wifi/src/lib.rs)). An access point that repeats a frame can't have a key
+installed twice (the KRACK attack).
 
-**The handshake** (`support/wpa2`) proves to each side that the other knows the password, and
-makes the keys. Until it is done the kernel lets nothing else through, and the link counts as
-dormant. A key is installed once: an access point that repeats a frame is answered, but the
-key that came with it isn't installed again, which would have the radio repeat itself (the
-KRACK attack). If a request to install one gets no answer, the connection ends. The handshake's last
-answer has to go out before its key is there, as the access point can't read it otherwise. So we wait
-until the driver has sent it, or for 200 ms.
-
-Anyone in reach can make up what an access point sends. So the system process doesn't look at
-it, but hands it to a process that does (`/wifi`). That has one socket to the system process, no
-capabilities, no network, and a cgroup with the companion's limits. If it ends, sends nonsense
-or takes over 5 s, the look or the connection has failed. There are two:
-
-- **One reads what a look heard,** the network's name and how it is secured, one access point after
-  the other, and is killed then. The strength comes from the kernel. A look reads the 512
-  strongest access points, each up to 8 KiB, and logs how many it left out.
-- **One does the exchange and the handshake,** and stays as long as the connection, for new keys. It
-  knows what is made of the network's password, but not the password, and only of the network that
-  is joined. So it has a uid of its own.
+How a network and its access points are chosen is in
+[system/src/hw/wifi.rs](../system/src/hw/wifi.rs), how one is joined in
+[join.rs](../system/src/hw/wifi/join.rs), and the two exchanges in
+[support/sae](../support/sae/src/lib.rs) and [support/wpa2](../support/wpa2/src/lib.rs).
 
 ## The companion
 
