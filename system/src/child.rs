@@ -17,7 +17,7 @@ use std::{
 
 use rustix::{
     fs::{Mode, OFlags, fstat, open, openat},
-    io::{Errno, dup2, fcntl_dupfd_cloexec, write},
+    io::{Errno, dup2, fcntl_dupfd_cloexec, pread, write},
     process::{
         Gid, Pid, PidfdFlags, Signal, Uid, WaitId, WaitIdOptions, WaitIdStatus, pidfd_open, pidfd_send_signal, waitid,
     },
@@ -29,6 +29,7 @@ use rustix::{
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::oneshot,
+    time::timeout,
 };
 use tracing::warn;
 
@@ -45,16 +46,18 @@ pub const NETWORK_GROUP: u32 = 998;
 /// The wait before a process that ended is started again: from `WAIT`, doubled
 /// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
 /// a start every half a minute, and a start that fails a line as often. A run that
-/// ended by asking to be started afresh waits `WAIT` and doubles nothing, so a
-/// process that always asks costs a start a second. So does that of an app with the
-/// microphone that is killed as a conduit of its own ended.
+/// ended by asking to be started afresh waits what is left of `WAIT` since its start and
+/// doubles nothing: one that ran is back at once, and one that always asks costs a start a
+/// second. So does that of an app with the microphone that is killed as a conduit of its own
+/// ended.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
 pub const STABLE: Duration = Duration::from_secs(60);
 
 /// How long a stop waits for the kill to end a process. Its end closes what it holds,
 /// and the kernel takes milliseconds over each input device, or longer on a busy
-/// machine: past this it is the supervisor that reaps it.
+/// machine: past this it is the supervisor that reaps it. As long, after a run, for what it
+/// started to be gone.
 pub const KILLED: Duration = Duration::from_secs(1);
 
 /// The wait before each start again, `WAIT` at first.
@@ -68,14 +71,14 @@ impl Default for Backoff {
 
 impl Backoff {
     /// The wait after a run of `ran`. One that is to be started `afresh`, as its end was no failure,
-    /// waits `WAIT` and leaves the next wait as it was; any other doubles it. A run of
+    /// waits until `WAIT` after its start and leaves the next wait as it was; any other doubles it. A run of
     /// `STABLE` or longer starts the wait over from `WAIT`.
     pub fn next(&mut self, ran: Duration, afresh: bool) -> Duration {
         if ran >= STABLE {
             self.0 = WAIT;
         }
         if afresh {
-            return WAIT;
+            return WAIT.saturating_sub(ran);
         }
         let wait = self.0;
         self.0 = (wait * 2).min(WAIT_MAX);
@@ -106,6 +109,8 @@ pub struct Child {
     pidfd: AsyncFd<OwnedFd>,
     /// Its cgroup's `cgroup.kill`, which kills it and whatever it started.
     cgroup_kill: Option<OwnedFd>,
+    /// Its cgroup's `cgroup.events`, which say whether anything still runs in it.
+    cgroup_events: Option<AsyncFd<OwnedFd>>,
 }
 
 impl Drop for Child {
@@ -134,11 +139,13 @@ impl Child {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         hold_numbers()?;
-        let file = |dir, name| openat(dir, name, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty());
-        let procs = cgroup.map(|dir| file(dir, "cgroup.procs")).transpose()?;
+        let file = |dir, name, mode| openat(dir, name, mode | OFlags::CLOEXEC, Mode::empty());
+        let procs = cgroup.map(|dir| file(dir, "cgroup.procs", OFlags::WRONLY)).transpose()?;
+        let events = cgroup.map(|dir| file(dir, "cgroup.events", OFlags::RDONLY)).transpose()?;
+        let cgroup_events = events.map(|events| AsyncFd::with_interest(events, Interest::PRIORITY)).transpose()?;
         // Since Linux 5.14.
         let cgroup_kill = cgroup.and_then(|dir| {
-            let kill = file(dir, "cgroup.kill");
+            let kill = file(dir, "cgroup.kill", OFlags::WRONLY);
             kill.inspect_err(|e| warn!("No cgroup.kill: what {} starts can outlive it: {e}", command.get_program().display())).ok()
         });
         let moved = fds
@@ -165,7 +172,7 @@ impl Child {
             .map_err(io::Error::from)
             .and_then(|pidfd| AsyncFd::with_interest(pidfd, Interest::READABLE));
         match pidfd {
-            Ok(pidfd) => Ok(Child { pid: child.id(), pidfd, cgroup_kill }),
+            Ok(pidfd) => Ok(Child { pid: child.id(), pidfd, cgroup_kill, cgroup_events }),
             // Not left running unwatched.
             Err(e) => {
                 let _ = child.kill();
@@ -197,6 +204,25 @@ impl Child {
             ended = self.exited() => Some(ended),
             _ = stop => None,
         }
+    }
+
+    /// Kills it and whatever it started, and waits until all of it is gone, `KILLED` at most:
+    /// only then can its cgroup be removed.
+    pub async fn cleared(&self) {
+        self.kill();
+        let empty = async {
+            loop {
+                let Some(events) = &self.cgroup_events else { return Ok(()) };
+                let mut text = [0; 64];
+                let len = pread(events, &mut text, 0)?;
+                if text[..len].starts_with(b"populated 0") {
+                    return io::Result::Ok(());
+                }
+                events.ready(Interest::PRIORITY).await?.clear_ready();
+            }
+        };
+        // What goes wrong here the next start says.
+        let _ = timeout(KILLED, empty).await;
     }
 
     pub fn signal(&self, signal: Signal) {
@@ -329,9 +355,9 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 32, 32]);
         assert_eq!(backoff.next(STABLE, false), WAIT);
         assert_eq!(backoff.next(STABLE - short, false), WAIT * 2);
-        // Asking waits the least, and keeps what a crash after it waits.
-        assert_eq!([backoff.next(short, true), backoff.next(short, false)], [WAIT, WAIT * 4]);
-        assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [WAIT; 2]);
+        // Asking waits until a second after the start, and keeps what a crash after it waits.
+        assert_eq!([backoff.next(short, true), backoff.next(short, false)], [WAIT - short, WAIT * 4]);
+        assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [Duration::ZERO, WAIT]);
     }
 
     /// Off root, there is no new namespace: the spawn fails before the exec, and says why.
