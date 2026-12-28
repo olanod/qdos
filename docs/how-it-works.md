@@ -759,72 +759,49 @@ The development loop (`just run`, `just smoke`) boots the kernel directly with o
 
 ## The boot state
 
-The state is three variables: `slot` (the committed slot), `next` (the slot to boot
-next; it differs from `slot` only while a trial is pending) and `seq`, a hex counter.
-Each copy is a U-Boot environment blob: a CRC-32, then `key=value` entries, padded to
-4 KiB, which the script reads with one `env import -c`. Readers take the valid copy
-with the higher `seq`; writers overwrite the other copy with `seq + 1`, so a torn
-write loses that one change. `support/bootstate` owns the format.
-
-An update makes three writes:
+An image has two slots, A and B, each with a whole system. Two values say which one starts:
+`slot`, the committed one, and `next`, the one to start next. They differ only while an update waits
+for its trial: a start of a slot that is not committed yet. An update makes three writes:
 
 | Step | Who | Write |
 |---|---|---|
-| arm | the updater, once the inactive slot is written and checked | `next` = the other slot |
-| consume | `boot.scr`, when `next` ≠ `slot` | `next` = `slot`, then it boots the trial slot with `qd.trial` |
-| commit | the system process, in the trial slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
+| arm | the system, once the other slot is written and checked | `next` = the other slot |
+| consume | `boot.scr`, before it starts that slot | `next` = `slot` |
+| commit | the system in the new slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
 
-A normal boot finds `next` = `slot`, boots it and writes nothing. A boot is a trial
-whenever the running slot is not the committed one: a consumed trial, a fallback
-because the committed slot did not load, or lost state (no valid copy: the script
-tries A, then B, with `qd.state=lost`, and the commit writes a fresh state).
+Each time it is armed, a slot gets one attempt: if it doesn't commit, the next boot is the old one's.
+U-Boot tells the system that it is a trial by `qd.trial` on the kernel's command line. A normal boot
+writes nothing.
+
+The state is kept twice, with a counter that tells which copy is newer. Each write goes to the older
+copy, so one that is cut short loses that change and no more. If the committed slot doesn't load,
+U-Boot starts the other; if both copies are damaged, the state is lost, and it tries A, then B. The
+slot that comes up then is committed once it is healthy. The format is in
+[support/bootstate](../support/bootstate/src/lib.rs).
 
 ## Updates
 
-An update bundle is one file, read from the start of a disk:
+An update is one file, a bundle: a signed manifest, which names the board and a version, and the
+image of a slot ([support/bundle](../support/bundle/src/lib.rs)). `qdboot` makes it
+([qdboot/README.md](../qdboot/README.md)), and `just stick` writes it to the start of a USB stick or
+a card, over what was there. The system looks there on every disk but its own, as it appears.
 
-| Bytes | Content |
-|---|---|
-| 8 | the tag `QDSLOT02` |
-| 2 | the manifest's length, at most 1024 |
-| n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
-| 29792 | an SLH-DSA-SHA2-256s (FIPS 205) signature over the tag and the manifest |
-| the rest | the slot image: the slot partition up to its last used block |
-
-- Before the signature holds, the reader (`support/bundle`) looks at nothing but the
-  10-byte header. Then the manifest must decode with no byte left over, name the
-  image's board, and give a length of whole blocks that fits the slot. The key and
-  the board are `/etc/qdos/bundle.pub` and `/etc/qdos/board` in the initrd; an image
-  built without a key takes no updates. Any validly signed version is taken.
-- **Where bundles come from:** any whole disk other than the root's that starts with
-  the tag, such as a USB stick or an SD card in a reader. Disks are looked at when
-  they appear and once the root is mounted. The kernel is asked to check removable
-  disks for media every 2 s, so a card put into an attached reader is seen too.
-- **Writing a slot:** only the slot that is not running, and only while the running
-  slot is the committed one; during a trial bundles are ignored. The updater first
-  reads the image on the drive and compares its hash, writing nothing, so a bad copy,
-  such as a stick pulled out in the middle of its write, is skipped. Then it wipes
-  the slot's first block and syncs, writes the rest while hashing it, compares the
-  hash, reads the slot back and compares again, and writes the first block last. The
-  read-back goes through the page cache, which still holds what was written, so it
-  catches little more than a write that went elsewhere, not a bad medium. With its
-  first block last, a slot cut short has no filesystem and U-Boot does not load it.
-  Then it arms the slot, and the next boot, whenever it comes, tries it.
-- **The record**, `/qdos/update/record`, is replaced whole on every change: what each
-  slot holds, the pending install with the `seq` of its arm, and the last 8 failed
-  bundles: those whose image does not fit the slot, and those whose trials gave up.
-  Every copy of a bundle has its id, so a bad copy or a write that went wrong does
-  not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
-  trial that ran and did not commit (switched off, a panic, a failure, an essential
-  app that failed or was not ready) has its slot's
-  hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
-  A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
-  The slot's hash is checked for that, as a card written anew keeps the record but not the
-  slots.
-  A boot that fell back from the other slot forgets what that slot held, so the
-  bundle on a stick left in is offered again.
-- **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`
-  (committed) and `keys/dev.key` (kept out of git).
+- **What it takes:** a bundle for its board, signed with the key whose public half is in the image.
+  Until the signature holds, it makes sense of nothing but a header of 10 bytes. Any signed version
+  counts, also an older one. An image built without a key takes no updates.
+- **How it is installed:** into the slot that isn't running. A bundle that comes during a trial is
+  ignored, until its disk is plugged in again or the next boot. The bundle is read through and
+  checked before anything is written, so a bad copy does no harm. The slot's first block goes last:
+  without it U-Boot finds nothing to start in a slot that was cut short. What was written is read
+  back, but from memory, so a bad card isn't noticed. Then the slot is armed, and the next boot
+  tries it, whenever that is.
+- **If a trial doesn't commit,** the old slot is back at the next boot, and the update is armed
+  again, for three trials in all. Then it counts as failed and is skipped. A stick that is left in
+  installs its bundle once.
+- **What was done** is written down in `/qdos/update/record`: what each slot holds, what is under
+  way, and what failed. The rules are in [record.rs](../system/src/hw/update/record.rs).
+- **Keys:** `qdboot keygen` makes a pair. The one for development is `keys/dev.pub`, and
+  `keys/dev.key`, which is not in git.
 
 ## Health and the watchdog
 
