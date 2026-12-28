@@ -697,8 +697,8 @@ mod tests {
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
             let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
             let is = |what: &str| sign.contains(&format!("{what:?}"));
-            let (is_low, is_empty) = (page.is_low(), says == Some("Empty, off soon"));
-            assert_eq!((is("battery"), is("warn")), (is_low, is_empty), "{sign}");
+            let [is_low, is_empty] = ["Low", "Empty"].map(|word| says.is_some_and(|says| says.starts_with(word)));
+            assert_eq!((is("battery"), is("warn")), (is_low || is_empty, is_empty), "{sign}");
         }
     }
 

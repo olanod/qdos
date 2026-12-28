@@ -591,7 +591,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle
   moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the markers. The gaze
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the marker. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.
@@ -877,11 +877,11 @@ and that it is low or on the charger within one; how much is left goes by 4 minu
 minute from then on. The kernel writes each error of the bus to the console.
 
 At 3450 mV the battery is nearly empty. The system tells so, and half a minute later stops as for a Shutdown, unless a
-charger came or the voltage is above 3500 mV again. The shell shows it over any app, by its menu's sign: a small
-battery there, as when it is low, with a warning beside it. In words only the open menu says so. So nothing should be cut
-off as it is written; how long the battery lasts from there under load wasn't tried. The PiSugar's output stays on, as
-nothing is written to it: to start the device again the user switches the PiSugar off and on. One whose output is off
-doesn't feed the board, and counts as none.
+charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the battery
+lasts from there under load wasn't tried. The shell shows it over any app, by its menu's sign: a small battery there, as
+when it is low, with a warning beside it. In words only the open menu says so. The PiSugar's output stays on, as nothing
+is written to it: to start the device again the user switches the PiSugar off and on. One whose output is off doesn't
+feed the board, and counts as none.
 
 ## The network
 
