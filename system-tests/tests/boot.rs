@@ -816,22 +816,22 @@ fn tell_the_time(frame: &[u8], times: &mut u32) -> Option<Vec<u8>> {
 /// each of its runs. The daemon starts it again after a second, afresh: the new
 /// process gets its Hello, the state, and its lease and keyboard again. `other`, which has the
 /// microphone, is ended each time their conduit is, though a signal stopped it, and is started
-/// again, too, each time after a second: that is no failure of its own.
+/// again, too, each time a second after its start at the soonest: that is no failure of its own.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_is_started_again() {
     let words = "qd.user-test=granted:exit qd.user-test=other:hang";
     let mut vm = boot_two_apps("an_app_that_exits_is_started_again", words, &[]);
-    let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
+    let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1.0 s");
     let left = [
         "other: hangs",
         "app: App other lost a conduit, and may still have the microphone open",
         "app: App other ended: signal 9",
-        "app: App other: starting again in 1 s",
+        "app: App other: starting again in ",
         " INFO app: Started app other (pid ",
         "other: hangs",
         "app: App other ended: signal 9",
-        "app: App other: starting again in 1 s",
+        "app: App other: starting again in ",
     ];
     // A run after the first that the daemon started, as its pid shows, and that got
     // all it should, its lease and keyboard among them.
@@ -872,7 +872,7 @@ fn an_app_that_ends_gets_a_new_conduit() {
         vm.end("ctrl-alt-delete");
     }
     assert!(told(&vm.log()), "app granted was not told that other ended and runs again");
-    let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1 s"];
+    let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1.0 s"];
     let stopped = ["System shutting down", "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &ended].concat(), &[&again[..], &stopped].concat());
 }
@@ -1039,14 +1039,15 @@ fn an_app_that_exits_leaves_the_system_running() {
     app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended, AGAIN_IN_2);
 }
 
-/// The stand-in forks a child, then exits once it has the state, asking to be
+/// The stand-in forks a child, then exits a second after it has the state, asking to be
 /// started afresh: that is no failure, and the daemon kills the child and starts it
-/// again.
+/// again at once, as soon as the child is gone.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_asks_is_started_afresh() {
-    let ended = ["app: App test asked to be started afresh", AGAIN];
-    app_ends("an_app_that_asks_is_started_afresh", "restart", &ended, AGAIN);
+    let again = "app: App test: starting again in 0.0 s";
+    let ended = ["app: App test asked to be started afresh", again];
+    app_ends("an_app_that_asks_is_started_afresh", "restart", &ended, again);
 }
 
 /// The stand-in forks a child, then fills memory: past its cgroup's limit the
@@ -1062,15 +1063,15 @@ fn an_app_that_runs_out_of_memory_is_killed() {
 
 /// The daemon's line once the stand-in ended for the first time: it is started
 /// again, and does the same at each run.
-const AGAIN: &str = "app: App test: starting again in 1 s";
+const AGAIN: &str = "app: App test: starting again in 1.0 s";
 /// And its line once it ended again, unless it asked: the wait doubled.
-const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
+const AGAIN_IN_2: &str = "app: App test: starting again in 2.0 s";
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, then its second start of the stand-in, which does the same and ends with
 /// the daemon's line `again`, and the supervisor's reap of both runs' children before the
-/// system stops on ctrl-alt-del, and nothing left at the stop, unless that came so late,
-/// 2 s after, that it met a third run.
+/// system stops on ctrl-alt-del, and nothing left at the stop, unless that met a third run: it
+/// does if it came 2 s after, and nearly always if the stand-in is started again at once.
 /// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
 /// an OOM kill takes the child with the stand-in, and one that is killed takes a while to
 /// be gone. Of the stand-in only the child's pid, printed before its end: what it prints

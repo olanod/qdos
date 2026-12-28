@@ -24,8 +24,15 @@ const BANNER: &str = r"U-Boot 20\d\d";
 /// How often a key goes to U-Boot until its prompt shows: with `bootdelay=0` there is
 /// no countdown to wait for, only the one check for a key.
 const KEY_EVERY: Duration = Duration::from_millis(100);
-/// Between a BREAK and the SysRq key, as measured to work on the board.
+/// What a SysRq key is sent as, until the kernel answers. After a BREAK, Linux takes the next
+/// character as the key, and a second BREAK as a change of mind. On the A7Z's UART the BREAK's mark
+/// is still there for the next character, which mainline Linux therefore takes for another BREAK:
+/// there only the last key counts, and elsewhere only the first.
+const SYSRQ: &[Beat] = &[Beat::Break, Beat::Key, Beat::Break, Beat::Break, Beat::Key, Beat::Key];
+/// After each of them, as measured to work on the board; the kernel answers sooner.
 const SYSRQ_GAP: Duration = Duration::from_millis(300);
+/// The start of the kernel's answer.
+const SYSRQ_ANSWER: &[u8] = b"sysrq: ";
 /// Between attempts to open a port that is not there.
 const RETRY: Duration = Duration::from_millis(200);
 /// A longer line is cut, so that output without newlines does not grow without bound.
@@ -40,7 +47,9 @@ pub struct Steps {
     /// Stop U-Boot at its prompt: from its banner on, a key every 0.1 s until `=>`.
     #[arg(long)]
     pub uboot: bool,
-    /// A magic SysRq key: a BREAK, then the key.
+    /// A magic SysRq key: a BREAK, then the key. If the kernel doesn't answer, two BREAKs and
+    /// the key twice, which the A7Z's UART needs; a kernel that didn't want them gets the keys as text.
+    /// Takes up to 3 s.
     #[arg(long, value_name = "KEY", value_parser = ascii_key)]
     pub sysrq: Option<u8>,
     /// Ctrl-C, alone: a carriage return after it would repeat U-Boot's last command.
@@ -119,17 +128,21 @@ pub fn run(
     let mut todo = Todo {
         uboot: steps.uboot,
         banner: false,
-        sysrq: steps.sysrq,
+        sysrq: steps.sysrq.map(|key| (key, SYSRQ)),
         ctrl_c: steps.ctrl_c,
         send: steps.send.as_deref(),
     };
-    let (mut port, mut failed, mut key_at, mut buf) = (None::<Tty>, String::new(), screen.start, [0; 4096]);
+    let (mut port, mut failed, mut next_at, mut buf) = (None::<Tty>, String::new(), screen.start, [0; 4096]);
     loop {
         let now = Instant::now();
         if deadline.is_some_and(|d| now >= d) {
             screen.end_line()?;
             let waited = match (&todo, &steps.until) {
                 (Todo { uboot: true, .. }, _) => "U-Boot's prompt".to_string(),
+                (Todo { sysrq: Some((_, left)), .. }, _) if left.len() < SYSRQ.len() => {
+                    // The kernel may still wait for a key, which the next BREAK would end.
+                    "answer to the SysRq key, not yet sent in full (try again, twice if need be)".to_string()
+                }
                 // A step left unsent: the console never opened.
                 (todo, _) if !todo.done() => "open console".to_string(),
                 (_, Some(until)) => format!("/{until}/"),
@@ -162,7 +175,7 @@ pub fn run(
             thread::sleep(deadline.map_or(RETRY, |d| RETRY.min(d - now)));
             continue;
         };
-        let read = todo.act(tty, &mut screen, &mut key_at).and_then(|()| {
+        let read = todo.act(tty, &mut screen, &mut next_at).and_then(|()| {
             if todo.done() && steps.until.is_none() && steps.uboot {
                 return Ok(None);
             }
@@ -190,10 +203,31 @@ pub fn run(
             Err(e) => {
                 screen.mark(format_args!("closed: {e}"))?;
                 port = None;
+                // Half of a SysRq key is none: it starts anew, but not once it may have worked.
+                match todo.sysrq {
+                    Some((_, left)) if key_went(left) => {
+                        screen.mark(format_args!("the SysRq key was not sent in full, and may have worked"))?;
+                        todo.sysrq = None;
+                    }
+                    Some((key, _)) => todo.sysrq = Some((key, SYSRQ)),
+                    None => {}
+                }
                 thread::sleep(RETRY);
             }
         }
     }
+}
+
+/// A part of a SysRq key.
+#[derive(Clone, Copy, PartialEq)]
+enum Beat {
+    Break,
+    Key,
+}
+
+/// Whether the first BREAK and key went out, with `left` of [`SYSRQ`] to send.
+fn key_went(left: &[Beat]) -> bool {
+    left.len() + 2 <= SYSRQ.len()
 }
 
 /// The steps still to do.
@@ -201,7 +235,8 @@ struct Todo<'a> {
     uboot: bool,
     /// U-Boot's banner has shown since the last reconnect.
     banner: bool,
-    sysrq: Option<u8>,
+    /// The key, and what is left to send of it.
+    sysrq: Option<(u8, &'static [Beat])>,
     ctrl_c: bool,
     send: Option<&'a str>,
 }
@@ -212,21 +247,34 @@ impl Todo<'_> {
     }
 
     /// Does what is due now; a step is done once its bytes are written.
-    fn act(&mut self, tty: &mut Tty, screen: &mut Screen<impl Write>, key_at: &mut Instant) -> io::Result<()> {
+    fn act(&mut self, tty: &mut Tty, screen: &mut Screen<impl Write>, next_at: &mut Instant) -> io::Result<()> {
         let soon = Instant::now() + Duration::from_secs(1);
         if self.uboot {
-            if self.banner && Instant::now() >= *key_at {
+            if self.banner && Instant::now() >= *next_at {
                 tty.write_all(b" ", soon)?;
-                *key_at = Instant::now() + KEY_EVERY;
+                *next_at = Instant::now() + KEY_EVERY;
             }
             return Ok(());
         }
-        if let Some(key) = self.sysrq {
-            tty.send_break()?;
-            thread::sleep(SYSRQ_GAP);
-            tty.write_all(&[key], soon)?;
-            self.sysrq = None;
-            screen.mark(format_args!("BREAK and {:?}", char::from(key)))?;
+        if let Some((key, [beat, rest @ ..])) = self.sysrq {
+            if Instant::now() < *next_at {
+                return Ok(());
+            }
+            match beat {
+                Beat::Break => {
+                    tty.send_break()?;
+                    screen.mark(format_args!("sent a BREAK"))?;
+                }
+                Beat::Key => {
+                    tty.write_all(&[key], soon)?;
+                    screen.mark(format_args!("sent {:?}", char::from(key)))?;
+                }
+            }
+            *next_at = Instant::now() + SYSRQ_GAP;
+            self.sysrq = (!rest.is_empty()).then_some((key, rest));
+            if self.sysrq.is_some() {
+                return Ok(());
+            }
         }
         if self.ctrl_c {
             tty.write_all(b"\x03", soon)?;
@@ -241,9 +289,14 @@ impl Todo<'_> {
         Ok(())
     }
 
-    /// Follows U-Boot's output in `line`, so far; true once it reaches the prompt.
+    /// Follows the output in `line`, so far: true once U-Boot reaches its prompt. The kernel's
+    /// answer to a SysRq key that was sent ends that step.
     fn see(&mut self, line: &[u8], banner: &Regex) -> bool {
         if !self.uboot {
+            let asked = self.sysrq.is_some_and(|(_, left)| key_went(left));
+            if asked && line.windows(SYSRQ_ANSWER.len()).any(|part| part == SYSRQ_ANSWER) {
+                self.sysrq = None;
+            }
             return false;
         }
         self.banner |= banner.is_match(line);
@@ -322,4 +375,45 @@ fn seconds(s: &str) -> Result<Duration, String> {
         .ok()
         .and_then(|s| Duration::try_from_secs_f64(s).ok())
         .ok_or_else(|| format!("{s}: not a number of seconds"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Beat, SYSRQ};
+
+    /// The two serial drivers: what they take a BREAK's mark on a key for.
+    #[derive(Clone, Copy, Debug)]
+    enum Driver {
+        /// Mainline's `serial8250_read_char`: another BREAK.
+        Mainline,
+        /// The vendor's `sw_uart_handle_rx`: nothing.
+        Vendor,
+    }
+
+    /// How often the key works on a port that gets all of [`SYSRQ`], and how often it arrives as text.
+    fn received(driver: Driver, mark_stays: bool) -> (u32, u32) {
+        let (mut waits, mut marked, mut worked, mut text) = (false, false, 0, 0);
+        for beat in SYSRQ {
+            let broke = *beat == Beat::Break;
+            // A second BREAK ends the wait for a key; the character of one that starts it goes no further.
+            if broke || marked && matches!(driver, Driver::Mainline) {
+                waits = !waits;
+                marked = broke && mark_stays;
+                if broke || waits {
+                    continue;
+                }
+            }
+            marked = false;
+            if waits { worked += 1 } else { text += 1 }
+            waits = false;
+        }
+        (worked, text)
+    }
+
+    #[test]
+    fn a_sysrq_key_works_once_on_every_port() {
+        assert_eq!(received(Driver::Mainline, false), (1, 2));
+        assert_eq!(received(Driver::Mainline, true), (1, 1));
+        assert_eq!(received(Driver::Vendor, true), (1, 2));
+    }
 }

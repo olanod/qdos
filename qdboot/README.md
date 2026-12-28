@@ -199,8 +199,8 @@ on the A7Z, `just install a7z release shell`.
   - `boot`: FAT32 holding `boot.scr`, the U-Boot script that picks a slot, and on a
     board with `[boot.uboot_env]` (the A7Z) `uboot.env`, U-Boot's environment
   - `state1`, `state2`: the two raw copies of the boot state
-  - `slot-a`, `slot-b`: FAT32 holding `Image`, `initrd`, `cmdline` and the board's `dtb`;
-    both get the same bytes
+  - `slot-a`, `slot-b`: FAT32 holding `Image` (in gzip with `compressed_kernel`),
+    `initrd` (in zstd), `cmdline` and the board's `dtb`; both get the same bytes
   - `data`: btrfs labelled `qdos`, empty: the root filesystem, which the daemon finds by
     the partition's UUID and mounts at `/qdos`
   - `models`, of a distro that names models: FAT32 holding them and their licences

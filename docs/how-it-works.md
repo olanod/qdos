@@ -276,37 +276,46 @@ write a profile.
 
 ## Boot
 
+From power to the picture there are four steps, here on the A7Z:
+
 1. **Radxa's boot chain:** Allwinner's first stage, which trains DRAM, then U-Boot's
    SPL, TF-A and U-Boot. U-Boot loads `uboot.env`, which is its built-in environment
    with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and with the
    initrd's address above a word that TF-A changes later, and runs `boot.scr` from
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
-   slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
-   Then it appends what rollback and the daemon need, after the slot's text, so that
-   where both give a parameter the script's wins: `panic=5 watchdog.open_timeout=60
-   gpt qd.slot=A|B qd.root=<the data partition's UUID>`, plus `qd.trial` or
-   `qd.state=lost` when they apply. It removes a `--` that stands as a word, between
-   spaces, in the slot's text, which would hand those parameters to `/init`. That
-   guards against a slot's mistake only: a slot can still hide them, with an open
-   quote say; its text comes from a signed bundle, or from whoever holds the card
-   ("Trust"). Before `booti` it runs the board's `before_booti`
-   command: on the A7Z `sunxi_boot_arisc`, which starts the ARISC, the
-   power-management core, without which power-off and restart hang. If a slot does
-   not load, the script tries the other; if neither loads, it resets.
-3. **The kernel** starts `/init` from the initrd.
-4. **The system process** mounts `/dev`, `/proc`, `/sys` and `/run`, loads the
-   board's modules in order and then turns module loading off. It turns SysRq off,
-   disables user namespaces and opens the watchdog. It starts its services and logs
-   "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
-   appears: the partition named `data` whose GUID, read from its disk's GPT within
-   5 s, is the last `qd.root`. A candidate that fails gets four tries, 2, 4 and 6 s
-   apart. Once a root is mounted, no disk's GPT is read for one. The partition `models` of
-   the root's disk goes to `/models`, for every app to read; without it the system goes on,
-   and dictation says that it isn't set up.
+   slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`. On the A7Z it
+   first sets the card's clock to the 25 MHz that U-Boot means it to have.
+   To have less to read from the card, which is slow, the initrd is compressed, and on the A7Z the
+   kernel too. If a slot doesn't load, the script tries the other, and if neither does, it resets.
+3. **The kernel** unpacks the initrd into memory and starts `/init` from it.
+4. **The system process** loads the drivers that the image names and then turns module loading off. It
+   opens the watchdog, starts its services and the apps, and mounts the `data` partition of the disk it
+   started from at `/qdos`, and `models` at `/models`. The shell shows a first picture, and once the
+   glasses have changed to their stereo mode it starts afresh for that.
 
-The development loop (`just run`, `just smoke`) boots the kernel directly with only
-`qd.root` (`out/direct.cmdline`), so there is no slot to commit.
+**Where the time goes:** 30.6 s from the start of the first stage to the stereo picture, on an A7Z with a
+newly written card, as measured in two restarts in December 2026. The parts are rounded.
+
+| Until | Takes |
+|---|---|
+| the first stage, most of it to find and train the memory, hands over to U-Boot | 16.8 s |
+| U-Boot has read the slot from the card and starts the kernel | 6.6 s |
+| the system has its drivers and starts the apps | 1.0 s |
+| the shell shows its first picture | 1.6 s |
+| the picture is in stereo | 4.6 s |
+
+- **The kernel's command line** is the slot's text, then what the script adds, among others which slot it
+  is, whether it is a trial, and which disk to mount. Where both name something the script's counts. That
+  guards against a slot's mistake only, as its text can still hide what follows, with an open quote say.
+- **If `data` doesn't mount,** as on a disk that fails, the system tries four times, 2, 4 and 6 s
+  apart, and then goes on without `/qdos`, with a warning in its log. Without `models` it goes on too, and
+  dictation says that it isn't set up.
+- **In development,** `just run` and `just smoke` start the kernel directly, without U-Boot and a slot, so
+  there is nothing to commit.
+
+The rules are in [boot.cmd](../qdboot/src/image/boot.cmd) and [hw.rs](../system/src/hw.rs), and what the
+A7Z needs, with the reasons, in [a7z.toml](../boards/a7z.toml).
 
 ## The boot state
 
@@ -531,4 +540,4 @@ to date. The system runs without it, too.
 - **Privileges:** each app, the companion and each Wi-Fi process has its own uid, no
   capabilities, no network but by the grant `network`, and its own cgroup with its own
   limits, which every kill takes whole. The apps together may use all memory but 256 MiB. Module loading,
-  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for the bench.
+  SysRq and user namespaces are off; the A7Z's development profile turns SysRq back on for `just sysrq`.

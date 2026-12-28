@@ -187,9 +187,16 @@ pub struct Boot {
     /// Or a device tree beside the profile, relative to its directory, taken as it is.
     pub dtb_file: Option<PathBuf>,
     pub cmdline: String,
+    /// Whether the slot's kernel is compressed too, as its initrd always is: fewer bytes to read at
+    /// the start. The board's U-Boot must have `kernel_comp_addr_r` and `kernel_comp_size` in its
+    /// environment, the room where `booti` unpacks a kernel.
+    #[serde(default)]
+    pub compressed_kernel: bool,
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
+    /// A U-Boot command `boot.scr` runs once it chose the disk, before it reads from it.
+    pub after_dev: Option<UbootCommand>,
     /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
     /// tree is at `fdt_addr_r`.
     pub before_booti: Option<UbootCommand>,
