@@ -4758,6 +4758,27 @@ fn a_field_listens_again_as_the_window_is_in_front() {
     assert!(ear.is_asked_nothing());
 }
 
+/// After a picture that was gone for long it doesn't, as somebody else may see the next, nor do the keys go there: until
+/// a field is picked again.
+#[test]
+fn a_field_is_forgotten_as_the_picture_is_gone_for_long() {
+    let (mut two, mut ear) = heard_so_far("Water the");
+    two.views.marker_seen(false);
+    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+    ear.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+    ear.hears(Heard::Ended(Ok(())));
+    two.gets(0, "Water the peas.", 0);
+    two.views.forget();
+    // At once, as the view may be busy until the next picture shows.
+    assert!(!two.views.voice.picked_on(0));
+    two.views.marker_seen(true);
+    two.keys(1, &typing("ok"));
+    two.gets(1, "ok", 0);
+    assert!(ear.is_asked_nothing());
+    two.views.select(0, two.field, None);
+    assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+}
+
 /// If the process that hears ends as the user speaks, what was heard stays, once. Until it is
 /// started again a dictation begins nowhere, and then it does.
 #[test]
@@ -5446,6 +5467,76 @@ fn what_follows_a_lost_key_is_for_none() {
         let way = format!("full: {full}, late: {late}, tab: {tab}, back: {back}, select: {select:?}");
         assert_eq!(two.apps.each_ref().map(|app| app.got().0), texts, "{way}");
         assert_eq!(two.apps.map(|app| app.got().1), [submitted, vec![]], "{way}");
+    }
+}
+
+/// So it is with a key typed while no picture shows, as a display is set up afresh: a Tab then doesn't have the rest of a
+/// password go in the field before. The typing goes on if there was none, but a repeat or what is for the sound.
+#[test]
+fn a_key_typed_with_no_picture_is_lost() {
+    let key = |key| Typed::Key { key, repeat: false };
+    let some = [key(Key::Tab), key(Key::Escape), Typed::Menu, Typed::Speak(Language::ENGLISH)].map(Some);
+    for lost in some.into_iter().chain([None]) {
+        let mut two = Stepped::new();
+        two.keys(0, &[Key::Char('x')]);
+        two.take();
+        two.views.typed_unseen(Typed::Key { key: Key::Down, repeat: true });
+        two.views.typed_unseen(Typed::Sound(super::Turn::Mutes));
+        assert!(!two.views.lost);
+        lost.iter().for_each(|lost| two.views.typed_unseen(lost.clone()));
+        two.keys(1, &typing("pw"));
+        two.take();
+        two.keys(1, &[Key::Escape]);
+        two.keys(1, &typing("ok"));
+        two.take();
+        let texts: [&[&str]; 2] = [if lost.is_some() { &["x"] } else { &["x", "xp", "xpw"] }, &["o", "ok"]];
+        assert_eq!(two.apps.each_ref().map(|app| app.got().0), texts, "{lost:?}");
+    }
+}
+
+/// Also if they typed nothing yet in the field that they are in, as one that they came to by a Tab.
+#[test]
+fn a_key_typed_with_no_picture_is_lost_in_an_empty_field() {
+    let mut two = Stepped::new();
+    two.views.typed_unseen(Typed::Key { key: Key::Tab, repeat: false });
+    two.keys(0, &typing("pw"));
+    two.take();
+    assert_eq!(two.apps.each_ref().map(|app| app.got().0.len()), [0; 2]);
+}
+
+/// Nor does that field listen again, which the user pressed a Tab to leave.
+#[test]
+fn a_field_left_with_no_picture_does_not_listen_again() {
+    let (mut two, mut ear) = heard_so_far("Water the");
+    two.views.marker_seen(false);
+    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+    ear.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+    ear.hears(Heard::Ended(Ok(())));
+    two.gets(0, "Water the peas.", 0);
+    two.views.typed_unseen(Typed::Key { key: Key::Tab, repeat: false });
+    assert!(!two.views.voice.picked_on(0));
+    two.views.marker_seen(true);
+    two.keys(0, &typing("pw"));
+    two.taken();
+    assert!(ear.is_asked_nothing());
+}
+
+/// But who gave no view a key before, as at a start, or none since an Escape, loses nothing by it: the next keys are for
+/// the view ahead.
+#[test]
+fn a_key_typed_with_no_picture_costs_nothing_if_none_came_before() {
+    for before in [false, true] {
+        let mut two = Stepped::new();
+        two.views.last = None;
+        if before {
+            two.keys(0, &[Key::Char('x'), Key::Escape]);
+            two.take();
+        }
+        two.views.typed_unseen(Typed::Key { key: Key::Enter, repeat: false });
+        two.views.typed_unseen(Typed::Menu);
+        two.keys(1, &typing("ok"));
+        two.take();
+        assert_eq!(two.apps[1].got().0, ["o", "ok"], "{before}");
     }
 }
 

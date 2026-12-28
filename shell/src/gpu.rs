@@ -15,6 +15,7 @@ use std::{
     collections::HashSet,
     ffi::CStr,
     io::Cursor,
+    iter,
     mem::{self, ManuallyDrop},
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     path::Path,
@@ -202,6 +203,8 @@ impl Drop for Mesh {
 /// An image the GPU draws into, with a depth buffer of its own.
 struct Canvas {
     image: vk::Image,
+    /// The image's memory, if both are its own, and not a swapchain's.
+    own: Option<vk::DeviceMemory>,
     extent: vk::Extent2D,
     /// The views of the image and of its depth buffer, that buffer, and its memory.
     views: [vk::ImageView; 2],
@@ -219,6 +222,7 @@ pub struct Target {
     /// The vertex buffer its frame reads: its boxes, then its quads' vertices, then the places of what is
     /// in a world. It is mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
     /// The boxes its frame draws, at the start of the buffer.
     boxes: &'static mut [Instance],
     /// The vertices of the quads its frame draws, after the boxes.
@@ -231,13 +235,6 @@ pub struct Target {
     /// Signalled with it, for what shows the frame: a display gets it as a sync file.
     shown: vk::Semaphore,
     used: Used,
-}
-
-impl Target {
-    /// Has all of its frames drawn in one again, as before `Gpu::apart`.
-    pub fn whole(&mut self) {
-        self.behind = None;
-    }
 }
 
 impl Gpu {
@@ -266,7 +263,7 @@ impl Gpu {
             ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr })
         };
         // SAFETY: every Vulkan call below gets valid handles and structures, and
-        // none of their objects is destroyed but by `upload` and `pipeline`, once done with.
+        // none of their objects is destroyed but by `upload`, `pipeline`, `whole` and `free`, once done with.
         unsafe {
             let app = vk::ApplicationInfo::default().application_name(c"qdos-shell").api_version(vk::API_VERSION_1_2);
             let instance = entry
@@ -429,6 +426,51 @@ impl Gpu {
         Ok(())
     }
 
+    /// Has all of the frames of `target` drawn in one again, as before `apart`, once its last is drawn.
+    pub fn whole(&self, target: &mut Target) -> Result<()> {
+        // SAFETY: the fence and the canvas are of `device`, and that is no longer in use once the fence signalled.
+        unsafe {
+            wait(&self.device, target.drawn)?;
+            target.behind.take().into_iter().for_each(|(canvas, _)| self.destroy(canvas));
+        }
+        Ok(())
+    }
+
+    /// Lets go of `target`, once its last frame is drawn, and so of the display's buffers it draws into.
+    pub fn free(&self, target: Target) -> Result<()> {
+        let device = &self.device;
+        // SAFETY: all of it is of `device`, and no longer in use once the fence signalled.
+        unsafe {
+            wait(device, target.drawn)?;
+            let Target { canvas, behind, buffer, memory, commands, drawn, shown, mut used, .. } = target;
+            used.done(&self.reader);
+            drop(used);
+            iter::once(canvas).chain(behind.map(|(canvas, _)| canvas)).for_each(|canvas| self.destroy(canvas));
+            device.destroy_buffer(buffer, None);
+            device.free_memory(memory, None);
+            device.free_command_buffers(self.commands, &[commands]);
+            device.destroy_fence(drawn, None);
+            device.destroy_semaphore(shown, None);
+        }
+        Ok(())
+    }
+
+    /// Destroys `canvas`, but for the image of a swapchain.
+    ///
+    /// # Safety
+    /// It is of `device`, and not in use.
+    unsafe fn destroy(&self, Canvas { image, own, views, depth, framebuffer, .. }: Canvas) {
+        // SAFETY: as the caller ensures.
+        unsafe {
+            self.device.destroy_framebuffer(framebuffer, None);
+            views.into_iter().for_each(|view| self.device.destroy_image_view(view, None));
+            for (image, memory) in own.map(|memory| (image, memory)).into_iter().chain([depth]) {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+            }
+        }
+    }
+
     /// The display's buffer `dmabuf`, as `target` says of one, as a canvas.
     fn canvas(&self, dmabuf: OwnedFd, size: u64, width: u32, height: u32, pitch: u32) -> Result<Canvas> {
         let device = &self.device;
@@ -478,11 +520,11 @@ impl Gpu {
             let memory = device.allocate_memory(&allocation, None).map_err(failed("importing a display buffer"))?;
             let _ = dmabuf.into_raw_fd();
             device.bind_image_memory(image, memory, 0).map_err(failed("binding a display buffer"))?;
-            self.canvas_on(image, extent)
+            Ok(Canvas { own: Some(memory), ..self.canvas_on(image, extent)? })
         }
     }
 
-    /// `image`, of `extent` and the `format`, to draw into, with a new depth buffer.
+    /// `image`, of `extent` and the `format`, which is another's, to draw into, with a new depth buffer.
     ///
     /// # Safety
     /// `image` is of `device`, and bound to memory.
@@ -505,7 +547,7 @@ impl Gpu {
                 .layers(1);
             let framebuffer =
                 device.create_framebuffer(&framebuffer, None).map_err(failed("creating a framebuffer"))?;
-            Ok(Canvas { image, extent, views, depth, framebuffer })
+            Ok(Canvas { image, own: None, extent, views, depth, framebuffer })
         }
     }
 
@@ -524,8 +566,8 @@ impl Gpu {
             let drawn = device.create_fence(&drawn, None).map_err(failed("creating a fence"))?;
             let shown = device.create_semaphore(shown, None).map_err(failed("creating a semaphore"))?;
             let (size, usage) = (PLACES_AT + size_of::<[Place; PLACES]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
-            let (buffer, _, at) = mapped(device, &self.memory, size, usage)?;
-            // Mapped for good, as its memory is never freed, and aligned to at least
+            let (buffer, memory, at) = mapped(device, &self.memory, size, usage)?;
+            // Mapped until its memory is freed, with the target, and aligned to at least
             // 64 bytes; the vertices after the boxes, and the places after these, aligned to
             // theirs. Any bytes in it are boxes, vertices or places.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
@@ -539,7 +581,7 @@ impl Gpu {
                 copies: false,
                 copied: Vec::new(),
             };
-            Ok(Target { canvas, behind: None, buffer, boxes, vertices, places, commands, drawn, shown, used })
+            Ok(Target { canvas, behind: None, buffer, memory, boxes, vertices, places, commands, drawn, shown, used })
         }
     }
 

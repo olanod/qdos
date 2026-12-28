@@ -12,7 +12,7 @@ use ash::{khr, vk};
 use models::Pose;
 use panels::Atlas;
 
-use super::{Backdrop, Canvas, FORMAT, Gpu, Looked, Target, Things};
+use super::{Backdrop, FORMAT, Gpu, Looked, Target, Things};
 use crate::{Result, failed, scene::Scene};
 
 /// What the GPU needs to show in a window.
@@ -342,20 +342,6 @@ impl Gpu {
         // SAFETY: valid handles and structures, as in `open`.
         unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
             .map_err(failed("creating a semaphore"))
-    }
-
-    /// Destroys `canvas`, but for its image, which is its swapchain's.
-    ///
-    /// # Safety
-    /// It is of `device`, and not in use.
-    unsafe fn destroy(&self, Canvas { views, depth: (depth, memory), framebuffer, .. }: Canvas) {
-        // SAFETY: as the caller ensures.
-        unsafe {
-            self.device.destroy_framebuffer(framebuffer, None);
-            views.into_iter().for_each(|view| self.device.destroy_image_view(view, None));
-            self.device.destroy_image(depth, None);
-            self.device.free_memory(memory, None);
-        }
     }
 }
 

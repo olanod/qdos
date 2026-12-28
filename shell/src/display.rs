@@ -19,6 +19,10 @@ use std::{
     time::Duration,
 };
 
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    time::Timespec,
+};
 use rusty_drm::{Change, Connector, Dumb, Format, ModeInfo, Property};
 
 use crate::{
@@ -40,6 +44,8 @@ const OPAQUE: u64 = 0xffff;
 const ROWS: u32 = 16;
 /// The flags of a commit that tests a mode set, and does nothing.
 const TEST: u32 = rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET;
+/// What failed as a framebuffer is removed.
+const REMOVING: &str = "removing a framebuffer";
 
 /// What a lease has to show on.
 pub enum Found {
@@ -70,9 +76,10 @@ pub struct Display {
     apart: Option<Option<Apart>>,
     /// What a commit before the first sets: the CRTC off.
     off: Change,
-    /// What the first commit sets besides the frame: the mode.
+    /// What the first commit sets besides the frame: the mode, which is a blob.
     modeset: Option<Vec<Change>>,
     pub mode: ModeInfo,
+    blob: u32,
     /// The sizes of the connector's modes, but those no CRTC showed.
     offered: Vec<[u32; 2]>,
 }
@@ -115,7 +122,7 @@ struct Apart {
     /// For each of the display's buffers, that one with its alpha, and the one that the world of
     /// its frame is drawn on, which its target has as a canvas: framebuffers.
     with_alpha: [u32; 2],
-    behind: [u32; 2],
+    behind: [(Dumb, u32); 2],
     overlay: Plane,
     /// What parts the planes, until a commit did.
     parting: Vec<Change>,
@@ -123,8 +130,8 @@ struct Apart {
 
 impl Apart {
     /// How a display of `lease` shows a world, on `primary` and an overlay plane of the CRTC, in
-    /// a mode of `size`. Fails if it can't, as a test commit says: as it is asked once, what it
-    /// made until then is left to the end of the lease.
+    /// a mode of `size`. Fails if it can't, as a test commit says; what the `buffers` then have for it is the
+    /// caller's to free.
     fn new(
         lease: &OwnedFd,
         gpu: &Gpu,
@@ -152,23 +159,33 @@ impl Apart {
                 .map_err(failed("making a framebuffer with alpha"))
         };
         let with_alpha = [with_alpha(&buffers[0])?, with_alpha(&buffers[1])?];
-        let behind = |buffer: &mut Buffer| -> Result<u32> {
+        let behind = |buffer: &mut Buffer| -> Result<_> {
             let (width, height) = (width / 2, height / 2);
             let (dumb, fb) = framebuffer(lease, width, height)?;
             gpu.apart(&mut buffer.target, export(lease, &dumb)?, dumb.size, width, height, dumb.pitch)?;
-            Ok(fb)
+            Ok((dumb, fb))
         };
         let [first, second] = buffers;
         let apart = Apart { with_alpha, behind: [behind(first)?, behind(second)?], overlay, parting };
         let shown = apart.shows(primary, 0, None);
-        rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.parting[..], &shown].concat())
-            .map_err(failed("its two planes"))?;
-        Ok(apart)
+        match rusty_drm::commit(lease, rusty_drm::TEST_ONLY, &[&apart.parting[..], &shown].concat()) {
+            Ok(()) => Ok(apart),
+            Err(e) => {
+                apart.free(lease)?;
+                Err(failed("its two planes")(e))
+            }
+        }
+    }
+
+    /// Frees its framebuffers, and the buffers that are its own.
+    fn free(self, lease: &OwnedFd) -> Result<()> {
+        self.with_alpha.into_iter().try_for_each(|fb| rusty_drm::remove_fb(lease, fb)).map_err(failed(REMOVING))?;
+        self.behind.into_iter().try_for_each(|(dumb, fb)| free(lease, dumb, fb))
     }
 
     /// The changes that show the `nth` buffers, the world's on `primary`, once `frame` is drawn.
     fn shows(&self, primary: &Plane, nth: usize, frame: Option<&Frame>) -> Vec<Change> {
-        primary.shows(self.behind[nth], frame).chain(self.overlay.shows(self.with_alpha[nth], frame)).collect()
+        primary.shows(self.behind[nth].1, frame).chain(self.overlay.shows(self.with_alpha[nth], frame)).collect()
     }
 }
 
@@ -280,18 +297,48 @@ impl Display {
                         off,
                         modeset: Some(modeset),
                         mode,
+                        blob,
                         offered,
                     };
                     return Ok(Found::Display(Box::new(display)));
                 }
             }
-            rusty_drm::remove_fb(&lease, fb).map_err(failed("removing a framebuffer"))?;
-            rusty_drm::destroy_dumb(&lease, dumb).map_err(failed("freeing a display buffer"))?;
+            free(&lease, dumb, fb)?;
             rusty_drm::destroy_blob(&lease, blob).map_err(failed("freeing the mode's blob"))?;
             offered.retain(|&offer| offer != [width, height]);
             refused.push(format!("{mode}{}", why.map(|e| format!(": {e}")).unwrap_or_default()));
         }
         Ok(Found::Refused(format!("no CRTC and primary plane of the lease shows {}", refused.join(", nor "))))
+    }
+
+    /// Turns it off, frees all that was made for it, and returns its lease, on which one can be found afresh: nothing
+    /// of it shows or is read there any more. The world its frames showed is not its own, and stays.
+    pub fn close(self, gpu: &Gpu) -> Result<OwnedFd> {
+        let Display { lease, crtc: (crtc, _), apart, buffers, blob, .. } = self;
+        let (planes, rest) = released(&lease, crtc)?;
+        // One after the other: the planes are off from the next frame on, which the kernel waits for only while the
+        // display is on. Else its engine may go on to read what is freed here, and its faults stop the system.
+        for changes in [planes, rest] {
+            rusty_drm::commit(&lease, rusty_drm::ALLOW_MODESET, &changes).map_err(failed("turning the display off"))?;
+        }
+        // The last frames were shown by then: what the lease says of them isn't of the next display's.
+        while poll(&mut [PollFd::new(&lease, PollFlags::IN)], Some(&Timespec::default()))? > 0 {
+            rustix::io::read(&lease, &mut [0; 256])?;
+        }
+        if let Some(apart) = apart.flatten() {
+            apart.free(&lease)?;
+        }
+        for Buffer { dumb, fb, target } in buffers {
+            gpu.free(target)?;
+            free(&lease, dumb, fb)?;
+        }
+        rusty_drm::destroy_blob(&lease, blob).map_err(failed("freeing the mode's blob"))?;
+        Ok(lease)
+    }
+
+    /// Whether nothing was shown on it yet.
+    pub fn is_new(&self) -> bool {
+        self.modeset.is_some()
     }
 
     /// Whether, found afresh for a mode of `size`, it would show another mode than
@@ -308,23 +355,26 @@ impl Display {
 
     /// Whether it can show a world behind the panels. It is asked once, and only once the display
     /// is on, as a test commit says nothing before; if it can't, the log says why. One that can has its
-    /// planes parted by its next frame, for good, whether a world is there by then or not.
-    pub fn shows_worlds(&mut self, gpu: &Gpu) -> bool {
+    /// planes parted by its next frame, for good, whether a world is there by then or not. A new one counts as
+    /// one that can until it is asked, so that the world of the display before keeps its things, though `show` draws none.
+    pub fn shows_worlds(&mut self, gpu: &Gpu) -> Result<bool> {
         if self.modeset.is_none() && self.apart.is_none() {
             let size = self.mode.size();
             match Apart::new(&self.lease, gpu, self.crtc, &self.primary, &mut self.buffers, size) {
                 Ok(apart) => self.apart = Some(Some(apart)),
-                Err(e) => self.shows_no_world(e),
+                Err(e) => self.shows_no_world(gpu, e)?,
             }
         }
-        matches!(self.apart, Some(Some(_)))
+        Ok(self.is_new() || matches!(self.apart, Some(Some(_))))
     }
 
     /// It shows no world, as `why` says: all is in its frames again.
-    fn shows_no_world(&mut self, why: impl std::fmt::Display) {
+    fn shows_no_world(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
         eprintln!("Display {} shows no world behind the panels: {why}", self.card);
-        self.apart = Some(None);
-        self.buffers.iter_mut().for_each(|buffer| buffer.target.whole());
+        if let Some(apart) = self.apart.replace(None).flatten() {
+            apart.free(&self.lease)?;
+        }
+        self.buffers.iter_mut().try_for_each(|buffer| gpu.whole(&mut buffer.target))
     }
 
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the
@@ -366,7 +416,7 @@ impl Display {
                 // they still are. The kernel has this error for what a display can't do, and others
                 // for what passes.
                 Err(e) if e.kind() == ErrorKind::InvalidInput => {
-                    self.shows_no_world(e);
+                    self.shows_no_world(gpu, e)?;
                     let alone: Vec<_> = self.primary.shows(fb, frame.as_ref()).collect();
                     done = rusty_drm::commit(&self.lease, flags, &alone);
                 }
@@ -399,6 +449,34 @@ fn framebuffer(lease: &OwnedFd, width: u32, height: u32) -> Result<(Dumb, u32)> 
     let fb =
         rusty_drm::add_fb(lease, width, height, &dumb, Format::Xrgb8888).map_err(failed("making a framebuffer"))?;
     Ok((dumb, fb))
+}
+
+/// The changes that take the planes off `crtc`, and those that then turn it off, with its connectors. One left on it
+/// would keep its encoder, and the kernel then refuses another connector that needs the same one.
+fn released(lease: &OwnedFd, crtc: u32) -> Result<(Vec<Change>, Vec<Change>)> {
+    let properties = |id| rusty_drm::properties(lease, id).map_err(failed("listing properties"));
+    let at_crtc = properties(crtc)?;
+    let mut planes = Vec::new();
+    let mut rest = vec![set(crtc, &at_crtc, "ACTIVE", 0)?, set(crtc, &at_crtc, "MODE_ID", 0)?];
+    for plane in rusty_drm::planes(lease).map_err(failed("listing the lease's planes"))? {
+        let at_plane = properties(plane)?;
+        if find(&at_plane, "CRTC_ID")?.value == u64::from(crtc) {
+            planes.extend([set(plane, &at_plane, "CRTC_ID", 0)?, set(plane, &at_plane, "FB_ID", 0)?]);
+        }
+    }
+    for connector in rusty_drm::resources(lease).map_err(failed("listing the lease's connectors"))?.connectors {
+        let at_connector = properties(connector)?;
+        if find(&at_connector, "CRTC_ID")?.value == u64::from(crtc) {
+            rest.push(set(connector, &at_connector, "CRTC_ID", 0)?);
+        }
+    }
+    Ok((planes, rest))
+}
+
+/// Frees `dumb`, a buffer of `lease`, and its framebuffer `fb`.
+fn free(lease: &OwnedFd, dumb: Dumb, fb: u32) -> Result<()> {
+    rusty_drm::remove_fb(lease, fb).map_err(failed(REMOVING))?;
+    rusty_drm::destroy_dumb(lease, dumb).map_err(failed("freeing a display buffer"))
 }
 
 /// The dumb buffer `dumb` of `lease`, `width` by `height` pixels, and its

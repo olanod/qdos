@@ -738,10 +738,7 @@ impl Views {
         own.menu.opens_over(over.is_some(), inside.is_some());
         (own.over, own.inside) = (over, inside.map(|shared| (shared, Instant::now())));
         self.lost = false;
-        let Some(last) = self.last.take() else { return };
-        for view in self.views.iter_mut().flatten().filter(|view| Arc::ptr_eq(&last, &view.shared)) {
-            view.left = !view.inputs.give(Input::StopTyping);
-        }
+        self.stop_typing();
     }
 
     /// Gives the glasses' select to the menu if it is for that, with where the user looks on it, their `aim`, if they
@@ -943,6 +940,41 @@ impl Views {
         }
     }
 
+    /// Takes what was `typed` while no picture shows, so that the user saw nothing to type in: but for the sound it is
+    /// for no view. If a key or a select went to one since the last Escape, or the menu is open, it is lost as a key is
+    /// that there is no room for ([`Views::press`]): they may be in a field there, though they typed nothing in it yet.
+    pub fn typed_unseen(&mut self, typed: Typed) {
+        match typed {
+            Typed::Sound(_) => self.typed(0, typed),
+            Typed::Key { repeat: true, .. } => {}
+            Typed::Key { .. } | Typed::Speak(_) | Typed::Menu => {
+                if self.open_menu().is_some() || self.last.is_some() {
+                    self.lost = true;
+                    self.voice.unpick();
+                    self.stop_typing();
+                }
+            }
+        }
+    }
+
+    /// The picture was gone for so long that somebody else may see the next: no field is typed in any more, or listens
+    /// by itself, and the menu closes.
+    pub fn forget(&mut self) {
+        self.lost = false;
+        self.last = None;
+        self.voice.unpick();
+        self.views.iter_mut().flatten().for_each(|view| view.left = !view.inputs.give(Input::StopTyping));
+        self.open_menu().into_iter().for_each(|own| own.menu.opens(false));
+    }
+
+    /// None of the next keys is for the view that the user typed in, if they did.
+    fn stop_typing(&mut self) {
+        let Some(last) = self.last.take() else { return };
+        for view in self.views.iter_mut().flatten().filter(|view| Arc::ptr_eq(&last, &view.shared)) {
+            view.left = !view.inputs.give(Input::StopTyping);
+        }
+    }
+
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
     /// the panel `ahead`, if any. Once that view ended, or a key may have been lost, it is for
     /// none, and so is each after it, until a select, or an Escape, which does only that. A press
@@ -982,6 +1014,7 @@ impl Views {
     /// - one for which there is no room, as may be a select;
     /// - one that comes before its view's first layout;
     /// - one that is typed on once its field has gone;
+    /// - one that is typed while no picture shows, if another went to a view since the last Escape;
     /// - one that no view is there for, as one ended or has yet to come.
     ///
     /// What follows a key that is lost, as a password after a Tab, would go in the wrong field. So from then on the
