@@ -306,7 +306,7 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
   The boxes write it; the quads are tested against it but do not write it, so a
   box hides a panel behind it while text still blends over its panel in order.
   The reticle is drawn after them, at the nearest depth, and last, over everything, the
-  markers that the battery is nearly empty and that the microphone is open, if they show. A frame draws
+  marker that the microphone is open, if it shows. A frame draws
   at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
   shows that many, to measure the budget: eight stress apps (`stress/`), a view on
   each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
@@ -876,12 +876,12 @@ and that it is low or on the charger within one; how much is left goes by 4 minu
 5 s, as the voltage falls ever faster then. If four looks in a row fail there is no battery, and it is asked once a
 minute from then on. The kernel writes each error of the bus to the console.
 
-At 3450 mV the battery is nearly empty. The system tells so, the shell says it over any app, by the sign of its menu and
-in the lower third of the picture, wherever the head turns, and half a minute later the system stops as for a Shutdown,
-unless a charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the
-battery lasts from there under load wasn't tried. The PiSugar's output stays on, as nothing is written to it: to start
-the device again the user switches the PiSugar off and on. One whose output is off doesn't feed the board, and counts as
-none.
+At 3450 mV the battery is nearly empty. The system tells so, and half a minute later stops as for a Shutdown, unless a
+charger came or the voltage is above 3500 mV again. The shell shows it over any app, by its menu's sign: a small
+battery there, as when it is low, with a warning beside it. In words only the open menu says so. So nothing should be cut
+off as it is written; how long the battery lasts from there under load wasn't tried. The PiSugar's output stays on, as
+nothing is written to it: to start the device again the user switches the PiSugar off and on. One whose output is off
+doesn't feed the board, and counts as none.
 
 ## The network
 

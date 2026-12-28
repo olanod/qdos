@@ -29,7 +29,7 @@ use s4_conduit::{
     panel::{Place, goes_back, stands},
     s4_protocol::{CrossAlign, Icon},
     s4_rui::{
-        App, BuildError, ButtonVariant, Command, Cx, Id, Node, NodeBuilder, Subscriptions, TextVariant, View,
+        App, BuildError, ButtonVariant, Command, Cx, Id, Node, NodeBuilder, Subscriptions, TextVariant, Tone, View,
         ViewContext, view,
     },
     woken,
@@ -52,7 +52,6 @@ pub(crate) const INSIDE: [f32; 2] = [24.5, 19.5];
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
-pub(crate) const BATTERY_EMPTY: &str = "Battery empty, switches off soon";
 /// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
 /// first too; and how long after it, in ms, it is a first one again.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
@@ -73,7 +72,7 @@ pub(crate) struct Menu {
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
     alone: AtomicBool,
-    /// Whether the battery is nearly empty, which its sign says over any app.
+    /// Whether the battery is nearly empty, for which its sign shows over any app.
     is_empty: AtomicBool,
     /// What shows of it in an app's main menu.
     system: Mutex<System>,
@@ -149,7 +148,7 @@ impl Menu {
         self.is_open() && self.alone.load(Ordering::Relaxed)
     }
 
-    /// Whether its sign says that the battery is nearly empty.
+    /// Whether its sign is to show over any app, as the battery is nearly empty.
     pub(crate) fn is_battery_empty(&self) -> bool {
         self.is_empty.load(Ordering::Relaxed)
     }
@@ -311,7 +310,7 @@ impl Page {
         Some(view::row().align(CrossAlign::Center).child(label).child(says).build())
     }
 
-    /// What is so, as its sign says it.
+    /// What is so, as its sign and an app's main menu show it.
     fn signs(&self) -> [Option<Icon>; 3] {
         let wifi = match self.wifi.is_connected() {
             Some(false) => Icon::WifiOff,
@@ -337,10 +336,11 @@ impl Page {
             let is_well = matches!(icon, Icon::Wifi | Icon::Power);
             signs = signs.child(if is_well { sign.variant(TextVariant::Muted) } else { sign });
         }
+        if self.is_low() {
+            signs = signs.child(view::text("").icon(Icon::Battery));
+        }
         if self.is_empty() {
-            signs = signs.child(view::text(BATTERY_EMPTY));
-        } else if self.is_low() {
-            signs = signs.child(view::text("Battery low"));
+            signs = signs.child(view::badge("", Tone::Warn));
         }
         let sign = view::card().body(signs).build().padding(0.35).padding_x(1.0);
         match self.open {
@@ -676,8 +676,8 @@ mod tests {
         }
     }
 
-    /// The battery's row is there as long as one tells, and says no number on the charger. The sign says too that it is
-    /// nearly empty.
+    /// The battery's row is there as long as one tells, and says no number on the charger. The sign has no words for
+    /// it, only a picture as it is low, and a warning's beside that once it is nearly empty.
     #[test]
     fn the_battery_has_a_row_once_it_tells() {
         let (mut page, _asked) = page(Voice::default());
@@ -696,8 +696,9 @@ mod tests {
             assert_eq!(shows.is_some(), says.is_some());
             assert!(says.is_none_or(|says| shows.unwrap().contains(&format!("{says:?}"))), "{says:?}");
             let sign = format!("{:?}", View::new(page.sign().unwrap()).into_protocol());
-            let is_empty = says == Some("Empty, off soon");
-            assert_eq!(sign.contains(BATTERY_EMPTY), is_empty);
+            let is = |what: &str| sign.contains(&format!("{what:?}"));
+            let (is_low, is_empty) = (page.is_low(), says == Some("Empty, off soon"));
+            assert_eq!((is("battery"), is("warn")), (is_low, is_empty), "{sign}");
         }
     }
 

@@ -777,25 +777,20 @@ impl Views {
     }
 
     /// What the menu shows, once it does; in the room that an app's main menu has for it only as long as that is there;
-    /// and not its sign alone while the main menu of the app ahead has a place for it, unless that says that the
-    /// battery is nearly empty.
+    /// and not its sign alone while the main menu of the app ahead has a place for it, unless the battery is nearly
+    /// empty.
     pub fn menu(&self) -> Option<Shown> {
         let own = self.menu.as_ref()?;
         let handover = lock(&own.view.shared);
         let ahead = self.views.get(own.ahead).and_then(Option::as_ref).filter(|view| view.runs && !view.ended());
         let has_place =
             |view: &AppView| !view.shared.needs_sign.load(Ordering::Relaxed) && lock(&view.shared).shown.has_main_menu;
-        let shows_sign = self.is_battery_empty() || !ahead.is_some_and(has_place);
+        let shows_sign = own.menu.is_battery_empty() || !ahead.is_some_and(has_place);
         let shows = |shown: &Shown| match shown.room {
             None => own.inside.is_none() && shown.place.is_some() && (shown.goes_back || shows_sign),
             room => own.menu.is_open() && room == self.room(),
         };
         Some(handover.shown.clone()).filter(|shown| !handover.ended && shows(shown))
-    }
-
-    /// Whether the battery is nearly empty, as the menu's sign says then.
-    pub fn is_battery_empty(&self) -> bool {
-        self.menu.as_ref().is_some_and(|own| own.menu.is_battery_empty())
     }
 
     /// Whether nothing else is to show, as the user types a password in the menu.
@@ -3251,8 +3246,8 @@ pub(crate) mod tests {
         assert!(view.cut());
         let small = panels::max_quads(crate::gpu::MOST) + 1;
         let menu = panels::max_quads(MENU) + CHROME_QUADS;
-        let markers = 2 * crate::voice::MARKER_QUADS;
-        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + markers);
+        let marker = crate::voice::MARKER_QUADS;
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + menu + small + 2 + marker);
 
         assert_eq!(vertices + 6 * 128, views / PANELS);
     }
@@ -6479,6 +6474,16 @@ pub(crate) mod tests {
         menu_of(&mut two, open, Some(true), keys, wifi::Failure::NoRadio)
     }
 
+    /// The same, closed, as the battery is low, or nearly empty.
+    pub(crate) fn low_menu(is_empty: bool) -> Shown {
+        use qdos::battery::Event::{Empty, Left};
+        let (mut two, _) = with_menu();
+        has_radio(&two.views, true);
+        let battery = if is_empty { Empty } else { Left { percent: 10, low: true } };
+        two.views.hears(Some(battery.into()));
+        menu_of(&mut two, false, Some(true), &[], wifi::Failure::NoRadio)
+    }
+
     /// Does the system's part for the menu's Wi-Fi: some networks are heard, and none can be joined
     /// anew, for the reason `why`. What was asked for.
     fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
@@ -6883,15 +6888,15 @@ pub(crate) mod tests {
         let closed = raised(&views.shown());
         views.hears(Some(Event::Left { percent: 10, low: true }.into()));
         until(&views, &mut [&mut server], |_| views.menu.as_ref().unwrap().menu.system().needs_notice);
-        assert!(views.menu().is_none() && !views.is_battery_empty(), "it is only low");
+        assert!(views.menu().is_none(), "it is only low");
         views.hears(Some(Event::Empty.into()));
         until(&views, &mut [&mut server], |_| views.menu().is_some());
-        assert!(views.is_battery_empty() && views.open_menu().is_none());
+        assert!(views.open_menu().is_none());
         [Key::Tab, Key::Enter].into_iter().for_each(|key| views.key(0, key, false));
         until(&views, &mut [&mut server], |shown| raised(shown) > closed);
         assert!(views.menu().is_some_and(|shown| !shown.goes_back && !has_focus(&shown)));
         views.hears(Some(Event::OnCharger.into()));
-        until(&views, &mut [&mut server], |_| views.menu().is_none() && !views.is_battery_empty());
+        until(&views, &mut [&mut server], |_| views.menu().is_none());
     }
 
     /// The menu's sign is back once the button of an app's main menu was pressed and there is no place for the menu 2 s
