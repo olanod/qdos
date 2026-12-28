@@ -188,7 +188,8 @@ mod esp_image;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
+    use std::{ffi::OsString, io::Read};
+    use structured_zstd::decoding::StreamingDecoder;
 
     /// The firmware is packed where the daemon reads it, with the flash's size, and
     /// only if the daemon would flash it.
@@ -252,6 +253,33 @@ mod tests {
         ] {
             let err = slot(&format!("dtb_file = \"{}\"", out.join(file).display())).unwrap_err().to_string();
             assert!(err.ends_with(&format!("qdboot-test-slot/{expected}")), "{err}");
+        }
+    }
+
+    /// A slot has its initrd in zstd, and its kernel as it is, or in gzip if the board says so.
+    #[test]
+    fn a_slot_has_its_initrd_compressed_and_its_kernel_if_the_board_says_so() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-compressed");
+        fs::create_dir_all(&out).unwrap();
+        let (kernel, initrd) = (b"kernel ".repeat(3000), b"initrd ".repeat(3000));
+        fs::write(out.join("vmlinuz"), &kernel).unwrap();
+        fs::write(out.join("initrd.cpio"), &initrd).unwrap();
+        for (more, compressed) in [("", false), ("compressed_kernel = true", true)] {
+            let profile = format!(
+                "arch = \"x86_64\"\n[boot]\nimage = \"a.img\"\nkernel = \"vmlinuz\"\ncmdline = \"\"\nfirst_partition = 2048\n{more}\n"
+            );
+            let board: board::Board = toml::from_str(&profile).unwrap();
+            let slot = installer::slot(&out, &board, board.boot.as_ref().unwrap()).unwrap().payload().unwrap();
+            let file = |magic: &[u8]| &slot[slot.windows(magic.len()).position(|bytes| bytes == magic).unwrap()..];
+            // Zeros follow each file in the slot: no more is read than was compressed.
+            let (mut image, mut cpio) = (vec![0; kernel.len()], vec![0; initrd.len()]);
+            if compressed {
+                flate2::read::GzDecoder::new(file(b"\x1f\x8b\x08")).read_exact(&mut image).unwrap();
+            } else {
+                image.copy_from_slice(&file(b"kernel ")[..kernel.len()]);
+            }
+            StreamingDecoder::new(file(b"\x28\xb5\x2f\xfd")).read_exact(&mut cpio).unwrap();
+            assert!(image == kernel && cpio == initrd, "{more:?}");
         }
     }
 

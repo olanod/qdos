@@ -282,6 +282,8 @@ write a profile.
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
+   As a card is slow to read, the initrd is compressed, and on the A7Z the kernel too, which U-Boot
+   unpacks (`compressed_kernel` in the profile).
    Then it appends what rollback and the daemon need, after the slot's text, so that
    where both give a parameter the script's wins: `panic=5 watchdog.open_timeout=60
    gpt qd.slot=A|B qd.root=<the data partition's UUID>`, plus `qd.trial` or

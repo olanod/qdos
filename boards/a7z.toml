@@ -134,6 +134,8 @@ path = "lib/firmware/powervr/LICENSE.powervr"
 [boot]
 image = "qdos-a7z.img"
 kernel = "Image"
+# U-Boot reads the card at 6 MB/s, and unpacks the kernel in 0.6 s.
+compressed_kernel = true
 # a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
 # lines of a7z.dts say when it can shrink; it needs its empty /dram node for
 # `sunxi_boot_arisc` below, whatever it is built on. It has no SD UHS modes, which left
