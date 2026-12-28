@@ -53,14 +53,16 @@
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
 //! stop of its own, for Tab to reach what is in it.
 //!
-//! The gaze moves the focus too ([`View::target`], [`Kept::rest_on`]). Only the gaze puts
-//! it on a pill. But when the app sends other items and the focused one goes, the focus goes
+//! The gaze moves the focus too ([`View::target`], [`Kept::rest_on`]). So do a mouse and a finger, but
+//! it has no ring where they put it, until Tab, an arrow or the like moves it on ([`Kept::points`]).
+//!
+//! Only the gaze puts it on a pill. But when the app sends other items and the focused one goes, the focus goes
 //! to a pill of its scroll, if it has one, for the keys to go on from there. When it switches off what
 //! has the focus, or takes that away, nothing has it: Enter and Space do nothing then, and Tab and the
 //! arrows go on from that place: Tab to what is there again, or else next, and Shift+Tab to what is
 //! before. The focus never comes back by itself, as another may be there by then.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, mem};
 
 use s4_protocol::{Identifier, NodeId, UiEvent};
 
@@ -133,6 +135,17 @@ impl Key {
             key => Some(key),
         }
     }
+
+    /// Whether it goes from one place to another, and does nothing there: while the user is `typing`, only Tab, as
+    /// the others are for the caret.
+    fn moves(self, typing: bool) -> bool {
+        use Key::*;
+        match self {
+            Tab | BackTab => true,
+            Up | Down | Left | Right | Home | End | PageUp | PageDown => !typing,
+            _ => false,
+        }
+    }
 }
 
 impl Layout {
@@ -145,6 +158,9 @@ impl Layout {
 
     /// The same, in the layout that `view` shows.
     fn does(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        if key.moves(kept.typing()) {
+            kept.redraw |= mem::take(&mut kept.pointed);
+        }
         if self.moves_line(kept, key) {
             return None;
         }
@@ -736,6 +752,46 @@ mod tests {
             };
             assert_eq!([Key::Tab; 3].map(on), [Some(0), Some(1), Some(0)]);
         }
+    }
+
+    /// Where a mouse or a finger put the focus it has no ring, but in a field while they type there. A key that
+    /// moves it goes on from that place, and it has one from then on; one that does something there changes nothing.
+    /// All else is as with the gaze, which gives it one: the app is told where it is, and what is pressed goes down.
+    #[test]
+    fn the_focus_is_ringed_where_a_key_puts_it() {
+        let page = view::column().button("a", ()).button("b", ()).child(view::field("", |_| ()));
+        let (layout, mut kept, view) = shown(page);
+        let [a, b, field] = [0, 1, 2].map(|n| view.targets()[n].0);
+        // The caret has its colour, but is one quad.
+        let ringed = |kept: &mut Kept| {
+            all(&layout.draw(kept)).iter().filter(|quad| quad.color == crate::Role::Focus.color()).count() > 1
+        };
+        layout.select(&view, &mut kept, Some(a));
+        assert!(ringed(&mut kept), "the glasses' select");
+        kept.points();
+        layout.select(&view, &mut kept, Some(b));
+        assert!(
+            layout.draw(&mut kept).levels()[0].raised.iter().any(|raised| raised.target == Some(b) && raised.is_down())
+        );
+        assert_eq!((kept.report(), ringed(&mut kept)), (Some(UiEvent::Focus { node: Some(b.node) }), false));
+        for key in [Key::Enter, Key::Space, Key::Escape, Key::Char('b')] {
+            layout.key(&view, &mut kept, key);
+            assert_eq!((kept.focus(), ringed(&mut kept)), (Some(b), false), "{key:?}");
+        }
+        layout.key(&view, &mut kept, Key::BackTab);
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(a), true));
+        kept.points();
+        assert!(!ringed(&mut kept));
+        layout.key(&view, &mut kept, Key::Up);
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(a), true), "it goes no further");
+        kept.points();
+        layout.select(&view, &mut kept, Some(field));
+        assert!(ringed(&mut kept));
+        [Key::Left, Key::Home, Key::Escape].map(|key| layout.key(&view, &mut kept, key));
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(field), false), "they moved the caret");
+        layout.select(&view, &mut kept, Some(field));
+        layout.key(&view, &mut kept, Key::BackTab);
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(b), true));
     }
 
     /// Enter or Space activates the focused button, and selects the focused row in its
