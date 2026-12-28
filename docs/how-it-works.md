@@ -22,144 +22,87 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## Apps
 
-A distro declares its apps, each with a cargo package or a program built elsewhere, its
-grants, whether it is optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
-carries each program at `/apps/<name>` and a manifest of the apps at
-`/etc/qdos/apps` (`postcard`, `qdos::apps`). The system process starts every app
-of the manifest, unless the manifest cannot be read or decoded, or fails the check
-qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
-ends ("Health and the watchdog").
+A distro (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)) names the apps of an image,
+and for each its grants, the apps it talks to, and whether it is optional. The system process starts
+them all. An app links the crate [qdos](../qdos/src/lib.rs), whose docs have an example.
 
-- **As its own user:** a uid and gid from 10000 to 59999 that follows from its name alone
-  (`Name::id`), so what it keeps stays its own whatever apps come and go. Two apps with one
-  number fail `apps::check`. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
-  equal share of the apps' log rate and burst, so that together their lines cannot
-  hold up a stop, and one app's flood holds back no other.
-- **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
-  with limits of its own: at most 1024 processes, and an equal share of the apps'
-  memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
-  them later.
-- **In a network namespace of its own,** unless it has the grant `network`, which leaves it
-  in the system's, and in group 998, which may read the name servers. Nothing is in its
-  own but a loopback interface that is down, so it has no address, and reaches neither
-  another's abstract sockets nor, by netlink, the system's network. `/sys/class/net`
-  still shows it the names, MAC addresses and traffic counters of the system's
-  interfaces. Without `CONFIG_NET_NS`, or in a container without `CAP_SYS_ADMIN`, such an
-  app does not start. A socket belongs to the network it was made in: conduits cross, and
-  an app that has the network and hands on a socket of it shares it.
-- **With what its grants allow,** and nothing else: `display`, the display events and
-  a lease of each card that sets modes (not a GPU that only renders), which holds
-  every CRTC, connector and plane; `input`, the input
-  events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it, and how the battery is ("The battery"); `network`, described
-  above, with which an app can also ask the kernel which Wi-Fi networks were heard, and so learn where the device is;
-  `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
-  which a driver opens by path: at each start of the app the system makes them its
-  user's, mode 0600 as the kernel makes them, and a node that appears later is given
-  at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
-  their USB device that holds their model's interfaces, claimed from their drivers
-  (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
-  `speaker`, the sound streams, described below; `world`, to fill all that the user sees
-  around the panels: the system tells each app that has a conduit to its holder, so that
-  the shell knows whose world to draw ("The shell"); `say`, to have the shell say texts aloud, which it is
-  told of in the same way. That opens no sound stream, and the shell says nothing while a microphone is open:
-  an app with `speaker` can play past that, so one that is only to speak gets `say` alone; `keep`,
-  a folder of its own, described below; `wifi`, to list the Wi-Fi networks, join one and forget it, and to be
-  told which we are in ("Wi-Fi"); `loudness`, to set how loud each sound card is and to mute them all, described below.
-  The events of the system, storage, the network and the apps reach every app. Each grant but `power`,
-  `network`, `say` and `keep` has one holder at most:
-  qdboot refuses a distro that gives one to two apps (#13). An app can
-  pass what it holds to another over a conduit, and a device taken back is taken
-  from the copies passed on too: a revoke acts on the open file, a lease ends with
-  its master, and the glasses' file loses their interfaces and the right to claim
-  one.
-- `microphone` gives an app the streams of every sound card that record, and `speaker`
-  those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
-  names the glasses it is part of: an app that wants one stream takes theirs first. A
-  stream that another process has open as it comes is not announced, and the log says
-  so. No app gets a card's controls, which reach all its streams ("Loudness"). A sound stream is
-  not taken back: the kernel ends its copies only with the card, and opens most, USB's
-  among them, only once at a time. So the system keeps the one open file as long as the
-  stream is there, and a holder that passes a copy on trusts the other app with it for
-  good: if the holder then starts again, the stream is busy, and comes to it only once
-  its card comes anew.
-- **Loudness:** the system sets the volume of each card that plays, so it holds for whatever app plays
-  there. The app granted `loudness`, the shell, says how loud, from 0 to 100, or mutes all, and is told of
-  each card and each change, also one made at the device itself. The volume goes there in small steps, and
-  by the scale that the device tells. What the user set is kept in `/qdos/sound`, by the card's model, and
-  whether all is muted; if that is damaged, all is. A card's streams that play are announced only once it
-  was muted and what was kept is known; then it gets as loud as it was last, or 30 if it was never set. A
-  card that has no switch may still be heard, very quietly, while it is muted: the shell is told so. One
-  without a volume that is known to be of what plays, such as most HDMI ones, can't be made quieter, so no
-  app gets its sound (#316). One that fails later is muted again and again until it is unplugged, as an
-  app that plays there goes on.
-- `keep` gives an app the folder `/qdos/kept/<app>`, made when it first gets it, as an open
-  directory that comes with the event of the root: before that the app cannot know what it
-  kept. Its files are its user's, and the system never looks at them. `/qdos/kept` is root's
-  alone, so no app gets into another's by path or symlink, and the directory is the top of a
-  mount of its own (`open_tree`), nosuid, nodev and noexec as `/qdos` is, so `..` leads nowhere.
-  Nothing bounds what an app keeps: one can fill the root for all, the system's logs and updates
-  included. An update from a drive is recorded there first, so none can be installed then, not even
-  one that would mend the app. And the folder of an app that is renamed or removed stays for good.
+Each app runs apart from the others:
 
-Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
-the system makes once both have said their Hello, and never reads. Each app gets
-one socket over its connection and speaks `conduits::Conduit` over it; a new run
-of either gets a new conduit. The rules are in `qdos::apps`, "Conduits"
-([qdos/src/apps.rs](../qdos/src/apps.rs)).
+- **As a user of its own,** with no capabilities. The number follows from the app's name, so what it
+  keeps stays its own whatever other apps come and go.
+- **In a cgroup of its own:** at most 1024 processes, and an equal share of all memory but 256 MiB. It
+  is killed with all that it started.
+- **In a network of its own,** which is empty, unless it has the grant `network`. It can still read the
+  names, MAC addresses and traffic counters of the system's interfaces in `/sys/class/net`.
+- **With an equal share of the log,** so that one app's flood doesn't hold back the others.
 
-An app shows its view through the shell in [S4](https://codeberg.org/Virto/s4), a
-semantic UI protocol: a document of widgets from the app, and the user's events
-back. `support/s4-conduit` binds it to a conduit between the two: one S4 message a
-datagram, under the shell's limits (`LIMITS`), and the whole document must fit one
-message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/src/lib.rs).
+### Grants
 
-- **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
-  is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
-  shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
-  came from elsewhere, as from a program of its own. An app with something unsaved declares
-  `CLOSE`, to be asked before the user closes its window.
-- **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
-  volume, a rect of the view with boxes in it, shows its fallback where it is not.
-  The app's pose flows move the boxes, one for each volume, on the conduit beside
-  the documents. A chunk the conduit has no room for is dropped. A pose changes no
-  document, so `Client::try_recv` says `Poses`, apart from `Document`.
-- **Links:** the app's side acknowledges a link that is pressed, and does no more yet:
-  only S4's SSH server has routes, where an address such as `s4:/notes` leads, and
-  nothing here opens an address of the web.
-- **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
-  program that links it is under the AGPL's §13 as a whole and must ship its text,
-  `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a
-  list and a turning box), the stress app (`stress/`) and the shell. The system
-  daemon links none of it, which `just test` checks.
+What an app may use is what its distro grants it. Every app hears of the system's, the disks', the
+network's and the apps' events.
 
-An app may ask for a file of the user's to read, by the endings of the names it knows
-(`Request::File`, or in an S4 app the `Files` of its `Host`). It needs no grant, as the
-user is to choose the file. It gets a read-only descriptor and the file's name, but never
-where the file is; or else the reason why there is none. The system has nothing yet to let
-the user choose with, and answers `NoPicker`.
+| Grant | What it gives |
+|---|---|
+| `display` | a lease of each display card, to draw on all its screens |
+| `input` | each input device, to read |
+| `gpu` | the GPUs, to draw with; one that appears later comes at the app's next start |
+| `glasses` | each pair of glasses' own USB interfaces |
+| `microphone`, `speaker` | the sound streams that record, or those that play |
+| `loudness` | to set how loud each sound card is, and to mute them all |
+| `wifi` | to list the Wi-Fi networks, join one and forget it, and to be told which one we are in |
+| `world` | to fill all that the user sees around the panels ("The shell") |
+| `say` | to have the shell say texts aloud; it does so only while no microphone is open |
+| `network` | the system's network. The app can also ask the kernel which Wi-Fi networks are near, and so learn where the device is |
+| `power` | to shut down and restart, and to know how the battery is |
+| `keep` | a folder of its own, for its files |
 
-An app says it is ready with `Ready`, which is not answered; a second changes
-nothing. Every app is essential unless the distro marks it optional: a consumed trial
-commits only once every essential app has said it ("Health and the watchdog").
+Each grant has one holder at most, but for `say`, `network`, `power` and `keep` (#13). An app can pass
+on what it holds to another. When the system takes back a screen, an input device or glasses, the
+copies are taken back too. A sound stream isn't taken back: whoever got a copy has it until the sound
+card goes.
 
-The system process is the apps' supervisor. An app that ends, breaks the protocol
-and is killed, or does not start is started again as the companion is: after 1 s,
-doubled after each run shorter than 60 s, up to 32 s. An app that exits with
-`qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
-again after 1 s, however often it asks. So is one that has the microphone and is
-killed as a conduit of its own ended. Each start is afresh: a new process in a
-new cgroup, with a new connection, over which it gets the state again after its
-Hello, and its devices; the last run's cgroup was killed whole and is removed
-first, or the start fails, and its devices were revoked. All its runs write
-to one pipe, read at its share of the log. Every app is told whether each app runs
-or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
-end never restarts or powers off the machine: the fix for an app that fails is the
-next update, and a distro that wants a harder policy, such as a reboot, gives an
-app `power`, which can watch these events and ask for it. In a consumed trial that
-has not committed, an essential app's failure is final: the trial ends ("Health and
-the watchdog"), and starting it again meanwhile changes nothing. At a stop all apps
-get the stop at once, and none is started again.
+- **Sound:** no app gets a card's controls, as they reach all its streams. The system sets the volume,
+  for the holder of `loudness`, and keeps it in `/qdos/sound`. A card that was never set starts at 30 of
+  100. A card without a switch may still be heard, very quietly, while it is muted. One whose volume
+  can't be set, such as most HDMI ones, plays nothing at all (#316).
+- **The folder** is `/qdos/kept/<app>`. No other app can reach it, and no program runs from it. Nothing
+  bounds what an app keeps: one can fill the disk for all, and then no update can be installed, not
+  even one that would mend the app. The folder of an app that is renamed or removed stays.
+
+### Conduits
+
+Two apps that the distro joins get a conduit: a pair of sockets that the system makes and never reads.
+The apps send each other messages of their own over it, and files with them. The rules are in
+[qdos/src/apps.rs](../qdos/src/apps.rs).
+
+An app shows its view through a conduit to the shell, in [S4](https://codeberg.org/Virto/s4): the app
+sends a document of widgets, and the shell sends back what the user does. The view can have 3D boxes
+in it, pictures, and a world around it. An app's author uses
+[support/s4-conduit](../support/s4-conduit/src/lib.rs), which has the limits, too. A link in a view
+leads nowhere yet.
+
+S4 is under the AGPL-3.0-or-later. A program that links it, as the shell and the demo app do, is under
+the AGPL's §13 as a whole, as §13 of qdos's own GPL-3.0 allows, and has to ship
+[its text](../support/s4-conduit/AGPL-3.0.txt). The system process doesn't link it, and `just test`
+checks that.
+
+### An app's life
+
+An app says when it is ready. After an update the system waits for that from every app that isn't
+optional, before it keeps the new version ("Health and the watchdog").
+
+An app that ends, or breaks the protocol, is started again after 1 s, and after a longer wait each
+time it fails within a minute, up to 32 s, unless it asked to be started again. It starts afresh,
+with its devices and the state as it is then. Every app is told which apps run, so the shell can
+show one that keeps failing. Only in an update's trial does the machine restart for that, with the
+old version, if the app isn't optional. Otherwise the way to mend an app is the next update.
+
+The app with the microphone is also ended, and started again, as soon as one of its conduits ends:
+then nobody shows the user any more that the microphone is open.
+
+Any app may ask for a file of the user's, without a grant. It is to get only the one that the user
+chooses, to read, and its name, but not where it is. There is nothing yet to choose with, so the
+answer is always that there is none.
 
 ## The shell
 
