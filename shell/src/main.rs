@@ -392,9 +392,9 @@ fn run(connection: OwnedFd) -> Result<()> {
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
-                    // Taken back already, perhaps: then the system gives them again.
-                    let device = there(&info.name, Device::start(&info, model, fd))?;
-                    glasses = Some(Glasses { name: info.name, model, device });
+                    // Unplugged or taken back by now, they change nothing.
+                    let Some(device) = there(&info.name, "start", Device::start(&info, model, fd))? else { continue };
+                    glasses = Some(Glasses { name: info.name, model, device: Some(device) });
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
@@ -525,21 +525,21 @@ fn run(connection: OwnedFd) -> Result<()> {
 /// shell. A device gone tells nothing and leaves the view ahead.
 fn read(glasses: &mut Glasses) -> Result<Told> {
     let Some(device) = &mut glasses.device else { return Ok(Told::default()) };
-    let told = there(&glasses.name, device.read(&glasses.name))?;
+    let told = there(&glasses.name, "read", device.read(&glasses.name))?;
     if told.is_none() {
         glasses.device = None;
     }
     Ok(told.unwrap_or_default())
 }
 
-/// What the device of the glasses `name` `gave`; none if it is gone, unplugged or taken back.
-fn there<T>(name: &str, gave: io::Result<T>) -> Result<Option<T>> {
+/// What the device of the glasses `name` `gave` as it was to `act`; none if it is gone, unplugged or taken back.
+fn there<T>(name: &str, act: &str, gave: io::Result<T>) -> Result<Option<T>> {
     match gave {
         Err(e) if rusty_usb::gone(&e) => {
-            eprintln!("Glasses {name}: the device is gone, the view faces ahead");
+            eprintln!("Glasses {name}: the device is gone as it was to {act}: {e}");
             Ok(None)
         }
-        gave => Ok(Some(gave.map_err(|e| format!("glasses {name} failed: {e}"))?)),
+        gave => Ok(Some(gave.map_err(|e| format!("glasses {name} failed to {act}: {e}"))?)),
     }
 }
 
@@ -694,11 +694,11 @@ mod tests {
     /// Unplugged or taken back, the glasses only stop telling; anything else ends the shell.
     #[test]
     fn glasses_taken_back_are_no_failure() {
-        assert_eq!(there("1-1", Ok(1)).unwrap(), Some(1));
-        for gone in [Errno::NODEV, Errno::ACCESS, Errno::BUSY] {
-            assert_eq!(there::<()>("1-1", Err(gone.into())).unwrap(), None, "{gone}");
+        assert_eq!(there("1-1", "read", Ok(1)).unwrap(), Some(1));
+        for gone in [Errno::NODEV, Errno::SHUTDOWN, Errno::NOENT, Errno::ACCESS] {
+            assert_eq!(there::<()>("1-1", "read", Err(gone.into())).unwrap(), None, "{gone}");
         }
-        assert!(there::<()>("1-1", Err(Errno::PROTO.into())).is_err());
+        assert!(there::<()>("1-1", "read", Err(Errno::PROTO.into())).is_err());
     }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.
