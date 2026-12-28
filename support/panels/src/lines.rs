@@ -1,5 +1,5 @@
 //! The lines of a text that is typed in, and where the caret goes in them. They break where
-//! [`wrap`](crate::wrap) breaks a text, but each byte is in one, but for the newlines: the
+//! [`wrap`](crate::Weight::wrap) breaks a text, but each byte is in one, but for the newlines: the
 //! spaces at the ends too, for the caret to be anywhere. And a word wider than a line is
 //! broken, for the caret to show.
 
