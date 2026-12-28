@@ -4,7 +4,7 @@
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
 //! serial console. With `qd.user-test=second-hello`, `=exit`, `=restart` or `=oom`
 //! on the kernel command line it forks a child that only waits, then breaks the
-//! protocol, exits once it has the state, the same asking to be started afresh
+//! protocol, exits once it has the state, exits a second later asking to be started afresh
 //! (`qdos::RESTART`), or fills memory until it is killed; each run that
 //! the daemon starts again does the same. With `=hang` it stops itself, by a
 //! signal, once it has the state. With `=ignore-term` it ignores SIGTERM, which leaves the
@@ -494,7 +494,13 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
         }
     }
     match at_ready {
-        AtReady::Exit(code) if ready => std::process::exit(code.into()),
+        AtReady::Exit(code) if ready => {
+            if code == qdos::RESTART {
+                // Longer than the least time between two starts: the next is at once.
+                thread::sleep(Duration::from_secs(1));
+            }
+            std::process::exit(code.into())
+        }
         AtReady::Hang if ready => {
             eprintln!("hangs");
             let _ = kill_process(getpid(), Signal::STOP);

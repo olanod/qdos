@@ -28,6 +28,7 @@ pub struct ConnectorInfo {
     pub name: String,
     /// Whether a display is physically connected
     pub connected: bool,
-    /// Preferred display mode if connected (e.g. "1920x1080")
+    /// Preferred display mode if connected (e.g. "1920x1080"), none also while no one
+    /// has asked the display for its modes
     pub preferred_mode: Option<String>,
 }
