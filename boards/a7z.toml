@@ -74,9 +74,15 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # module, which `just display_modules` builds from DockSeed's source of the release with
 # a7z-dp-pixel-clock.patch, is packed in place of theirs until a release carries
 # their pull request for it, https://github.com/DockSeed/a7s-linux-mainline/pull/2.
+#
+# It also has a7z-dp-glasses-settle.patch, which is ours alone: these glasses show every other
+# stream since their start broken. In 3840x1080 the driver then sees that by their checksum of
+# the picture, and starts the stream again; the shell keeps the picture dark until then
+# (`CLEARS`). Drop that patch and `CLEARS` once a release does the like, or once the glasses
+# don't need it; the module goes once neither patch is needed.
 [module_file.sun60i_dp]
 file = "../target/a7z/sun60i_dp.ko"
-sha256 = "86c96dbed3ff45ed5226f9fc5e0ea1264179cdc9fdc85642d563b278f47059b0"
+sha256 = "e7f6bea71150c9bca0ea7fa1e3881069a4e85d6a9760d64172ffefc724fa8a8c"
 recipe = "display_modules"
 
 # The A733's display engine can scale its first plane, and no other, by a scaler that the

@@ -1,0 +1,279 @@
+Has sun60i_dp start its stream again where XREAL's glasses show 3840x1080 broken, which
+they do after every other stream; boards/a7z.toml says until when. Ours, not DockSeed's
+and not upstream's. What of the glasses it goes by, boards/a7z.toml and the comment on
+SUN60I_DP_SETTLE_* below say; all of it was found on one pair of the Air 2 Pro.
+
+--- a/drivers/gpu/drm/sun4i/sun60i_dp.c
++++ b/drivers/gpu/drm/sun4i/sun60i_dp.c
+@@ -22,6 +22,7 @@
+ #include <linux/clk.h>
+ #include <linux/component.h>
+ #include <linux/delay.h>
++#include <linux/devm-helpers.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/math64.h>
+@@ -34,6 +35,7 @@
+ #include <linux/reset.h>
+ #include <linux/string.h>
+ #include <linux/units.h>
++#include <linux/workqueue.h>
+ 
+ #include <drm/display/drm_dp_helper.h>
+ #include <drm/drm_atomic.h>
+@@ -187,6 +189,25 @@
+ #define SUN60I_DP_SINK_SYNC_POLL_MS		20
+ #define SUN60I_DP_SINK_SYNC_TIMEOUT_MS		500
+ 
++/*
++ * XREAL's glasses show 3840x1080, a half to each eye, rightly after an odd
++ * number of streams since their start, in any mode, and broken after an even
++ * one. A stream counts if it runs for 450 ms after they are in sync with it;
++ * the picture is then right, or broken, from 240 ms after the sync on, or
++ * 730 ms after the stream was started again, for which the link needn't be
++ * trained. The count isn't known here, but the sink's frame checksum tells: it
++ * is zero while the picture is right, and the picture's, zero for black alone,
++ * while it is broken. The first is there about 145 ms after it is asked for.
++ */
++#define SUN60I_DP_SETTLE_HDISPLAY		3840
++#define SUN60I_DP_SETTLE_MS			350
++#define SUN60I_DP_SETTLE_CRC_MS			150
++#define SUN60I_DP_SETTLE_CRC_POLL_US		20000
++#define SUN60I_DP_SETTLE_CRC_TIMEOUT_US		200000
++#define SUN60I_DP_SETTLE_GAP_MS			20
++#define SUN60I_DP_SETTLE_AGAIN_MS		800
++#define SUN60I_DP_SETTLE_MAX_RESTARTS		3
++
+ /* Transfer unit, in link symbols, and its fraction in sixteenths */
+ #define SUN60I_DP_TU_SYMBOLS_MAX		64
+ #define SUN60I_DP_TU_FRAC			16
+@@ -197,6 +218,10 @@
+ /* Link rates of the PHY, in the 10 kb/s units of drm_dp_helper */
+ static const unsigned int sun60i_dp_link_rates[] = { 540000, 270000, 162000 };
+ 
++static const struct drm_edid_ident sun60i_dp_settle_sink = {
++	.panel_id = drm_edid_encode_panel_id('M', 'R', 'G', 0x3135),
++};
++
+ struct sun60i_dp {
+ 	struct drm_bridge	bridge;
+ 	struct device		*dev;
+@@ -224,6 +249,11 @@
+ 	unsigned int		lanes;
+ 	bool			enabled;
+ 	bool			audio_on;
++
++	/* See SUN60I_DP_SETTLE_* */
++	bool			settles;
++	struct delayed_work	settle_work;
++	unsigned int		settle_restarts;
+ };
+ 
+ /* Swing and pre-emphasis levels per lane */
+@@ -844,6 +874,21 @@
+ 	return -EIO;
+ }
+ 
++static void sun60i_dp_stream_start(struct sun60i_dp *dp)
++{
++	writel(SUN60I_DP_SOFT_RESET_VIDEO, dp->regs + SUN60I_DP_SOFT_RESET);
++	usleep_range(SUN60I_DP_VIDEO_RESET_US, 2 * SUN60I_DP_VIDEO_RESET_US);
++
++	writel(1, dp->regs + SUN60I_DP_SRC0_ENABLE);
++	writel(1, dp->regs + SUN60I_DP_SRC0_STREAM_ENABLE);
++}
++
++static void sun60i_dp_stream_stop(struct sun60i_dp *dp)
++{
++	writel(0, dp->regs + SUN60I_DP_SRC0_STREAM_ENABLE);
++	writel(0, dp->regs + SUN60I_DP_SRC0_ENABLE);
++}
++
+ /*
+  * The stream starts at the next frame of the video input (section 15.4.5.3);
+  * the sink then reports that it is in sync with it.
+@@ -859,11 +904,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	writel(SUN60I_DP_SOFT_RESET_VIDEO, dp->regs + SUN60I_DP_SOFT_RESET);
+-	usleep_range(SUN60I_DP_VIDEO_RESET_US, 2 * SUN60I_DP_VIDEO_RESET_US);
+-
+-	writel(1, dp->regs + SUN60I_DP_SRC0_ENABLE);
+-	writel(1, dp->regs + SUN60I_DP_SRC0_STREAM_ENABLE);
++	sun60i_dp_stream_start(dp);
+ 
+ 	for (waited = 0; waited < SUN60I_DP_SINK_SYNC_TIMEOUT_MS;
+ 	     waited += SUN60I_DP_SINK_SYNC_POLL_MS) {
+@@ -885,11 +926,105 @@
+ 
+ static void sun60i_dp_stream_off(struct sun60i_dp *dp)
+ {
+-	writel(0, dp->regs + SUN60I_DP_SRC0_STREAM_ENABLE);
+-	writel(0, dp->regs + SUN60I_DP_SRC0_ENABLE);
++	sun60i_dp_stream_stop(dp);
+ 	sun60i_dp_output_on(dp, false);
+ }
+ 
++/*
++ * Under dp->lock, so that no audio callback opens the audio stream meanwhile,
++ * and only while the link is up. The audio packets stop first, as when an audio
++ * stream is prepared, and go on as they were.
++ */
++static void sun60i_dp_stream_restart(struct sun60i_dp *dp)
++{
++	u32 audio;
++
++	guard(mutex)(&dp->lock);
++
++	if (!dp->enabled)
++		return;
++
++	audio = readl(dp->regs + SUN60I_DP_SEC0_AUDIO_ENABLE);
++	if (dp->audio_on)
++		writel(SUN60I_DP_AUDIO_MUTE,
++		       dp->regs + SUN60I_DP_SEC0_AUDIO_ENABLE);
++
++	sun60i_dp_stream_stop(dp);
++	msleep(SUN60I_DP_SETTLE_GAP_MS);
++	sun60i_dp_stream_start(dp);
++
++	if (dp->audio_on)
++		writel(audio, dp->regs + SUN60I_DP_SEC0_AUDIO_ENABLE);
++}
++
++/* Whether the sink's checksum of the frames it shows is other than zero */
++static int sun60i_dp_sink_crc(struct sun60i_dp *dp, bool *nonzero)
++{
++	u8 crc[6], misc;
++	int ret, err;
++
++	ret = drm_dp_dpcd_write_byte(&dp->aux, DP_TEST_SINK,
++				     DP_TEST_SINK_START);
++	if (ret)
++		return ret;
++
++	msleep(SUN60I_DP_SETTLE_CRC_MS);
++
++	ret = read_poll_timeout(drm_dp_dpcd_read_byte, err,
++				err || (misc & DP_TEST_COUNT_MASK),
++				SUN60I_DP_SETTLE_CRC_POLL_US,
++				SUN60I_DP_SETTLE_CRC_TIMEOUT_US, false,
++				&dp->aux, DP_TEST_SINK_MISC, &misc);
++	if (!ret)
++		ret = err;
++	if (!ret)
++		ret = drm_dp_dpcd_read_data(&dp->aux, DP_TEST_CRC_R_CR, crc,
++					    sizeof(crc));
++	drm_dp_dpcd_write_byte(&dp->aux, DP_TEST_SINK, 0);
++	if (ret)
++		return ret;
++
++	*nonzero = memchr_inv(crc, 0, sizeof(crc));
++
++	return 0;
++}
++
++/*
++ * Starts the stream again while the sink says that it shows it broken. Whatever
++ * keeps it from saying so, or it from getting right, leaves the picture as it is.
++ */
++static void sun60i_dp_settle(struct work_struct *work)
++{
++	struct sun60i_dp *dp = container_of(to_delayed_work(work),
++					    struct sun60i_dp, settle_work);
++	bool broken;
++	int ret;
++
++	ret = sun60i_dp_sink_crc(dp, &broken);
++	if (ret == -ENODEV)	/* The sink is gone */
++		return;
++	if (ret) {
++		dev_warn(dp->dev, "no checksum from the sink, its picture may be broken: %d\n",
++			 ret);
++		return;
++	}
++
++	if (!broken)
++		return;
++
++	if (dp->settle_restarts == SUN60I_DP_SETTLE_MAX_RESTARTS) {
++		dev_warn(dp->dev, "the sink's picture is broken after %u restarts of the stream\n",
++			 dp->settle_restarts);
++		return;
++	}
++
++	dp->settle_restarts++;
++	dev_info(dp->dev, "the sink's picture is broken, starting the stream again\n");
++	sun60i_dp_stream_restart(dp);
++	schedule_delayed_work(&dp->settle_work,
++			      msecs_to_jiffies(SUN60I_DP_SETTLE_AGAIN_MS));
++}
++
+ static int sun60i_dp_enable(struct sun60i_dp *dp,
+ 			    const struct drm_display_mode *mode)
+ {
+@@ -976,6 +1111,12 @@
+ 	scoped_guard(mutex, &dp->lock)
+ 		dp->enabled = true;
+ 
++	if (dp->settles && mode->hdisplay == SUN60I_DP_SETTLE_HDISPLAY) {
++		dp->settle_restarts = 0;
++		schedule_delayed_work(&dp->settle_work,
++				      msecs_to_jiffies(SUN60I_DP_SETTLE_MS));
++	}
++
+ 	return;
+ 
+ err_off:
+@@ -996,6 +1137,7 @@
+ 	if (!dp->enabled)
+ 		return;
+ 
++	cancel_delayed_work_sync(&dp->settle_work);
+ 	sun60i_dp_stream_off(dp);
+ 	/* Tell the sink that the stream is gone */
+ 	if (dp->dpcd_valid)
+@@ -1064,6 +1206,10 @@
+ 	struct sun60i_dp *dp = bridge_to_sun60i_dp(bridge);
+ 	bool hpd = status == connector_status_connected;
+ 
++	/* If it runs already, it ends as its next AUX transfer fails */
++	if (!hpd)
++		cancel_delayed_work(&dp->settle_work);
++
+ 	guard(mutex)(&dp->lock);
+ 
+ 	dp->hpd_reports++;
+@@ -1124,6 +1270,7 @@
+ 			   struct drm_connector *connector)
+ {
+ 	struct sun60i_dp *dp = bridge_to_sun60i_dp(bridge);
++	const struct drm_edid *edid;
+ 	int ret;
+ 
+ 	ret = sun60i_dp_read_caps(dp);
+@@ -1133,7 +1280,10 @@
+ 		return NULL;
+ 	}
+ 
+-	return drm_edid_read_ddc(connector, &dp->aux.ddc);
++	edid = drm_edid_read_ddc(connector, &dp->aux.ddc);
++	dp->settles = drm_edid_match(edid, &sun60i_dp_settle_sink);
++
++	return edid;
+ }
+ 
+ static enum drm_mode_status
+@@ -1536,6 +1686,11 @@
+ 	if (ret)
+ 		return ret;
+ 
++	ret = devm_delayed_work_autocancel(dev, &dp->settle_work,
++					   sun60i_dp_settle);
++	if (ret)
++		return ret;
++
+ 	pm_runtime_set_autosuspend_delay(dev, SUN60I_DP_AUTOSUSPEND_MS);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);

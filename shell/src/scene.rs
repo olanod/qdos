@@ -1028,6 +1028,12 @@ impl<'a> Scene<'a> {
         self.boxes.clear();
     }
 
+    /// Leaves nothing in it but the background.
+    pub fn leaves_background(&mut self) {
+        self.leaves_menu();
+        (self.menu, self.reticle, self.marker) = (&[], None, None);
+    }
+
     /// From where in the world the head looks, and which way.
     pub fn look(&self) -> [[f32; 3]; 2] {
         looks(self.orientation, FORWARD)
