@@ -3033,6 +3033,7 @@ dependencies = [
  "bundle",
  "companion",
  "cpio",
+ "crc32fast",
  "etherparse",
  "link",
  "qdos",
