@@ -90,6 +90,20 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
     chain.assert_trials(&[(1, "B", Some(true)), (1, "A", Some(false))]);
 }
 
+/// The script runs the board's command only before the first kernel: after `booti` refused
+/// the trial's, A boots without it. On the A7Z a second one hangs.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn the_board_command_runs_once() {
+    let (mut chain, _) = Chain::boot("the_board_command_runs_once", |disk, parts| {
+        set_board_command(disk, parts, "echo Before the kernel");
+        break_kernel_b(disk, parts);
+        arm_b(disk, parts)
+    });
+    chain.run(&[&[B_REFUSED, SLOT_A].concat()], &["boot", "state1", "state2", "slot-b"]);
+    assert_eq!(chain.vm.log().matches("Before the kernel").count(), 1);
+}
+
 /// A bundle of a bootable image is applied to slot B over zeros, as the updater will,
 /// and B is armed: the trial boots what `apply` wrote.
 #[test]
@@ -726,6 +740,28 @@ fn break_kernel_b(disk: &File, parts: &Partitions) {
     let found = sectors_of_b(disk, parts, |sector| &sector[56..60] == b"ARMd");
     assert_eq!(found.len(), 1, "one arm64 Image header in slot B, found {found:?}");
     disk.write_all_at(b"QDOS", found[0] + 56).unwrap();
+}
+
+/// Makes `command` the script's `before_booti`, which this board has none of. The command
+/// needs the slot's own device tree, which this board has none of either, so U-Boot's own
+/// passes for it. Both lines go over a comment of the script, whose two checksums are then
+/// written anew.
+fn set_board_command(disk: &File, parts: &Partitions, command: &str) {
+    let boot = parts.get("boot");
+    let mut bytes = read(disk, boot.clone());
+    let scr = bytes.chunks(512).position(|sector| sector.starts_with(&[0x27, 0x05, 0x19, 0x56]));
+    let scr = &mut bytes[scr.expect("no boot.scr") * 512..];
+    let end = 64 + u32::from_be_bytes(scr[12..16].try_into().unwrap()) as usize;
+    let old = "setenv qd_before_booti\n# qdOS A/B boot (docs/how-it-works.md, \"Boot\"). qdboot wraps it as /boot.scr.";
+    let new = format!("setenv qd_before_booti \"{command}\"\nsetenv fdt_addr_r ${{fdtcontroladdr}}\n#");
+    let at = scr[..end].windows(old.len()).position(|w| w == old.as_bytes()).expect("the script has changed");
+    scr[at..at + old.len()].copy_from_slice(format!("{new:0$}", old.len()).as_bytes());
+    let data = crc32fast::hash(&scr[64..end]);
+    scr[24..28].copy_from_slice(&data.to_be_bytes());
+    scr[4..8].fill(0);
+    let header = crc32fast::hash(&scr[..64]);
+    scr[4..8].copy_from_slice(&header.to_be_bytes());
+    disk.write_all_at(&bytes, boot.start).unwrap();
 }
 
 /// Puts `word` into slot B's command line, over a word at least as long, padded with

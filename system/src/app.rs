@@ -274,14 +274,19 @@ async fn supervise(app: App, shared: Shared, mut stop: oneshot::Receiver<()>) {
                     warn!("App {name} ended: {ended}");
                     essential.send_if_modified(|essential| !left && essential.mark_failed(&app));
                 }
-                // Dropped here: nothing it started outlives the run, and an OOM kill
-                // of any of it is logged.
+                // Nothing it started outlives the run, and the next one finds its cgroup empty.
+                // An OOM kill of any of it is logged as it is dropped here.
+                tokio::select! {
+                    biased;
+                    _ = &mut stop => return,
+                    () = process.child.cleared() => {}
+                }
                 asked || left
             }
         };
         bus.lock().retain(key.clone(), apps::Event::Ended(name.clone()));
         let wait = backoff.next(started.elapsed(), afresh);
-        info!("App {name}: starting again in {} s", wait.as_secs());
+        info!("App {name}: starting again in {:.1} s", wait.as_secs_f32());
         tokio::select! {
             biased;
             _ = &mut stop => return,

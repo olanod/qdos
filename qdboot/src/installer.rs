@@ -3,11 +3,16 @@ use cpio::{
     NewcBuilder,
     newc::{ModeFileType, Writer, trailer},
 };
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use object::{
     LittleEndian, elf,
     read::elf::{FileHeader, ProgramHeader},
 };
 use qdos::{apps, conduits::encode};
+use structured_zstd::{
+    decoding::StreamingDecoder,
+    encoding::{CompressionLevel, compress_slice_to_vec},
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
@@ -250,6 +255,8 @@ pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
         _ => kernel,
     };
     let initrd = read(Path::new("initrd.cpio"))?;
+    let kernel = if boot.compressed_kernel { gzip(&kernel)? } else { kernel };
+    let initrd = zstd(&initrd)?;
     // Read by the boot script with `env import -t`.
     let cmdline = format!("bootargs={}\n", boot.cmdline);
     // The board's own, or the package's.
@@ -259,6 +266,30 @@ pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
     let mut files = vec![("Image", &kernel[..]), ("initrd", &initrd[..]), ("cmdline", cmdline.as_bytes())];
     files.extend(dtb.as_deref().map(|dtb| ("dtb", dtb)));
     Ok(SlotImage::new(&files)?)
+}
+
+/// `kernel` as U-Boot unpacks it.
+fn gzip(kernel: &[u8]) -> io::Result<Vec<u8>> {
+    let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+    gz.write_all(kernel)?;
+    let gz = gz.finish()?;
+    unpacks(GzDecoder::new(&gz[..]), kernel)?;
+    Ok(gz)
+}
+
+/// `initrd` as the kernel unpacks it. On the A7Z that takes 2 s less than from xz, which would save
+/// 0.6 s of reading. The highest levels take off a tenth more, in eight times as long.
+fn zstd(initrd: &[u8]) -> io::Result<Vec<u8>> {
+    let zstd = compress_slice_to_vec(initrd, CompressionLevel::from_level(9));
+    unpacks(StreamingDecoder::new(&zstd[..]), initrd)?;
+    Ok(zstd)
+}
+
+/// Fails unless `packed` unpacks to `data`: a mistake here would leave a card with no slot that starts.
+fn unpacks(mut packed: impl Read, data: &[u8]) -> io::Result<()> {
+    let mut unpacked = Vec::with_capacity(data.len());
+    packed.read_to_end(&mut unpacked)?;
+    if unpacked == data { Ok(()) } else { Err(io::Error::other("what was compressed does not unpack to the same")) }
 }
 
 /// Fails unless `dtb` is a flattened device tree as long as its header says: it

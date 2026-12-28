@@ -282,6 +282,8 @@ write a profile.
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
+   As a card is slow to read, the initrd is compressed, and on the A7Z the kernel too, which U-Boot
+   unpacks (`compressed_kernel` in the profile).
    Then it appends what rollback and the daemon need, after the slot's text, so that
    where both give a parameter the script's wins: `panic=5 watchdog.open_timeout=60
    gpt qd.slot=A|B qd.root=<the data partition's UUID>`, plus `qd.trial` or
@@ -289,13 +291,14 @@ write a profile.
    spaces, in the slot's text, which would hand those parameters to `/init`. That
    guards against a slot's mistake only: a slot can still hide them, with an open
    quote say; its text comes from a signed bundle, or from whoever holds the card
-   ("Trust"). Before `booti` it runs the board's `before_booti`
+   ("Trust"). Before the first `booti` it runs the board's `before_booti`
    command: on the A7Z `sunxi_boot_arisc`, which starts the ARISC, the
    power-management core, without which power-off and restart hang. If a slot does
    not load, the script tries the other; if neither loads, it resets.
 3. **The kernel** starts `/init` from the initrd.
 4. **The system process** mounts `/dev`, `/proc`, `/sys` and `/run`, loads the
-   board's modules in order and then turns module loading off. It turns SysRq off,
+   board's modules in order, each with its parameters on the kernel command line
+   (`<module>.<parameter>`), and then turns module loading off. It turns SysRq off,
    disables user namespaces and opens the watchdog. It starts its services and logs
    "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
    appears: the partition named `data` whose GUID, read from its disk's GPT within
