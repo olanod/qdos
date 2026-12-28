@@ -2,51 +2,61 @@
 //! and down in this is left and right there, ← and → are its keys, and its pills are at its sides
 //! ([`Item::along`]). It has no collection, and a wheel goes past it.
 //!
-//! Cards side by side in one across, so wide that no two show whole at once, are its pages. It goes on until
-//! the next one shows whole: by a pill, by an arrow, or as the user swipes there ([`Layout::swipe`]). One that is
-//! cut at its side while another shows whole is there to be seen, and dimmed: all of it is the target that the
-//! pill there is, and nothing in it can be pressed. What moves the focus into one shows all of that one. The app
-//! gives each less room than the scroll has, for the next to show, and a pill to be on that.
-//!
-//! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
-//! draws the view again and again meanwhile.
+//! # Pills
 //!
 //! A scroll with more above or below has a pill there with a chevron, on a strip of its own, before
 //! which what is in the scroll fades into the ground, or on none ends. All of the strip is a target
-//! ([`Part::Scroll`]): pressing it goes on by a page, which is what shows between the two pills, less
-//! a line, or by less, for the first row that shows then to show whole. One that the user looks at
-//! stays once there is no more, dimmed, with no strip and over what shows there then, so that one press
-//! too many is not of what was under it. The pills of a scroll in another are clear of the other's, and
-//! no higher. It has none where it goes on past the other's edge: pressing the other's brings its own into
-//! view. Where there is no room for two, a pill takes half of it, even alone, so that none moves as the
-//! other comes. A strip takes a quarter of a low scroll at most, so that half of that is for what is in it.
+//! ([`Part::Scroll`]).
 //!
-//! A pill at a side has no strip: it is over what one may want to read, and is of use only to who is
-//! at its scroll, by the gaze or by the keys ([`Layout::attended`]). For who draws the view to fade the
-//! others, each is told apart ([`Pill`]), and stays a target.
+//! - **A press** goes on by a page, which is what shows between the two pills, less a line, or by less, for
+//!   the first row that shows then to show whole.
+//! - **One that the user looks at** stays once there is no more, dimmed, with no strip and over what shows
+//!   there then, so that one press too many is not of what was under it.
+//! - **In another scroll** a scroll's pills are clear of the other's, and no higher. It has none where it goes on
+//!   past the other's edge: pressing the other's brings its own into view.
+//! - **Where there is no room for two,** a pill takes half of it, even alone, so that none moves as the other
+//!   comes. A strip takes a quarter of a low scroll at most, so that half of that is for what is in it.
+//! - **At a side** a pill has no strip: it is over what one may want to read, and is of use only to who is at its
+//!   scroll, by the gaze or by the keys ([`Layout::attended`]). For who draws the view to fade the others, each
+//!   is told apart ([`Pill`]), and stays a target.
 //!
 //! Empty space below the last thing to see or to press, as a padding, is not more to go on for;
 //! but a scroll that goes on for such a thing goes to the end of that space too.
 //!
-//! A mouse's wheel scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
+//! # Pages across
 //!
-//! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
-//! as little as shows it clear of all their pills, the innermost first. When the app selects
-//! another row of a list, or the list first shows, it moves as little as shows that row,
-//! unless the focus is on it. For what the user looks at nothing moves.
+//! Cards side by side in one across, so wide that no two show whole at once, are its pages. It goes on until
+//! the next one shows whole: by a pill, by an arrow, or as the user swipes there ([`Layout::swipe`]).
 //!
-//! A scroll that is to follow its end shows that as more comes, or its start, as in a chat or a log.
-//! It does until the user, or what moves to show the focus or a row, scrolls away from there, and
-//! again once it is back.
+//! One that is cut at its side while another shows whole is there to be seen, and dimmed: all of it is the
+//! target that the pill there is, and nothing in it can be pressed. What moves the focus into one shows all of
+//! that one. The app gives each less room than the scroll has, for the next to show, and a pill to be on that.
+//!
+//! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
+//! draws the view again and again meanwhile.
+//!
+//! # What else moves a scroll
+//!
+//! - **A mouse's wheel** scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
+//! - **The focus:** when a key or the app moves it ([`keys`](crate::keys)), each scroll it is in moves as little
+//!   as shows it clear of all their pills, the innermost first.
+//! - **A row:** when the app selects another one of a list, or the list first shows, it moves as little as shows
+//!   that row, unless the focus is on it.
+//! - **What the user looks at** moves nothing.
+//! - **More that comes:** a scroll that is to follow its end shows that as more comes, or its start, as in a chat
+//!   or a log. It does until the user, or what moves to show the focus or a row, scrolls away from there, and
+//!   again once it is back.
+//! - **What is above** the item that any scroll is at may change: the scroll stays at that item.
+//!
+//! # Collections
 //!
 //! Of a collection's items, the document may have only a [`Slice`]. It scrolls as if all
-//! were here, each as high as those that are on average, with bars where the others will
-//! be. Any scroll stays at the item it is at as what is above that changes. Once the items
-//! here before or after those that show are fewer than half as many, the app is told which
-//! show ([`Kept::report`]), for it to send a slice around them: before the user is past
-//! them, and not at each page; and so it is once a scroll follows its edge no more, or again. It is
-//! told of the same ones once, whatever it sends, so that a report and the slice it brings cannot
-//! follow each other for ever.
+//! were here, each as high as those that are on average, with bars where the others will be.
+//!
+//! Once the items here before or after those that show are fewer than half as many, the app is told which
+//! show ([`Kept::report`]), for it to send a slice around them: before the user is past them, and not at each
+//! page; and so it is once a scroll follows its edge no more, or again. It is told of the same ones once,
+//! whatever it sends, so that a report and the slice it brings cannot follow each other for ever.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

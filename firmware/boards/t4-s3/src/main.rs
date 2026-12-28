@@ -3,6 +3,8 @@
 //! carries link frames alone; the log goes to UART0, on the board's P2 connector, at
 //! 115200 baud. A panic is the exception: esp-backtrace prints it on the USB port
 //! before the reset, as the ROM prints its boot text there after it.
+//!
+//! It has no code to update itself: the SBC flashes it through the chip's ROM.
 
 #![no_std]
 #![no_main]
@@ -30,7 +32,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// The RTC watchdog resets the whole system if it is not fed for this long, so a
 /// firmware that hangs comes back. It keeps counting in the ROM's download mode: after
 /// forcing that mode the flasher has this less the feed period to turn it off, which
-/// stays at a second or more (`docs/how-it-works.md`, "The companion").
+/// stays at a second or more.
 const WATCHDOG_MS: u64 = 4000;
 const FEED_MS: u64 = 1000;
 const _: () = assert!(WATCHDOG_MS - FEED_MS >= 1000);

@@ -1,27 +1,30 @@
-//! The shell, the system's UI (#41): a ring of panels around the viewer, each showing
-//! the view of an app that has a conduit to it (`views`) and the lit boxes of its
-//! volumes, with nothing where there is no view; and a reticle ahead of the eyes. They
-//! show on the display the system leases it, seen as the head turns, tracked by the
-//! glasses it is given, if any. The keys of the keyboards it is given (`keys`), the
-//! glasses' select and the gaze, where the head looks at each frame, go to the view on the
-//! panel the head faces, but for the keys while the user types in another (`views`). An app
-//! granted `display`, `gpu`, `glasses`, `input` and `power` (docs/how-it-works.md, "Apps", "The
-//! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it, and the
-//! system starts it afresh; so does a GPU that is not there, after it says so. Glasses
-//! unplugged leave the view ahead.
+//! The shell, the system's UI: a ring of panels around the viewer, each showing the view of an app
+//! that has a conduit to it (`views`) and the lit boxes of its volumes, with nothing where there is
+//! no view; and a reticle ahead of the eyes. It is an app granted `display`, `gpu`, `glasses`,
+//! `input`, `power`, `wifi` and `loudness` (docs/how-it-works.md, "Apps", "The shell").
 //!
-//! The glasses' display is kept in their model's stereo mode, side by side, if it
-//! has one, or else in one picture to both eyes (`device`). The display is shown
-//! in a mode of the stereo mode's size, if it offers one, over the one it prefers,
-//! and set up afresh for it if the glasses come after it was found. A frame is
-//! drawn for each eye, each on its half, while the display shown is of that size;
-//! else once, for the head's eye. Their DisplayPort sink shows a picture
-//! again only after a fresh lease and mode set, so the shell asks to be started
-//! afresh (`qdos::RESTART`) as the connector shown changes, unless only to prefer a
-//! mode of the size shown, or `SETTLE` after their display came back to the mode
-//! kept, if it did not change before. While their mode changes, that connector is
-//! disconnected: the display is kept, and the shell asks once a connector is
-//! connected, or `AWAY` after.
+//! It shows on the display the system leases it, seen as the head turns, tracked by the glasses it is
+//! given, if any; glasses unplugged leave the view ahead. The keys of the keyboards it is given
+//! (`keys`), the glasses' select and the gaze, where the head looks at each frame, go to the view on
+//! the panel the head faces, but for the keys while the user types in another (`views`).
+//!
+//! A GPU, display or motion sensor that hangs, fails or is lost ends it, and the system starts it
+//! afresh; so does a GPU that is not there, after it says so.
+//!
+//! # The glasses' display
+//!
+//! `device` keeps it in their model's stereo mode, side by side, if it has one, or else in one picture
+//! to both eyes. The display is shown in a mode of the stereo mode's size, if it offers one, over the
+//! one it prefers, and set up afresh for it if the glasses come after it was found. A frame is drawn for
+//! each eye, each on its half, while the display shown is of that size; else once, for the head's eye.
+//!
+//! Their DisplayPort sink shows a picture again only after a fresh lease and mode set. So the shell asks
+//! to be started afresh (`qdos::RESTART`):
+//!
+//! - as the connector shown changes, unless only to prefer a mode of the size shown;
+//! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
+//! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
+//!   their mode changes. The display is kept until then.
 
 mod device;
 mod display;
@@ -222,7 +225,6 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
-            frame.is_battery_empty = views.is_battery_empty();
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));

@@ -204,9 +204,10 @@ pub struct View {
     pages: Vec<Target>,
     caret: Option<Rect>,
     cut: bool,
-    /// Whether the button that opens the app's main menu shows, and the place for the shell's own (`kinds/system.rs`).
+    /// Whether the button that opens the app's main menu shows, and where the place for the shell's own does
+    /// (`kinds/system.rs`).
     pub(crate) main_menu: bool,
-    pub(crate) system: bool,
+    pub(crate) system: Option<Rect>,
     room: Option<Rect>,
 }
 
@@ -770,7 +771,7 @@ impl Before {
 
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
+    /// if the layout is a newer one, and scrolled to what is to show (`scroll`). Keeps how
     /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         self.searched(kept).drawn(kept)
@@ -1055,7 +1056,9 @@ impl Drawing<'_> {
                 self.view.pages.extend(peeks);
             }
             self.view.targets.extend(target.map(|target| (target, shows)));
-            item.press.iter().filter(|_| shows.is_some()).for_each(|press| self.view.has(&press.does));
+            if let Some((press, at)) = item.press.as_ref().zip(shows) {
+                self.view.has(&press.does, at);
+            }
             let inside = match (what, item.node) {
                 (What::Volume(_), Some(node)) => {
                     let whole = |clip| visible(rect).is_some() && is_whole(rect, clip);
