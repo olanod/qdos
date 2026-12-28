@@ -4,7 +4,7 @@
 //! `input`, `power`, `wifi` and `loudness` (docs/how-it-works.md, "Apps", "The shell").
 //!
 //! It shows on the display the system leases it, seen as the head turns, tracked by the glasses it is
-//! given, if any; glasses unplugged leave the view ahead. The keys of the keyboards it is given
+//! given, if any; glasses unplugged or taken back leave the view ahead. The keys of the keyboards it is given
 //! (`keys`), the glasses' select and the gaze, where the head looks at each frame, go to the view on
 //! the panel the head faces, but for the keys while the user types in another (`views`).
 //!
@@ -34,7 +34,7 @@ mod display;
 mod keys;
 
 use std::{
-    env, mem,
+    env, io, mem,
     os::fd::{FromRawFd, OwnedFd},
     path::Path,
     process::ExitCode,
@@ -392,7 +392,8 @@ fn run(connection: OwnedFd) -> Result<()> {
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
-                    let device = Some(Device::start(&info, model, fd)?);
+                    // Taken back already, perhaps: then the system gives them again.
+                    let device = there(&info.name, Device::start(&info, model, fd))?;
                     glasses = Some(Glasses { name: info.name, model, device });
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
@@ -524,13 +525,21 @@ fn run(connection: OwnedFd) -> Result<()> {
 /// shell. A device gone tells nothing and leaves the view ahead.
 fn read(glasses: &mut Glasses) -> Result<Told> {
     let Some(device) = &mut glasses.device else { return Ok(Told::default()) };
-    match device.read(&glasses.name) {
+    let told = there(&glasses.name, device.read(&glasses.name))?;
+    if told.is_none() {
+        glasses.device = None;
+    }
+    Ok(told.unwrap_or_default())
+}
+
+/// What the device of the glasses `name` `gave`; none if it is gone, unplugged or taken back.
+fn there<T>(name: &str, gave: io::Result<T>) -> Result<Option<T>> {
+    match gave {
         Err(e) if rusty_usb::gone(&e) => {
-            eprintln!("Glasses {}: the device is gone, the view faces ahead", glasses.name);
-            glasses.device = None;
-            Ok(Told::default())
+            eprintln!("Glasses {name}: the device is gone, the view faces ahead");
+            Ok(None)
         }
-        read => Ok(read.map_err(|e| format!("glasses {} failed: {e}", glasses.name))?),
+        gave => Ok(Some(gave.map_err(|e| format!("glasses {name} failed: {e}"))?)),
     }
 }
 
@@ -680,6 +689,17 @@ fn facing(orientation: Quat) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::io::Errno;
+
+    /// Unplugged or taken back, the glasses only stop telling; anything else ends the shell.
+    #[test]
+    fn glasses_taken_back_are_no_failure() {
+        assert_eq!(there("1-1", Ok(1)).unwrap(), Some(1));
+        for gone in [Errno::NODEV, Errno::ACCESS, Errno::BUSY] {
+            assert_eq!(there::<()>("1-1", Err(gone.into())).unwrap(), None, "{gone}");
+        }
+        assert!(there::<()>("1-1", Err(Errno::PROTO.into())).is_err());
+    }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.
     #[test]

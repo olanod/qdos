@@ -86,9 +86,14 @@ pub fn write(device: impl AsFd, endpoint: u8, data: &[u8], timeout: Duration) ->
 }
 
 /// Whether `e`, of a call on a device's file, says the device or the interface is
-/// gone: unplugged, or taken back.
+/// gone: unplugged, or taken back. The transfers queued end with the first three then;
+/// a new one has the kernel try to claim the interface again, which the file may not
+/// any more (`EACCES`), or which another driver has by then (`EBUSY`), as after a reset.
 pub fn gone(e: &io::Error) -> bool {
-    matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT))
+    matches!(
+        Errno::from_io_error(e),
+        Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT | Errno::ACCESS | Errno::BUSY)
+    )
 }
 
 /// How many transfers in a row of an endpoint may fail before a `Reader` gives up.
@@ -287,5 +292,17 @@ mod tests {
             [BULK, SUBMITURB, REAPURBNDELAY, RELEASEINTERFACE, DISCONNECT_CLAIM, DROP_PRIVILEGES],
             [0xC018_5502, 0x8038_550A, 0x4008_550D, 0x8004_5510, 0x8108_551B, 0x4004_551E]
         );
+    }
+
+    /// A transfer that only failed says nothing of the kind: it is tried again.
+    #[test]
+    fn an_interface_taken_back_is_gone() {
+        let says = |e: Errno| gone(&e.into());
+        for e in [Errno::NODEV, Errno::SHUTDOWN, Errno::NOENT, Errno::ACCESS, Errno::BUSY] {
+            assert!(says(e), "{e}");
+        }
+        for e in [Errno::AGAIN, Errno::PIPE, Errno::PROTO, Errno::OVERFLOW, Errno::TIMEDOUT] {
+            assert!(!says(e), "{e}");
+        }
     }
 }

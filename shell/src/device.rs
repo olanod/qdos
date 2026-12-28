@@ -23,8 +23,6 @@ use glasses::{Event, Fusion, Mode, Model, Quat, Steady, usb::Endpoints};
 use qdos::glasses::GlassesInfo;
 use rusty_usb::{Queue, Reader};
 
-use crate::{Result, failed};
-
 /// The sensor's transfers kept queued: the reports of 64 ms at 1 kHz, more than a
 /// frame's work keeps the loop away.
 const SAMPLES: usize = 64;
@@ -103,22 +101,22 @@ fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
     /// file is `file`, and says so. Their display's mode is asked `READY` after.
-    pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd) -> Result<Device> {
-        let descriptors = rusty_usb::descriptors(&file).map_err(failed("reading the glasses' descriptors"))?;
+    /// Fails as [`read`](Device::read) does once the device is gone.
+    pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd) -> io::Result<Device> {
+        let descriptors = rusty_usb::descriptors(&file)?;
         let endpoints = |interface, what| {
             glasses::usb::endpoints(&descriptors, interface)
-                .ok_or_else(|| format!("the glasses' {what} lacks an interrupt IN or OUT endpoint"))
+                .ok_or_else(|| io::Error::other(format!("their {what} lacks an interrupt IN or OUT endpoint")))
         };
         let (imu, controller) = (endpoints(model.imu, "motion sensor")?, endpoints(model.controller, "controller")?);
         // Queued first, for the first reports.
         let queues = [(imu.input, SAMPLES), (controller.input, MESSAGES)]
             .map(|(address, transfers)| Queue { address, transfers, length: model.report });
-        let reader = Reader::new(file, &queues).map_err(failed("queuing the glasses' transfers"))?;
+        let reader = Reader::new(file, &queues)?;
         let (fusion, steady, now) = (Fusion::default(), Steady::default(), Instant::now());
         let (ask_at, noted) = (Some(now + READY), (now, 0));
         let device = Device { model, reader, imu, controller, fusion, steady, ask_at, mode: None, set_backs: 0, noted };
-        rusty_usb::write(&device.reader, device.imu.output, model.start, START)
-            .map_err(failed("starting the motion sensor"))?;
+        rusty_usb::write(&device.reader, device.imu.output, model.start, START)?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
     }
