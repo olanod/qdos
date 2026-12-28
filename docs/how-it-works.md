@@ -175,10 +175,10 @@ A text field that the user picks listens until they leave it or mute it. The wor
 spoken, and the app gets each sentence at a pause. Ctrl+Z takes the last one back. A field that the
 app picks doesn't listen, nor does one for a password or a number.
 
-Ctrl+Space listens in English and Ctrl+Shift+Space in Spanish. The key of the language that is being
-heard mutes; the other one changes the language and goes on listening. Muting holds for all fields,
-until the user has one listen again or the shell starts anew. The keys on the screen can mute,
-change the language and take a sentence back too.
+Ctrl+Space listens in English and Ctrl+Shift+Space in Spanish. While a field listens, or is about to,
+Ctrl+Space mutes it in any language; Ctrl+Shift+Space mutes Spanish, and turns English into Spanish.
+Muting holds for all fields, until the user has one listen again or the shell starts anew. The keys on
+the screen can mute, change the language and take a sentence back too.
 
 - **All is done on the device,** by the app `voice`, which alone has the microphone. Nothing that is
   said is logged, and no app is told that the user speaks: it gets only the text of its own field.

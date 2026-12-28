@@ -357,7 +357,7 @@ impl Pulls {
 pub enum Typed {
     /// This key, or a `repeat` of it.
     Key { key: Key, repeat: bool },
-    /// What has the user heard in this language, or mutes that.
+    /// What has the user heard in this language, or mutes that; in English it mutes whatever is heard.
     Speak(Language),
     /// What opens the shell's own menu, or closes it.
     Menu,
@@ -1034,8 +1034,8 @@ impl Views {
         self.press(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
     }
 
-    /// Has the user heard from now on where a key would go, in this `language`; or if they are already,
-    /// mutes it, for all fields. While the menu is open it works the switch there.
+    /// Has the user heard from now on where a key would go, in this `language`; or if they are already, mutes
+    /// it, as [`Typed::Speak`] says, for all fields. While the menu is open it works the switch there.
     fn speak(&mut self, ahead: usize, language: Language) {
         if self.open_menu().is_some() {
             if self.voice.can_hear() {
@@ -2260,11 +2260,12 @@ impl Viewer {
 
     /// Has the user heard from `now` on in the field with the focus, in this `language`, or mutes it if they
     /// are already, or if nothing hears: they may mean either, and the next process is not to take it for less.
+    /// English mutes any language, as the marker says of Ctrl+Space.
     fn speak(&mut self, language: Language, now: Instant) {
-        let picked = self.is_picked() && self.voice.language() == language;
+        let mutes = self.is_picked() && [Language::ENGLISH, self.voice.language()].contains(&language);
         // One that is to close and has not still looks open to them.
-        let closes = picked && self.speaks.as_ref().is_some_and(Dictation::finish_again);
-        let listens = closes || picked && self.voice.may_listen();
+        let closes = mutes && self.speaks.as_ref().is_some_and(Dictation::finish_again);
+        let listens = closes || mutes && self.voice.may_listen();
         if !self.voice.can_hear() {
             self.voice.mute(true);
             self.voice.says(Why::Muted, now);
@@ -2273,7 +2274,9 @@ impl Viewer {
             let secret = self.shown.as_ref().is_some_and(secret);
             self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
         } else {
-            self.voice.speak_in(language);
+            if !listens {
+                self.voice.speak_in(language);
+            }
             self.voice.mute(listens);
             self.pick(now);
             self.keep_listening(now);
@@ -7840,6 +7843,52 @@ pub(crate) mod tests {
         hears(&mut steps, &ear, Heard::Ended(Ok(())));
         assert_eq!((marker(&steps), steps.viewer.speaks.is_none()), (None, true));
         assert!(ear.is_asked_nothing());
+    }
+
+    /// Ctrl+Space mutes whatever is heard, as the marker says, or is about to be; muted, it has English heard.
+    /// With Shift it goes on in Spanish, and mutes only that.
+    #[test]
+    fn ctrl_space_mutes_any_language() {
+        let speak = |two: &mut Two, shift| two.views.typed(0, Typed::speak(shift));
+        for (shift, language) in [(false, Language::ENGLISH), (true, Language::SPANISH)] {
+            for opens in [true, false] {
+                let (mut two, mut ear) = heard_so_far("Water the");
+                let shows =
+                    |two: &mut Two, marker| two.until(|two, _| two.views.marker(Instant::now()) == Some(marker));
+                let closes = |ear: &mut Ear| {
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    ear.hears(Heard::Closed);
+                };
+                speak(&mut two, false);
+                closes(&mut ear);
+                // Before it listens again, and after it was muted once more.
+                for _ in 0..2 {
+                    shows(&mut two, Marker::Writes { then: false });
+                    speak(&mut two, shift);
+                    shows(&mut two, Marker::Writes { then: true });
+                    speak(&mut two, false);
+                }
+                shows(&mut two, Marker::Writes { then: false });
+                speak(&mut two, shift);
+                ear.hears(Heard::Ended(Ok(())));
+                assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: heard, .. }) if heard == language));
+                shows(&mut two, Marker::Opens);
+                if !opens {
+                    ear.hears(Heard::Level(90));
+                    shows(&mut two, Marker::Listens { language, level: 80, hint: true });
+                }
+                speak(&mut two, false);
+                closes(&mut ear);
+                ear.hears(Heard::Ended(Ok(())));
+                two.until(|two, _| two.views.marker(Instant::now()).is_none());
+                speak(&mut two, false);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+                speak(&mut two, true);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Next { language: Language::SPANISH, .. })));
+                speak(&mut two, true);
+                closes(&mut ear);
+            }
+        }
     }
 
     /// If the field asks for something else as the user speaks in it, what they say goes nowhere, and the
