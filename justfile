@@ -34,9 +34,9 @@ build_musl board profile package:
     load-env {$"CARGO_TARGET_($target | str uppercase | str replace -a '-' '_')_RUSTFLAGS": ($flags | str join " ")}; \
     cargo build -p {{ package }} --profile {{ profile }} --target $target
 
-# Draw the shell's views as pictures, to look at, with this machine's GPU through its Vulkan `driver`;
-# and check that the world is behind them, that a box hides one just within it, and that a window
+# It checks too that the world is behind them, that a box hides one just within it, and that a window
 # goes on as it changes its size.
+# Draw the shell's views as pictures, to look at, with this machine's GPU through its Vulkan `driver`.
 pictures driver="/usr/lib/libvulkan_intel.so":
     $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell -- --ignored drawn_as_pictures the_world_is_behind_all a_box_hides_one_just_within_it gpu::tests::sent
     cargo test -p qdos-shell a_window_changes_its_size -- --ignored
@@ -148,8 +148,8 @@ hears:
     cargo run -q -p qdboot --release -- fetch voice/models.toml target/models
     cargo test -p voice -- --ignored
 
-# Fetch the model that speaks and its words, 29 MB, unless they are there, and say `text` through this
-# desktop's speakers. `voice`: plain | calm | light | deep | thin.
+# The model that speaks and its words are 29 MB. `voice`: plain | calm | light | deep | thin.
+# Fetch the model that speaks, unless it is there, and say `text` through this desktop's speakers.
 says $text="Hello. The window is open, and it is 5 degrees outside." $voice="plain":
     cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
     cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text
@@ -376,10 +376,10 @@ run *cmdline: (install "qemu-x86" "quick")
         -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
         -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
 
-# Same as `run` with the T4-S3 handed over from the host's USB (303a:1001), on a
-# fresh copy of the disk unless `disk` names one: the daemon finds the MCU, runs the
+# On a fresh copy of the disk, unless `disk` names one. The daemon finds the MCU, runs the
 # companion and flashes the firmware the image carries. The host needs write access
 # to the device's USB node (a udev rule), and loses its /dev/ttyACM0 meanwhile.
+# Same as `run`, with the T4-S3 handed over from the host's USB (303a:1001).
 run_mcu disk="" *cmdline: (install "qemu-x86-mcu" "quick")
     let disk = if "{{ disk }}" == "" { cp out/qdos-qemux86-mcu.img out/mcu-disk.img; "out/mcu-disk.img" } else { "{{ disk }}" }; \
     let direct = (open --raw out/direct.cmdline | str trim); \
