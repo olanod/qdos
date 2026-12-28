@@ -215,7 +215,7 @@ fn the_world_apart_shows_as_in_one_frame() {
         assert_eq!(off([0, 0]), there);
     }
     // And all in one frame again, it is as it was.
-    target.whole();
+    gpu.whole(&mut target).unwrap();
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     assert!(whole == pixels());
 }
@@ -260,6 +260,43 @@ fn a_world_comes_a_part_a_frame() {
         drawn(gpu.draw(target, &scene, None).unwrap());
     }
     assert!(held.upgrade().is_none());
+}
+
+/// Targets are let go of as a display is set up afresh, apart or not, and also while their last frame copies a part of
+/// the world: that is copied on by the next ones, and shows there whole. Nothing of them stays.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn a_world_outlasts_the_targets_that_it_was_shown_on() {
+    let (card, gpu) = open();
+    let [width, height] = SIZE;
+    let nothing = Panels::default();
+    let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, turned(0.0), FOV, None, &nothing) };
+    let there = world(&card, &gpu);
+    let whole = shown(&card, &gpu, &scene, Some(&there));
+    let none = Things::default();
+    let world = made(&mut Backdrop::begin(&gpu, &none), &none);
+    let mut held = Arc::strong_count(&gpu.device);
+    let mut targets = 0;
+    while !world.is_there() {
+        let (mut target, _) = buffer(&card, &gpu, width, height);
+        if targets % 2 == 0 {
+            let (dmabuf, half, _) = dumb(&card, width / 2, height / 2);
+            gpu.apart(&mut target, dmabuf, half.size, width / 2, height / 2, half.pitch).unwrap();
+        }
+        for _ in 0..3 {
+            gpu.draw(&mut target, &scene, Some(&world)).unwrap();
+        }
+        gpu.free(target).unwrap();
+        // Fewer as the world's parts are copied, and never more.
+        let still = Arc::strong_count(&gpu.device);
+        assert!(still <= held, "{still} of {held}");
+        held = still;
+        targets += 1;
+    }
+    assert!(targets > 5, "{targets}");
+    let (mut target, pixel) = buffer(&card, &gpu, width, height);
+    drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
+    assert!((0..height).flat_map(|y| (0..width).map(move |x| (x, y))).all(|(x, y)| pixel(x, y) == whole(x, y)));
 }
 
 /// A world that is let go of while it is made leaves no thread that still has the driver at work; nor do

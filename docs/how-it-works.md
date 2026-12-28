@@ -216,8 +216,8 @@ the head.
   long press that leaves volume may press something first.
 - **In stereo** each eye has a picture of its own, 1920x1080 at 60 Hz. The A7Z needs our build of
   the display's driver for that, which its board profile names. If the glasses change to another
-  mode, the shell sets theirs back, three times at most, and starts afresh for it, so the picture is
-  gone for some seconds. Each time stereo begins it stays dark for 1.4 s more: every other time these
+  mode, the shell sets theirs back, three times at most, and sets the display up afresh, so the picture is
+  gone for some seconds. All else goes on meanwhile. Each time stereo begins it stays dark for 1.4 s more: every other time these
   glasses show it broken at first, until our driver has seen that and started its stream again.
 
 How the glasses are read is in [support/glasses](../support/glasses/src/lib.rs), and how a display is
@@ -295,8 +295,8 @@ From power to the picture there are four steps, here on the A7Z:
 4. **The system process** loads the drivers that the image names and then turns module loading off. It
    opens the watchdog, starts its services and the apps, and mounts the `data` partition of the disk it
    started from at `/qdos`, and `models` at `/models`. The shell shows the image's logo first, if its
-   distro names one. Once the glasses have changed to their stereo mode it starts afresh for that and shows
-   the rest. On another display the rest comes after 3 s, as glasses would be known by then.
+   distro names one. Once the glasses have changed to their stereo mode it sets the display up afresh for
+   that and shows the rest. On another display the rest comes after 3 s, as glasses would be known by then.
 
 **Where the time goes:** about 32.0 s from the start of the first stage to the stereo picture, on an A7Z
 with a newly written card: two restarts in December 2026, and since then the 1.4 s that the

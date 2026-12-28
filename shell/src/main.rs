@@ -21,8 +21,8 @@
 //! A display found in one picture shows the image's logo first, if it has one (`logo`), or the dark: with glasses,
 //! until theirs goes for the stereo mode, which begins in the dark and then shows all; with none known, for `LOGO`.
 //!
-//! Their DisplayPort sink shows a picture again only after a fresh lease and mode set. So the shell asks
-//! to be started afresh (`qdos::RESTART`):
+//! Their DisplayPort sink shows a picture again only once its display was turned off and its mode set again. So the
+//! shell closes the display and looks for one on the same lease afresh, while all else goes on:
 //!
 //! - as the connector shown changes, unless only to prefer a mode of the size shown;
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
@@ -92,14 +92,6 @@ const UNKNOWN_FOV: f32 = 60f32.to_radians();
 /// How often the pace of the frames is logged.
 const PACE: Duration = Duration::from_secs(30);
 
-/// How a run ends, but for a failure.
-enum End {
-    /// The system stops.
-    Stopped,
-    /// The display shown is to be set up afresh: why.
-    Afresh(String),
-}
-
 /// The display the shell shows on.
 enum Screen {
     /// None given yet, or the one given was lost.
@@ -152,6 +144,19 @@ impl Screen {
         matches!(self, Screen::Shown { clear: Some(clear), .. } if Instant::now() >= *clear)
     }
 
+    /// Closes the display shown or kept, if any, to be looked for afresh on its lease, as `why` says.
+    fn afresh(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
+        *self = match mem::replace(self, Screen::None) {
+            Screen::Shown { display, .. } | Screen::Away { display, .. } => {
+                eprintln!("Display {}: {why}: set up afresh", display.card);
+                let card = display.card.clone();
+                Screen::Waiting { card, lease: display.close(gpu)?, look: Look::Now }
+            }
+            other => other,
+        };
+        Ok(())
+    }
+
     /// When the loop must look again without an event: when the frame committed
     /// last must be shown by, when to look at the lease again, or until when a display
     /// away is kept.
@@ -184,11 +189,7 @@ fn main() -> ExitCode {
     // nothing else takes it.
     let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
     match run(connection) {
-        Ok(End::Stopped) => ExitCode::SUCCESS,
-        Ok(End::Afresh(why)) => {
-            eprintln!("{why}: starting afresh");
-            ExitCode::from(qdos::RESTART)
-        }
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
@@ -200,7 +201,7 @@ fn main() -> ExitCode {
 /// that has a connector connected, until the system stops. Each frame is seen from
 /// the orientation the motion sensor's reports read before it gave, and shows the
 /// apps' views as far as they came.
-fn run(connection: OwnedFd) -> Result<End> {
+fn run(connection: OwnedFd) -> Result<()> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
     // From the first frame shown.
@@ -212,8 +213,8 @@ fn run(connection: OwnedFd) -> Result<End> {
     let mut tracked_before = false;
     let (mut reticle, mut nearer) = (Reticle::default(), Nearer::default());
     views.have_menu();
-    // The world behind the panels, from when an app first has one, and kept from then on, for when it
-    // has one again.
+    // The world behind the panels, from when an app first has one, whether a display shows it by then or not, and
+    // kept from then on, for when it has one again.
     let mut backdrop = None::<Backdrop>;
     let system = System::connect(connection)?;
     system.ready()?;
@@ -224,9 +225,13 @@ fn run(connection: OwnedFd) -> Result<End> {
         |display: &mut Display,
          glasses: Option<&Glasses>,
          views: &mut Views,
+         backdrop: &mut Option<Backdrop>,
          ahead: usize,
          clear: bool|
          -> Result<Instant> {
+            if display.is_new() {
+                pace = None;
+            }
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
             let (shown, menu) = (views.shown(), views.menu());
@@ -260,12 +265,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             }
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
-            let things = views.world().filter(|_| display.shows_worlds(&gpu));
-            if let Some(things) = &things
-                && backdrop.is_none()
-            {
-                backdrop = Some(Backdrop::begin(&gpu, things));
-            }
+            let things = views.world();
+            let things = if things.is_some() && display.shows_worlds(&gpu)? { things } else { None };
             let world = backdrop.as_mut().and_then(|backdrop| {
                 if things.is_some() {
                     let open = shown.iter().chain([&menu]).flatten().map(|shown| shown.levels.len()).sum();
@@ -355,7 +356,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 let read = rustix::io::read(&**display, &mut events)?;
                 if rusty_drm::flips(events.get(..read).unwrap_or_default()) > 0 {
                     let clear = *clear.get_or_insert_with(|| Instant::now() + CLEARS) <= Instant::now();
-                    *due = show(display, glasses.as_ref(), &mut views, ahead, clear)?;
+                    *due = show(display, glasses.as_ref(), &mut views, &mut backdrop, ahead, clear)?;
                 }
             }
             if Instant::now() >= *due {
@@ -388,8 +389,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
                     {
-                        let why = format!("display {}: the glasses' stereo mode is offered", display.card);
-                        return Ok(End::Afresh(why));
+                        screen.afresh(&gpu, "the glasses' stereo mode is offered")?;
                     }
                     // Or it is in that mode already, or will be found in it once they changed.
                     if let Screen::Shown { display, clear: Some(clear), .. } = &mut screen
@@ -413,7 +413,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),
                 // The link of a connector still connected may have been trained again, or
-                // be about to be; one connected again needs a fresh lease and mode set.
+                // be about to be; one connected again needs its mode set again.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
                     Screen::Waiting { look, .. } => *look = Look::Now,
                     // The shell often finds its display before the system tells of it: word
@@ -423,7 +423,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                             && info.connected
                             && info.preferred_mode.as_deref().is_none_or(|mode| display.in_mode(mode)) => {}
                     Screen::Shown { display, .. } if display.connector == info.name && info.connected => {
-                        return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
+                        screen.afresh(&gpu, format!("{} changed", info.name))?;
                     }
                     Screen::Shown { display, .. } if display.connector == info.name => {
                         eprintln!("Display {} {} disconnected: kept for its return", display.card, info.name);
@@ -431,8 +431,8 @@ fn run(connection: OwnedFd) -> Result<End> {
                             screen = Screen::Away { display, until: Instant::now() + AWAY };
                         }
                     }
-                    Screen::Away { display, .. } if info.connected => {
-                        return Ok(End::Afresh(format!("display {}: {} connected", display.card, info.name)));
+                    Screen::Away { .. } if info.connected => {
+                        screen.afresh(&gpu, format!("{} connected", info.name))?;
                     }
                     _ => {}
                 },
@@ -448,24 +448,25 @@ fn run(connection: OwnedFd) -> Result<End> {
                     views.hears(Some(event))
                 }
                 Update::Lagged => views.hears(None),
-                Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
+                Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(()),
                 _ => {}
             }
         }
-        if let Screen::Away { display, until } = &screen
+        if let Screen::Away { until, .. } = &screen
             && Instant::now() >= *until
         {
-            let (card, kept) = (&display.card, AWAY.as_secs());
-            return Ok(End::Afresh(format!("display {card}: no connector was connected within {kept} s")));
+            screen.afresh(&gpu, format!("no connector was connected within {} s", AWAY.as_secs()))?;
         }
         // Settled with no change of the connector shown, the glasses' display is set up
         // afresh as well; one not shown yet will be.
         if settled.is_some_and(|settled| Instant::now() >= settled) {
             settled = None;
-            if let Some(display) = screen.display() {
-                let why = format!("display {}: the glasses' display is back in its mode", display.card);
-                return Ok(End::Afresh(why));
+            if screen.display().is_some() {
+                screen.afresh(&gpu, "the glasses' display is back in its mode")?;
             }
+        }
+        if backdrop.is_none() {
+            backdrop = views.world().map(|things| Backdrop::begin(&gpu, &things));
         }
         // A connector may come up later, unannounced: a DisplayPort sink once its
         // USB-C port has entered DisplayPort mode.
@@ -476,8 +477,13 @@ fn run(connection: OwnedFd) -> Result<End> {
             let size = stereo(glasses.as_ref());
             match Display::find(card, lease, &gpu, size)? {
                 Found::Display(mut display) => {
+                    // Set up now, it needn't be again as it was to settle.
+                    settled = None;
+                    if let Some(device) = glasses.as_mut().and_then(|glasses| glasses.device.as_mut()) {
+                        device.shows();
+                    }
                     let halves = size == Some(display.mode.size());
-                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead, false)?;
+                    let due = show(&mut display, glasses.as_ref(), &mut views, &mut backdrop, ahead, false)?;
                     let clear = (!halves).then(|| Instant::now() + LOGO);
                     let eyes = if halves { ", a half to each eye" } else { "" };
                     eprintln!("Showing {} on {card}{eyes}", display.mode);

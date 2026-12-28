@@ -7,7 +7,8 @@
 //!
 //! The device keeps the glasses' display in the model's stereo mode, side by side,
 //! if it has one, or else in one picture: any other mode it is in, as at the start
-//! or as they switch to it themselves, is set back, at most `SET_BACKS` times a run.
+//! or as they switch to it themselves, is set back, at most `SET_BACKS` times until
+//! the shell sets the display up again.
 //! They are switched to side by side whatever their link can show: over one that
 //! cannot carry the stereo mode's size, as a stock DisplayPort driver capped at 154
 //! MHz, the shell draws one picture, and the glasses show it side by side.
@@ -41,7 +42,7 @@ const COMMAND: Duration = Duration::from_millis(20);
 const READY: Duration = Duration::from_secs(1);
 /// The most lines of the controller's messages logged in a second.
 const NOTES: u32 = 4;
-/// The most times a run sets the display back to the mode kept.
+/// The most times the display is set back to the mode kept until it is set up afresh.
 const SET_BACKS: u32 = 3;
 
 pub struct Device {
@@ -55,7 +56,7 @@ pub struct Device {
     ask_at: Option<Instant>,
     /// The display's mode, once the glasses said it.
     mode: Option<Mode>,
-    /// The times it was set back to the mode kept.
+    /// The times it was set back to the mode kept since the shell set it up.
     set_backs: u32,
     /// When the second in which lines were logged started, and how many were.
     noted: (Instant, u32),
@@ -194,6 +195,17 @@ impl Device {
             }
         }
         Ok(told)
+    }
+
+    /// Told that their display is set up, afresh or for the first time: ahead is where the head faces then, and it may
+    /// be set back to the mode kept as often again. Its mode, if known, is asked again `READY` after, as they may have
+    /// come back in another without saying so.
+    pub fn shows(&mut self) {
+        self.fusion.recenter();
+        self.set_backs = 0;
+        if self.mode.take().is_some() {
+            self.ask_at = Some(Instant::now() + READY);
+        }
     }
 
     /// The head's orientation, once the sensor gave it.
