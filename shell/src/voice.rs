@@ -1,30 +1,37 @@
 //! Dictation: the user speaks, and what they said becomes text, sentence by sentence. The process that
 //! hears (`voice`) listens when it is asked to, until it is told to stop, and says in the messages of
 //! `speech` how loud it is, the words so far, and then the text of each sentence. There is one dictation
-//! at a time.
+//! at a time. Nothing that is said goes to a log.
 //!
 //! A field that the user picked listens (`views`) for as long as they are there, the marker is in sight
 //! and they have not muted it. That, and the language, hold for all fields.
 //!
+//! # The marker
+//!
 //! While the microphone may be open, the shell shows its [`Marker`] over all else: from the ask on,
 //! until the process says that it is closed, or its conduit ends. It never goes by what the shell
-//! asked for: one that is cancelled shows until the process has answered. The process is trusted no
-//! further than that. What it says of a dictation that is over is dropped, and it is read at a pace of
-//! the shell's own, however much it sends. One that hangs is let go of: it takes no more asks, or has not said
-//! that the microphone is closed `CLOSES` after it was asked to close it.
+//! asked for: one that is cancelled shows until the process has answered.
 //!
-//! A dictation ends in one of three ways:
-//! - with all that was said ([`Dictation::finish`]): the user mutes it or is about to leave the field, or
-//!   the marker goes out of sight. Another begins only after that;
-//! - with the sentences before and the words that show by then: it breaks off, which the marker says, and
-//!   the user is to pick the field anew;
-//! - with nothing more: dropped, as the user has left the field.
+//! The process is trusted no further than that:
 //!
-//! An app may speak too ([`Voice::say`]), on the panel that the user has before them, but never while the
-//! microphone may be open: here is who has the turn. The user comes first: a dictation that is to begin cuts
-//! what is said, begins only once that is silent, and keeps the apps from another text until then.
+//! - What it says of a dictation that is over is dropped.
+//! - It is read at a pace of the shell's own, however much it sends.
+//! - One that hangs is let go of: it takes no more asks, or has not said that the microphone is closed
+//!   `CLOSES` after it was asked to close it.
 //!
-//! Nothing that is said goes to a log.
+//! # How a dictation ends
+//!
+//! - With all that was said (`Dictation::finish`): the user mutes it or is about to leave the field, or
+//!   the marker goes out of sight. Another begins only after that.
+//! - With the sentences before and the words that show by then: it breaks off, which the marker says, and
+//!   the user is to pick the field anew.
+//! - With nothing more: dropped, as the user has left the field.
+//!
+//! # Who has the turn
+//!
+//! An app may speak too (`Voice::say`), on the panel that the user has before them, but never while the
+//! microphone may be open. The user comes first: a dictation that is to begin cuts what is said, begins
+//! only once that is silent, and keeps the apps from another text until then.
 
 use std::{
     collections::VecDeque,
@@ -50,7 +57,7 @@ use speech::{
     speaker::{self, Said, Utterance},
 };
 
-use crate::{menu::BATTERY_EMPTY, speaker::Speaker, views::NOTICE};
+use crate::{speaker::Speaker, views::NOTICE};
 
 /// What the process that hears sent is read this often, and so many messages of it at once; and the
 /// view that the user speaks in looks as often what came of it.
@@ -244,7 +251,7 @@ pub enum Why {
     Full,
 }
 
-/// What the shell shows over all else: of a dictation, and as the battery is nearly empty.
+/// What the shell shows of a dictation, over all else.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
     /// The microphone is about to open, or did.
@@ -260,7 +267,6 @@ pub enum Marker {
         then: bool,
     },
     Says(Why),
-    BatteryEmpty,
 }
 
 /// The two letters of the `language`.
@@ -593,7 +599,6 @@ impl Marker {
             Marker::Writes { then: false } => ("Writing…".into(), false),
             Marker::Writes { then: true } => ("Writing… then listening".into(), false),
             Marker::Says(why) => (why.text().into(), false),
-            Marker::BatteryEmpty => (BATTERY_EMPTY.into(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
         let bar = if matches!(self, Marker::Listens { .. }) { GAP + BAR[0] } else { 0.0 };
@@ -610,7 +615,7 @@ impl Marker {
             let rect = [[left, -ICON / 2.0], [left + ICON, ICON / 2.0]];
             ink.push(Quad { rect, slant: [0.0; 2], uv: Icon::Microphone.uv(), color: Role::Accent.color() });
         }
-        let role = if open || self == Marker::BatteryEmpty { Role::Text } else { Role::Muted };
+        let role = if open { Role::Text } else { Role::Muted };
         ink.extend(panels::quads(&says, NOTICE, [left + picture, top], role.color()));
         if let Marker::Listens { level, .. } = self {
             let [long, thick] = BAR;
@@ -963,7 +968,7 @@ pub(crate) mod tests {
             .into_iter()
             .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 80, hint }));
         let writes = [false, true].map(|then| Marker::Writes { then });
-        [Marker::Opens, Marker::BatteryEmpty].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
+        [Marker::Opens].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
     }
 
     /// As it shows at a level of 90.

@@ -19,22 +19,11 @@
 //! turned, then moved by its transform. S4 does not say; this is the frame its
 //! builders' defaults assume, a box at rest in the middle of its volume.
 //!
-//! **The fit:** the eye moves as the head turns about its neck, anywhere within a
-//! [`Ball`]; distances are the origin's. A volume's content keeps its shape,
-//! scaled alike along each axis, and is not turned: x along the panel's rows, y
-//! up its columns, z toward the eye. It is as large as fits the pyramids through
-//! its rect from the corners of the box around the ball, along the panel's axes,
-//! both its faces, as the rect may be off to a side. Its back is 5 mm in front of
-//! the panel, and it is no nearer than half the panel's distance. Whether a point
-//! is seen inside a rect's edge is linear in where the eye is, so what is inside
-//! from those corners is inside from anywhere in the box. Each bound keeps 1/16
-//! of a pixel, for `f32`'s rounding, which holds while a pixel is at least 1/5000
-//! of the panel's distance (the ring's is 1/2700), the rect within 4 distances of
-//! the origin's axis, and the ball within a quarter of the distance of the
-//! origin; other panels are refused, as is a rect narrower than the eye's moves
-//! show it. So every box drawn, whatever its pose, is seen inside its rect from
-//! anywhere in the ball, in front of the panel, and covers nothing above the
-//! panel, such as the chrome.
+//! **The fit:** a volume's content keeps its shape and is not turned: x along the panel's rows, y up its
+//! columns, z toward the eye. It is as large as lets every box drawn, whatever its pose, be seen inside the
+//! volume's rect from anywhere the eye can be as the head turns about its neck, a [`Ball`]. It is in front of
+//! the panel, and covers nothing above the panel, such as the chrome. A panel or a rect for which that can't be
+//! kept shows no volume. How it is reckoned is at `Fit::new`.
 //!
 //! **Containment:** a box whose bounds, turned and scaled as posed, leave its
 //! volume's extent is not drawn, and the drawing is cut, as is one whose pose is
@@ -291,12 +280,18 @@ struct Fit {
 }
 
 impl Fit {
-    /// The fit of a volume of `extent` to `rect` on `panel`, as the crate's docs
-    /// say; none if the panel's axes are not units at right angles, if it is
-    /// behind the origin, too near it, or out of the range the slack holds in, if
-    /// the eye's ball is too far from the origin, if the rect or the extent is
-    /// empty, or if the rect is too narrow to be seen inside from every corner of
-    /// the box around the ball.
+    /// The fit of a volume of `extent` to `rect` on `panel`; distances are the origin's.
+    ///
+    /// It is scaled alike along each axis, as large as fits the pyramids through its rect from the
+    /// corners of the box around the eye's ball, along the panel's axes: both its faces, as the rect may
+    /// be off to a side. Whether a point is seen inside a rect's edge is linear in where the eye is, so
+    /// what is inside from those corners is inside from anywhere in the box. Its back is `MARGIN` in front
+    /// of the panel, and it is no nearer than `NEAREST`. Each bound keeps `SLACK`, for `f32`'s rounding.
+    ///
+    /// None if the panel's axes are not units at right angles, if it is behind the origin, too near it, or
+    /// out of the range the slack holds in (`MIN_PIXEL`, where the ring's is 1/2700, and `MAX_OFF`), if
+    /// the eye's ball is too far from the origin (`MAX_EYE`), if the rect or the extent is empty, or if the
+    /// rect is too narrow to be seen inside from every corner of the box around the ball.
     ///
     /// Across and up from where the origin's perpendicular meets the panel, at its
     /// `distance`, the rect is x0 to x1, and likewise up. From an eye at e across

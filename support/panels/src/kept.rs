@@ -76,6 +76,8 @@ pub struct Kept {
     pub(crate) flat: bool,
     /// Whether the focus does not show.
     pub(crate) hides_focus: bool,
+    /// Whether it has its ring only once a key moves it ([`Kept::points`]).
+    pub(crate) pointed: bool,
     /// What the place for the shell's own menu shows, if it has one; and that place, if it was pressed, until that was
     /// asked for.
     pub(crate) system: Option<System>,
@@ -273,6 +275,17 @@ impl Kept {
     /// something else.
     pub fn hide_focus(&mut self, hides: bool) {
         self.redraw |= mem::replace(&mut self.hides_focus, hides) != hides;
+    }
+
+    /// Takes it that a mouse or a finger put the focus where it is, or that no key was used yet: it has its ring once
+    /// one moves it, or while the user types there. Not for the glasses, where that shows what the gaze rested on.
+    pub fn points(&mut self) {
+        self.redraw |= !mem::replace(&mut self.pointed, true);
+    }
+
+    /// Whether the focus has its ring, if it shows.
+    pub(crate) fn rings_focus(&self) -> bool {
+        !self.pointed || self.is_at_work()
     }
 
     /// Has the view, once it is laid out again, show this where it has a place for the shell's own menu.

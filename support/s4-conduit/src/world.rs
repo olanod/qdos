@@ -102,26 +102,33 @@ pub fn without_floor<M>() -> Result<NodeBuilder<M>, BuildError> {
     Ok(world()?.prop(HAS_FLOOR, Value::Bool(false)))
 }
 
-/// The same `world`, one [`without_floor`], but seen from elsewhere: its origin is at a pose from the eye, turned and
-/// scaled so, evenly, with all things that stand in it. Without this its origin is at the eye.
+/// Has the `world`, one [`without_floor`], seen from elsewhere, and go there by a `way`: each pose is where the world's
+/// origin is from the eye, with the turn and the even scale of all things that stand in it. Without this the origin is
+/// at the eye.
 ///
-/// It has the last pose of the `way`. If that is another than it had, it goes there softly, by all the poses before,
-/// passes these without a stop, and takes so long to each from the one before. It turns about its origin, so
-/// that who is over a round ground stays over it: what is to stay in view on the way, though it is not at the origin,
-/// needs some poses in between. A way named meanwhile goes on from where it is, as fast as it was, but no nearer or
-/// farther, larger or smaller than at any pose named. The first pose is there at once: name one from the first view of
-/// the world on, as another is made for it later. A way with a pose that is none, too far away, or scaled beyond
-/// [`models::limits::SCALE`] is refused as a whole: it stays where it is, and the shell's log says why.
+/// **The way.** The world rests at the last pose. If that is another than it had, it goes there softly:
 ///
-/// Without any time to its last pose the world follows: it is there in a few frames, as under the fingers of a user who
-/// [`pulled`] at it. That is not the end of a way: what a screen in the world shows stays, and no app is told that it
-/// [`arrives`].
+/// - It passes the poses before without a stop, and takes so long to each from the one before.
+/// - It turns about its origin, so that who is over a round ground stays over it. What is to stay in view on the way,
+///   though it is not at the origin, needs some poses in between.
+/// - It begins once all things that are named with it are there: at once, if their files came [`ahead`]. No file is
+///   sent again.
+/// - A way named meanwhile goes on from where the world is, as fast as it was, but no nearer or farther, larger or
+///   smaller than at any pose named.
+/// - Without any time to its last pose the world follows: it is there in a few frames, as under the fingers of a user
+///   who [`pulled`] at it. That is not the end of a way: what a screen in the world shows stays, and no app is told
+///   that it [`arrives`].
 ///
-/// The panels stay where they are, and no file is sent again. The way begins once all things that are named with it
-/// are there: at once, if their files came [`ahead`]. Someone who sits still with glasses on may feel ill as the world
-/// goes about them: [`fades`] spares them that.
+/// **To look out for:**
 ///
-/// A small `scale` is how to see all of a large ground. One of 25 m to its middle would be hidden by haze from 80 m
+/// - The first pose is there at once. Name one from the first view of the world on, as another world is made for it
+///   later.
+/// - A way with a pose that is none, too far away, or scaled beyond [`models::limits::SCALE`] is refused as a whole:
+///   the world stays where it is, and the shell's log says why.
+/// - The panels stay where they are.
+/// - Someone who sits still with glasses on may feel ill as the world goes about them: [`fades`] spares them that.
+///
+/// **A small scale** is how to see all of a large ground. One of 25 m to its middle would be hidden by haze from 80 m
 /// away; but at a quarter it looks the same from 20 m, and clear. In the glasses it then is a small one nearby, like a
 /// globe, as the user's two eyes are as far apart as ever.
 ///
@@ -155,17 +162,17 @@ pub fn fades<M>(world: NodeBuilder<M>, pose: Pose, time: Duration) -> NodeBuilde
     goes(world, &[(pose, time.max(*TIMES.start()))]).prop(FADES, Value::Bool(true))
 }
 
-/// The same `world`, one that [`goes`] or [`fades`] elsewhere, but its app is told once it is there, each time that the
-/// way has another last pose than before: by the message that `map` makes of that pose, as the world rests there and no
-/// haze is before it any more. So something can begin there, or what was left behind can go, however long it took. The
-/// first pose counts too, as the world shows; and one named again before the world set out, as it is there still.
+/// Tells the app each time that the `world`, one that [`goes`] or [`fades`] elsewhere, is there: by the message that
+/// `map` makes of the way's last pose, once the world rests at it and no haze is before it any more. So something can
+/// begin there, or what was left behind can go, however long it took.
 ///
-/// Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask it
-/// never hears.
-///
-/// It comes once, also if the view changes just then; but not for a pose if the app named another before the world was
-/// there, nor from a shell that draws no world. The app may have named another as it comes: look whether it is the
-/// one named last, which it equals.
+/// - The first pose counts too, as the world shows; and so does one named again before the world set out, as it is
+///   there still. Else it comes only if the last pose is another than before.
+/// - Ask for it from the first view of the world on: of a place where the world rested already as the app began to ask
+///   it never hears.
+/// - It comes once, also if the view changes just then; but not for a pose if the app named another before the world
+///   was there, nor from a shell that draws no world.
+/// - The app may have named another pose as it comes: look whether it is the one named last, which it equals.
 ///
 /// ```
 /// use std::time::Duration;
@@ -223,21 +230,27 @@ impl From<Move> for [f32; 3] {
     }
 }
 
-/// The same `world`, but its app is told as the user pulls at it where no panel is, by the message that `map` makes of
-/// each [`Pull`]: with a finger or a mouse's button, two fingers, or a wheel. What the world does then is the app's to
-/// say, as by a way without any time ([`goes`]).
+/// Tells the app as the user pulls at the `world` where no panel is, with a finger or a mouse's button, two fingers, or
+/// a wheel: by the message that `map` makes of each [`Pull`]. What the world does then is the app's to say, as by a way
+/// without any time ([`goes`]).
 ///
-/// The first is as a finger or the button is put down there, with no way yet. Whatever the world does by itself should
-/// stop then until the end, as nothing is to move under a finger. So the app hears of each press beside the panels too,
-/// also of one on a [`screen`](Thing::screen), which is pressed all the same: an end with no way and no speed. That
-/// comes after the press. Add and take away nothing in answer to the first, or that press may be lost.
+/// **What comes, in order:**
 ///
-/// With the glasses, which can't pull, it hears of a press beside the panels by that end alone, with no first before
-/// it; and of one on a screen by nothing but the press.
+/// 1. The first, as a finger or the button is put down there, with no way yet. Whatever the world does by itself should
+///    stop then until the end, as nothing is to move under a finger. Add and take away nothing in answer to it, or a
+///    press on a [`screen`](Thing::screen) may be lost.
+/// 2. Those as they pull. Each says all that the user did since they began, and the next is sent only once the app has
+///    taken the last, so there may be fewer.
+/// 3. The end, which always comes if the app was told of that pull before. The one after it begins anew.
 ///
-/// Each says all that the user did since they began, and the next is sent only once the app has taken the last: it may
-/// be told of fewer, but of the end of each of which it was told before. The one after an end begins anew. One that
-/// began before the app asked it doesn't hear of; and it may hear of none while it names a new place each millisecond.
+/// **To look out for:**
+///
+/// - The app hears of each press beside the panels too, also of one on a screen, which is pressed all the same: an end
+///   with no way and no speed, after the press.
+/// - With the glasses, which can't pull, it hears of a press beside the panels by that end alone, with no first before
+///   it; and of one on a screen by nothing but the press.
+/// - It doesn't hear of a pull that began before it asked, and it may hear of none while it names a new place each
+///   millisecond.
 ///
 /// ```
 /// use s4_conduit::{
@@ -276,18 +289,22 @@ pub fn thing<M>(body: &Body, pose: Pose) -> Result<Thing<M>, BuildError> {
 /// The files of a `body` that a [`world`] will soon need, as its child: they come ahead, and nothing shows of them. A
 /// [`thing`] that has this body later shows at once, and a way that is named with it begins at once.
 ///
-/// Name these after all things, as files come in the order of the document. Go on naming one until the document has
-/// a thing of that body, or the files are dropped.
+/// - Name these after all things, as files come in the order of the document.
+/// - Go on naming one until the document has a thing of that body, or the files are dropped.
+/// - What a thing had and is named ahead now is there already, and counts too.
 ///
-/// There is room for less of what comes ahead, so that it leaves some to what things need: for
+/// **The room** for what comes ahead is less, so that it leaves some to what things need:
 /// [`AHEAD_FILES`](crate::AHEAD_FILES) files, and [`AHEAD_BYTES`](crate::AHEAD_BYTES) in all. A file past that doesn't
 /// come, and the log says so. Nor does it once a thing has that body, which then isn't drawn: only after a view that
 /// names it neither ahead nor in a thing.
 ///
-/// What a thing had and is named ahead now is there already, and counts too. Stay within the
-/// [`VIEW_FILES`](crate::VIEW_FILES) with all files that a view names, or those of new things wait, and its way with
-/// them, until it names fewer. And stay within the [`WORLD_BYTES`](crate::WORLD_BYTES) and those of what comes ahead
-/// together, or all that is only ahead goes as a file of a thing comes, and is as one that didn't come.
+/// **With all else** that the view names, stay within:
+///
+/// - [`VIEW_FILES`](crate::VIEW_FILES) for all its files. Past that those of new things wait, and its way with them,
+///   until it names fewer.
+/// - [`WORLD_BYTES`](crate::WORLD_BYTES) and [`AHEAD_BYTES`](crate::AHEAD_BYTES) added up, for the files of things and
+///   what comes ahead. Past that all that is only ahead goes as a file of a thing comes, and is as one that didn't
+///   come.
 pub fn ahead<M>(body: &Body) -> Result<NodeBuilder<M>, BuildError> {
     Ok(extension::node(THING, MAJOR)?.optional().files(body.0.iter().cloned()))
 }
@@ -315,49 +332,54 @@ impl<M> Thing<M> {
         Self(self.0.key(key))
     }
 
-    /// It stands in the sky, as a moon does: its pose is from the eye for good, not in the world. It keeps that place
-    /// and that size, in metres of the eye, however its world [`goes`], is turned or scaled, or follows as the user
-    /// [`pulled`] at it. So it is still against the sky, and looks as far away as that: a thing in the world, however
-    /// far, turns with the world and looks as near as what one turns.
+    /// It stands in the sky, as a moon does: its pose is from the eye for good, not in the world.
     ///
-    /// All else is as with any thing: also that a view on its [`screen`](Thing::screen) that is more than a picture
-    /// doesn't show while the world goes elsewhere, though the thing stays still. It must not reach further than
-    /// [`REACH`], though it may look much larger and further away: from there both eyes see the same of it. Haze hides
-    /// less of it the higher up it is, and all of it as the world [`fades`]. What is nearer hides it, and it hides what
-    /// is further off. It has no shade on the floor.
+    /// - It keeps that place and that size, in metres of the eye, however its world [`goes`], is turned or scaled, or
+    ///   follows as the user [`pulled`] at it. So it is still against the sky, and looks as far away as that: a thing
+    ///   in the world, however far, turns with the world and looks as near as what one turns.
+    /// - It must not reach further than [`REACH`], though it may look much larger and further away: from there both
+    ///   eyes see the same of it.
+    /// - Haze hides less of it the higher up it is, and all of it as the world [`fades`]. What is nearer hides it, and
+    ///   it hides what is further off. It has no shade on the floor.
+    /// - A view on its [`screen`](Thing::screen) that is more than a picture doesn't show while the world goes
+    ///   elsewhere, though the thing stays still. That and all else is as with any thing.
     ///
-    /// It is in its new place at once, as any thing with another pose: one that is to begin to stand here, or to end,
+    /// It is in its new place at once, as any thing with another pose. One that is to begin to stand here, or to end,
     /// without a jump needs the pose there at which it shows now. That is its pose in the world, moved by the one from
     /// which the world is seen; and the world has to be at rest.
     pub fn in_sky(self) -> Self {
         Self(self.0.prop(IN_SKY, Value::Bool(true)))
     }
 
-    /// Its model's screen of this name shows `view`: a picture, or a few short lines, or a button.
+    /// Its model's screen of this name shows `view`: a picture, or a few short lines, or a button. With a name that its
+    /// model doesn't have, the shell's log says so.
     ///
-    /// An image alone (`view::image`) fills the screen from its middle, and what of it is past the screen's outline is
-    /// left out. It is in the world as the rest of the thing, from however far away: what is before it hides it. Until
-    /// it came, and if the shell can't show it, the model's own screen shows. Any number of things may have one, and
-    /// all of them count to the room that a view has for pictures ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
+    /// **An image alone** (`view::image`) fills the screen from its middle, and what of it is past the screen's outline
+    /// is left out.
     ///
-    /// Any other view fills it, cut by its outline, with some 18 characters across or as many as
-    /// [`columns`](Thing::columns) says, and stands in its middle, up and down; if it is too high for that, its end is
-    /// cut off. How large a screen is for a view of some size, [`models::screen_around`] says. The user reads it only
-    /// from near by: from further off, or far aside, and while the world goes elsewhere, the model's own screen shows.
+    /// - It is in the world as the rest of the thing, from however far away: what is before it hides it.
+    /// - Until it came, and if the shell can't show it, the model's own screen shows.
+    /// - Any number of things may have one, and all of them count to the room that a view has for pictures
+    ///   ([`VIEW_PIXELS`](crate::VIEW_PIXELS)).
     ///
-    /// Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is behind
-    /// the text, but the text itself is drawn over it.
+    /// **Any other view** is on one screen in a world: that of the first thing which names one.
     ///
-    /// Buttons and links can be pressed there, and nothing else: a switch, a field or a choice only shows. A look at
-    /// the screen and a press are for the button under the look; beside all, for the only one, if there is just one.
-    /// Name what it does on a panel too, as neither the keys nor the voice come to a screen. Volumes don't show in it,
-    /// nor pictures.
+    /// - It fills the screen, cut by its outline, with some 18 characters across or as many as
+    ///   [`columns`](Thing::columns) says, and stands in its middle, up and down; if it is too high for that, its end
+    ///   is cut off. How large a screen is for a view of some size, [`models::screen_around`] says.
+    /// - The user reads it only from near by: from further off, or far aside, and while the world goes elsewhere, the
+    ///   model's own screen shows.
+    /// - Keep the way to it free: what stands or moves before the screen, such as an arm in a clip, hides what is
+    ///   behind the text, but the text itself is drawn over it.
+    /// - Volumes don't show in it, nor pictures.
     ///
-    /// A press may come for what the screen said a moment ago, if the buttons are the same since. So a question that
-    /// changes should change its button too: "Clear" and "Water" rather than "Yes" for both.
+    /// **Buttons and links** can be pressed there, and nothing else: a switch, a field or a choice only shows.
     ///
-    /// One screen in a world shows such a view: that of the first thing which names one. With a name that its model
-    /// doesn't have, the shell's log says so.
+    /// - A look at the screen and a press are for the button under the look; beside all, for the only one, if there is
+    ///   just one.
+    /// - Name what it does on a panel too, as neither the keys nor the voice come to a screen.
+    /// - A press may come for what the screen said a moment ago, if the buttons are the same since. So a question that
+    ///   changes should change its button too: "Clear" and "Water" rather than "Yes" for both.
     ///
     /// ```
     /// use s4_conduit::{
@@ -402,15 +424,16 @@ impl<M> Thing<M> {
     }
 
     /// It doesn't play its clip, but goes to this `place` in it and stays there: 0 is the clip's start, and 1 its end.
-    /// It goes softly, forwards or back, and takes so long, up to the most of [`TIMES`]. If another place is named
-    /// meanwhile, it goes on to that from where it is, as fast as it was: so it may first go on the other way for a
-    /// moment, and where it is too fast to stop there in time, it is there sooner. Without any time it follows: it is
-    /// there in a few frames, as under the finger of who [`pulled`] at it. As it first shows it is there at once.
+    /// So it moves without another pose, for which its world would be made anew.
     ///
-    /// So it moves without another pose, for which its world would be made anew. A clip that repeats is a ring: 1.25 is
-    /// where 0.25 is, but a whole round further on. A thing that played goes the shorter way round to its first place,
-    /// and once none is named, or one that is no number, it plays on from where it is. What is to come
-    /// [`then`](Thing::then) waits for that.
+    /// - It goes softly, forwards or back, and takes so long, up to the most of [`TIMES`]. As it first shows it is
+    ///   there at once.
+    /// - Without any time it follows: it is there in a few frames, as under the finger of who [`pulled`] at it.
+    /// - If another place is named meanwhile, it goes on to that from where it is, as fast as it was: so it may first
+    ///   go on the other way for a moment, and where it is too fast to stop there in time, it is there sooner.
+    /// - A clip that repeats is a ring: 1.25 is where 0.25 is, but a whole round further on.
+    /// - A thing that played goes the shorter way round to its first place. Once none is named, or one that is no
+    ///   number, it plays on from where it is. What is to come [`then`](Thing::then) waits for that.
     ///
     /// ```
     /// use std::time::Duration;

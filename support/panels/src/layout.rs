@@ -553,12 +553,15 @@ pub(crate) struct Surface {
     pub border: Option<Role>,
     pub framed: bool,
     pub radius: f32,
+    /// The least that is with the focus's ring: for one that is square, but at the round corners of what it is on.
+    pub ringed: f32,
     pub stands: Stands,
 }
 
 impl Surface {
     /// The default, for constants.
-    pub const NONE: Surface = Surface { fill: None, border: None, framed: false, radius: 0.0, stands: Stands::Flat };
+    pub const NONE: Surface =
+        Surface { fill: None, border: None, framed: false, radius: 0.0, ringed: 0.0, stands: Stands::Flat };
 }
 
 /// How a surface stands out of what it is on (`height.rs`): not, as a plate, or as what is to

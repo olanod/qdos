@@ -77,12 +77,12 @@ impl Tree {
         inset.right = LengthPercentageAuto::length(radius);
         self.add(Item::new(None, dark(0.0)), Style { position: Position::Absolute, inset, ..Style::default() }, strip)?;
         strip.group = Some(tabs.id);
-        tabs.children.iter().try_for_each(|tab| self.tab(tab, room.is_some(), strip))
+        tabs.children.iter().try_for_each(|tab| self.tab(tab, room.is_some(), radius, strip))
     }
 
-    /// Adds a `tab`: the open one is that of the shell's own menu while that `shows_system`, and else the one that says
-    /// so.
-    fn tab(&mut self, tab: &WidgetInstance, shows_system: bool, at: At) -> Option<()> {
+    /// Adds a `tab` of a strip with corners of this `radius`: the open one is that of the shell's own menu while that
+    /// `shows_system`, and else the one that says so.
+    fn tab(&mut self, tab: &WidgetInstance, shows_system: bool, radius: f32, at: At) -> Option<()> {
         let is_system = tab.kind.as_str() == SYSTEM;
         let is_open = if shows_system { is_system } else { tab.flag("selected") == Some(true) };
         let mut style = Style {
@@ -92,7 +92,7 @@ impl Tree {
         };
         style.size.height = Dimension::length(TAB[1] * self.metrics.line);
         style.min_size.height = Dimension::length(LEAST * self.metrics.line);
-        let what = What::Box(Surface { fill: is_open.then_some(Role::Surface), ..Surface::NONE });
+        let what = What::Box(Surface { fill: is_open.then_some(Role::Surface), ringed: radius, ..Surface::NONE });
         let role = if is_open { Role::Accent } else { Role::Muted };
         if is_system {
             return self.system_in_strip(tab, (what, style, role), at);
@@ -176,6 +176,18 @@ mod tests {
         assert_in_panel(&layout.draw(&mut kept));
     }
 
+    /// The focus's ring on a tab is round at its corners, as the popover is that it is at the edge of.
+    #[test]
+    fn a_tab_s_ring_is_round() {
+        let (layout, mut kept) = laid([20.0, 8.0], SIGNS);
+        for (target, _) in layout.draw(&mut kept).targets().to_vec() {
+            kept.focus_on(Some(target));
+            let quads = all(&layout.draw(&mut kept));
+            // One that is square has no corners.
+            assert!(quads.iter().filter(|quad| quad.color == Role::Focus.color()).count() >= RIM);
+        }
+    }
+
     /// A press on a tab tells the app, but on the system's place the shell; Tab stops at them once, and the arrows go
     /// between them. There is no ×, and an Escape has the app take the popover away, wherever the focus is.
     #[test]
@@ -212,8 +224,7 @@ mod tests {
     }
 
     /// While the shell's own menu is open it has a room as wide as the page was, in its place, and its tab is the open
-    /// one, which nothing presses; the others are still pressed. What is to stand in that room does, on another panel
-    /// of the size.
+    /// one. What is to stand in that room does, on another panel of the size.
     #[test]
     fn the_shells_menu_has_a_room_beside_the_tabs() {
         let (_, page, _, tabs) = rects(&laid([20.0, 5.0], SIGNS).0);
@@ -226,7 +237,11 @@ mod tests {
         let wide = |at: Rect| [at[0][0], at[1][0]];
         assert!(wide(room) == wide(page) && near(room[1][1] - room[0][1], 8.0 * LINE), "{room:?}");
         let presses: Vec<_> = layout.items.iter().filter_map(|item| item.press.as_ref()).collect();
-        assert!(presses.len() == tabs.len() - 1 && presses.iter().all(|press| press.does != Does::System));
+        assert!(
+            presses.len() == tabs.len() && presses.iter().all(|press| press.selected == (press.does == Does::System))
+        );
+        let tab = view.system().unwrap();
+        assert!(room[1][0] < tab[0][0] && tab[1][0] < to[0], "{tab:?}");
         assert!(!marks(&layout).iter().any(|mark| matches!(mark, Mark::Text("Beans", ..))));
         let icons = layout.items.iter().filter_map(|item| match item.what {
             What::Icon(_, role) => Some(role),

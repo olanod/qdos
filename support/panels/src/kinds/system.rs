@@ -10,7 +10,7 @@ use taffy::{
 
 use super::{icons, looks::*};
 use crate::{
-    Part, Role, View,
+    Part, Rect, Role, View,
     layout::{At, Item, Metrics, Surface, Tree, What},
     press::{Does, Press},
 };
@@ -72,16 +72,15 @@ impl Tree {
     }
 
     /// The place among the tabs of a popover (`tabbed`), a box in `style` whose signs have a `role`: they are alone
-    /// there. While its menu is open a press on it is one beside that, which closes it.
+    /// there.
     pub(super) fn system_in_strip(&mut self, node: &WidgetInstance, tab: (What, Style, Role), at: At) -> Option<()> {
         let Some(signs) = self.signs() else { return Some(()) };
         let em = self.metrics.em;
         let (what, mut style, role) = tab;
         style.gap = gap(ICON_GAP * em, ICON_GAP * em);
         (style.flex_wrap, style.align_content) = (FlexWrap::Wrap, Some(AlignContent::CENTER));
-        let press = Press::new(node.id, Part::Whole, Does::System);
-        let press = Some(press).filter(|_| self.system_room().is_none());
-        let inside = self.add(Item { press, ..Item::new(Some(node.id), what) }, style, at)?;
+        let press = Press::new(node.id, Part::Whole, Does::System).selected(self.system_room().is_some());
+        let inside = self.add(Item { press: Some(press), ..Item::new(Some(node.id), what) }, style, at)?;
         // Two are beside each other, and a third under them.
         let side = if signs.len() > 1 { TITLE } else { HEADING };
         signs.into_iter().try_for_each(|sign| self.icon(What::Icon(sign, role), side * em, inside))
@@ -118,10 +117,10 @@ impl Tree {
 }
 
 impl View {
-    /// Takes it that what `does` this shows.
-    pub(crate) fn has(&mut self, does: &Does) {
+    /// Takes it that what `does` this shows `at` this place.
+    pub(crate) fn has(&mut self, does: &Does, at: Rect) {
         self.main_menu |= matches!(does, Does::Run { command, .. } if command.as_str() == MAIN_MENU);
-        self.system |= *does == Does::System;
+        self.system = Some(at).filter(|_| *does == Does::System).or(self.system);
     }
 
     /// Whether the button that opens the app's main menu shows, though something may be over it.
@@ -129,8 +128,8 @@ impl View {
         self.main_menu
     }
 
-    /// Whether the place for the shell's own menu does.
-    pub fn has_system(&self) -> bool {
+    /// Where the place for the shell's own menu does, if it does.
+    pub fn system(&self) -> Option<Rect> {
         self.system
     }
 }
@@ -141,7 +140,7 @@ pub(super) mod tests {
     use s4_rui::{Command, Node, extension, view};
 
     use super::*;
-    use crate::{Kept, Key, Layout, Rect, view::testing::*};
+    use crate::{Kept, Key, Layout, view::testing::*};
 
     const SIGNS: [Option<Icon>; 3] = [Some(Icon::WifiOff), None, Some(Icon::MicrophoneOff)];
 
@@ -181,7 +180,7 @@ pub(super) mod tests {
         let shows = [Icon::WifiOff, Icon::SoundOff, Icon::MicrophoneOff].map(|sign| icons::named(sign.name()).unwrap());
         assert_eq!(shows.map(|sign| icons(&view, sign).len()), [1, 0, 1]);
         assert_eq!(texts(&layout), [NAME]);
-        assert!(view.has_system());
+        assert!(view.system().is_some());
         assert_eq!(kept.asks_system(), None);
         for by_key in [true, false] {
             kept.focus_on(Some(target));
@@ -194,7 +193,7 @@ pub(super) mod tests {
         }
         let (layout, mut kept) = of(page(), None);
         let view = layout.draw(&mut kept);
-        assert!(view.targets().is_empty() && !view.has_system());
+        assert!(view.targets().is_empty() && view.system().is_none());
         assert!(shows.iter().all(|&sign| icons(&view, sign).is_empty()) && texts(&layout).is_empty());
     }
 
