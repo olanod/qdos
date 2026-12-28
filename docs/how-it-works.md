@@ -828,42 +828,26 @@ An update bundle is one file, read from the start of a disk:
 
 ## Health and the watchdog
 
-- **Healthy** means: 30 s after the root was mounted, the system is still ready and
-  the root still writable. A consumed trial (`qd.trial`) commits once it is healthy
-  and every essential app is ready, whichever comes last. Nothing else counts: not
-  the network, the MCU or the optional apps. A boot with lost state commits once
-  healthy and waits for no app: the next update is how a broken app is mended.
-- **A trial that does not commit** within 2 minutes of the system process's start
-  (its root never mounted, the commit failed, it was not ready, or an essential app
-  was not) ends the system process with a failure, so the committed slot boots
-  next. A boot with lost state has no such limit: it has no committed slot to go
-  back to.
-- **An essential app that fails in a consumed trial,** that does not start, or ends
-  or breaks the protocol before the commit, ends the trial in the same way, at once
-  or, so that the failure log is kept, once the root is mounted; so does a manifest
-  of apps that cannot be read, decoded or checked (an image without one has no
-  apps). The warning of a trial that ran out of time names the essential apps it
-  still waited for. In any other boot, and after the commit, an app's failure only
-  has it started again ("Apps").
-- **The supervisor's policy:** when the system process exits with 0 the machine
-  powers off, and with 42 it restarts. Anything else is a failure: the supervisor
-  keeps the last 256 KiB of its log in `/qdos/log/failure`, then restarts if the
-  system ran for 30 s or more, or at once in a trial (`qd.trial`), whose next boot is
-  the committed slot. An earlier failure powers off, so a system that cannot run does
-  not loop. Before either it kills what is left, syncs and unmounts the root.
-- **The watchdog** belongs to the system process: it asks for 10 s, and only its main
-  loop feeds it, every third of that and as a stop begins. An orderly end stops the timer with
-  the magic character. A crashed system process leaves it running, which gives the supervisor one
-  timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
-- **A restart** is the kernel's emergency restart, with the watchdog armed again at
-  1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
-  board through the ARISC; if one hangs anyway, the timer resets it a second later.
-- **Not covered:** Radxa's U-Boot does not start the watchdog, so nothing guards a
-  hang before the system process opens it. A committed slot that hangs early
-  is reset again and again. The A7Z does not tell the next boot of a watchdog reset.
-  With a display powered from its USB-C port J4, both CPU clusters at their top
-  speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
-  untested remedy), so a trial under load can be lost.
+- **Healthy** is a system that is still ready 30 s after the disk was mounted, with the disk still
+  writable. A trial commits once it is healthy and every essential app is ready. Nothing else
+  counts: not the network, the MCU or an optional app. A boot with lost state waits for no app and
+  has no time limit: nothing says any more which slot is good, and the next update mends a broken
+  app.
+- **A trial fails** if it hasn't committed 2 minutes after its start, or as soon as an essential app
+  fails, or the list of apps can't be read. Then the machine restarts, with the old slot. In any
+  other boot an app that fails is only started again.
+- **When the system process ends,** the supervisor kills what is left, unmounts the disk, and shuts
+  down or restarts, as was asked. If it failed, the end of its log is kept in `/qdos/log/failure`.
+  The machine restarts then if it had run for 30 s or if it was a trial, and otherwise shuts down,
+  so that a system that can't run doesn't start again and again.
+- **The watchdog** resets the machine if the system process hangs for 10 s. After a kernel panic it
+  restarts after 5 s. The watchdog also resets a machine that hangs as it restarts.
+- **Not covered:** nothing guards a hang before the system process opens the watchdog, once the
+  drivers are loaded, as the A7Z's U-Boot doesn't start the watchdog. A committed slot that hangs
+  early is reset again and again. The A7Z doesn't tell the next boot that the watchdog reset it.
+  With a display that it powers from J4 and a weak supply, the A7Z has reset under full load, and a
+  trial is lost then. So its fast cores are held at 1404 MHz (#230). A supply of 5 V and 3 A on J16
+  should help too, but wasn't tried.
 
 ## The battery
 
