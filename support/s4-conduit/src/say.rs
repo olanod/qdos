@@ -39,9 +39,9 @@ const KEPT: [(&str, Kept); 3] = [("yes", Kept::Yes), ("too long", Kept::TooLong)
 /// the app's has this id.
 pub(crate) const BEGUN: EffectOutput = EffectOutput::Resource { id: u64::MAX, accepted: true };
 
-/// The effect that has the shell say `text` aloud in this `voice`, and gives the app what `got` makes of how
-/// far that is: [`Said::Begun`] as its sound begins, and then once how it ended. If it is over before the app
-/// could hear that it began, there is only its end:
+/// The effect that has the shell say `text` aloud in this `voice`, and gives the app what `got` makes of how far that
+/// is: [`Said::Begun`] as its sound begins, and then once how it ended. If it is over before the app could hear that it
+/// began, there is only its end.
 ///
 /// ```
 /// # use s4_conduit::{Said, Voice, s4_rui::{App, Cx, View, ViewContext, view}, say};
@@ -66,16 +66,18 @@ pub(crate) const BEGUN: EffectOutput = EffectOutput::Resource { id: u64::MAX, ac
 /// }
 /// ```
 ///
-/// It needs no press: an app may greet the user as it starts. The text is said while the view is the one
-/// before the user, and waits up to 10 seconds until it is, as while the window opens, and for something that
-/// speaks. Then it is [`Said::Refused`]; and at once if the shell doesn't let this app speak; while the
-/// microphone is open, or a field waits for it; and if it is of more than 1000 characters, or far longer said
-/// than written, or has nothing to say in it. So what it tells the user is to be on the view too. It is
-/// [`Said::Cut`] as soon as the user presses anything, is to be heard, or turns to another view or window. If
-/// the app says another text meanwhile, that one cuts it, and the app hears only of the newer. A press cuts
-/// no text that still waits: it is said once it can be.
+/// It needs no press: an app may greet the user as it starts. What it tells the user is to be on the view too, as a
+/// text may end unheard:
 ///
-/// On a device a text is said only if its sound was made ahead ([`keep_sound`]), and is [`Said::NotKept`] otherwise.
+/// - **It waits** up to 10 seconds until the view is the one before the user, as while the window opens, and for
+///   something that speaks. Then it is [`Said::Refused`]. A press cuts no text that still waits: it is said once it can
+///   be.
+/// - **[`Said::Refused`] at once** if the shell doesn't let this app speak; while the microphone is open, or a field
+///   waits for it; and if it is of more than 1000 characters, or far longer said than written, or has nothing to say in
+///   it.
+/// - **[`Said::Cut`]** as soon as the user presses anything, is to be heard, or turns to another view or window.
+/// - **[`Said::NotKept`]** on a device, unless its sound was made ahead ([`keep_sound`]).
+/// - **Nothing more** if the app says another text meanwhile: that one cuts it, and the app hears only of the newer.
 pub fn say<M>(
     text: impl Into<String>,
     voice: Voice,
@@ -90,9 +92,9 @@ pub fn say<M>(
     }))
 }
 
-/// The effect that has the sound of `text` in this `voice` made ahead and kept, so that [`say`] of the same begins
-/// at once, and gives the app what `got` makes of whether it is there now. It is for short texts, of at most 120
-/// characters, such as a greeting:
+/// The effect that has the sound of `text` in this `voice` made ahead and kept, so that [`say`] of the same begins at
+/// once, and gives the app what `got` makes of whether it is there now. It is for short texts, of at most 120
+/// characters, such as a greeting.
 ///
 /// ```
 /// # use s4_conduit::{Kept, Said, Voice, s4_rui::{App, Cx, View, ViewContext, view}, keep_sound, say};
@@ -121,15 +123,22 @@ pub fn say<M>(
 /// }
 /// ```
 ///
-/// One that is there already is answered at once. On a device it is there after a restart too, and to make one can
-/// take more than three times as long as it sounds: an app keeps what it will say as soon as it knows that, whatever
-/// the user does. A longer text, or one far longer said than written, is [`Kept::TooLong`], and it is [`Kept::No`] for
-/// what else [`say`] refuses. The sounds of all apps have room for some three minutes together, and those go first
-/// that were not said or asked for the longest. If the app has another text kept meanwhile, it hears only of the newer.
+/// **What the app hears:**
 ///
-/// One text is made at a time, and to its end, also if nobody wants it any more. What is kept is said at once all the
-/// same. On a PC, where one that isn't kept is said too, that one waits for all of the text being made, which takes
-/// some seconds there.
+/// - One that is there already is answered at once. On a device it is there after a restart too.
+/// - A longer text, or one far longer said than written, is [`Kept::TooLong`], and it is [`Kept::No`] for what else
+///   [`say`] refuses.
+/// - If the app has another text kept meanwhile, it hears only of the newer.
+///
+/// **To look out for:**
+///
+/// - On a device to make one can take more than three times as long as it sounds: an app keeps what it will say as soon
+///   as it knows that, whatever the user does.
+/// - The sounds of all apps have room for some three minutes together, and those go first that were not said or asked
+///   for the longest.
+/// - One text is made at a time, and to its end, also if nobody wants it any more. What is kept is said at once all the
+///   same. On a PC, where one that isn't kept is said too, that one waits for all of the text being made, which takes
+///   some seconds there.
 pub fn keep_sound<M>(
     text: impl Into<String>,
     voice: Voice,

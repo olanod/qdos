@@ -212,8 +212,7 @@ mod tests {
     }
 
     /// While the shell's own menu is open it has a room as wide as the page was, in its place, and its tab is the open
-    /// one, which nothing presses; the others are still pressed. What is to stand in that room does, on another panel
-    /// of the size.
+    /// one. What is to stand in that room does, on another panel of the size.
     #[test]
     fn the_shells_menu_has_a_room_beside_the_tabs() {
         let (_, page, _, tabs) = rects(&laid([20.0, 5.0], SIGNS).0);
@@ -226,7 +225,11 @@ mod tests {
         let wide = |at: Rect| [at[0][0], at[1][0]];
         assert!(wide(room) == wide(page) && near(room[1][1] - room[0][1], 8.0 * LINE), "{room:?}");
         let presses: Vec<_> = layout.items.iter().filter_map(|item| item.press.as_ref()).collect();
-        assert!(presses.len() == tabs.len() - 1 && presses.iter().all(|press| press.does != Does::System));
+        assert!(
+            presses.len() == tabs.len() && presses.iter().all(|press| press.selected == (press.does == Does::System))
+        );
+        let tab = view.system().unwrap();
+        assert!(room[1][0] < tab[0][0] && tab[1][0] < to[0], "{tab:?}");
         assert!(!marks(&layout).iter().any(|mark| matches!(mark, Mark::Text("Beans", ..))));
         let icons = layout.items.iter().filter_map(|item| match item.what {
             What::Icon(_, role) => Some(role),
