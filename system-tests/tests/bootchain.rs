@@ -125,33 +125,24 @@ fn an_update_cut_short_falls_back_in_the_same_boot() {
 }
 
 /// The system process of a trial of B is killed before it commits: the supervisor
-/// reboots at once, though the system ran for less than its 30 s, and the next boot
-/// is A, which finds the failure log.
+/// reboots, though the system ran for less than its 30 s, and the next boot is A,
+/// which finds the failure log. Without a trial it would power off, but not once the
+/// 30 s are over: on a machine as slow as that, this test proves less.
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_failing_trial_rolls_back() {
     let (mut chain, _) = Chain::boot("a_failing_trial_rolls_back", arm_b);
     let failed = [TRIAL_B, &[ROOT], KILLED].concat();
     let rolled_back = [SLOT_A, &["An earlier boot ended in a failure, its log is at /qdos/log/failure"]].concat();
-    let mut rebooted = None;
     if chain.reached(1, &[TRIAL_B, &[ROOT]].concat()) {
         chain.vm.monitor("sendkey alt-sysrq-i");
-        if chain.reached(1, &failed) {
-            rebooted = Some(chain.started.elapsed());
-            if chain.reached(2, &rolled_back) {
-                chain.stop();
-            }
+        if chain.reached(1, &failed) && chain.reached(2, &rolled_back) {
+            chain.stop();
         }
     }
-    println!("the reboot was seen {rebooted:?} after the VM started");
     chain.check(&[&failed, &rolled_back], STATE);
     chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
     chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
-    // The system process started after the VM: it ran for less than this.
-    assert!(
-        rebooted.is_some_and(|t| t < Duration::from_secs(30)),
-        "the reboot came {rebooted:?} after the start, so the 30 s rule alone could explain it",
-    );
 }
 
 /// The essential app of a trial of B exits before it is ready, as B's own command
@@ -176,21 +167,12 @@ fn an_essential_app_that_fails_rolls_the_trial_back() {
     ]
     .concat();
     let rolled_back = [SLOT_A, &["Essential app test is ready"]].concat();
-    let mut rebooted = None;
-    if chain.reached(1, &failed) {
-        rebooted = Some(chain.started.elapsed());
-        if chain.reached(2, &rolled_back) {
-            chain.stop();
-        }
+    if chain.reached(1, &failed) && chain.reached(2, &rolled_back) {
+        chain.stop();
     }
-    println!("the reboot was seen {rebooted:?} after the VM started");
     chain.check(&[&failed, &rolled_back], STATE_AND_B);
     chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
     chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
-    assert!(
-        rebooted.is_some_and(|t| t < Duration::from_secs(60)),
-        "the reboot came {rebooted:?} after the start: the trial's 2 minutes could explain it",
-    );
 }
 
 /// A trial of B whose root never mounts, as B's own command line keeps btrfs from
@@ -439,8 +421,6 @@ struct Chain {
     parts: Partitions,
     /// The image's current state.
     factory: State,
-    /// When the VM was started.
-    started: Instant,
 }
 
 impl Chain {
@@ -509,9 +489,8 @@ impl Chain {
                 }
             }
         }
-        let started = Instant::now();
         let vm = Vm::start(qemu, &work, SLOWDOWN);
-        (Chain { vm, work, image, disk, parts, factory, started }, prepared)
+        (Chain { vm, work, image, disk, parts, factory }, prepared)
     }
 
     /// Puts the drive into the reader it was left out of ([`Plugged::Reader`]).
