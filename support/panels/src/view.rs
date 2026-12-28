@@ -771,7 +771,7 @@ impl Before {
 
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
+    /// if the layout is a newer one, and scrolled to what is to show (`scroll`). Keeps how
     /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         self.searched(kept).drawn(kept)
