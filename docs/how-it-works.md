@@ -295,7 +295,8 @@ write a profile.
    not load, the script tries the other; if neither loads, it resets.
 3. **The kernel** starts `/init` from the initrd.
 4. **The system process** mounts `/dev`, `/proc`, `/sys` and `/run`, loads the
-   board's modules in order and then turns module loading off. It turns SysRq off,
+   board's modules in order, each with its parameters on the kernel command line
+   (`<module>.<parameter>`), and then turns module loading off. It turns SysRq off,
    disables user namespaces and opens the watchdog. It starts its services and logs
    "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
    appears: the partition named `data` whose GUID, read from its disk's GPT within
