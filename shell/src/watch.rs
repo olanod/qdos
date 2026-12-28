@@ -37,24 +37,23 @@ const BELIEVED: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(60
 /// What the world leaves out in one step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
-    /// That what shows a view or a picture is sharper than the others.
-    Sharp,
     /// High detail, but for that of what is never left out.
     Detail,
     Shades,
+    /// That what shows a view or a picture is sharper than the others: one may be reading there.
+    Sharp,
     /// The thing of this node.
     Thing(NodeId),
 }
 
 impl Step {
-    /// Whether the world is only softer by it, and nothing is missing.
-    fn is_soft(self) -> bool {
-        self == Step::Sharp
+    fn is_thing(self) -> bool {
+        matches!(self, Step::Thing(_))
     }
 
     /// Which of the waits it has.
     fn wait(self) -> usize {
-        usize::from(!self.is_soft())
+        usize::from(self != Step::Sharp)
     }
 }
 
@@ -78,10 +77,10 @@ struct Left {
 }
 
 /// What the world leaves out: a step more as soon as it is too much, and less only once there is room for longer, so that
-/// one doesn't see it go back and forth. First it gets softer. What is missing comes back before that, all that there is
-/// room for by what each saved, or else one of which that isn't known any more, to try. All goes on as the world is
-/// another, which it may be ten times a second: what was left out stays so if the next has it too, and what is new in
-/// that is there.
+/// one doesn't see it go back and forth. What went last is back first: the things, all that there is room for by what
+/// each saved, or else one of which that isn't known any more, to try; then sharpness; and detail and shades in the way
+/// of the things, but only as nothing waits for the room that they take. All goes on as the world is another, which it
+/// may be ten times a second: what was left out stays so if the next has it too, and what is new in that is there.
 pub struct Watch {
     /// The steps taken, the last at the end.
     left: Vec<Left>,
@@ -192,8 +191,8 @@ impl Watch {
             left.saved = Some(left.saved.map_or(saved, |last| last.min(saved)));
         }
         let steps = gives.steps.iter().filter(|step| self.left.iter().all(|left| left.step != **step));
-        // First softer, and then without what came back too soon.
-        let next = steps.min_by_key(|step| (!step.is_soft(), self.back.iter().all(|left| left.step != **step)));
+        // Of the things first what came back too soon.
+        let next = steps.min_by_key(|step| step.is_thing().then(|| self.back.iter().all(|left| left.step != **step)));
         if too_much && let Some(&step) = next {
             if up && !self.back.is_empty() {
                 self.waits[wait] = (2 * self.waits[wait]).min(LONGEST[wait]);
@@ -217,9 +216,16 @@ impl Watch {
         took.sort();
         let most = took[took.len() - 1 - took.len() / 10];
         let mut room = ROOM.checked_sub(most)?;
-        let (soft, missing): (Vec<_>, Vec<_>) = self.left.iter().partition(|left| left.step.is_soft());
+        let sharp = self.left.iter().find(|left| left.step == Step::Sharp);
+        // Where nothing is sharp nothing waits for that.
+        let sharp_first = sharp.is_some() && gives.steps.contains(&Step::Sharp);
+        let missing = self.left.iter().filter(|left| match left.step {
+            Step::Thing(_) => true,
+            Step::Sharp => false,
+            Step::Detail | Step::Shades => !sharp_first,
+        });
         // What this world doesn't have comes after what one misses in it.
-        let (here, gone): (Vec<_>, Vec<_>) = missing.into_iter().partition(|left| gives.steps.contains(&left.step));
+        let (here, gone): (Vec<_>, Vec<_>) = missing.partition(|left| gives.steps.contains(&left.step));
         let mut back = Vec::new();
         if since >= self.waits[1] {
             for left in here.iter().rev().chain(gone.iter().rev()) {
@@ -236,8 +242,8 @@ impl Watch {
             }
         }
         if back.is_empty() && since >= self.waits[0] && here.is_empty() {
-            let softest = soft.last().filter(|left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room);
-            back.extend(softest.map(|left| left.step));
+            let sharp = sharp.filter(|left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room);
+            back.extend(sharp.map(|left| left.step));
         }
         if back.is_empty() {
             return None;
@@ -427,6 +433,39 @@ mod tests {
         }
     }
 
+    /// What one may be reading is soft only once detail and shades weren't enough; and it is sharp again before those are
+    /// back, which leave it the room, but in a world where nothing is sharp.
+    #[test]
+    fn what_one_reads_is_soft_last() {
+        let steps = [Step::Detail, Step::Shades, Step::Sharp];
+        for enough in 0..3 {
+            let mut row = Row::of(steps.to_vec());
+            row.goes(5.0, |_, step| Some(if step > enough { 13.0 } else { 14.0 }));
+            assert_eq!(row.0.left(), steps[..=enough]);
+        }
+        // Without them all it takes 10.6, and with each so much more.
+        let takes = |left: &[Step]| {
+            let costs = [0.3, 0.6, 1.5];
+            10.6 + steps.iter().zip(costs).filter(|(step, _)| !left.contains(step)).map(|(_, cost)| cost).sum::<f32>()
+        };
+        for (is_sharp, back) in [(true, Step::Sharp), (false, Step::Shades)] {
+            let mut row = Row::of(steps.to_vec());
+            row.goes(1.0, |_, _| Some(20.0));
+            assert_eq!(row.0.left(), steps);
+            if !is_sharp {
+                row.2.steps.pop();
+            }
+            let mut first = None;
+            for _ in 0..90 * 60 {
+                let left = row.0.left();
+                row.goes(1.01 / 60.0, |_, _| Some(takes(&left)));
+                let now = row.0.left();
+                first = first.or(left.into_iter().rfind(|step| !now.contains(step)));
+            }
+            assert_eq!(first, Some(back), "{is_sharp}");
+        }
+    }
+
     /// Once what was too much is gone, all that is missing comes back at once as far as there is room by what it saved, and
     /// then sharpness.
     #[test]
@@ -537,8 +576,8 @@ mod tests {
                 state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
                 (state >> 40) as f32 / (1u64 << 24) as f32
             };
-            let costs: Vec<f32> =
-                steps.iter().map(|step| if step.is_soft() { 1.5 + 0.8 * any() } else { 1.5 * any() * any() }).collect();
+            let cost = |step: &Step| if step.is_thing() { 1.5 * any() * any() } else { 1.5 + 0.8 * any() };
+            let costs: Vec<f32> = steps.iter().map(cost).collect();
             let (all, bare) = (costs.iter().sum::<f32>(), 6.0 + 4.0 * any());
             let mut row = Row::of(steps.clone());
             let (mut load, mut ends) = (0.0, 0);
@@ -557,7 +596,7 @@ mod tests {
                 let noise = 0.3 * any();
                 row.goes(1.01 / 60.0, |_, _| Some(takes + noise));
                 let now = row.0.left();
-                for (nth, step) in steps.iter().enumerate().filter(|(_, step)| !step.is_soft()) {
+                for (nth, step) in steps.iter().enumerate().filter(|(_, step)| step.is_thing()) {
                     goes[nth] += usize::from(now.contains(step) && !before.contains(step));
                     fits[nth] = if now.contains(step) && takes + costs[nth] < 12.8 { fits[nth] + 1 } else { 0 };
                     longest[0] = longest[0].max(fits[nth]);

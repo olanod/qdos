@@ -1345,10 +1345,10 @@ impl Weighs {
 }
 
 /// How a world of these things gives way to the panels, if one `is_sharp`, and those of these nodes are `showing` a view
-/// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by how sharp they are, then by
-/// the high detail of the others and by the shades, and then thing by thing: what is in the sky first, and what looks
-/// smallest. Never by one that shows something, as that can be pressed too, nor by what one looks at or is on: the
-/// nearest, what is about the viewer, and what is as near as it is large.
+/// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by the high detail of the others
+/// and by the shades, then by how sharp those are, as one may be reading there, and then thing by thing: what is in the
+/// sky first, and what looks smallest. Never by one that shows something, as that can be pressed too, nor by what one
+/// looks at or is on: the nearest, what is about the viewer, and what is as near as it is large.
 fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]) -> Gives {
     let far = seen.each_ref().map(|seen| far(things, seen));
     let looks = |n: usize| far.iter().map(|far| things[n].size / far[n]).fold(0.0, f32::max);
@@ -1366,7 +1366,7 @@ fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]
     others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
     let thins = in_high(things, None, seen) != in_high(things, Some(showing), seen);
     let first =
-        [(is_sharp, Step::Sharp), (thins, Step::Detail), (things.iter().any(|thing| thing.shaded), Step::Shades)];
+        [(thins, Step::Detail), (things.iter().any(|thing| thing.shaded), Step::Shades), (is_sharp, Step::Sharp)];
     let first = first.into_iter().filter(|(any, _)| *any).map(|(_, step)| step);
     let node = |n: usize| things[n].node;
     let steps = first.chain(others.into_iter().map(node).map(Step::Thing)).collect();
@@ -1840,8 +1840,8 @@ pub(crate) mod tests {
         assert!((0..3).all(|nth| shape.triangles[36 * nth..][..36].iter().all(|&at| usize::from(at) / 24 == nth)));
     }
 
-    /// A world gives way by what is seen least: how sharp a view and pictures are, the detail of what is neither these
-    /// nor the nearest, the shades, and then what is in the sky and what looks smallest. What shows something, the
+    /// A world gives way by what is seen least: the detail of what shows nothing and isn't the nearest, the shades, how
+    /// sharp a view and pictures are, and then what is in the sky and what looks smallest. What shows something, the
     /// nearest, what one is on and what is as near as it is large always stay, by where one is and where one goes.
     #[test]
     fn a_world_gives_way_step_by_step() {
@@ -1873,7 +1873,7 @@ pub(crate) mod tests {
         let Gives { steps, kept, .. } = gives(&things, false, &[], &here);
         assert_eq!((steps, kept), (all(&few, &[4, 5, 3, 2]), vec![0, 1, 6]));
         let shows = gives(&things, true, &[5, 4], &here);
-        let three = [Step::Sharp, Step::Detail, Step::Shades];
+        let three = [Step::Detail, Step::Shades, Step::Sharp];
         assert_eq!((shows.steps, shows.kept), (all(&three, &[3, 2]), vec![0, 1, 4, 5, 6]));
         // On the way to the one far off that is there already, and the one that it comes from still.
         let there = Pose { at: [0.0, 0.0, 18.0], ..Pose::IDENTITY };

@@ -304,6 +304,13 @@ fn a_page(glass: &Glass) -> Layout {
     Layout::new(&document, glass.room()).clear()
 }
 
+/// Has the world, in which something is sharp, leave out that.
+fn softens(world: &World) {
+    let gives = world.gives();
+    assert!(gives.steps.contains(&Step::Sharp));
+    world.leaves(vec![Step::Sharp], None, &gives);
+}
+
 /// Has the world leave out the first of the steps that it gives, so many: which these are.
 fn gives_way(world: &World, steps: usize) -> Vec<Step> {
     let gives = world.gives();
@@ -1425,7 +1432,7 @@ fn the_sharp_one_shows_as_in_one_frame() {
     // Behind the panels it is missing, until the world gives way.
     let wrong = || in_apart().zip(&whole).filter(|&((x, y), one)| far(rgb(behind(x / 2, y / 2)), *one)).count();
     let before = wrong();
-    assert_eq!(gives_way(&world, 1)[0], Step::Sharp);
+    softens(&world);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     let after = wrong();
     assert!(after + 15_000 < before, "{after}, {before}");
@@ -1461,7 +1468,7 @@ fn pictures_are_sharp_without_a_view() {
         drawn(gpu.draw(&mut target, &from(fov), Some(&world)).unwrap());
         assert_eq!(are_sharp(), sharp, "{fov}");
     }
-    assert_eq!(gives_way(&world, 1)[0], Step::Sharp);
+    softens(&world);
     drawn(gpu.draw(&mut target, &scene, Some(&world)).unwrap());
     assert!(in_apart().all(|(x, y)| shows(x, y)[3] == 0));
 }

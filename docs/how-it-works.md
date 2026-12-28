@@ -270,16 +270,17 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 - **The world gives way to the panels** ([watch.rs](../shell/src/watch.rs)). The shell measures how long
   the GPU takes for each of its frames. Once half of the last eight took over 13.5 ms, or three within a
   second came late for which it took over 10, the next leaves out a step more of the world, by what is
-  seen least: that what shows a view or a picture is as sharp as the panels, the high detail of others but the
-  nearest thing, the shades, then thing by thing, what is in the sky first and then what looks smallest.
+  seen least: the high detail of all but the nearest thing and what shows a view or a picture, the shades, that what
+  shows one is as sharp as the panels, as one may be reading there, then thing by thing, what is in the sky first and
+  then what looks smallest.
   What one looks at is never left out: the last two things with a view, those with pictures, the nearest, what is as
   near as it is large, and what is under the viewer's feet. Nor are floor and sky. If the rest isn't enough, frames
   come late. What is left out stays so in the app's next world if it is in that too, and what is new there is drawn.
   While the world goes somewhere by itself no step is taken, but in a flight of over 5 s.
-  With room again for 5 s, all is back that is missing and that there is room for, by what the GPU saved as it went;
+  With room again for 5 s, all things are back that there is room for, by what the GPU saved as they went;
   and what there seems to be none for is tried, each once a minute and all together twice at the most. After that
-  comes sharpness. It waits longer each time that this was too soon: up to 5 minutes for sharpness, and half a
-  minute for all else.
+  comes sharpness, and then the shades and detail in the same way as the things. It waits longer each time that this
+  was too soon: up to 5 minutes for sharpness, and half a minute for all else.
   The log says how far it gives way, which thing is gone, and why.
 - **What an app can have the log say** as often as it likes is a line every 5 s at most, the newest
   ([rare.rs](../shell/src/rare.rs)), and not from the thread of the frames: the system reads the
