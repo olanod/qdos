@@ -222,7 +222,6 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
-            frame.is_battery_empty = views.is_battery_empty();
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));
