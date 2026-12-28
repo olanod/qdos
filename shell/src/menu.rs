@@ -1,7 +1,7 @@
-//! The shell's own menu for what is the system's, whatever app is open: a sign that is always there, and under
-//! it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, how the battery is, and
-//! restart and switch off. It is an app of the shell's, on a thread, and its view one as any, beside the panel ahead
-//! ([`views`](crate::views)).
+//! The shell's own menu for what is the system's, whatever app is open: a sign, unless the app ahead has a place for
+//! the menu, and under it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, how the
+//! battery is, and restart and switch off. It is an app of the shell's, on a thread, and its view one as any, beside
+//! the panel ahead ([`views`](crate::views)).
 //!
 //! What it asks of the system goes by the shell, which has the grants.
 
