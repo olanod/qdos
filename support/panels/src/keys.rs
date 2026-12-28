@@ -136,10 +136,15 @@ impl Key {
         }
     }
 
-    /// Whether it goes from one place to another, and does nothing there.
-    fn moves(self) -> bool {
+    /// Whether it goes from one place to another, and does nothing there: while the user is `typing`, only Tab, as
+    /// the others are for the caret.
+    fn moves(self, typing: bool) -> bool {
         use Key::*;
-        matches!(self, Tab | BackTab | Up | Down | Left | Right | Home | End | PageUp | PageDown)
+        match self {
+            Tab | BackTab => true,
+            Up | Down | Left | Right | Home | End | PageUp | PageDown => !typing,
+            _ => false,
+        }
     }
 }
 
@@ -153,7 +158,7 @@ impl Layout {
 
     /// The same, in the layout that `view` shows.
     fn does(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
-        if key.moves() {
+        if key.moves(kept.typing()) {
             kept.redraw |= mem::take(&mut kept.pointed);
         }
         if self.moves_line(kept, key) {
@@ -782,8 +787,11 @@ mod tests {
         kept.points();
         layout.select(&view, &mut kept, Some(field));
         assert!(ringed(&mut kept));
-        layout.key(&view, &mut kept, Key::Escape);
-        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(field), false));
+        [Key::Left, Key::Home, Key::Escape].map(|key| layout.key(&view, &mut kept, key));
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(field), false), "they moved the caret");
+        layout.select(&view, &mut kept, Some(field));
+        layout.key(&view, &mut kept, Key::BackTab);
+        assert_eq!((kept.focus(), ringed(&mut kept)), (Some(b), true));
     }
 
     /// Enter or Space activates the focused button, and selects the focused row in its

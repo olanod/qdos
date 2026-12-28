@@ -2771,21 +2771,37 @@ fn the_focus_is_ringed_but_for_a_pointer() {
         let (mut steps, start) = (Steps::new(Form), Instant::now());
         steps.viewer.pointer = pointer;
         let [send, clear] = [2, 3].map(|n| steps.target(n));
-        let is_ringed = |steps: &Steps, (on, _): (Target, _)| {
+        let is_on = |steps: &Steps, (on, _): (Target, _)| {
             assert_eq!(steps.viewer.kept.focus(), Some(on));
-            let Level { solid, ink, .. } = &lock(&steps.viewer.shared).shown.levels[0];
-            solid.iter().chain(ink).any(|vertex| vertex.color == Role::Focus.color())
+            is_ringed(&lock(&steps.viewer.shared).shown)
         };
         steps.gaze(Some(clear.1), start);
         steps.dwell(start + DWELL);
-        assert_eq!(is_ringed(&steps, clear), !pointer);
+        assert_eq!(is_on(&steps, clear), !pointer);
         steps.select(send.1);
-        assert_eq!(is_ringed(&steps, send), !pointer);
+        assert_eq!(is_on(&steps, send), !pointer);
         steps.keys(&[Key::Tab]);
-        assert!(is_ringed(&steps, clear));
+        assert!(is_on(&steps, clear));
         steps.select(clear.1);
-        assert_eq!(is_ringed(&steps, clear), !pointer);
+        assert_eq!(is_on(&steps, clear), !pointer);
     }
+}
+
+/// Where an app puts the focus as it starts, it has its ring on the glasses, and in a window only once a key moves it.
+#[test]
+fn the_first_focus_is_ringed_but_in_a_window() {
+    for mut views in [Views::default(), Views::for_window(|| (), Board::default())] {
+        let mut hides = connect(&mut views, "hides", Hides::default());
+        let focus = |shown: &Frame| shown[0].as_ref().filter(|shown| has_focus(shown)).map(is_ringed);
+        let shown = until(&views, &mut [&mut hides], |shown| focus(shown).is_some());
+        assert_eq!(focus(&shown), Some(!views.pointer));
+    }
+}
+
+/// Whether what is `shown` has the focus's ring.
+fn is_ringed(shown: &Shown) -> bool {
+    let Level { solid, ink, .. } = &shown.levels[0];
+    solid.iter().chain(ink).any(|vertex| vertex.color == Role::Focus.color())
 }
 
 /// Two fields and two buttons.

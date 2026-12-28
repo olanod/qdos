@@ -1097,7 +1097,7 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
     }
 
-    /// The focus has no ring before a key was used, nor where a mouse or a finger pressed, but as a key moves it on.
+    /// The focus has no ring where a mouse or a finger pressed, but as a key moves it on.
     #[test]
     fn the_focus_is_ringed_once_a_key_moves_it() {
         let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
@@ -1106,8 +1106,6 @@ pub(crate) mod tests {
             let mut vertices = levels.iter().flat_map(|level| level.solid.iter().chain(&level.ink));
             vertices.any(|vertex| vertex.color == panels::Role::Focus.color())
         };
-        rest(&mut front, &woken);
-        assert!(!is_ringed(&front));
         for finger in [false, true] {
             let at = seen(&front.look, SIZE, 0, VIEWPORT, row(1.0));
             if finger {
