@@ -57,7 +57,7 @@ use speech::{
     speaker::{self, Said, Utterance},
 };
 
-use crate::{menu::BATTERY_EMPTY, speaker::Speaker, views::NOTICE};
+use crate::{speaker::Speaker, views::NOTICE};
 
 /// What the process that hears sent is read this often, and so many messages of it at once; and the
 /// view that the user speaks in looks as often what came of it.
@@ -251,7 +251,7 @@ pub enum Why {
     Full,
 }
 
-/// What the shell shows over all else: of a dictation, and as the battery is nearly empty.
+/// What the shell shows of a dictation, over all else.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
     /// The microphone is about to open, or did.
@@ -267,7 +267,6 @@ pub enum Marker {
         then: bool,
     },
     Says(Why),
-    BatteryEmpty,
 }
 
 /// The two letters of the `language`.
@@ -600,7 +599,6 @@ impl Marker {
             Marker::Writes { then: false } => ("Writing…".into(), false),
             Marker::Writes { then: true } => ("Writing… then listening".into(), false),
             Marker::Says(why) => (why.text().into(), false),
-            Marker::BatteryEmpty => (BATTERY_EMPTY.into(), false),
         };
         let picture = if open { ICON + GAP } else { 0.0 };
         let bar = if matches!(self, Marker::Listens { .. }) { GAP + BAR[0] } else { 0.0 };
@@ -617,7 +615,7 @@ impl Marker {
             let rect = [[left, -ICON / 2.0], [left + ICON, ICON / 2.0]];
             ink.push(Quad { rect, slant: [0.0; 2], uv: Icon::Microphone.uv(), color: Role::Accent.color() });
         }
-        let role = if open || self == Marker::BatteryEmpty { Role::Text } else { Role::Muted };
+        let role = if open { Role::Text } else { Role::Muted };
         ink.extend(panels::quads(&says, NOTICE, [left + picture, top], role.color()));
         if let Marker::Listens { level, .. } = self {
             let [long, thick] = BAR;
@@ -970,7 +968,7 @@ pub(crate) mod tests {
             .into_iter()
             .flat_map(|language| [false, true].map(|hint| Marker::Listens { language, level: 80, hint }));
         let writes = [false, true].map(|then| Marker::Writes { then });
-        [Marker::Opens, Marker::BatteryEmpty].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
+        [Marker::Opens].into_iter().chain(writes).chain(listens).chain(whys.map(Marker::Says))
     }
 
     /// As it shows at a level of 90.
