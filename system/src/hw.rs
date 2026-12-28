@@ -22,6 +22,7 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    ffi::CString,
     fmt,
     fs::File,
     os::fd::OwnedFd,
@@ -116,7 +117,7 @@ pub async fn start(
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
     let links = AsyncFd::with_interest(link::listen(None, link::GROUP)?, Interest::READABLE)?;
-    load_modules().await;
+    load_modules(cmdline.clone()).await;
     // After the drivers: the kernel sets the clock from the board's own as that appears.
     clock::start();
     tokio::spawn(clock::run(bus.clone()));
@@ -350,15 +351,16 @@ fn trial_deadline(args: &BootArgs, slot: Option<Slot>, now: Instant) -> Option<I
 
 /// Loads the modules `/lib/modules/order` names, in its order. They are the only
 /// ones in the image, and nothing a device sends picks one.
-async fn load_modules() {
-    let loaded = task::spawn_blocking(|| {
+async fn load_modules(cmdline: String) {
+    let loaded = task::spawn_blocking(move || {
         let order = match std::fs::read_to_string("/lib/modules/order") {
             Ok(order) => order,
             Err(e) => return warn!("No modules: /lib/modules/order: {e}"),
         };
         for name in order.lines() {
             let module = File::open(format!("/lib/modules/{name}.ko"));
-            match module.and_then(|ko| Ok(system::finit_module(ko, c"", 0)?)) {
+            let parameters = module_parameters(&cmdline, name);
+            match module.and_then(|ko| Ok(system::finit_module(ko, &parameters, 0)?)) {
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
                     warn!("Failed loading {name}: {e}")
                 }
@@ -369,6 +371,19 @@ async fn load_modules() {
     if let Err(e) = loaded.await {
         warn!("Loading modules failed: {e}");
     }
+}
+
+/// The parameters that the kernel command line gives the module `name`: each word
+/// `<name>.<parameter>`, in which `-` and `_` are the same, less the name.
+fn module_parameters(cmdline: &str, name: &str) -> CString {
+    let underscored = |name: &str| name.replace('-', "_");
+    let of_module = |word: &str| {
+        let (module, parameter) = word.split_once('.')?;
+        (underscored(module) == underscored(name)).then(|| parameter.to_owned())
+    };
+    let parameters: Vec<_> = cmdline.split_ascii_whitespace().filter_map(of_module).collect();
+    // The kernel gives a command line without a NUL.
+    CString::new(parameters.join(" ")).unwrap_or_default()
 }
 
 /// What the companion's task is told of the board's MCU.
@@ -995,9 +1010,25 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 mod tests {
     use super::{
         AsyncFd, BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL,
-        link, memory_limit, recv, storage::GPT_READ_LIMIT, trial_deadline,
+        link, memory_limit, module_parameters, recv, storage::GPT_READ_LIMIT, trial_deadline,
     };
     use rustix::net::{SendFlags, netlink::SocketAddrNetlink, sendto, sockopt};
+
+    /// A module gets the words that name it, whichever way it is spelled, and no other's.
+    #[test]
+    fn a_module_gets_its_parameters_of_the_command_line() {
+        let cmdline =
+            "quiet drm_kms_helper.fbdev_emulation=0 drm.debug=1 usb-storage.quirks=a:b:u usb_storage.delay_use=0 x.\n";
+        for (name, parameters) in [
+            ("drm_kms_helper", c"fbdev_emulation=0"),
+            ("drm", c"debug=1"),
+            ("usb_storage", c"quirks=a:b:u delay_use=0"),
+            ("usb-storage", c"quirks=a:b:u delay_use=0"),
+            ("quiet", c""),
+        ] {
+            assert_eq!(module_parameters(cmdline, name).as_c_str(), parameters, "{name}");
+        }
+    }
 
     /// The kernel answers a request about an interface as it tells of a change: more answers than
     /// the socket has room for are lost, which is told, and those before them are not.
