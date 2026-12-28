@@ -357,7 +357,7 @@ impl Pulls {
 pub enum Typed {
     /// This key, or a `repeat` of it.
     Key { key: Key, repeat: bool },
-    /// What has the user heard in this language, or mutes that.
+    /// What has the user heard in this language, or mutes that; in English it mutes whatever is heard.
     Speak(Language),
     /// What opens the shell's own menu, or closes it.
     Menu,
@@ -1029,8 +1029,8 @@ impl Views {
         self.press(ahead, key == Key::Escape, repeat, |faced| Input::Key { key, faced, repeat });
     }
 
-    /// Has the user heard from now on where a key would go, in this `language`; or if they are already,
-    /// mutes it, for all fields. While the menu is open it works the switch there.
+    /// Has the user heard from now on where a key would go, in this `language`; or if they are already, mutes
+    /// it, as [`Typed::Speak`] says, for all fields. While the menu is open it works the switch there.
     fn speak(&mut self, ahead: usize, language: Language) {
         if self.open_menu().is_some() {
             if self.voice.can_hear() {
@@ -1542,7 +1542,7 @@ impl Viewer {
             let speech = self.speaks.is_some() || self.is_to_listen() || tells || self.keeps.is_some();
             let speech = speech.then(|| Instant::now() + READS);
             self.sent.take_if(|(sequence, _)| client.acknowledged() >= *sequence);
-            if self.shown.as_ref().is_some_and(|shown| shown.view.has_system()) {
+            if self.shown.as_ref().is_some_and(|shown| shown.view.system().is_some()) {
                 (self.lacks, self.had_place) = (None, true);
             }
             let sign = self.sign_at();
@@ -2255,11 +2255,12 @@ impl Viewer {
 
     /// Has the user heard from `now` on in the field with the focus, in this `language`, or mutes it if they
     /// are already, or if nothing hears: they may mean either, and the next process is not to take it for less.
+    /// English mutes any language, as the marker says of Ctrl+Space.
     fn speak(&mut self, language: Language, now: Instant) {
-        let picked = self.is_picked() && self.voice.language() == language;
+        let mutes = self.is_picked() && [Language::ENGLISH, self.voice.language()].contains(&language);
         // One that is to close and has not still looks open to them.
-        let closes = picked && self.speaks.as_ref().is_some_and(Dictation::finish_again);
-        let listens = closes || picked && self.voice.may_listen();
+        let closes = mutes && self.speaks.as_ref().is_some_and(Dictation::finish_again);
+        let listens = closes || mutes && self.voice.may_listen();
         if !self.voice.can_hear() {
             self.voice.mute(true);
             self.voice.says(Why::Muted, now);
@@ -2268,7 +2269,9 @@ impl Viewer {
             let secret = self.shown.as_ref().is_some_and(secret);
             self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
         } else {
-            self.voice.speak_in(language);
+            if !listens {
+                self.voice.speak_in(language);
+            }
             self.voice.mute(listens);
             self.pick(now);
             self.keep_listening(now);
@@ -2719,7 +2722,7 @@ impl Viewer {
             Ok(Some(sequence)) => {
                 self.sent.get_or_insert((sequence, Instant::now()));
                 if panels::opens_main_menu(&event) {
-                    let had_place = mem::take(&mut self.had_place) || shown.view.has_system();
+                    let had_place = mem::take(&mut self.had_place) || shown.view.system().is_some();
                     self.lacks = self.lacks.or_else(|| (!had_place).then(Instant::now));
                 }
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -2796,13 +2799,16 @@ impl Viewer {
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
                 let room = match self.menu {
                     Some((_, spot)) => Some(spot).filter(|spot| spot.room.is_some()),
-                    None => view.room().map(|room| Spot { stand: place, size: self.size, room: Some(room) }),
+                    None => view.room().map(|room| {
+                        let tab = view.system();
+                        Spot { stand: place, size: self.size, room: Some(room), tab }
+                    }),
                 };
-                // All of the room is the menu's, also where nothing stands in it.
-                if self.menu.is_some()
-                    && let Some((first, all)) = levels.first_mut().zip(room.and_then(|spot| spot.room))
-                {
-                    first.surfaces.insert(0, (all, layout.height));
+                // All of the room is the menu's, also where nothing stands in it, and so is its tab while that shows.
+                if let Some(((menu, spot), first)) = self.menu.as_ref().zip(levels.first_mut()) {
+                    let tab = spot.tab.filter(|_| !menu.is_alone());
+                    let all = spot.room.into_iter().chain(tab).map(|rect| (rect, layout.height));
+                    first.surfaces.splice(0..0, all);
                 }
                 Shown {
                     levels: levels.into(),
@@ -6800,8 +6806,8 @@ pub(crate) mod tests {
     }
 
     /// Where an app's main menu has tabs, the shell's own opens inside of it, in place of the page and at the same
-    /// depth, whatever another app has open. An Escape there leads back to the page, and a select beside it is for the
-    /// app too. It has a card of its own once the app has no more room for it.
+    /// depth, whatever another app has open. A select on its tab does nothing then. An Escape there leads back to the
+    /// page, and a select beside it is for the app too. It has a card of its own once the app has no more room for it.
     #[test]
     fn the_menu_opens_inside_of_an_apps() {
         let mut views = Views::default();
@@ -6817,7 +6823,9 @@ pub(crate) mod tests {
         let wait = |views: &mut Views, done: &dyn Fn(&Views, &Shown) -> bool| {
             let since = Instant::now();
             loop {
+                // As at each frame.
                 views.gaze_menu(1, None);
+                views.gaze(1, None);
                 for server in servers.borrow_mut().iter_mut() {
                     assert_eq!(server.turn().unwrap(), ControlFlow::Continue(()));
                 }
@@ -6850,6 +6858,15 @@ pub(crate) mod tests {
             let [(room, height), (over, its_height)] =
                 [&menu, &shown].map(|shown| shown.levels.last().unwrap().surfaces[0]);
             assert!(height == its_height && (0..2).all(|n| over[0][n] < room[0][n] && room[1][n] < over[1][n]));
+            // A select on its tab is for it, and does nothing; one on the tab above is for the app.
+            let [right, bottom] = over[1];
+            let [tab, above] = [40.0, 130.0].map(|up| [right - 40.0, bottom - up]);
+            assert!(menu.is_on(tab) && !menu.is_on(above));
+            assert!(views.select_menu(Some(tab.into()), None));
+            wait(views, &|views, _| views.menu.as_ref().unwrap().view.shared.waiting.load(Ordering::Relaxed) == 0);
+            assert!(views.open_menu().is_some() && is_inside(views));
+            // The app's focus is on it, but doesn't show, as the keys are for the menu.
+            wait(views, &|_, shown| shown.levels.last().unwrap().rising.is_empty());
         };
         let closes: [&dyn Fn(&mut Views); 2] =
             [&|views| views.key(1, Key::Escape, false), &|views| assert!(!views.select_menu(None, None))];
@@ -7831,6 +7848,52 @@ pub(crate) mod tests {
         hears(&mut steps, &ear, Heard::Ended(Ok(())));
         assert_eq!((marker(&steps), steps.viewer.speaks.is_none()), (None, true));
         assert!(ear.is_asked_nothing());
+    }
+
+    /// Ctrl+Space mutes whatever is heard, as the marker says, or is about to be; muted, it has English heard.
+    /// With Shift it goes on in Spanish, and mutes only that.
+    #[test]
+    fn ctrl_space_mutes_any_language() {
+        let speak = |two: &mut Two, shift| two.views.typed(0, Typed::speak(shift));
+        for (shift, language) in [(false, Language::ENGLISH), (true, Language::SPANISH)] {
+            for opens in [true, false] {
+                let (mut two, mut ear) = heard_so_far("Water the");
+                let shows =
+                    |two: &mut Two, marker| two.until(|two, _| two.views.marker(Instant::now()) == Some(marker));
+                let closes = |ear: &mut Ear| {
+                    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+                    ear.hears(Heard::Closed);
+                };
+                speak(&mut two, false);
+                closes(&mut ear);
+                // Before it listens again, and after it was muted once more.
+                for _ in 0..2 {
+                    shows(&mut two, Marker::Writes { then: false });
+                    speak(&mut two, shift);
+                    shows(&mut two, Marker::Writes { then: true });
+                    speak(&mut two, false);
+                }
+                shows(&mut two, Marker::Writes { then: false });
+                speak(&mut two, shift);
+                ear.hears(Heard::Ended(Ok(())));
+                assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: heard, .. }) if heard == language));
+                shows(&mut two, Marker::Opens);
+                if !opens {
+                    ear.hears(Heard::Level(90));
+                    shows(&mut two, Marker::Listens { language, level: 80, hint: true });
+                }
+                speak(&mut two, false);
+                closes(&mut ear);
+                ear.hears(Heard::Ended(Ok(())));
+                two.until(|two, _| two.views.marker(Instant::now()).is_none());
+                speak(&mut two, false);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Listen { language: Language::ENGLISH, .. })));
+                speak(&mut two, true);
+                assert!(matches!(ear.asked(), Ok(ToVoice::Next { language: Language::SPANISH, .. })));
+                speak(&mut two, true);
+                closes(&mut ear);
+            }
+        }
     }
 
     /// If the field asks for something else as the user speaks in it, what they say goes nowhere, and the
