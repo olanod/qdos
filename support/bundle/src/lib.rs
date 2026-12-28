@@ -296,7 +296,7 @@ pub fn check_image(bundle: &mut impl Read, manifest: &Manifest, slot_size: u64) 
 }
 
 /// Writes the image of `manifest`, the next `image_len` bytes of `bundle`, to `slot`,
-/// in the order of "Writing a slot": the length checked against the slot; the slot's
+/// in this order: the length checked against the slot; the slot's
 /// first block wiped and synced; the rest of the image written, hashed on the way, and
 /// synced; the hash compared; the written range read back and its hash compared; the
 /// first block written and synced. What follows the image in `bundle` is not read: a
