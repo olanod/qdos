@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod keymap;
 pub mod logo;
 mod menu;
+mod mic_log;
 mod on_screen;
 mod pad;
 mod pills;
