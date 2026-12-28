@@ -698,7 +698,10 @@ mod tests {
         for gone in [Errno::NODEV, Errno::SHUTDOWN, Errno::NOENT, Errno::ACCESS] {
             assert_eq!(there::<()>("1-1", "read", Err(gone.into())).unwrap(), None, "{gone}");
         }
-        assert!(there::<()>("1-1", "read", Err(Errno::PROTO.into())).is_err());
+        // After a reset another driver may have them. Nobody gives them anew then, but the next start gets them.
+        for failed in [Errno::BUSY, Errno::PROTO] {
+            assert!(there::<()>("1-1", "read", Err(failed.into())).is_err(), "{failed}");
+        }
     }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.
