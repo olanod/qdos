@@ -315,8 +315,12 @@ impl Display {
     /// of it shows or is read there any more. The world its frames showed is not its own, and stays.
     pub fn close(self, gpu: &Gpu) -> Result<OwnedFd> {
         let Display { lease, crtc: (crtc, _), apart, buffers, blob, .. } = self;
-        rusty_drm::commit(&lease, rusty_drm::ALLOW_MODESET, &released(&lease, crtc)?)
-            .map_err(failed("turning the display off"))?;
+        let (planes, rest) = released(&lease, crtc)?;
+        // One after the other: the planes are off from the next frame on, which the kernel waits for only while the
+        // display is on. Else its engine may go on to read what is freed here, and its faults stop the system.
+        for changes in [planes, rest] {
+            rusty_drm::commit(&lease, rusty_drm::ALLOW_MODESET, &changes).map_err(failed("turning the display off"))?;
+        }
         // The last frames were shown by then: what the lease says of them isn't of the next display's.
         while poll(&mut [PollFd::new(&lease, PollFlags::IN)], Some(&Timespec::default()))? > 0 {
             rustix::io::read(&lease, &mut [0; 256])?;
@@ -447,23 +451,26 @@ fn framebuffer(lease: &OwnedFd, width: u32, height: u32) -> Result<(Dumb, u32)> 
     Ok((dumb, fb))
 }
 
-/// The changes that turn `crtc` off and take all off it. A connector left on it would keep its encoder, and the
-/// kernel then refuses another connector that needs the same one.
-fn released(lease: &OwnedFd, crtc: u32) -> Result<Vec<Change>> {
+/// The changes that take the planes off `crtc`, and those that then turn it off, with its connectors. One left on it
+/// would keep its encoder, and the kernel then refuses another connector that needs the same one.
+fn released(lease: &OwnedFd, crtc: u32) -> Result<(Vec<Change>, Vec<Change>)> {
     let properties = |id| rusty_drm::properties(lease, id).map_err(failed("listing properties"));
-    let connectors = rusty_drm::resources(lease).map_err(failed("listing the lease's connectors"))?.connectors;
-    let planes = rusty_drm::planes(lease).map_err(failed("listing the lease's planes"))?;
     let at_crtc = properties(crtc)?;
-    let mut changes = vec![set(crtc, &at_crtc, "ACTIVE", 0)?, set(crtc, &at_crtc, "MODE_ID", 0)?];
-    for object in connectors.into_iter().chain(planes) {
-        let at_object = properties(object)?;
-        if find(&at_object, "CRTC_ID")?.value == u64::from(crtc) {
-            changes.push(set(object, &at_object, "CRTC_ID", 0)?);
-            // A connector has none.
-            changes.extend(set(object, &at_object, "FB_ID", 0).ok());
+    let mut planes = Vec::new();
+    let mut rest = vec![set(crtc, &at_crtc, "ACTIVE", 0)?, set(crtc, &at_crtc, "MODE_ID", 0)?];
+    for plane in rusty_drm::planes(lease).map_err(failed("listing the lease's planes"))? {
+        let at_plane = properties(plane)?;
+        if find(&at_plane, "CRTC_ID")?.value == u64::from(crtc) {
+            planes.extend([set(plane, &at_plane, "CRTC_ID", 0)?, set(plane, &at_plane, "FB_ID", 0)?]);
         }
     }
-    Ok(changes)
+    for connector in rusty_drm::resources(lease).map_err(failed("listing the lease's connectors"))?.connectors {
+        let at_connector = properties(connector)?;
+        if find(&at_connector, "CRTC_ID")?.value == u64::from(crtc) {
+            rest.push(set(connector, &at_connector, "CRTC_ID", 0)?);
+        }
+    }
+    Ok((planes, rest))
 }
 
 /// Frees `dumb`, a buffer of `lease`, and its framebuffer `fb`.
