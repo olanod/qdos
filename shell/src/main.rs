@@ -373,11 +373,11 @@ fn run(connection: OwnedFd) -> Result<End> {
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
                     Screen::Waiting { look, .. } => *look = Look::Now,
                     // The shell often finds its display before the system tells of it: word
-                    // that it prefers a mode of the size shown is taken for that, not a change.
+                    // that it prefers a mode of the size shown, or none known yet, is no change.
                     Screen::Shown { display, .. }
                         if display.connector == info.name
                             && info.connected
-                            && info.preferred_mode.as_deref().is_some_and(|mode| display.in_mode(mode)) => {}
+                            && info.preferred_mode.as_deref().is_none_or(|mode| display.in_mode(mode)) => {}
                     Screen::Shown { display, .. } if display.connector == info.name && info.connected => {
                         return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
                     }
