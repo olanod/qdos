@@ -137,131 +137,69 @@ but the most that they let through is more than the A7Z's GPU can draw smoothly.
 On the glasses there is a world only if their display can lay the panels over it by itself, as on
 the A7Z with the driver that we build. Else the log says why there is none.
 
-- **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
-  and each key goes to the view's thread on the panel the head faces, which moves
-  the focus or presses what it is on. The key model, simpler than that of S4's own
-  client, is in [keys.rs](../support/panels/src/keys.rs), and what
-  pressing a part of a widget does is in the widget's own file
-  ([press.rs](../support/panels/src/press.rs)). When the app switches off or takes away what has
-  the focus, nothing has it, and Tab and the arrows go on from that place. A dialog that
-  closes gives the focus back, but not if what is under it says anything else by then. A value the user
-  gives, as by turning a switch, shows at once, until the app answers with its own, and so does
-  what is typed in a field, which is never logged. The line of a splitter has a grip: a
-  press there takes the line, which alone goes with the look, by twentieths of the room,
-  over a page that stays as it is, and the next press sets it, wherever it is. Then the app
-  is told, once, and the page laid out again. With the keys, Enter takes and sets it, and the
-  arrows move it. It goes back by a press beside the panel, Escape, Tab, a dialog that comes,
-  or once its view, its app or the glasses go ([hand.rs](../support/panels/src/hand.rs)).
-  While the user types, the keys stay with that view, wherever the head turns, until
-  Escape, a select elsewhere, or Enter, which in a field of several lines begins one
-  instead, or until Tab goes on from a field to what is none; then they are for the panel
-  the head faces again
-  ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
-  Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
-  select, or an Escape, which does nothing else then; and the line above the view ahead
-  says so. Lost is one that comes with no view there or before its first layout, once the
-  field typed in has gone, with no room for it, or with the head turned from the last
-  view before that took all it was given, unless the user types there
-  ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
-  focus only once the gaze or Tab puts it there. If the glasses' button began the typing
-  and there is no keyboard, the shell shows keys of its own by the field, in front of the
-  view ([pad.rs](../shell/src/pad.rs)). As the head turns they come to meet the look, moved
-  by each frame, and what is pressed is the key nearest to it. Over them are common words
-  that complete the one typed, but never in a password
-  ([words.rs](../shell/src/words.rs)). The list is Android's, under Apache 2.0: the image
-  carries its notice at `/usr/share/licenses/shell/NOTICE.txt`, and whoever ships the
-  window ships it too ([NOTICE.txt](../shell/words/NOTICE.txt)). A scroll with
-  more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do, each to a whole row where it can. It is on a strip of two lines, all of
-  which takes the press, and what is in the scroll fades out before that. A scroll across
-  has them at its sides, ← and → go along it, and it glides. Cards
-  side by side in one, each a little narrower than it, are its pages: the next peeks from its side,
-  dimmed, and all of that is one target which brings it whole. Of a long
-  collection the app sends the part it is told shows, with some around it, and bars show where
-  the rest will be. An app may have a scroll follow its
-  end, or its start: it stays there as more comes, until the user scrolls away, and again
-  once it is back ([scroll.rs](../support/panels/src/view/scroll.rs)). A pill at a side is
-  over what shows there, and fades away 0.7 s after the user last looked at its scroll or
-  near it, unless they go by the keys there, and starts to come back as soon as they look
-  there again; it shows for 0.7 s too as a key scrolls from elsewhere. The select at one
-  that is not there yet presses nothing, nor does one more at the place of a pill that
-  brought its scroll to the end, unless the user looked elsewhere on that panel since
-  ([pills.rs](../shell/src/pills.rs)). The gaze, the point of that panel under the
-  reticle while glasses track the head, goes to the view too: once it comes on a target anew and
-  rests there 150 ms, it moves the focus there. It presses only by the glasses' select, and
-  only a target it is on; while a menu is open, a press out of it only closes it. Held still, it never
-  takes the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
-- **Menu:** the shell has a menu of its own for what is the system's ([menu.rs](../shell/src/menu.rs)), whatever app
-  is open or fails. Its sign is up left, beside the panel ahead, over all that apps show. The glasses' select on it
-  opens the menu, as does Meta+S; either closes it again, as do Escape and a press beside it, and until then every
-  key and select is for the menu. There the user joins a Wi-Fi network, sets how loud each sound card is or mutes
-  them all, mutes the microphone, sees how the battery is ("The battery"), if there is one, and restarts the device or
-  switches it off, which take a second press. A keyboard's
-  or a headset's keys for the sound set the glasses' card, or else the first, also while the menu is closed. An app
-  can draw a page that looks the same. So while a password is typed in the menu nothing else shows, and Meta+S tells:
-  it closes the real one, and opens it over a false one. A window has no such menu, as its desktop has all that.
-  An app that may have a world can give the menu a place in its own main menu
-  ([panel.rs](../support/s4-conduit/src/panel.rs)): a tile with the sign and a word, or a tab
-  at the edge of that menu with the sign alone, which the shell draws. A press on the tile opens the shell's menu before
-  the app's; one on the tab opens it inside of that, in the place of the app's page, beside the tabs: another tab closes
-  it, an Escape goes back to the page, and a press beside closes both. If the app takes that away, moves it or
-  has too little room there, the menu has its usual place again. While a password is typed it shows there alone, with
-  an edge of its own, and Meta+S always opens the real one. The app is told of neither. While the panel ahead shows the
-  button that its app says opens its main menu, the shell's own sign is not there, unless the battery is nearly
-  empty. It is back once the app ends or hasn't answered the user for 2 s, or if the button was pressed and no such
-  place shows 2 s later, until one does; the first press after a place showed doesn't count, as it may close the app's menu. The button gets a
-  dot once there was no Wi-Fi for 15 s, the sound is muted or the battery low, until the user opens the shell's menu.
-- **Dictation:** a text field that the user picks, by a press, a click or a key, listens
-  until they leave it or mute it, over any pauses; a field that the app puts them in doesn't,
-  nor one for a password or a number. Ctrl+Space mutes it, for all fields until the shell starts again, and
-  has it listen again; Ctrl+Shift+Space does so in Spanish instead of English. The words
-  so far show in the field, and at a pause the app is told of the whole sentence at once
-  ([typing.rs](../support/panels/src/typing.rs)); Ctrl+Z takes the last one back. What the user
-  types meanwhile goes in after what they said by then. A press that sends the text or leaves
-  the field, as Enter, Tab or a button, closes the microphone and waits until their last words
-  are in, but 3 s at most; Escape drops those ([views.rs](../shell/src/views.rs)). With the
-  glasses alone, the keys on the panel have one to speak, where the system can hear and not
-  in such a field. It shows how loud the user is, and mutes. One beside it changes the language,
-  which stays so for all fields. While they can't speak, as nothing hears any more, these keys
-  keep their place, and mute it, as Ctrl+Space does then: the marker says so. Another takes the text back while there
-  is any ([pad.rs](../shell/src/pad.rs)). A process of its own hears, and only that has the
-  microphone. From the ask on, until that process says it is closed, the shell shows a marker
-  over all else, which also says so for some seconds if the listening ends by anything but the
-  user. If the process doesn't say so within 2 s of being asked to close it, it hangs: the shell lets go of
-  it, and the marker says that it is being stopped. The system does that, or in a window the window: an app
-  that has the microphone is killed as soon as a conduit of its own ends, so also if the shell crashes
-  ([connection.rs](../system/src/app/connection.rs)). Two can't be caught: one that says it closed the
-  microphone, keeps it open and tells no more how loud it is, and one that is stuck in the kernel, which no
-  signal ends. Where the marker can't be seen, with the display gone,
-  or the window hidden or not in front, nothing listens; the field does again once it can
-  ([voice.rs](../shell/src/voice.rs)). If the process that hears ends, no field listens
-  to the next one until the user picks it anew, and a mute holds. No app is told that the user speaks, and
-  nothing said is logged. In a window the same process hears, if the window's `Settings` name it. It is
-  started with `desktop` then, and takes the microphone that the user chose for their desktop from its
-  sound server, PulseAudio or PipeWire
-  ([pulse](../support/pulse/src/lib.rs)). It is not one of the window's apps: the window neither
-  waits for it nor fails with it.
-- **Speech:** an app that may speak has a text said by `s4_conduit::say`, in one of five voices, and hears
-  as its sound begins, and then whether it was spoken, cut or refused
-  ([say.rs](../support/s4-conduit/src/say.rs)). These are calls of S4's to the shell, which has a process of
-  its own say it, [`speaker`](../speaker/src/process.rs), one text at a time. It needs no press: an app may greet
-  the user as it starts. A text is said only while the app's panel is the one before them; until it is, and
-  something is there to speak, it waits up to 10 seconds, and is then refused. Any press cuts what is said, but
-  for one in the shell's menu, as does a newer text, and the user's turn to another panel or window; but none cuts
-  a text that still waits.
-  Speech and the microphone take turns, which [voice.rs](../shell/src/voice.rs) sees to: from the ask for
-  the microphone until that is closed, or the process that hears let go of, every text is refused; and a
-  field that is to listen cuts what is said, waits until the process says that it is over, and 400 ms more
-  for what the speakers still hold, and only then has the microphone opened. No app gets a word in meanwhile, and the marker says to wait. If
-  the process ends or hangs, dictation goes on without it, and the shell lets go of one that hangs. It ends once it sees
-  that, and the system starts it afresh, with another conduit; in a window nothing speaks then until it is
-  opened anew. In a window the `Settings` name the process, and the app that may speak. On
-  the glasses that is an app with the grant `say`, and the process has the speakers' streams of the system,
-  the glasses' first. Once they go the text is cut, and each is refused until there are others.
-  An app can have the sound of a short text made ahead by `s4_conduit::keep_sound`:
-  the process has it in memory, on a device also in its folder (the grant `keep`), found by a hash of app, text,
-  voice and model ([kept.rs](../speaker/src/kept.rs)).
-  On a device it says only what is kept, as it makes a sound three times slower than it is heard.
+### Looking and pressing
+
+The user looks at something by turning the head, and presses with the button of the glasses. A
+keyboard works as well: its keys go to the panel ahead, Tab and the arrows move the focus, and Enter
+presses.
+
+- **Looking never presses.** It moves the focus to what the small ring rests on. Under an open dialog
+  nothing can be pressed, and beside an open menu a press only closes it.
+- **While the user types,** the keys stay with that field, wherever the head turns. If a key is
+  lost, as when the field goes away meanwhile, the next ones go to no view until the user presses
+  something or Escape. So the rest of a password can't end up in another app's field.
+- **Without a keyboard** the shell shows keys of its own by the field, with words that complete the
+  one typed, but not in a password. It learns nothing from what is typed, and never logs it.
+- **A long page** has a pill to press at the edge that has more.
+
+The rules are in [views.rs](../shell/src/views.rs) and [keys.rs](../support/panels/src/keys.rs).
+
+### The menu
+
+What is the system's is in a menu of the shell's own, whatever app is open or fails. Its sign is up
+left, beside the panel ahead, and Meta+S opens it too. There the user joins a Wi-Fi network, sets
+how loud it is, mutes the microphone, sees how the battery is, and restarts the device or switches
+it off, which take a second press.
+
+An app that may have a world can give the menu a place inside its own main menu. Then the sign isn't
+at its usual place, but it is back if the app ends, doesn't answer for 2 s, or doesn't show the
+menu's place.
+
+An app can draw a page that looks the same. So while a password is typed in the menu nothing else
+shows, and Meta+S tells: it closes the real menu, and opens the real one over a false one. With the
+glasses' button alone there is no such test yet.
+
+### Dictation
+
+A text field that the user picks listens until they leave it or mute it. The words show as they are
+spoken, and the app gets each sentence at a pause. Ctrl+Z takes the last one back. A field that the
+app picks doesn't listen, nor does one for a password or a number.
+
+Ctrl+Space listens in English and Ctrl+Shift+Space in Spanish. The key of the language that is being
+heard mutes; the other one changes the language and goes on listening. Muting holds for all fields,
+until the user has one listen again or the shell starts anew. The keys on the screen can mute,
+change the language and take a sentence back too.
+
+- **All is done on the device,** by the app `voice`, which alone has the microphone. Nothing that is
+  said is logged, and no app is told that the user speaks: it gets only the text of its own field.
+- **A marker shows over all else** for as long as the microphone may be open, until `voice` says
+  that it is closed. Where the marker can't be seen, nothing listens.
+- **If `voice` hangs,** the shell lets go of it, and the system kills it. It does so too if the
+  shell ends.
+- **Two cases can't be caught:** a `voice` that says that it closed the microphone but keeps it
+  open, and one that is stuck in the kernel, which nothing can end.
+
+### Speech
+
+An app with the grant `say` can have a text said, in one of five voices, by the app `speaker`
+([say.rs](../support/s4-conduit/src/say.rs)). It needs no press of the user's for that. A text is
+said only while the app's panel is ahead, and is refused if it isn't within 10 s, which the app is
+told. A press, a newer text, or a turn to another panel cuts it short. The microphone goes first:
+while it is open every text is refused, and it opens only once all is silent.
+
+The A7Z makes speech three times slower than it is heard. So on a device a text is said only if the
+app has had its sound made ahead.
+
 - **Cores:** where some are faster than others, the shell's frames keep to a fast one, what hears the
   user to another, and the sound of a text is made on a slow one: at full speed it makes frames late from
   any other. Other apps, the system and the drivers may still run on each ([cores](../support/cores/src/lib.rs)).
