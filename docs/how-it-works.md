@@ -702,72 +702,49 @@ The development loop (`just run`, `just smoke`) boots the kernel directly with o
 
 ## The boot state
 
-The state is three variables: `slot` (the committed slot), `next` (the slot to boot
-next; it differs from `slot` only while a trial is pending) and `seq`, a hex counter.
-Each copy is a U-Boot environment blob: a CRC-32, then `key=value` entries, padded to
-4 KiB, which the script reads with one `env import -c`. Readers take the valid copy
-with the higher `seq`; writers overwrite the other copy with `seq + 1`, so a torn
-write loses that one change. `support/bootstate` owns the format.
-
-An update makes three writes:
+An image has two slots, A and B, each with a whole system. Two values say which one starts:
+`slot`, the committed one, and `next`, the one to start next. They differ only while an update waits
+for its trial: a start of a slot that is not committed yet. An update makes three writes:
 
 | Step | Who | Write |
 |---|---|---|
-| arm | the updater, once the inactive slot is written and checked | `next` = the other slot |
-| consume | `boot.scr`, when `next` ≠ `slot` | `next` = `slot`, then it boots the trial slot with `qd.trial` |
-| commit | the system process, in the trial slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
+| arm | the system, once the other slot is written and checked | `next` = the other slot |
+| consume | `boot.scr`, before it starts that slot | `next` = `slot` |
+| commit | the system in the new slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
 
-A normal boot finds `next` = `slot`, boots it and writes nothing. A boot is a trial
-whenever the running slot is not the committed one: a consumed trial, a fallback
-because the committed slot did not load, or lost state (no valid copy: the script
-tries A, then B, with `qd.state=lost`, and the commit writes a fresh state).
+Each time it is armed, a slot gets one attempt: if it doesn't commit, the next boot is the old one's.
+U-Boot tells the system that it is a trial by `qd.trial` on the kernel's command line. A normal boot
+writes nothing.
+
+The state is kept twice, with a counter that tells which copy is newer. Each write goes to the older
+copy, so one that is cut short loses that change and no more. If the committed slot doesn't load,
+U-Boot starts the other; if both copies are damaged, the state is lost, and it tries A, then B. The
+slot that comes up then is committed once it is healthy. The format is in
+[support/bootstate](../support/bootstate/src/lib.rs).
 
 ## Updates
 
-An update bundle is one file, read from the start of a disk:
+An update is one file, a bundle: a signed manifest, which names the board and a version, and the
+image of a slot ([support/bundle](../support/bundle/src/lib.rs)). `qdboot` makes it
+([qdboot/README.md](../qdboot/README.md)), and `just stick` writes it to the start of a USB stick or
+a card, over what was there. The system looks there on every disk but its own, as it appears.
 
-| Bytes | Content |
-|---|---|
-| 8 | the tag `QDSLOT02` |
-| 2 | the manifest's length, at most 1024 |
-| n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
-| 29792 | an SLH-DSA-SHA2-256s (FIPS 205) signature over the tag and the manifest |
-| the rest | the slot image: the slot partition up to its last used block |
-
-- Before the signature holds, the reader (`support/bundle`) looks at nothing but the
-  10-byte header. Then the manifest must decode with no byte left over, name the
-  image's board, and give a length of whole blocks that fits the slot. The key and
-  the board are `/etc/qdos/bundle.pub` and `/etc/qdos/board` in the initrd; an image
-  built without a key takes no updates. Any validly signed version is taken.
-- **Where bundles come from:** any whole disk other than the root's that starts with
-  the tag, such as a USB stick or an SD card in a reader. Disks are looked at when
-  they appear and once the root is mounted. The kernel is asked to check removable
-  disks for media every 2 s, so a card put into an attached reader is seen too.
-- **Writing a slot:** only the slot that is not running, and only while the running
-  slot is the committed one; during a trial bundles are ignored. The updater first
-  reads the image on the drive and compares its hash, writing nothing, so a bad copy,
-  such as a stick pulled out in the middle of its write, is skipped. Then it wipes
-  the slot's first block and syncs, writes the rest while hashing it, compares the
-  hash, reads the slot back and compares again, and writes the first block last. The
-  read-back goes through the page cache, which still holds what was written, so it
-  catches little more than a write that went elsewhere, not a bad medium. With its
-  first block last, a slot cut short has no filesystem and U-Boot does not load it.
-  Then it arms the slot, and the next boot, whenever it comes, tries it.
-- **The record**, `/qdos/update/record`, is replaced whole on every change: what each
-  slot holds, the pending install with the `seq` of its arm, and the last 8 failed
-  bundles: those whose image does not fit the slot, and those whose trials gave up.
-  Every copy of a bundle has its id, so a bad copy or a write that went wrong does
-  not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
-  trial that ran and did not commit (switched off, a panic, a failure, an essential
-  app that failed or was not ready) has its slot's
-  hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
-  A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
-  The slot's hash is checked for that, as a card written anew keeps the record but not the
-  slots.
-  A boot that fell back from the other slot forgets what that slot held, so the
-  bundle on a stick left in is offered again.
-- **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`
-  (committed) and `keys/dev.key` (kept out of git).
+- **What it takes:** a bundle for its board, signed with the key whose public half is in the image.
+  Until the signature holds, it makes sense of nothing but a header of 10 bytes. Any signed version
+  counts, also an older one. An image built without a key takes no updates.
+- **How it is installed:** into the slot that isn't running. A bundle that comes during a trial is
+  ignored, until its disk is plugged in again or the next boot. The bundle is read through and
+  checked before anything is written, so a bad copy does no harm. The slot's first block goes last:
+  without it U-Boot finds nothing to start in a slot that was cut short. What was written is read
+  back, but from memory, so a bad card isn't noticed. Then the slot is armed, and the next boot
+  tries it, whenever that is.
+- **If a trial doesn't commit,** the old slot is back at the next boot, and the update is armed
+  again, for three trials in all. Then it counts as failed and is skipped. A stick that is left in
+  installs its bundle once.
+- **What was done** is written down in `/qdos/update/record`: what each slot holds, what is under
+  way, and what failed. The rules are in [record.rs](../system/src/hw/update/record.rs).
+- **Keys:** `qdboot keygen` makes a pair. The one for development is `keys/dev.pub`, and
+  `keys/dev.key`, which is not in git.
 
 ## Health and the watchdog
 
@@ -953,35 +930,25 @@ or takes over 5 s, the look or the connection has failed. There are two:
 
 ## The companion
 
-- **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
-  `303a:1001`). A frame is a zero byte, the COBS encoding of `kind | body | CRC-32`
-  (at most 254 bytes) and a zero byte; bad frames, such as the ROM's boot text, are
-  skipped. The frozen part is the hello: `QDLK`, the version, the sender's random
-  session id, the one it last heard, and a 32-byte identity, for the MCU the SHA-256
-  espflash appends to the app image. Each side sends one every second, is up while
-  it holds a hello of its version that heard its session, and calls the peer silent
-  after 3 s without one.
-- **The companion process** starts when the board's tty appears, with the tty (raw)
-  and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
-  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
-  for anything else. It is started again after it ends, after 1 s and up to 32 s.
-- **Firmware updates:** the image carries the MCU's firmware
-  (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
-  that says another identity, or nothing for 10 s, is flashed. The system process
-  counts the flash on `/qdos/companion/record`, then hands the image over as a
-  read-only descriptor, never a path. With `support/esprom` the companion puts the
-  chip into the ROM's download mode through the DTR and RTS lines, turns the RTC
-  watchdog off, writes, checks the ROM's MD5 and resets the chip into its firmware.
-  `esprom` can send eight of the ROM's commands and no other: no eFuse write.
-- **Rollback:** each image gets two flashes. The carried image is kept as the last
-  good one (`/qdos/companion/good`) once the MCU says its identity. A carried
-  firmware that never comes up is followed by the last good one, with two flashes of
-  its own; then the MCU is left alone, with a warning. A failed MCU update does not
-  roll the SBC back. `/qdos/companion/manual` turns flashing off.
-- **The firmware** (`firmware/`, Rust on esp-hal and embassy) holds no update code:
-  the ROM, which cannot be erased, is the recovery path. Its RTC watchdog resets the
-  chip after 4 s and is fed every second, which leaves the flasher over a second.
+A small microcontroller (the MCU) with a screen can stand beside the board: the LilyGO T4-S3, over
+USB. So far the two only say hello to each other, and the system keeps the companion's firmware up
+to date. The system runs without it, too.
+
+- **The link:** each side says hello every second, and the companion's hello names its firmware. One
+  that is silent for 3 s counts as gone. The frames are in
+  [support/link](../support/link/src/lib.rs).
+- **The companion process** has the serial port and a socket to the system process, and nothing
+  else: no capabilities, no network, one process and 16 MiB of memory. If it says anything but its
+  few small messages it is killed, and it is started again whenever it ends.
+- **The companion's firmware** comes with the image. Once the running slot is committed, a companion
+  with another firmware, or one that says nothing for 10 s, is flashed through its chip's ROM. That
+  can't be erased, so it is the way back from a bad firmware, as long as that leaves the USB port
+  alone. The system counts the tries, and hands the companion process only a file to read. The code
+  that speaks to the ROM gives no way to burn one of the chip's fuses
+  ([support/esprom](../support/esprom/src/lib.rs)).
+- **If a firmware never comes up** in two flashes, the last good one is flashed again, twice at
+  the most. Then the companion is left alone, with a warning. The system isn't rolled back for that.
+  The file `/qdos/companion/manual` turns flashing off.
 
 ## Trust
 
