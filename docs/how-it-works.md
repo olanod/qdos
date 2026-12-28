@@ -1010,35 +1010,25 @@ or takes over 5 s, the look or the connection has failed. There are two:
 
 ## The companion
 
-- **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
-  `303a:1001`). A frame is a zero byte, the COBS encoding of `kind | body | CRC-32`
-  (at most 254 bytes) and a zero byte; bad frames, such as the ROM's boot text, are
-  skipped. The frozen part is the hello: `QDLK`, the version, the sender's random
-  session id, the one it last heard, and a 32-byte identity, for the MCU the SHA-256
-  espflash appends to the app image. Each side sends one every second, is up while
-  it holds a hello of its version that heard its session, and calls the peer silent
-  after 3 s without one.
-- **The companion process** starts when the board's tty appears, with the tty (raw)
-  and a socket to the system process and nothing else: uid 999, no capabilities,
-  `no_new_privs`, no network, a cgroup with `pids.max` 1 and 16 MiB of memory. It
-  reports small typed messages (hello, up, down, silent, a flash's progress) and is killed
-  for anything else. It is started again after it ends, after 1 s and up to 32 s.
-- **Firmware updates:** the image carries the MCU's firmware
-  (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
-  that says another identity, or nothing for 10 s, is flashed. The system process
-  counts the flash on `/qdos/companion/record`, then hands the image over as a
-  read-only descriptor, never a path. With `support/esprom` the companion puts the
-  chip into the ROM's download mode through the DTR and RTS lines, turns the RTC
-  watchdog off, writes, checks the ROM's MD5 and resets the chip into its firmware.
-  `esprom` can send eight of the ROM's commands and no other: no eFuse write.
-- **Rollback:** each image gets two flashes. The carried image is kept as the last
-  good one (`/qdos/companion/good`) once the MCU says its identity. A carried
-  firmware that never comes up is followed by the last good one, with two flashes of
-  its own; then the MCU is left alone, with a warning. A failed MCU update does not
-  roll the SBC back. `/qdos/companion/manual` turns flashing off.
-- **The firmware** (`firmware/`, Rust on esp-hal and embassy) holds no update code:
-  the ROM, which cannot be erased, is the recovery path. Its RTC watchdog resets the
-  chip after 4 s and is fed every second, which leaves the flasher over a second.
+A small microcontroller (the MCU) with a screen can stand beside the board: the LilyGO T4-S3, over
+USB. So far the two only say hello to each other, and the system keeps the companion's firmware up
+to date. The system runs without it, too.
+
+- **The link:** each side says hello every second, and the companion's hello names its firmware. One
+  that is silent for 3 s counts as gone. The frames are in
+  [support/link](../support/link/src/lib.rs).
+- **The companion process** has the serial port and a socket to the system process, and nothing
+  else: no capabilities, no network, one process and 16 MiB of memory. If it says anything but its
+  few small messages it is killed, and it is started again whenever it ends.
+- **The companion's firmware** comes with the image. Once the running slot is committed, a companion
+  with another firmware, or one that says nothing for 10 s, is flashed through its chip's ROM. That
+  can't be erased, so it is the way back from a bad firmware, as long as that leaves the USB port
+  alone. The system counts the tries, and hands the companion process only a file to read. The code
+  that speaks to the ROM gives no way to burn one of the chip's fuses
+  ([support/esprom](../support/esprom/src/lib.rs)).
+- **If a firmware never comes up** in two flashes, the last good one is flashed again, twice at
+  the most. Then the companion is left alone, with a warning. The system isn't rolled back for that.
+  The file `/qdos/companion/manual` turns flashing off.
 
 ## Trust
 
