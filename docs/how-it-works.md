@@ -5,20 +5,13 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## The pieces
 
-- **PID 1** is the `system` binary at `/init`. It forks at once. The parent stays as
-  the **supervisor**: it reaps, relays signals and ends the machine. The child is the
-  **system process**: devices, the root, network, updates and the processes below.
-- **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
-  speaks the link and flashes the MCU when asked to.
-- **The Wi-Fi process** (`/wifi`, uid 997, or 996 for the handshake) reads what access
-  points send. It is there only while there is something to read ("The network").
-- **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
-  distro declares. Each gets one end of a conduit to the system process (`conduits`):
-  a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
-  descriptors, and over it what its grants allow (next section). An app links the
-  `qdos` crate and takes it with `qdos::System::connect`. For now a stand-in,
-  `user-test`, reports what it was given, and on the A7Z the shell draws ("The
-  shell").
+- **PID 1** is the supervisor. It starts the system process, and restarts or shuts down the machine
+  when that ends. Both are one program, [system](../system/src/lib.rs).
+- **The system process** has the devices, the disk, the network and the updates, and starts the others.
+- **The apps** are those the distro names. Each talks to the system process over a socket, and gets
+  through it what it is granted. The shell, where the distro has it, draws all that the user sees.
+- **The Wi-Fi process** reads what access points send, and is there only while there is something to read.
+- **The companion process** talks to the MCU, a microcontroller beside the board.
 
 ## Apps
 
@@ -615,56 +608,33 @@ stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 
 ## The image
 
-`qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`), what
-the hardware needs, and a distro profile (`distros/<name>.toml`), which apps run.
-Everything the system runs is in one initrd: no package manager, no shell, no
-external binary.
+`qdboot` builds the image of a disk from two profiles: a board's (`boards/<name>.toml`), what the
+hardware needs, and a distro's (`distros/<name>.toml`), which apps run. All that the system runs is in one
+initrd, without a package manager or a command line. For apps that need them it has Alpine's musl and
+libraries linked against that, such as Mesa's GPU driver.
 
-| # | Name | Content |
-|---|---|---|
-| | (gap) | the board's bootloader blob; on the A7Z Radxa's, raw at 128 KiB |
-| 1 | `boot` | FAT32: `boot.scr`, and on the A7Z `uboot.env` |
-| 2, 3 | `state1`, `state2` | raw: one 4 KiB copy of the boot state each |
-| 4, 5 | `slot-a`, `slot-b` | FAT32: `Image`, `initrd`, `dtb`, `cmdline` |
-| 6 | `data` | btrfs labelled `qdos`, mounted at `/qdos` |
-| 7 | `models` | FAT32, mounted read-only at `/models`: the models of a distro that names some, such as those that hear, and their licences |
+| Partition | Holds |
+|---|---|
+| (before the first) | the board's bootloader |
+| `boot` | the script that U-Boot runs, and on the A7Z U-Boot's settings |
+| `state1`, `state2` | the two copies of the boot state |
+| `slot-a`, `slot-b` | a kernel, its device tree and command line, and the initrd, each |
+| `data` | what is kept: `/qdos` in the running system, a btrfs filesystem |
+| `models` | the models of a distro that has some, such as those that hear and speak: `/models`, read-only |
 
-`boot` is 64 MiB, the slots 256 MiB each, and `data` the rest of a 1 GiB image; on the
-A7Z the partitions start at 16 MiB. `models` is there only if the distro names models:
-it follows `data`, which has the same place without it, and the image is 1.5 GiB. An update
-leaves it as it is, and each model lies in a folder named after it and its revision. Both
-slots get the same bytes. No partition is an EFI System Partition, and the state copies
-have a type GUID of their own, so U-Boot writes to neither of its own accord. Nothing on the
-device rewrites the partition table.
+The device never changes this table, and an update writes a slot and the boot state, never `boot` or
+`models`. Those come new only with `qdboot write`, which writes an image to a card. It keeps `data`
+if the card is laid out as the image is; any other card loses all it holds. A write that is cut
+short leaves a card that doesn't start, but that the next try mends.
 
-`qdboot write` writes an image to a card ([card.rs](../qdboot/src/card.rs)). If the card has
-the image's `data`, of its type, place and size, and no partition the image doesn't have
-(`models` aside), `data` is left alone and all else is made the image's, table and state
-included. The order makes any break one that the next run mends: the first block of `boot`
-wiped, without which U-Boot finds nothing to start; the table's copy, then the table, so one
-of the two is always whole; the rest, which is read back; that block. Any other card, or one
-to be emptied, loses its table first and gets the image's last. The table's copy is at the end of the
-image, not of the card, and counts only behind a first sector that is still a GPT's: a card
-that a camera partitioned since is not taken for ours. After the answer the size, the table and
-the number that Linux gives each medium (`diskseq`) are read once more, so that no other card put
-into the reader meanwhile is written.
+The image is 1 GiB, or 1.5 GiB with models. Of that `data` has some 430 MiB, also on a larger card.
 
-A build takes exactly the packages the board's lock file pins by size and SHA-256.
-Only `qdboot lock` reads a repository's index, after checking its signature against
-pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
-U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and firmware, it pins by size and SHA-256 too. The Wi-Fi
-chip's firmware comes without terms from its maker; Radxa's package lists it under GPL-2,
-without a source. That is to be settled before an image goes public (#236). A module the
-profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
-place of the package's. The initrd holds the profile's modules alone, and the files
-it names, such as firmware: the kernel's loader finds it in `/lib/firmware`, and the A7Z's
-Wi-Fi driver opens its own there. For a distro
-with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
-profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
-shell"). A profile can replace a file of these libraries as it does a module: the
-A7Z packs its own build of the driver, Mesa's with `boards/a7z-mesa.patch`, which draws
-faster.
+A build takes exactly the packages and files that the profile and its lock file pin by size and
+SHA-256. Only `qdboot lock` looks for newer ones, in a list whose signature it checks. The A7Z runs
+DockSeed's build of the mainline kernel, Radxa's U-Boot, and some modules and a GPU driver that we
+build ourselves. The firmware of its Wi-Fi chip comes without terms from its maker, which is to be
+settled before an image goes public (#236). [qdboot/README.md](../qdboot/README.md) says how to
+write a profile.
 
 ## Boot
 
