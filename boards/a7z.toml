@@ -134,6 +134,8 @@ path = "lib/firmware/powervr/LICENSE.powervr"
 [boot]
 image = "qdos-a7z.img"
 kernel = "Image"
+# U-Boot reads the card at 11 MB/s, and unpacks the kernel in 0.6 s.
+compressed_kernel = true
 # a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
 # lines of a7z.dts say when it can shrink; it needs its empty /dram node for
 # `sunxi_boot_arisc` below, whatever it is built on. It has no SD UHS modes, which left
@@ -142,15 +144,20 @@ dtb_file = "a7z.dtb"
 # The mainline console's name, then the early console the tree's stdout-path names.
 # Every boot that came up had clocks and power domains kept on, and CPU idle off:
 # DockSeed's idle states are written for their own TF-A, not Radxa's. Then, for this
-# development profile only, `sysrq_always_enabled`: SysRq over the serial console (a
-# BREAK, then the key), despite the daemon turning SysRq off, so a restart or a crash
+# development profile only, `sysrq_always_enabled`: SysRq over the serial console
+# (`just sysrq`), despite the daemon turning SysRq off, so a restart or a crash
 # can be asked for from the bench without a power cycle. A product profile leaves it
 # out. Move the console adapter only while the board is off: noise on the line can
 # read as a BREAK and a key.
-cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpuidle.off=1 vt.global_cursor_default=0 sysrq_always_enabled"
+# Last, no text console on the display: whenever no app shows on it, the kernel would switch it to
+# that console, which takes 1.1 s of each start in the glasses.
+cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpuidle.off=1 vt.global_cursor_default=0 sysrq_always_enabled drm_kms_helper.fbdev_emulation=0"
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
+# Sets the card's clock to 25 MHz, as any card allows. U-Boot means to, but leaves out a divider
+# by 2 that the chip has, and would read at half that speed. Each `mmc dev` sets the clock back.
+after_dev = "mw 0x2002d00 0x81000007"
 # Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
 # the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
 # does: the tree needs a /dram node for it. Without it Linux's power-off and restart
