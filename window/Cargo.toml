@@ -3,7 +3,8 @@ name = "qdos-window"
 version = "0.1.0"
 edition = "2024"
 # Links S4, which is AGPL-3.0-or-later: GPLv3 §13 allows the combination, and the
-# program is under the AGPL's §13 as a whole.
+# program is under the AGPL's §13 as a whole. Whoever ships it ships these too:
+# support/s4-conduit/AGPL-3.0.txt, support/panels/fonts/OFL.txt and shell/words/NOTICE.txt.
 license = "GPL-3.0-only"
 publish = false
 

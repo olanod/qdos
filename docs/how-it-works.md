@@ -200,143 +200,46 @@ while it is open every text is refused, and it opens only once all is silent.
 The A7Z makes speech three times slower than it is heard. So on a device a text is said only if the
 app has had its sound made ahead.
 
-- **Cores:** where some are faster than others, the shell's frames keep to a fast one, what hears the
-  user to another, and the sound of a text is made on a slow one: at full speed it makes frames late from
-  any other. Other apps, the system and the drivers may still run on each ([cores](../support/cores/src/lib.rs)).
-- **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
-  USB ids: its optics, its motion sensor's and its controller's interfaces, how to
-  start the sensor, how to set its display to one picture, its stereo mode if it
-  has one (the report that sets it and its size), and how their reports read (for
-  now the XREAL Air 2 Pro, from the community's reverse engineering); the system
-  announces only the glasses it knows. The kernel has no `hidraw`, so the
-  shell reads them through usbfs: transfers kept queued on each interface's
-  interrupt endpoint, the reports read as they come, gyroscope and accelerometer
-  fused (Mahony's filter, with the gyroscope's bias learnt all along, as it shifts
-  with the sensor's warmth, from moments the head is nearly still). Each frame is
-  drawn with the orientation read last, through a perspective of the model's field
-  of view, from the eye. The head turns about its neck (`glasses::NECK`): the eye
-  is 8.05 cm ahead of the pivot and 7.5 cm above it, an average adult's, so
-  turning the head moves it a few centimetres and near things shift against far
-  ones. The ring is centred on the pivot's upright axis, at the height of the
-  eye of a head held level, so the eye of a head turned to face a panel is on
-  the panel's centre line. Gravity keeps pitch and roll; yaw is ahead where the
-  head faced as the sensor started, and drifts slowly. Without glasses, or once
-  they are unplugged, the view faces ahead; a sensor that fails ends the shell,
-  as a GPU does.
-- **The glasses' controller:** the model reads its messages as what the wearer
-  asks, not in its own numbers, and answers those it should. On the Air 2 Pro the
-  brightness rocker asks something only in volume mode, which a long press of its
-  down toggles: its up recenters (ahead becomes where the head faces, and the
-  shell logs how far it faced from it, the yaw drifted), and its down selects,
-  pressing what the gaze is on, or else what is focused, while a picture shows. The
-  glasses report no release, so a press comes up by itself, and leaving volume mode by that
-  long press may select once first. In that mode they also send a volume key with each press, as an
-  input device of their own: the system says which devices are the glasses', and the shell takes no keys
-  of those, so the rocker sets no loudness.
-- **The mode kept:** the glasses' display is kept in their model's stereo mode, if
-  it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
-  side by side at 3840x1080. Any other mode, the one they start in or one they
-  switch to themselves, as at a long press of the rocker's up, is set back, at most
-  3 times a run. It is first asked 2 s after they are given: set earlier, they may
-  ignore it. Their DisplayPort sink shows a picture again only after a fresh
-  lease and mode set, so the shell exits with `qdos::RESTART` when the connector
-  shown changes, and 3 s after their display came back to the mode kept if it did
-  not change before. Word that the connector is connected and prefers a mode of the
-  size shown is no change: the shell often finds the display before the system
-  tells of it. While they change mode their connector is disconnected: the
-  shell keeps the lease, draws nothing, and exits once a connector is connected, or
-  after 15 s, as when they are unplugged. With the lease closed the kernel probes
-  the glasses, and may light them, as they change: on the A7Z they then came back
-  late or without stereo.
-  The shell takes the display's mode of the stereo mode's size over the one it
-  prefers, and that one if no CRTC shows the other; glasses given after the
-  display was found start it afresh, to take it. On the A7Z, 3840x1080 at 60 Hz
-  (297 MHz) needs the DisplayPort module that `boards/a7z.toml` packs, its pixel
-  clock raised to 300 MHz from the 154 MHz of DockSeed's release.
-- **Stereo:** on a display of the stereo mode's size, each frame is drawn for
-  each eye on its half, the left eye's on the left, through the model's field of
-  view, from where `NECK.eyes` puts that eye: how far apart the eyes are is the
-  wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
-  frame and drawn for each eye through its own clip. The reticle
-  moves over what the look is on, a hair in front of it, so the eyes meet on both at once
-  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over all but the markers. The gaze
-  and the panel faced are the head's eye's, between the two; the volumes are
-  fitted for wherever either eye may be (`NECK.reach`). A picture of any other
-  size is drawn once, for the head's eye.
-  A panel is drawn over the whole world, so while something of that straight ahead is nearer
-  than the panels, wherever the head looks, all of these come to 1.35 m from the eye: the eyes are
-  further apart for them, which leaves each as large as it is, and the gaze on it where it is
-  (`Nearer` in scene.rs, [near.rs](../shell/src/gpu/near.rs)).
-- **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
-  after its commit counts as a hang. A timeout, a failed call, the display's loss
-  or new lease, or no GPU at all ends it with a line that says why, and the system
-  starts it again, as any app. A display given with no connector connected is looked
-  at again every second; a mode it cannot show waits for a connector to change.
-- **In a window:** `just window` shows the demo's view in a window of a desktop
-  (`window/`). The views, the panels and the drawing are the shell's, as a library. On an
-  Android phone, where an app starts no programs, the library shows views from threads instead
-  (`App::Thread`), which nothing keeps from each other; and the phone says why, if they can't show.
-  There the panels keep clear of the phone's own bars, and Back leaves
-  the app, once there is nothing to go back from in it: an app says which of its buttons goes back
-  (`panel::goes_back`), and an Escape presses that too. The
-  pointer stands for the gaze, its button for the select, and the wheel scrolls what is
-  under it; a drag beside the panels, or a swipe sideways, turns them, and they come to rest with
-  one ahead, but over a scroll across either has that go on by a page
-  ([front.rs](../window/src/front.rs)). A finger presses as it is lifted, unless it moved: then
-  what is under it goes along, or its app is told of the swipe, if it asks for that there
-  (`panel::swiped`); and a field that it presses has keys on the screen. While it stays another
-  may press too, as two thumbs type. A phone has the finger feel what goes down under it, if its
-  user wants that; and its own keyboard comes there in place of the keys, and the view keeps clear of it
-  ([phone/keyboard.rs](../window/src/phone/keyboard.rs)). It is another program, which so has what is typed
-  there: it is asked to learn nothing of that, and told which field is for a password. If its app asks to be told of that
-  (`world::pulled`), a drag beside the panels pulls the world instead of turning them, and two fingers,
-  or the wheel there, pull it nearer or farther off: then the app says where the world goes, and that
-  follows. It hears of a finger there as that is put down, to hold the world still under it. With the
-  glasses it hears of a press on no panel and on no screen in the world, as of a pull with no way. Where the
-  pointer rests, the focus goes neither into a field nor out of one: that takes a click or a key. An app
-  whose view says so (`panel::stands`) has its panel at the side: at the right of the window, or below once that
-  is higher than wide, and what is free is the world's ([look.rs](../window/src/look.rs)). In a high window a panel at the
-  top or the bottom reaches to the other edge, as far as it may have text. The
-  app is told that panel's size as it changes. The other panels show only as the ring is turned,
-  and the app's name only while there is another, or once it stopped. On the glasses
-  such a panel is at the right of what is straight ahead, turned to the wearer, and both are
-  in sight ([scene.rs](../shell/src/scene.rs)). A panel at the top is higher
-  up, and one at the bottom further down, on the glasses and in a window. They have no surface: only what
-  stands on them shows, and the look goes past them between that. The marker of the microphone is below while
-  one is at the top. Behind the panels
-  is a world of a floor and a sky
-  ([world.rs](../shell/src/gpu/world.rs)), always or only while an app has one, as the
-  window's `Settings` say, which also name the app that may; `qdos-window` always has one. If
-  the desktop has no GPU and draws with the processor there is none, but a plain colour.
-  The world is drawn first, and the depth of its things cleared after it, so that it hides
-  nothing. Its five pictures, 31 MB with their smaller levels, are computed as it first
-  shows, on threads of their own ([scenery](../support/scenery/src/lib.rs)), and copied as on
-  the glasses, with a frame for each part; the plain colour shows until then. Its clouds and
-  the shade on its floor move, slowly: at rest the window draws ten
-  pictures a second for them. While the world or a thing in it moves it draws as many as the display
-  shows. It draws none while it is minimised, nor on Wayland while it is out
-  of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
-  started with its connection as the system does. A conduit to the shell and the files it asks
-  for are all it gets on that ([apps.rs](../window/src/apps.rs)), but it is not confined, as it
-  runs as the user. The user chooses such a file in the desktop's own dialog, which names the
-  app: the desktop's portal opens it over the session's bus
-  ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
-  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog
-  at a time, and no next one for a while after one that closed without a file. The window opens
-  the file itself. Without a portal the answer is `NoPicker`. Once the last app ended, the
-  window closes, unless one crashed: then it says which, and stays. As the user closes it, an
-  app that says it has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked
-  to settle that and end itself, and the line above its view says how to end it all the same
-  ([views.rs](../shell/src/views.rs)). The
-  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
-  ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
-  text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
-  is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
-  neither does so with a password; Ctrl+V pastes, and Ctrl+Z takes back what was pasted or said last
-  ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
-  drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
-  the window, as GNOME.
+### The glasses
+
+The shell knows the XREAL Air 2 Pro. On any other display it shows a picture that doesn't turn with
+the head.
+
+- **Turning** the head is followed, moving it isn't. What is ahead drifts slowly to a side, as the
+  sensor can't tell where north is.
+- **The button** is the brightness rocker, once a long press on its lower side has switched it to
+  volume. Down presses what the small ring is on, and up makes ahead where the head faces now. The
+  long press that leaves volume may press something first.
+- **In stereo** each eye has a picture of its own, 1920x1080 at 60 Hz. The A7Z needs our build of
+  the display's driver for that, which its board profile names. If the glasses change to another
+  mode, the shell sets theirs back, three times at most, and starts afresh for it, so the picture is
+  gone for some seconds.
+
+How the glasses are read is in [support/glasses](../support/glasses/src/lib.rs), and how a display is
+found and set up in [shell/src/main.rs](../shell/src/main.rs).
+
+### In a window
+
+`just window` shows an app's view in a window of a desktop, drawn as in the glasses. Apps can use
+the library behind it ([window](../window/src/lib.rs)) on a desktop or an Android phone. It differs
+in this:
+
+- **The pointer stands for the look,** its button for the press, and the wheel scrolls. A drag
+  beside the panels turns them. On a phone a finger does all that, and a field brings the phone's
+  own keyboard.
+- **The apps aren't confined:** they run as the user, and may do what the user may. So one can also
+  open the microphone by itself, and no marker shows. On a phone an app is a part of the program,
+  and nothing keeps it from the others.
+- **What is typed on a phone** goes through its keyboard, which is another program. It is asked to
+  learn nothing from it, and is told which field is for a password.
+- **Files:** the user chooses one that an app asks for in the desktop's own dialog. An app can ask
+  only while its view is ahead, in a window in front.
+- **Closing** the window asks an app first if that has something unsaved.
+- **The shell's own menu is missing,** as the desktop has all that. Dictation and speech work by the
+  desktop's microphone and speakers, once `just hears` and `just says` have fetched the models.
+- **On a phone** there is no dictation, no speech and no choosing of a file yet.
+- **Not there yet:** text that is composed, as for Chinese; selecting text or moving a slider by a
+  drag; and a title bar on a desktop that leaves it to the window, as GNOME.
 
 ## The image
 
