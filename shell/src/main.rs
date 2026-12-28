@@ -52,7 +52,7 @@ use qdos_shell::{
     gpu::{self, Backdrop, Gpu},
     logo::Logo,
     scene::{self, Aim, Nearer, PANELS, Reticle, Scene, Shown},
-    views::{May, Typed, Views},
+    views::{May, Views},
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -76,7 +76,8 @@ const AGAIN: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a display whose connector is disconnected is kept: the glasses change
 /// their mode within 11 s on the board, mostly 1.4 s. Then it is set up afresh, as
-/// another connector may be connected, or this one unannounced.
+/// another connector may be connected, or this one unannounced. After as long with no picture what the user was in the
+/// midst of is forgotten.
 const AWAY: Duration = Duration::from_secs(15);
 /// How long the glasses show the background alone from the first frame of their stereo mode, which may come out
 /// broken: the display's driver then starts its stream again (`boards/a7z-dp-glasses-settle.patch`). On the board the
@@ -220,6 +221,8 @@ fn run(connection: OwnedFd) -> Result<()> {
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
+    // Since when the wearer sees nothing of what is drawn.
+    let mut unseen = None::<Instant>;
     let logo = Logo::read();
     let mut show =
         |display: &mut Display,
@@ -291,7 +294,9 @@ fn run(connection: OwnedFd) -> Result<()> {
     cores::keep_to(Work::Frames);
     loop {
         // The marker that the microphone is open shows with the picture, or not at all.
-        views.marker_seen(screen.is_clear() && settled.is_none());
+        let seen = screen.is_clear() && settled.is_none();
+        views.marker_seen(seen);
+        unseen = if seen { None } else { unseen.or_else(|| Some(Instant::now())) };
         // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
@@ -346,8 +351,12 @@ fn run(connection: OwnedFd) -> Result<()> {
                 }
             }
         }
-        for typed in keyboards.read(typed).into_iter().filter(|typed| shows || matches!(typed, Typed::Sound(_))) {
-            views.typed(ahead, typed);
+        for typed in keyboards.read(typed) {
+            if shows {
+                views.typed(ahead, typed);
+            } else {
+                views.typed_unseen(typed);
+            }
         }
         views.asks(|request| system.request(request))?;
         if let Screen::Shown { display, due, clear } = &mut screen {
@@ -479,6 +488,10 @@ fn run(connection: OwnedFd) -> Result<()> {
                 Found::Display(mut display) => {
                     // Set up now, it needn't be again as it was to settle.
                     settled = None;
+                    // Somebody else may wear the glasses by now.
+                    if unseen.is_some_and(|since| since.elapsed() >= AWAY) {
+                        views.forget();
+                    }
                     if let Some(device) = glasses.as_mut().and_then(|glasses| glasses.device.as_mut()) {
                         device.shows();
                     }

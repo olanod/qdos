@@ -150,7 +150,7 @@ presses.
 - **In a window and on a phone** a mouse or a finger moves the focus too. What has it is framed only
   once a key moves it on from there, or while the user types in it.
 - **While the user types,** the keys stay with that field, wherever the head turns. If a key is
-  lost, as when the field goes away meanwhile, the next ones go to no view until the user presses
+  lost, as when the field or the picture goes away meanwhile, the next ones go to no view until the user presses
   something or Escape. So the rest of a password can't end up in another app's field.
 - **Without a keyboard** the shell shows keys of its own by the field, with words that complete the
   one typed, but not in a password. It learns nothing from what is typed, and never logs it.
@@ -298,7 +298,7 @@ From power to the picture there are four steps, here on the A7Z:
    distro names one. Once the glasses have changed to their stereo mode it sets the display up afresh for
    that and shows the rest. On another display the rest comes after 3 s, as glasses would be known by then.
 
-**Where the time goes:** about 32.0 s from the start of the first stage to the stereo picture, on an A7Z
+**Where the time goes:** about 31.8 s from the start of the first stage to the stereo picture, on an A7Z
 with a newly written card: two restarts in December 2026, and since then the 1.4 s that the
 picture stays dark. The parts are rounded.
 
@@ -308,7 +308,7 @@ picture stays dark. The parts are rounded.
 | U-Boot has read the slot from the card and starts the kernel | 6.6 s |
 | the system has its drivers and starts the apps | 1.0 s |
 | the shell shows its first picture | 1.6 s |
-| the picture is in stereo | 6.0 s |
+| the picture is in stereo | 5.8 s |
 
 - **The kernel's command line** is the slot's text, then what the script adds, among others which slot it
   is, whether it is a trial, and which disk to mount. Where both name something the script's counts. That

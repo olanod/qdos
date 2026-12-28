@@ -398,6 +398,13 @@ impl Voice {
         }
     }
 
+    /// Takes it that the user is in no field that they picked, from this moment on, whatever a view still has to do.
+    pub(crate) fn unpick(&self) {
+        let mut state = self.lock();
+        (state.panel, state.again) = (None, false);
+        state.finish();
+    }
+
     /// Whether that was on this one, and for the process that hears now.
     pub(crate) fn picked_on(&self, panel: usize) -> bool {
         self.lock().panel == Some(panel)
