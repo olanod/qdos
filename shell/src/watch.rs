@@ -78,7 +78,8 @@ struct Left {
 /// one doesn't see it go back and forth. What went last is back first: the things, all that there is room for by what
 /// each saved, or else one of which that isn't known any more, to try; then sharpness; and detail and shades in the way
 /// of the things, unless there is room for sharpness, which they would take. All goes on as the world is another, which it
-/// may be ten times a second: what was left out stays so if the next has it too, and what is new in that is there.
+/// may be ten times a second: what was left out stays so if the next has it too, and what is new in that is there. As a
+/// panel closes, what went while it was open is back at once: it had room before.
 pub struct Watch {
     /// The steps taken, the last at the end.
     left: Vec<Left>,
@@ -98,6 +99,9 @@ pub struct Watch {
     /// When sharpness was last taken back, as others may have been since.
     sharp: Option<Duration>,
     room: Room,
+    /// For each panel that is open, the steps that were taken as it opened, and the waits; and when one closed last.
+    open: Vec<(Vec<Step>, [Duration; 2])>,
+    closed: Option<Duration>,
     /// Since when the world flies.
     flies: Option<Duration>,
 }
@@ -125,6 +129,8 @@ impl Watch {
             waits: [WAIT; 2],
             sharp: None,
             room: Room::default(),
+            open: Vec::new(),
+            closed: None,
             flies: None,
         }
     }
@@ -132,6 +138,23 @@ impl Watch {
     /// What the next frame leaves out, in the order that the steps were taken. Some may be of the last worlds.
     pub fn left(&self) -> Vec<Step> {
         self.left.iter().map(|left| left.step).collect()
+    }
+
+    /// Told, before each frame at `now`, how many panels are `open`. One that closes so soon after another may be opening
+    /// and closing by itself: what went then waits for room as ever, so that one doesn't see it go back and forth.
+    pub fn opens(&mut self, now: Duration, open: usize) {
+        if self.open.len() < open {
+            self.open.resize(open, (self.left(), self.waits));
+        }
+        let Some((left, waits)) = self.open.drain(open..).next() else { return };
+        let before = self.left.len();
+        if self.closed.replace(now).is_none_or(|last| now.saturating_sub(last) >= WAIT) {
+            self.left.retain(|now| left.contains(&now.step));
+        }
+        if self.left.len() < before {
+            self.waits = waits;
+            self.takes(now, false);
+        }
     }
 
     /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known, and how the world
@@ -559,6 +582,77 @@ mod tests {
             goes += usize::from(row.0.left().contains(&Step::Sharp) && !left.contains(&Step::Sharp));
         }
         assert!((10..=17).contains(&goes), "{goes}");
+    }
+
+    /// Frames as the A733 takes for a card that one reads, beside a panel `is_open` by the frame, with a `load` more: how
+    /// often it gets soft, and in how many frames it is so with the panel closed.
+    fn reads(row: &mut Row, frames: usize, is_open: impl Fn(usize) -> bool, load: impl Fn(usize) -> f32) -> [usize; 2] {
+        let Row(watch, now, gives) = row;
+        let is_soft = |watch: &Watch| watch.left().contains(&Step::Sharp);
+        let (mut took, mut opened, mut counts) = (None, 0, [0; 2]);
+        for nth in 0..frames {
+            *now += FRAME;
+            let (was_soft, open) = (is_soft(watch), is_open(nth));
+            opened = if open { opened + 1 } else { 0 };
+            watch.opens(*now, 1 + usize::from(open));
+            watch.frame(*now, took, gives);
+            // While it opens it takes more.
+            let panel = [0.0, 2.8, 1.35][usize::from(open) + usize::from(opened > 12)];
+            let left = watch.left();
+            let here = 0.015 * left.iter().filter(|step| step.is_thing()).count() as f32;
+            let soft = if is_soft(watch) { 0.65 } else { 0.0 };
+            took = Some(Duration::from_secs_f32((13.05 + panel + load(nth) - here - soft) / 1000.0));
+            counts[0] += usize::from(is_soft(watch) && !was_soft);
+            counts[1] += usize::from(is_soft(watch) && !open);
+        }
+        counts
+    }
+
+    fn card() -> Row {
+        Row::of([vec![Step::Sharp], all(6)].concat())
+    }
+
+    /// Whoever opens a menu beside a card each minute, for an hour, finds the card sharp whenever that is closed.
+    #[test]
+    fn a_menu_leaves_nothing_soft_behind() {
+        assert_eq!(reads(&mut card(), 60 * 60 * 60, |nth| nth / 60 % 60 >= 40, |_| 0.0), [60, 0]);
+    }
+
+    /// Nor do its menus make it wait longer after a load that has nothing to do with them.
+    #[test]
+    fn a_menu_is_not_a_step_that_failed() {
+        let load = |nth| if (600..607).contains(&(nth % (60 * 250))) { 5.0 } else { 0.0 };
+        let soft = |is_open: fn(usize) -> bool| reads(&mut card(), 60 * 300, is_open, load)[1];
+        assert_eq!(soft(|nth| (60 * 60..60 * 240).contains(&nth) && nth / 60 % 30 >= 20), soft(|_| false));
+    }
+
+    /// A panel that opens and closes by itself each second makes nothing go back and forth.
+    #[test]
+    fn a_panel_that_blinks_changes_little() {
+        let [goes, _] = reads(&mut card(), 60 * 60 * 10, |nth| nth % 60 >= 30, |_| 0.0);
+        assert!(goes <= 2, "{goes}");
+    }
+
+    /// As a panel closes, all is there that was as it opened, and what came back since; what was left out then stays so.
+    /// Each has its own, also over one that stays open.
+    #[test]
+    fn each_panel_has_its_own() {
+        let mut watch = Watch::new();
+        // What is left out as so many are open from then on, and what is from there until the next.
+        let mut opens = |seconds, open, then: &[u64]| {
+            watch.opens(Duration::from_secs(seconds), open);
+            let steps = watch.left();
+            let left = |&node| Left { step: Step::Thing(node), at: Duration::ZERO, again: false, saved: None };
+            watch.left = then.iter().map(left).collect();
+            steps
+        };
+        opens(0, 1, &[1, 2]);
+        opens(10, 2, &[1, 2, 3]);
+        opens(20, 3, &[2, 3, 4]);
+        assert_eq!(opens(30, 2, &[2, 3, 5]), [2, 3].map(Step::Thing));
+        opens(40, 3, &[2, 3, 5, 6]);
+        // Two at once.
+        assert_eq!(opens(50, 1, &[]), [Step::Thing(2)]);
     }
 
     /// What is missing is back within half a minute of room, however often that failed.
