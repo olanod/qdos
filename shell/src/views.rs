@@ -1,111 +1,24 @@
-//! The apps' views, in S4 over their conduits to the shell, each on a panel of the
-//! ring: the first app's ahead, the next ones' on the panels after it. A new
-//! conduit from an app replaces its view, on its panel. An app with no panel free
-//! takes one whose view ended, or else gets none: its conduit is closed. Above
-//! each view is chrome: the app's name, as the system named it, never as the app
-//! says, and how its view is if not plainly shown. A view at the side has that on its
-//! upper edge, and the name only while there is another view, or once it ended. Until an
-//! app's first document is laid out, its panel has only a line that says it is starting, or
-//! that it stopped before it showed anything. A panel with no view shows nothing; with no
-//! view at all, the first says that nothing is open.
+//! The apps' views, in S4 over their conduits to the shell, each on a panel of the ring. A panel with no view
+//! shows nothing, but for the first, if there is no view at all.
 //!
-//! Each view has a thread of its own, apart from the frames, so that an app that
-//! sends much costs its own thread alone. It waits on the app's conduit, takes in
-//! what the app sends, and lays the document out again once it changed, at most
-//! once in `RELAYOUT`, and always of its latest document. A layout took up to about
-//! 65 ms on the A733 when last measured, before widgets had surfaces, which are more
-//! to lay out. The thread draws the layout, adds the chrome, places it all on the
-//! view's panel, and hands the levels over; each frame shows the newest each view
-//! handed over.
+//! [`Views`] is what the frames and the inputs go by. Each view has a thread of its own (`Viewer`), apart from the
+//! frames, so that an app that sends much costs its own thread alone. It waits on the app's conduit, takes in what
+//! the app sends, lays the document out and draws it, adds the chrome, places it all on the view's panel, and hands
+//! the levels over; each frame shows the newest each view handed over. The keys, the selects and the gaze for a view
+//! go to its thread too, and `panels` says what each does there.
 //!
-//! The thread keeps the view's volumes too (`spatial`), moved by the app's pose
-//! flows, and takes them again at each document the app sends, never coalesced, so
-//! that poses that come between two documents move the boxes of the first. It draws the
-//! boxes whenever it draws the view, and again when poses arrive, at most once in
-//! `REDRAW`. A pose replaces only the boxes; the quads are redrawn only when the
-//! chrome's "content left out" changes, as when a box is posed out of its volume.
-//! Each thread tells the CPU time it took too.
+//! What an app says is never logged. A panic ends the shell, as the release profile aborts; what parses and lays out
+//! what apps send, `s4-conduit` and `panels`, may not panic.
 //!
-//! The keys for a view go to its thread, and `panels` says what each does in the view as
-//! last drawn (`Layout::key`): it moves the focus, for the view to be drawn again, the
-//! focused target outlined, and handed over, or presses what the focus is on. What
-//! comes of it is sent to the app, bound to the drawing its target came from, if the
-//! conduit has room. Where the focus is, which items of a long collection show and what was
-//! typed are told again until they are sent, and so is a value a press gave, but only until
-//! the document changes. A press that only activates is dropped if there is no room for it after
-//! those, as are one that a patch since made stale and keys left when the view is replaced.
-//! Keys typed while a layout is made are taken before it is shown, as the user saw the view.
+//! The rules are told where they are kept:
 //!
-//! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
-//! view's thread too, once it moved a few pixels, came or left; while too many inputs
-//! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
-//! row, counted from when the thread takes it, it moves the focus there, but not out of an
-//! open menu, and it never presses: the glasses' select does, the target at the point
-//! looked at as it was read, if any; out of an open menu it only closes that, and while the
-//! head isn't tracked it does nothing. What is looked at shows already, so nothing scrolls
-//! under the gaze for the focus. Whichever moved the focus last wins: the gaze moves it only
-//! once it comes on a target anew, and a dwell under way ends as the focus moves, by a key
-//! or the document, or a layout puts another target under the gaze. So a gaze held still
-//! never takes the focus: not back from a key, not as the view scrolls under it, and not
-//! from where a layout puts it. A window's pointer that stands for the gaze moves the focus
-//! neither into a field nor out of one (`Views::for_window`).
-//!
-//! While the user types in a view (`Typing::on` in `panels` says from when until when), the
-//! keys go to it, not to the one ahead. `Views` says which that is, in the order the user did
-//! things: the last given a key or a select, until its thread took them all and says that
-//! they are not typing. Only the thread knows whether a key, as Enter, ended that, so each
-//! key says whether its view was the one ahead, and a view that was not takes it only while
-//! the user types there. So no view gets a key that was not for it, but a key may be lost: any
-//! that the user presses with the head turned to another view before the last took all it was
-//! given, unless they are typing there; one for which there is no room, as may be a select; one
-//! that comes before its view's first layout; one that is typed on once its field has gone; and
-//! one that no view is there for, as one ended or has yet to come.
-//!
-//! What follows a key that is lost, as a password after a Tab, would go in the wrong field. So
-//! from then on the keys are for no view, until a select, or an Escape, which does only that.
-//! And so they are after any key but Escape that ends typing in a view that is not the one
-//! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
-//! held arrow while the head turns: who holds a key looks before typing on. While it is so, the
-//! view the head is on says it, if it shows, and to press Escape.
-//!
-//! A field that the user picks listens (`Viewer::keep_listening`), and the keys are for it as if they
-//! typed there. Its view's thread holds the dictation (`voice`), shows the words so far, and puts in each
-//! sentence as one. Another key ends the sentence there, and what is said next goes after that key. A
-//! press that would take the user out of the field, or send it, waits (`Viewer::is_to_wait`): the
-//! microphone closes, and once the last text is in, or after `HOLDS`, the press does what it was for, if
-//! that is still there, and those behind it do so in order. The shell can't tell whether anything is still
-//! to come, so it asks each time what hears, which answers at once if not. One that is for something
-//! else by then, or for which too many wait, is lost as a key is: the next are for no view. Escape drops all
-//! that waits.
-//!
-//! If the glasses' select began the typing and there is no keyboard, keys on the screen show
-//! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
-//! user looks at them, and one pressed goes the way of a key. The user can speak by them too; Done then
-//! waits for the last words. A system with a keyboard of its own for that, as a phone, is told of the field instead
-//! (`Views::field`), and what it makes of the text goes in as a whole (`Views::edit`).
-//!
-//! A window is not closed over what an app has yet to settle with the user, as a text that isn't
-//! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
-//! close (`Views::close`) asks each such app, by that command, to settle it and end, and its view
-//! says it is closing. The next asks again, and each says that one more ends it. What a view says
-//! can be read only on the panel ahead. So of several apps each takes one more close with its view
-//! ahead, and a close before that turns to the next instead; the last ends them all. A close within
-//! `STANDS` of the one before does nothing, as by a double click. So no app ends but after what its
-//! view says could be read. What the app answers changes none of this: one with a timer that is
-//! always due may never be asked, but the user is warned of it all the same. A key or a select in
-//! any view begins it anew, and so does an app that has something to settle only since.
-//!
-//! The window closes by itself (`Views::settled`) once the apps that were asked have ended, unless
-//! that took `WISH`. That the user goes on in one doesn't end this wish, as the shell can't tell
-//! whether they chose to save or to stay. Whether an app ended is said of its process, as it may
-//! close its view and still save.
-//!
-//! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
-//! chrome says it stopped. But if the user closes a window over what its app has yet to settle, its
-//! panel shows a line in its place from then on, as the thread that draws its chrome is no more.
-//! How it ended is in the log, in a few words of the shell's: what an app says is never logged.
-//! A panic ends the shell, as the release profile aborts; what parses and lays out what apps
-//! send, `s4-conduit` and `panels`, may not panic.
+//! - which panel an app gets: [`Views::connect`]; what stands above it: `chrome`;
+//! - when a document is laid out, and when its volumes are drawn: `Viewer::serve`, `Viewer::receive`;
+//! - which view a key is for, and when keys are for none: `Views::press`; what is told to the app: `Viewer::report`;
+//! - what the gaze does: `Viewer::look`; and the glasses' select: [`Views::select`];
+//! - when a field listens: `Viewer::keep_listening`; and what waits for the last words: `Viewer::holds`;
+//! - how a window closes: [`Views::close`], [`Views::settled`];
+//! - how a view ends: `Viewer::run`.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -655,6 +568,9 @@ impl AppView {
 
     /// Has the app asked to close if it is to be, and its panel say so: false if there is no
     /// room to tell its thread.
+    ///
+    /// A view that ended stays as it was last drawn, but if the user closes a window over what its app has yet to
+    /// settle, its panel shows a line in its place from then on, as the thread that draws its chrome is no more.
     fn tell_asked(&mut self) -> bool {
         let asked = self.asked.unwrap_or(0);
         if self.told_asked == asked {
@@ -730,6 +646,8 @@ impl Views {
     /// else on the first panel free, or else on the first whose view ended; with
     /// none of these, closes the conduit. Only `VOICE` and `SPEAKER` have no view: one hears what
     /// the user says, and the other speaks. The app `may` do so much beside.
+    ///
+    /// The first app's view is ahead, the next ones' on the panels after it.
     pub fn connect(&mut self, app: &str, socket: OwnedFd, may: May) {
         match app {
             VOICE => {
@@ -991,6 +909,8 @@ impl Views {
 
     /// Closes what is open on the panel `ahead`, for a press beside all that shows, which does nothing else then: whether
     /// there is any ([`Shown::is_open`]).
+    ///
+    /// While the head isn't tracked a press does only this, or closes the shell's own menu.
     pub fn closes(&mut self, ahead: usize) -> bool {
         let beside = Aim::from([-1.0; 2]);
         let view = self.views.get_mut(ahead).and_then(Option::as_mut);
@@ -1045,6 +965,27 @@ impl Views {
     /// panel `ahead`, to the one it is for, as [`Views::key`] says. It `ends` typing, or not. It cuts what
     /// is said, and before the app can answer it with more. One for the menu, as each is while that is open, cuts
     /// nothing.
+    ///
+    /// **Which view.** While the user types in a view (`Typing::on` in `panels` says from when until when), the keys go
+    /// to it, not to the one ahead. `Views` says which that is, in the order the user did things: the last given a key
+    /// or a select, until its thread took them all and says that they are not typing. Only the thread knows whether a
+    /// key, as Enter, ended that, so each key says whether its view was the one ahead, and a view that was not takes it
+    /// only while the user types there.
+    ///
+    /// **Lost keys.** So no view gets a key that was not for it, but a key may be lost:
+    ///
+    /// - any that the user presses with the head turned to another view before the last took all it was given, unless
+    ///   they are typing there;
+    /// - one for which there is no room, as may be a select;
+    /// - one that comes before its view's first layout;
+    /// - one that is typed on once its field has gone;
+    /// - one that no view is there for, as one ended or has yet to come.
+    ///
+    /// What follows a key that is lost, as a password after a Tab, would go in the wrong field. So from then on the
+    /// keys are for no view, until a select, or an Escape, which does only that. And so they are after any key but
+    /// Escape that ends typing in a view that is not the one ahead, as the user may go on for either. The loss of a
+    /// key's repeat does not count, as of a held arrow while the head turns: who holds a key looks before typing on.
+    /// While it is so, the view the head is on says it, if it shows, and to press Escape.
     fn press(&mut self, ahead: usize, ends: bool, repeat: bool, input: impl Fn(bool) -> Input) {
         self.goes_on();
         if self.lost {
@@ -1080,6 +1021,15 @@ impl Views {
     /// looks on it, its `aim`. It ends typing in another: the next keys are not for that one, whatever
     /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
     /// keys on the screen show, of the layout `keymap`, if any. It cuts what is said, as a key does.
+    ///
+    /// What it presses is the target at the point looked at as it was read, if any; out of an open menu it only closes
+    /// that.
+    ///
+    /// The keys on the screen (`pad`) stand by the field and in front of the view, and show only if the select began
+    /// the typing and there is no keyboard. Gaze and select are theirs while the user looks at them, and one pressed
+    /// goes the way of a key. The user can speak by them too; Done then waits for the last words. A system with a
+    /// keyboard of its own for that, as a phone, is told of the field instead ([`Views::field`]), and what it makes of
+    /// the text goes in as a whole ([`Views::edit`]).
     pub fn select(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
         self.voice.hush(Instant::now());
         self.goes_on();
@@ -1100,6 +1050,19 @@ impl Views {
     /// The user closes the window, with panel `ahead` before them: has each app asked that `runs`,
     /// by its name, and has something to settle with them. The panels of those to wait for, of which
     /// one is to be ahead next; none if all may be ended now. Each is asked at the next `gaze`.
+    ///
+    /// A window is not closed over what an app has yet to settle with the user, as a text that isn't saved: the app
+    /// declares the command `CLOSE` for as long as it has any. The user's first close asks each such app, by that
+    /// command, to settle it and end, and its view says it is closing. The next asks again, and each says that one more
+    /// ends it.
+    ///
+    /// What a view says can be read only on the panel ahead. So of several apps each takes one more close with its view
+    /// ahead, and a close before that turns to the next instead; the last ends them all. A close within `STANDS` of the
+    /// one before does nothing, as by a double click. So no app ends but after what its view says could be read.
+    ///
+    /// What the app answers changes none of this: one with a timer that is always due may never be asked, but the user
+    /// is warned of it all the same. A key or a select in any view begins it anew, and so does an app that has
+    /// something to settle only since.
     pub fn close(&mut self, ahead: usize, now: Instant, runs: impl Fn(&str) -> bool) -> Vec<usize> {
         if self.closed.is_some_and(|last| now.saturating_duration_since(last) < STANDS) {
             let waits = |view: &Option<AppView>| view.as_ref().is_some_and(|view| view.unsettled(&runs));
@@ -1116,6 +1079,9 @@ impl Views {
     /// `runs`, if the user has not closed the window, or if that was `WISH` ago. Else as `close`
     /// does, for others that have something to settle by now: their panels, or none, and then the
     /// window closes by itself.
+    ///
+    /// That the user goes on in one doesn't end this wish, as the shell can't tell whether they chose to save or to
+    /// stay. Whether an app ended is said of its process, as it may close its view and still save.
     pub fn settled(&mut self, now: Instant, runs: impl Fn(&str) -> bool) -> Option<Vec<usize>> {
         for view in self.views.iter_mut().flatten() {
             view.asked.take_if(|_| !runs(&view.app));
@@ -1511,6 +1477,9 @@ impl Viewer {
 
     /// Shows the app's view over its conduit `socket`, with the `inputs` given, until the
     /// view ends, and says so, or the inputs do.
+    ///
+    /// A view whose conduit closes or fails stays as it was last drawn, if it was, and its chrome says it stopped. How
+    /// it ended is in the log, in a few words of the shell's.
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
             self.kept.put_back();
@@ -1527,6 +1496,8 @@ impl Viewer {
     /// again once it changed, at most once in `RELAYOUT`, draws its volumes again once poses
     /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
     /// inputs end; or fails with why the view ended.
+    ///
+    /// A layout is always of the app's latest document.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let offers = Offers { world: self.may.have_world, speech: self.may.speak, system: self.has_system };
         let mut client = Client::connect(socket, self.size, offers).map_err(|e| ended(&e))?;
@@ -1649,6 +1620,9 @@ impl Viewer {
     /// of the volumes' boxes, which are drawn later, until a document, whose
     /// volumes are taken at once, and which is laid out later. A value the user gave that
     /// the app answered with no change is drawn as it was at once.
+    ///
+    /// Volumes are taken again at each document, never coalesced, so that poses that come between two documents move
+    /// the boxes of the first.
     fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let mut pictured = false;
         for _ in 0..RECEIVES {
@@ -2135,6 +2109,12 @@ impl Viewer {
 
     /// Has this `input` wait, the first until `HOLDS` after `now` at most. The microphone closes at once, and
     /// only the last text is still to come. More than `HOLDS_MOST` presses are dropped.
+    ///
+    /// A press waits that would take the user out of the field, or send it. Once the last text is in, or after `HOLDS`,
+    /// it does what it was for, if that is still there, and those behind it do so in order. The shell can't tell
+    /// whether anything is still to come, so it asks each time what hears, which answers at once if not. One that is
+    /// for something else by then, or for which too many wait, is lost as a key is: the next are for no view. Escape
+    /// drops all that waits.
     fn holds(&mut self, input: Input, now: Instant) {
         if self.held.len() >= HOLDS_MOST {
             return self.drops(&input, now);
@@ -2319,6 +2299,9 @@ impl Viewer {
 
     /// Has the user heard by `now` in the field they picked, for as long as they are there and it may
     /// listen, in the language they chose.
+    ///
+    /// The keys are for the field as if they typed there. Another key ends the sentence there, and what is said next
+    /// goes after that key.
     fn keep_listening(&mut self, now: Instant) {
         let writes = |dictation: &Dictation| dictation.is_done() && self.kept.listens() && self.kept.is_picked();
         if self.speaks.as_ref().is_some_and(writes) {
@@ -2405,6 +2388,16 @@ impl Viewer {
 
     /// Takes where the user looks, their `aim`, if they do, by `now`, and dwells on the target that
     /// comes on. Whether the view is drawn again, without what stays only while it is looked at.
+    ///
+    /// Resting `DWELL` on a target that shows, a button or a list's row, counted from when the thread takes it, the
+    /// gaze moves the focus there, but not out of an open menu, and it never presses: the glasses' select does. What is
+    /// looked at shows already, so nothing scrolls under the gaze for the focus. The focus is moved in
+    /// [`dwelt`](Viewer::dwelt), which says what a window's pointer doesn't do.
+    ///
+    /// Whichever moved the focus last wins: the gaze moves it only once it comes on a target anew, and a dwell under
+    /// way ends as the focus moves, by a key or the document, or a layout puts another target under the gaze. So a gaze
+    /// held still never takes the focus: not back from a key, not as the view scrolls under it, and not from where a
+    /// layout puts it.
     fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
         self.ends
@@ -2683,6 +2676,11 @@ impl Viewer {
 
     /// Tells the app what it is to know of its world and of what is kept, and was not told. Whether it was
     /// told all that comes before a press.
+    ///
+    /// Where the focus is, which items of a long collection show and what was typed are told again until they are sent,
+    /// and so is a value a press gave, but only until the document changes. A press that only activates is dropped if
+    /// there is no room for it after those ([`does`](Viewer::does)), as are one that a patch since made stale and keys
+    /// left when the view is replaced.
     fn report(&mut self, client: &mut Client) -> Result<bool, &'static str> {
         if let Some(to) = self.is_there()
             && client.arrived(to).map_err(|e| ended(&e))?
@@ -2773,6 +2771,8 @@ impl Viewer {
 
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or the
     /// line in its place, if it was not drawn yet.
+    ///
+    /// A view that stands elsewhere has its app's name above it only while there is another view, or once it ended.
     fn hand_over(&mut self, ended: bool) {
         self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
@@ -2836,6 +2836,8 @@ impl Viewer {
     /// Draws the volumes again, of their latest poses, and hands them over with
     /// the levels handed over last; or, once whether the chrome says content was
     /// left out changed, with the view and its chrome drawn again.
+    ///
+    /// So a pose replaces only the boxes, unless that changes, as when one is posed out of its volume.
     fn draw_volumes(&mut self) {
         let drawn = self.volumes_drawn();
         if self.left_out(&drawn) != self.cut {
@@ -2935,6 +2937,8 @@ fn waits(panel: Stand, size: Viewport, app: &str, ended: bool) -> Shown {
 /// its `status`, if any, which is not; `CHROME_QUADS` at most. It is above the panel, or for one that
 /// `stands` elsewhere, of that size, on the upper edge of what is there, or on the lower one at the bottom, in the
 /// middle.
+///
+/// The name is as the system named the app, never as the app says.
 fn chrome(app: Option<&str>, status: Option<&str>, stands: Option<(panel::Place, Viewport)>) -> Vec<Quad> {
     let status = match (app, status) {
         (None, None) => return Vec::new(),
