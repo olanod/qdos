@@ -74,6 +74,11 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// their mode within 11 s on the board, mostly 1.4 s. Then it is set up afresh, as
 /// another connector may be connected, or this one unannounced.
 const AWAY: Duration = Duration::from_secs(15);
+/// How long the glasses show the background alone from the first frame of their stereo mode, which may come out
+/// broken: the display's driver then starts its stream again (`boards/a7z-dp-glasses-settle.patch`). On the board the
+/// picture was right 1.27 s after that frame at most, in the four starts measured. The background mustn't be black:
+/// the driver goes by the glasses' checksum of the picture, and that of a black one is zero as of a right one.
+const CLEARS: Duration = Duration::from_millis(1400);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
 /// How often the pace of the frames is logged.
@@ -94,8 +99,9 @@ enum Screen {
     /// One given, with the card's name and its lease, not shown yet, and when to
     /// look at it.
     Waiting { card: String, lease: OwnedFd, look: Look },
-    /// One shown, and when the frame committed last must be shown by.
-    Shown { display: Box<Display>, due: Instant },
+    /// One shown, and when the frame committed last must be shown by; and from when it shows more than the
+    /// background, once its first frame was shown.
+    Shown { display: Box<Display>, due: Instant, clear: Option<Instant> },
     /// One shown whose connector was disconnected, as while the glasses change their
     /// mode: kept, and left alone, until a connector is connected, or at most `until`.
     /// With its lease closed, the kernel probes the glasses, and may light them: on
@@ -131,6 +137,11 @@ impl Screen {
             Screen::Shown { display, .. } => Some(display),
             _ => None,
         }
+    }
+
+    /// Whether the wearer sees what is drawn.
+    fn is_clear(&self) -> bool {
+        matches!(self, Screen::Shown { clear: Some(clear), .. } if Instant::now() >= *clear)
     }
 
     /// When the loop must look again without an event: when the frame committed
@@ -201,7 +212,12 @@ fn run(connection: OwnedFd) -> Result<End> {
     // And when the glasses' display has settled, once it came back to the mode kept.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
     let mut show =
-        |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
+        |display: &mut Display,
+         glasses: Option<&Glasses>,
+         views: &mut Views,
+         ahead: usize,
+         clear: bool|
+         -> Result<Instant> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
             let (shown, menu) = (views.shown(), views.menu());
@@ -225,6 +241,9 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             let marker = views.marker(Instant::now());
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
+            if !clear {
+                frame.leaves_background();
+            }
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             let things = views.world().filter(|_| display.shows_worlds(&gpu));
@@ -240,7 +259,8 @@ fn run(connection: OwnedFd) -> Result<End> {
                 }
                 backdrop.world(things.as_ref())
             });
-            display.show(&gpu, &frame, world.filter(|_| !alone))?;
+            // In the dark it is only copied to the GPU, which takes half a second, and isn't drawn.
+            display.show(&gpu, &frame, world.filter(|world| !alone && (clear || !world.is_there())))?;
             views.rests(backdrop.as_ref().and_then(Backdrop::rests));
             match &mut pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
@@ -256,7 +276,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     cores::keep_to(Work::Frames);
     loop {
         // The marker that the microphone is open shows with the picture, or not at all.
-        views.marker_seen(screen.display().is_some() && settled.is_none());
+        views.marker_seen(screen.is_clear() && settled.is_none());
         // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
@@ -290,10 +310,10 @@ fn run(connection: OwnedFd) -> Result<End> {
         // The glasses' selects, then the keyboards' keys, read before the keyboards
         // change, to the panel faced as last reported; the selects with where the head
         // looks on it, if it does, or to the menu. They are dropped while no picture shows, as while
-        // their display settles back into the mode kept: the wearer saw nothing to press.
+        // their display settles into the mode kept: the wearer saw nothing to press.
         let (shown, menu) = (views.shown(), views.menu());
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead, &shown);
-        let shows = screen.display().is_some() && settled.is_none();
+        let shows = screen.is_clear() && settled.is_none();
         let [on_menu, gaze] = looks(glasses.as_ref(), menu.as_ref(), shown[ahead].as_ref());
         let tracks = tracked(glasses.as_ref()).is_some();
         let lost = mem::replace(&mut tracked_before, tracks) && !tracks;
@@ -314,12 +334,13 @@ fn run(connection: OwnedFd) -> Result<End> {
             views.typed(ahead, typed);
         }
         views.asks(|request| system.request(request))?;
-        if let Screen::Shown { display, due } = &mut screen {
+        if let Screen::Shown { display, due, clear } = &mut screen {
             if flipped.contains(PollFlags::IN) {
                 let mut events = [0; 256];
                 let read = rustix::io::read(&**display, &mut events)?;
                 if rusty_drm::flips(events.get(..read).unwrap_or_default()) > 0 {
-                    *due = show(display, glasses.as_ref(), &mut views, ahead)?;
+                    let clear = *clear.get_or_insert_with(|| Instant::now() + CLEARS) <= Instant::now();
+                    *due = show(display, glasses.as_ref(), &mut views, ahead, clear)?;
                 }
             }
             if Instant::now() >= *due {
@@ -433,13 +454,14 @@ fn run(connection: OwnedFd) -> Result<End> {
             let size = stereo(glasses.as_ref());
             match Display::find(card, lease, &gpu, size)? {
                 Found::Display(mut display) => {
-                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead)?;
-                    let eyes = if size == Some(display.mode.size()) { ", a half to each eye" } else { "" };
+                    let halves = size == Some(display.mode.size());
+                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead, !halves)?;
+                    let eyes = if halves { ", a half to each eye" } else { "" };
                     eprintln!("Showing {} on {card}{eyes}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
-                    screen = Screen::Shown { display, due };
+                    screen = Screen::Shown { display, due, clear: (!halves).then(Instant::now) };
                 }
                 Found::Nothing => {
                     if *look == Look::Now {

@@ -1562,6 +1562,7 @@ mod tests {
         Level, PANELS, Shown, VIEWPORT,
         tests::{cuboid, placed},
     };
+    use crate::voice::tests::markers;
 
     mod pictures;
     mod sent;
@@ -1982,6 +1983,29 @@ mod tests {
                 assert!([out[6], out[9]].iter().all(|rgb| rgb[0] < out[19][0] - 20), "{out:?}");
             }
         }
+    }
+
+    /// While the glasses' stereo picture may be broken, nothing but the background is drawn, to either eye.
+    #[test]
+    #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+    fn only_the_background_is_drawn_of_a_scene_that_leaves_it() {
+        let (card, gpu) = open();
+        let (width, height) = (3840, 1080);
+        let (mut target, pixel) = buffer(&card, &gpu, width, height);
+        let plain = plain();
+        let near_by = [cuboid([0.0, -0.25, -1.3], Quat::IDENTITY, [0.24; 3], [230, 40, 40])];
+        let boxes = [&near_by[..]];
+        let mut scene = scene(Quat::IDENTITY, Some([width, height]), &plain, &boxes);
+        scene.menu = &plain[1].as_ref().unwrap().levels;
+        scene.marker = markers().next().map(|marker| (marker, scene::marker_at(None)));
+        let mut others = |scene: &Scene| {
+            drawn(gpu.draw(&mut target, scene, None).unwrap());
+            let all = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+            all.filter(|&(x, y)| !near(pixel(x, y), DARK)).count()
+        };
+        assert!(others(&scene) > 0);
+        scene.leaves_background();
+        assert_eq!(others(&scene), 0);
     }
 
     /// The scene seen ahead side by side, a half to each eye, drawn into a buffer of the
