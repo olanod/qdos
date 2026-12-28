@@ -2291,8 +2291,12 @@ impl Viewer {
             if !listens {
                 self.voice.speak_in(language);
             }
-            self.voice.mute(listens);
+            if listens {
+                self.voice.mute(true);
+            }
+            // Before it is unmuted, which so is why the microphone opens.
             self.pick(now);
+            self.voice.mute(listens);
             self.keep_listening(now);
         }
         // The marker shows.

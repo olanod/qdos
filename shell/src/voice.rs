@@ -1,7 +1,8 @@
 //! Dictation: the user speaks, and what they said becomes text, sentence by sentence. The process that
 //! hears (`voice`) listens when it is asked to, until it is told to stop, and says in the messages of
 //! `speech` how loud it is, the words so far, and then the text of each sentence. There is one dictation
-//! at a time. Nothing that is said goes to a log.
+//! at a time. Nothing that is said goes to a log, which has only when the microphone opens and closes, and
+//! why (`mic_log`).
 //!
 //! A field that the user picked listens (`views`) for as long as they are there, the marker is in sight
 //! and they have not muted it. That, and the language, hold for all fields.
@@ -57,7 +58,7 @@ use speech::{
     speaker::{self, Said, Utterance},
 };
 
-use crate::{speaker::Speaker, views::NOTICE};
+use crate::{mic_log::MicLog, speaker::Speaker, views::NOTICE};
 
 /// What the process that hears sent is read this often, and so many messages of it at once; and the
 /// view that the user speaks in looks as often what came of it.
@@ -76,6 +77,8 @@ const WAITS: usize = 256;
 const CLOSES: Duration = Duration::from_secs(2);
 /// How long the marker says why nothing hears any more: the user may be looking elsewhere.
 const SAYS: Duration = Duration::from_secs(6);
+/// Why the microphone is closed, for the log, as the process that hears ended.
+const GONE: &str = "what hears has gone";
 /// How long it says at first how to mute it.
 const HINTS: Duration = Duration::from_secs(4);
 /// The most quads the marker has: its surface over its edge, the picture, a line, and a bar over
@@ -161,6 +164,21 @@ struct State {
     /// Why there is no text, and until when the marker says it.
     why: Option<(Why, Instant)>,
     speaker: Speaker,
+    /// What the user did last for a field to listen.
+    asked: Asked,
+    log: MicLog,
+}
+
+/// What the user did for a field to listen.
+#[derive(Clone, Copy, Default)]
+enum Asked {
+    #[default]
+    Picked,
+    Unmuted,
+    /// They see the marker again.
+    Sees,
+    /// Nothing since it did: it goes on after a press.
+    Before,
 }
 
 struct Hearer {
@@ -299,7 +317,7 @@ impl Voice {
             Ok(kept)
         });
         let mut state = self.lock();
-        state.lets_go(Instant::now());
+        state.lets_go("another process hears", Instant::now());
         match begun {
             Ok(hearer) => state.hearer = Some(hearer),
             Err(e) => eprintln!("No dictation: {e}"),
@@ -349,8 +367,10 @@ impl Voice {
         let mut state = self.lock();
         let changed = mem::replace(&mut state.unseen, !seen) == seen;
         if !seen {
-            state.finish();
+            state.finish("nothing shows that it is open");
             state.speaker.stop(Instant::now());
+        } else if changed {
+            state.asked = Asked::Sees;
         }
         changed
     }
@@ -373,6 +393,9 @@ impl Voice {
     /// Has nothing listen from now on, in whatever field, or again.
     pub(crate) fn mute(&self, muted: bool) {
         let mut state = self.lock();
+        if state.muted && !muted {
+            state.asked = Asked::Unmuted;
+        }
         (state.muted, state.again) = (muted, !muted);
     }
 
@@ -391,10 +414,11 @@ impl Voice {
     /// text is still to come.
     pub(crate) fn pick(&self, panel: usize) {
         let mut state = self.lock();
+        state.asked = Asked::Picked;
         // It may have gone since the view asked.
         if state.hearer.is_some() && state.panel.replace(panel) != Some(panel) {
             state.again = !state.muted;
-            state.finish();
+            state.finish("a field on another panel is picked");
         }
     }
 
@@ -402,7 +426,7 @@ impl Voice {
     pub(crate) fn unpick(&self) {
         let mut state = self.lock();
         (state.panel, state.again) = (None, false);
-        state.finish();
+        state.finish("the field is forgotten");
     }
 
     /// Whether that was on this one, and for the process that hears now.
@@ -423,6 +447,14 @@ impl Voice {
         let (microphone, levels) = (Microphone::Asked, [0; WAVE_BARS]);
         let begun = Going { since: now, language, microphone, levels, hint, done: false, cancelled: false };
         (state.id, state.going, state.why, state.again) = (id, Some(begun), None, false);
+        let why = match mem::replace(&mut state.asked, Asked::Before) {
+            Asked::Picked => "a field is picked",
+            Asked::Unmuted => "it is unmuted",
+            Asked::Sees => "the picture is back",
+            Asked::Before => "the field goes on",
+        };
+        let panel = state.panel;
+        state.log.opens(id, panel, language, why, now);
         Some(Dictation { language, voice: self.clone(), id })
     }
 
@@ -491,7 +523,8 @@ impl Dictation {
     pub fn finish(&self) {
         let mut state = self.voice.lock();
         if state.id == self.id {
-            state.finish();
+            let why = if state.muted { "it is muted" } else { "a press waits for the last text" };
+            state.finish(why);
         }
     }
 
@@ -543,7 +576,8 @@ impl Drop for Dictation {
             return;
         }
         state.words.clear();
-        state.cancel();
+        let full = matches!(state.why, Some((Why::Full, _)));
+        state.cancel(if full { "the field is full" } else { "the field is left, or has gone" });
     }
 }
 
@@ -661,14 +695,16 @@ impl State {
         let Some(hearer) = &self.hearer else { return false };
         match hearer.conduit.try_send(&ask) {
             Ok(TrySend::Sent) => return true,
-            Err(Error::Closed) => self.lets_go(Instant::now()),
+            Err(Error::Closed) => self.lets_go(GONE, Instant::now()),
             _ => self.hangs(Instant::now()),
         }
         false
     }
 
-    /// Has the process that hears close the microphone, as this `ask` does: for that it has `CLOSES`.
-    fn close(&mut self, ask: ToVoice) {
+    /// Has the process that hears close the microphone, as this `ask` does, and says `why` in the log: for that it has
+    /// `CLOSES`.
+    fn close(&mut self, ask: ToVoice, why: &'static str) {
+        self.log.is_to_close(self.id, why);
         let may_hear = self.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed);
         if may_hear && self.closes.iter().all(|(id, _)| *id != self.id) {
             let now = Instant::now();
@@ -700,18 +736,18 @@ impl State {
 
     /// Has the process that hears close the microphone, and write what it heard by now, unless it is to
     /// already.
-    fn finish(&mut self) {
+    fn finish(&mut self, why: &'static str) {
         if let Some(going) = self.going.as_mut().filter(|going| !going.is_over() && !going.cancelled) {
             going.done = true;
-            self.close(ToVoice::Finish { id: self.id });
+            self.close(ToVoice::Finish { id: self.id }, why);
         }
     }
 
     /// Has the process that hears close the microphone, and drop what it heard, unless it is to already.
-    fn cancel(&mut self) {
+    fn cancel(&mut self, why: &'static str) {
         if let Some(going) = self.going.as_mut().filter(|going| !going.cancelled) {
             going.cancelled = true;
-            self.close(ToVoice::Cancel { id: self.id });
+            self.close(ToVoice::Cancel { id: self.id }, why);
         }
     }
 
@@ -719,6 +755,11 @@ impl State {
     fn takes(&mut self, FromVoice { id, heard }: FromVoice, now: Instant) {
         if matches!(heard, Heard::Closed | Heard::Ended(_)) {
             self.closes.retain(|(asked, _)| *asked != id);
+        }
+        match heard {
+            Heard::Closed => self.log.is_closed(id, now),
+            Heard::Ended(end) => self.log.is_over(id, self.why_ended(end).map_or("it is done", Why::text), now),
+            _ => {}
         }
         // What it said before the end came before that: it hears on.
         if self.going.is_none() && matches!(heard, Heard::Level(_)) {
@@ -748,25 +789,36 @@ impl State {
         }
     }
 
-    /// The dictation, if there is one, ended by `now`: as the user had it, or for what reason.
-    fn ends(&mut self, end: Result<(), Stopped>, now: Instant) {
-        let Some(going) = self.going.take().filter(|going| !going.cancelled) else { return };
-        let why = match end {
-            Ok(()) if going.done => None,
+    /// Why the dictation that is going came to this `end`, if not as the user had it.
+    fn why_ended(&self, end: Result<(), Stopped>) -> Option<Why> {
+        match end {
+            Ok(()) if self.going.as_ref().is_some_and(|going| going.done) => None,
             Ok(()) | Err(Stopped::Cancelled) => Some(Why::BrokeOff),
             Err(Stopped::NoMicrophone) => Some(Why::NoMicrophone),
             Err(Stopped::Behind) => Some(Why::Behind),
-            Err(Stopped::NoModel) => Some(Why::NoModel(going.language)),
+            Err(Stopped::NoModel) => {
+                Some(Why::NoModel(self.going.as_ref().map_or(self.language(), |going| going.language)))
+            }
             Err(Stopped::NotSetUp) => Some(Why::NoVoice),
-        };
+        }
+    }
+
+    /// The dictation, if there is one, ended by `now`: as the user had it, or for what reason.
+    fn ends(&mut self, end: Result<(), Stopped>, now: Instant) {
+        let why = self.why_ended(end);
+        if self.going.take().is_none_or(|going| going.cancelled) {
+            return;
+        }
         self.words.push(Words::Over { broke: why.is_some() });
         self.why = why.map(|why| (why, now + SAYS));
     }
 
     /// Lets go of the process that hears by `now`, which so sees its conduit end, and closes the
     /// microphone. That is taken as closed at once: one that hangs may still have it open as an app speaks.
-    /// The thread that reads that ends too. No field listens to the next process until the user picks it anew.
-    fn lets_go(&mut self, now: Instant) {
+    /// The thread that reads that ends too. No field listens to the next process until the user picks it anew. The log
+    /// says `why`.
+    fn lets_go(&mut self, why: &str, now: Instant) {
+        self.log.is_let_go(why, now);
         if let Some(hearer) = self.hearer.take() {
             // It fails only if the conduit has ended.
             let _ = shutdown(&hearer.conduit, Shutdown::Both);
@@ -779,14 +831,15 @@ impl State {
     /// The same with one that hangs, or does what it is not to, and may still have the microphone open: the
     /// marker says that it is being ended, whatever became of the dictation.
     fn hangs(&mut self, now: Instant) {
-        self.lets_go(now);
+        self.log.hangs(now);
+        self.lets_go(GONE, now);
         self.why = Some((Why::Hangs, now + SAYS));
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.lets_go(Instant::now());
+        self.lets_go("the shell ends", Instant::now());
     }
 }
 
@@ -806,7 +859,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
             match sent {
                 Ok(None) => break,
                 Ok(Some(sent)) if kept => state.takes(sent, Instant::now()),
-                Err(Error::Closed | Error::Io(_)) if kept => state.lets_go(Instant::now()),
+                Err(Error::Closed | Error::Io(_)) if kept => state.lets_go(GONE, Instant::now()),
                 _ if !kept => {
                     drop(state);
                     return wakes();
@@ -896,6 +949,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the log has said of the microphone.
+    pub(crate) fn logged(voice: &Voice) -> Vec<String> {
+        voice.lock().log.said.clone()
+    }
+
     /// Such a process, and the shell's part, which it wakes.
     struct Played {
         voice: Voice,
@@ -927,6 +985,23 @@ pub(crate) mod tests {
 
         fn words(&self) -> Vec<Words> {
             self.dictation.as_ref().unwrap().words()
+        }
+
+        /// Waits until the log has said so much of the microphone since this was last called, but for how long it was
+        /// open.
+        #[track_caller]
+        fn logs<const N: usize>(&self, lines: [&str; N]) {
+            let until = Instant::now() + SOON;
+            while self.voice.lock().log.said.len() < N {
+                assert!(Instant::now() < until, "{:?}, not {lines:?}", self.voice.lock().log.said);
+                thread::yield_now();
+            }
+            let said = mem::take(&mut self.voice.lock().log.said);
+            let said = said.iter().map(|line| match line.split_once(" after ") {
+                Some((closed, why)) => format!("{closed}{}", why.split_once(" s").unwrap().1),
+                None => line.clone(),
+            });
+            assert_eq!(said.collect::<Vec<_>>(), lines.map(|line| format!("Microphone: {line}")));
         }
 
         /// What shows of it by then, but for what goes with the time.
@@ -1426,6 +1501,68 @@ pub(crate) mod tests {
         (played.voice, played.dictation) = (Voice::default(), None);
         assert!(matches!(played.ear.asked(), Ok(ToVoice::Cancel { .. })));
         assert!(matches!(played.ear.asked(), Err(Error::Closed)));
+    }
+
+    /// The log says each time the microphone opens and closes, and why: what the user did, or the process that hears
+    /// says. Nothing of what is heard is in it.
+    #[test]
+    fn the_log_says_when_the_microphone_is_open_and_why() {
+        let mut played = Played::new();
+        let picked = "opens for panel 2, in EN: a field is picked";
+        let begins = |played: &mut Played| {
+            played.voice.pick(1);
+            played.listens();
+            played.ear.hears_level(&played.voice, 90);
+            played.ear.hears(Heard::Words(line("Water")));
+            played.logs([picked]);
+        };
+        let ends = |played: &mut Played| {
+            played.ear.asked().unwrap();
+            played.ear.hears(Heard::Closed);
+            played.ear.hears(Heard::Sentence(Some(line("Water the peas."))));
+            played.ear.hears(Heard::Ended(Ok(())));
+            while played.voice.lock().going.is_some() {
+                thread::yield_now();
+            }
+        };
+        begins(&mut played);
+        played.voice.mute(true);
+        played.dictation.as_ref().unwrap().finish();
+        ends(&mut played);
+        played.logs(["closed: it is muted"]);
+        played.voice.mute(false);
+        played.listens();
+        played.dictation.as_ref().unwrap().finish();
+        ends(&mut played);
+        played.logs(["opens for panel 2, in EN: it is unmuted", "closed: a press waits for the last text"]);
+        played.listens();
+        played.voice.seen(false);
+        ends(&mut played);
+        played.logs(["opens for panel 2, in EN: the field goes on", "closed: nothing shows that it is open"]);
+        played.voice.seen(true);
+        played.listens();
+        played.voice.unpick();
+        ends(&mut played);
+        played.logs(["opens for panel 2, in EN: the picture is back", "closed: the field is forgotten"]);
+        begins(&mut played);
+        played.voice.pick(0);
+        ends(&mut played);
+        played.logs(["closed: a field on another panel is picked"]);
+        begins(&mut played);
+        played.dictation = None;
+        ends(&mut played);
+        played.logs(["closed: the field is left, or has gone"]);
+        begins(&mut played);
+        played.ear.hears(Heard::Closed);
+        played.ear.hears(Heard::Ended(Err(Stopped::Behind)));
+        played.logs(["closed: Listening stopped, it was too much at once"]);
+        begins(&mut played);
+        let ear = Ear::new(&played.voice, || ());
+        played.logs(["closed: another process hears"]);
+        played.ear = ear;
+        begins(&mut played);
+        drop(mem::replace(&mut played.ear, Ear::new(&Voice::default(), || ())));
+        played.logs(["closed: what hears has gone"]);
     }
 
     /// Once the marker is out of sight the microphone closes, and only the text of what was said by then still
