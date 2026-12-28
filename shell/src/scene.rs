@@ -1228,6 +1228,19 @@ pub fn placed(panel: Stand, size: Viewport, quads: &[Quad]) -> Vec<Vertex> {
     placed.collect()
 }
 
+/// `quads`, in a panel's pixels around their middle, placed in the world straight ahead of a head that isn't turned.
+pub(crate) fn straight_ahead(quads: &[Quad]) -> Vec<Vertex> {
+    let eye = eye(Quat::IDENTITY);
+    let mut placed = before(quads, [0.0; 2]);
+    placed.iter_mut().for_each(|vertex| vertex.at = std::array::from_fn(|i| eye[i] + vertex.at[i]));
+    placed
+}
+
+/// The field of view that has so many pixels across it, of a panel `straight_ahead`.
+pub(crate) fn fov_of(pixels: f32) -> f32 {
+    2.0 * (pixels * PIXEL / 2.0 / FAR).atan()
+}
+
 /// `quads`, in a panel's pixels around their `middle`, which is so many of them right of where the head
 /// faces, and above it: placed in the head's frame, as far as the middle of the panel faced.
 fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {

@@ -294,8 +294,9 @@ From power to the picture there are four steps, here on the A7Z:
 3. **The kernel** unpacks the initrd into memory and starts `/init` from it.
 4. **The system process** loads the drivers that the image names and then turns module loading off. It
    opens the watchdog, starts its services and the apps, and mounts the `data` partition of the disk it
-   started from at `/qdos`, and `models` at `/models`. The shell shows a first picture, and once the
-   glasses have changed to their stereo mode it starts afresh for that.
+   started from at `/qdos`, and `models` at `/models`. The shell shows the image's logo first, if its
+   distro names one. Once the glasses have changed to their stereo mode it starts afresh for that and shows
+   the rest. On another display the rest comes after 3 s, as glasses would be known by then.
 
 **Where the time goes:** about 32.0 s from the start of the first stage to the stereo picture, on an A7Z
 with a newly written card: two restarts in December 2026, and since then the 1.4 s that the

@@ -2898,6 +2898,8 @@ dependencies = [
  "lzma-rust2",
  "object",
  "pico-args",
+ "pictures",
+ "png",
  "qdos",
  "ratatui",
  "rsa",

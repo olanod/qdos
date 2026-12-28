@@ -1564,6 +1564,7 @@ mod tests {
     };
     use crate::voice::tests::markers;
 
+    mod logo;
     mod pictures;
     mod sent;
     mod world;

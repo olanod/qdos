@@ -5,6 +5,7 @@
 
 pub mod gpu;
 pub mod keymap;
+pub mod logo;
 mod menu;
 mod on_screen;
 mod pad;

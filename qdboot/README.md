@@ -151,6 +151,12 @@ commits only once every essential app has said it is ready, and one that fails
 before rolls the update back. Two apps have a conduit between them if either names the other in `conduits`
 (`qdos::apps`, "Conduits"); one to an unknown app, or to itself, is refused.
 
+The image's logo, which the shell shows alone on black before all else, is a file that the profile names
+before its first `[app.…]`, relative to its directory: `logo = "logo.png"`. It is a PNG of 8 bits a channel, not
+interlaced, clear around its shape or black, of at most 4096 pixels a side and 4 million in all. It shows in its own
+size on a screen 2160 pixels high, and half as large on one of 1080; with sides that four divides it is sharp on both.
+Without one the screen stays dark meanwhile.
+
 An app is built with eyra for the board's `rust_target`, unless it says
 `musl = true`, to load a C library: then it is built for the musl target of the
 board's architecture, linked dynamically against the musl of the board's

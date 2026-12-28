@@ -37,6 +37,8 @@ bundle = { path = "../support/bundle" }
 companion = { path = "../companion" }
 # The MCU firmware an image carries is checked as the daemon checks it.
 esprom = { path = "../support/esprom" }
+# Reads the image's logo as the shell will, to refuse one that it can't show.
+pictures = { path = "../support/pictures" }
 # The grants a distro gives its apps, and the manifest the daemon reads.
 qdos = { path = "../qdos" }
 
@@ -50,6 +52,7 @@ ratatui = "0.30.0"
 tui-prompts = "0.6.1"
 
 [dev-dependencies]
+png = "0.18"
 # The OS RNG for a throwaway test key; rsa 0.10 takes a rand_core 0.10 RNG.
 getrandom_04 = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
 # To compress the test modules.
