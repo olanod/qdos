@@ -497,7 +497,8 @@ impl Pen {
     /// as that one is to show. If `focused`, the focus's ring is the first, whatever
     /// else it has.
     fn surface(&mut self, rect: Rect, surface: &Surface, ground: Role, focused: bool) -> Option<()> {
-        let &Surface { fill, border, framed, radius, .. } = surface;
+        let &Surface { fill, border, framed, radius, ringed, .. } = surface;
+        let radius = if focused { radius.max(ringed) } else { radius };
         let ring = |role| focused.then_some(role);
         let fill = fill.or(border.map(|_| ground));
         // Most boxes only hold others: these need not look for ink under them.
@@ -1020,13 +1021,14 @@ impl Drawing<'_> {
                 };
                 let raised = raised.map(|raised| self.pen.rise(raised, shaded));
                 self.pen.rising.extend(raised.map(|raised| Rising { at: i, end: item.end, raised }));
+                let ringed = self.ringed(i);
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
                         let (text, caret, heard) = self.kept.shown(node, field);
                         self.pen.field(field, &text, caret, heard, rect)
                     }
                     _ if early => Some(()),
-                    _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
+                    _ => self.pen.draw(what, rect, content, ground, ringed),
                 };
                 if self.full {
                     self.view.cut = true;
@@ -1141,7 +1143,7 @@ impl Drawing<'_> {
         let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
         let draw = || {
             let raised = raised.map(|raised| self.pen.rise(raised, Some((rect, radius))));
-            if self.focused == Some(n) {
+            if self.ringed(n) {
                 self.pen.surface(rect, &Surface { radius, ..Surface::default() }, within.ground, true)?;
                 (rect, radius) = (inset(rect, RING + RING_GAP), radius - RING - RING_GAP);
             }
@@ -1157,6 +1159,11 @@ impl Drawing<'_> {
                 before.restore(&mut self.pen, &mut self.view);
             }
         }
+    }
+
+    /// Whether the item `at` has the focus's ring.
+    fn ringed(&self, at: usize) -> bool {
+        self.focused == Some(at) && self.kept.rings_focus()
     }
 
     /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by

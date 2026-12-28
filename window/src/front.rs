@@ -1097,6 +1097,34 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
     }
 
+    /// The focus has no ring before a key was used, nor where a mouse or a finger pressed, but as a key moves it on.
+    #[test]
+    fn the_focus_is_ringed_once_a_key_moves_it() {
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        let is_ringed = |front: &Front| {
+            let levels = &front.open[0].as_ref().unwrap().levels;
+            let mut vertices = levels.iter().flat_map(|level| level.solid.iter().chain(&level.ink));
+            vertices.any(|vertex| vertex.color == panels::Role::Focus.color())
+        };
+        rest(&mut front, &woken);
+        assert!(!is_ringed(&front));
+        for finger in [false, true] {
+            let at = seen(&front.look, SIZE, 0, VIEWPORT, row(1.0));
+            if finger {
+                front.touch(1, TouchPhase::Started, at, 1.0);
+                front.touch(1, TouchPhase::Ended, at, 1.0);
+            } else {
+                click(&mut front, SIZE, 0, row(1.0));
+            }
+            assert_eq!(pressed.recv_timeout(SOON), Ok(1));
+            until(&mut front, &woken, |front| !is_ringed(front));
+            press(&mut front, Key::Down);
+            until(&mut front, &woken, is_ringed);
+            press(&mut front, Key::Enter);
+            assert_eq!(pressed.recv_timeout(SOON), Ok(2));
+        }
+    }
+
     /// A swipe over cards that go across turns to the next, once however far it goes, and so does a pull; one
     /// from a button does not, nor does a swipe that goes as far down. A click on the card that peeks goes there
     /// too. Beside them, and past the last, a swipe turns the ring, but not by its first pixel alone.

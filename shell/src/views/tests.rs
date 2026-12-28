@@ -2763,6 +2763,31 @@ fn a_pointer_focuses_no_field_by_resting() {
     assert_eq!([(name, 6), (send, 8)].map(|(on, at)| rests(&mut steps, on, at)), [Some(secret.0); 2]);
 }
 
+/// Where the gaze rests, or the glasses' select presses, the focus has its ring; where a pointer does, it is as much,
+/// but has that only once a key moves it on from there.
+#[test]
+fn the_focus_is_ringed_but_for_a_pointer() {
+    for pointer in [false, true] {
+        let (mut steps, start) = (Steps::new(Form), Instant::now());
+        steps.viewer.pointer = pointer;
+        let [send, clear] = [2, 3].map(|n| steps.target(n));
+        let is_ringed = |steps: &Steps, (on, _): (Target, _)| {
+            assert_eq!(steps.viewer.kept.focus(), Some(on));
+            let Level { solid, ink, .. } = &lock(&steps.viewer.shared).shown.levels[0];
+            solid.iter().chain(ink).any(|vertex| vertex.color == Role::Focus.color())
+        };
+        steps.gaze(Some(clear.1), start);
+        steps.dwell(start + DWELL);
+        assert_eq!(is_ringed(&steps, clear), !pointer);
+        steps.select(send.1);
+        assert_eq!(is_ringed(&steps, send), !pointer);
+        steps.keys(&[Key::Tab]);
+        assert!(is_ringed(&steps, clear));
+        steps.select(clear.1);
+        assert_eq!(is_ringed(&steps, clear), !pointer);
+    }
+}
+
 /// Two fields and two buttons.
 struct Form;
 
