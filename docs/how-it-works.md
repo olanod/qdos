@@ -297,9 +297,9 @@ From power to the picture there are four steps, here on the A7Z:
    started from at `/qdos`, and `models` at `/models`. The shell shows a first picture, and once the
    glasses have changed to their stereo mode it starts afresh for that.
 
-**Where the time goes:** about 33.1 s from the start of the first stage to the stereo picture, on an A7Z
-with a newly written card: two restarts in December 2026, and since then the 1.1 s that the kernel's text
-console adds and the 1.4 s that the picture stays dark. The parts are rounded.
+**Where the time goes:** about 32.0 s from the start of the first stage to the stereo picture, on an A7Z
+with a newly written card: two restarts in December 2026, and since then the 1.4 s that the
+picture stays dark. The parts are rounded.
 
 | Until | Takes |
 |---|---|
@@ -307,7 +307,7 @@ console adds and the 1.4 s that the picture stays dark. The parts are rounded.
 | U-Boot has read the slot from the card and starts the kernel | 6.6 s |
 | the system has its drivers and starts the apps | 1.0 s |
 | the shell shows its first picture | 1.6 s |
-| the picture is in stereo | 7.1 s |
+| the picture is in stereo | 6.0 s |
 
 - **The kernel's command line** is the slot's text, then what the script adds, among others which slot it
   is, whether it is a trial, and which disk to mount. Where both name something the script's counts. That
