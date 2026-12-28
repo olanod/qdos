@@ -167,7 +167,7 @@ menu's place.
 
 An app can draw a page that looks the same. So while a password is typed in the menu nothing else
 shows, and Meta+S tells: it closes the real menu, and opens the real one over a false one. With the
-glasses' button alone there is no such test yet.
+glasses' button alone there is no such test yet ([#374](https://github.com/olanod/qdos/issues/374)).
 
 ### Dictation
 
@@ -376,21 +376,27 @@ a card, over what was there. The system looks there on every disk but its own, a
 
 ## The battery
 
-A board can be on a PiSugar 3, whose place its device tree names (`pisugar,pisugar3`), on the A7Z the header's I2C
-bus. The system only reads it, every 15 s, and tells the apps granted `power` that it is on the charger, or about how
-many percent of the time that a full one lasts are left, in tens, and whether that is low. That goes by the voltage, by
-a table from one run of one battery, as the PiSugar's own percentage falls much faster at the end
-([pisugar](../support/pisugar/src/lib.rs)). Its answers fail or jump under load, so the first word comes after a minute,
-and that it is low or on the charger within one; how much is left goes by 4 minutes. Once it is low it is read every
-5 s, as the voltage falls ever faster then. If four looks in a row fail there is no battery, and it is asked once a
-minute from then on. The kernel writes each error of the bus to the console.
+A board can run on a PiSugar 3; its device tree says where that is (`pisugar,pisugar3`). On the A7Z
+it is the header's I2C bus. The system only reads it, and writes no setting to it.
 
-At 3450 mV the battery is nearly empty. The system tells so, and half a minute later stops as for a Shutdown, unless a
-charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written; how long the battery
-lasts from there under load wasn't tried. The shell shows it over any app, by its menu's sign: a small battery there, as
-when it is low, with a warning beside it. In words only the open menu says so. The PiSugar's output stays on, as nothing
-is written to it: to start the device again the user switches the PiSugar off and on. One whose output is off doesn't
-feed the board, and counts as none.
+- **The apps with the grant `power` are told** that it is on the charger, or about how much of its time is
+  left, in steps of ten percent, and whether that is low. The first word comes after a minute, as single
+  readings can't be relied on, and that it is low or on the charger within one.
+- **What is left is an estimate** by the voltage of up to the last 4 minutes, and goes by one run of one
+  battery. The PiSugar's own percentage is of no use, as it falls much faster at the end.
+- **When it is low** the menu's sign has a small battery.
+- **When it is nearly empty,** at 3450 mV, a warning stands beside that, and the sign shows over any app;
+  in words only the open menu says so. Half a minute later the system stops as for a shutdown, unless a
+  charger came or the voltage is above 3500 mV again. So nothing should be cut off as it is written, but
+  how long the battery lasts from there under load wasn't tried.
+- **To start the device again** the user switches the PiSugar off and on, as its output stays on.
+
+If it doesn't answer four times in a row, the system takes it that there is no battery, and asks again
+once a minute. One whose output is off doesn't feed the board, and counts as none too. The kernel writes
+each error of the bus to the console.
+
+The rules are in [pisugar](../support/pisugar/src/lib.rs) and
+[battery.rs](../system/src/hw/battery.rs).
 
 ## The network
 
