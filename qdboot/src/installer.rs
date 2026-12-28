@@ -357,6 +357,7 @@ impl Build {
             let texts = licences::read(&app.licences, distro_path, Path::new(""))?;
             licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
         }
+        let logo = distro.logo().map_err(|e| eyre!("{distro_profile}: {e}"))?;
         let mut lists = Vec::new();
         for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
             let list = List::load(path)?;
@@ -381,7 +382,7 @@ impl Build {
         }
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the
-        // device the companion is started on, and the apps' manifest.
+        // device the companion is started on, and the apps' manifest; and the logo.
         let mcu = board.companion.as_ref().map(|device| device.to_string());
         let manifest = distro.manifest();
         let manifest = (!manifest.is_empty()).then(|| encode(&manifest)).transpose()?;
@@ -390,6 +391,7 @@ impl Build {
             (BUNDLE_PUB_FILE, self.bundle_pub.as_ref().map(|k| &k[..])),
             (COMPANION_FILE, mcu.as_ref().map(String::as_bytes)),
             (apps::MANIFEST.trim_start_matches('/'), manifest.as_deref()),
+            (apps::LOGO.trim_start_matches('/'), logo.as_deref()),
         ];
         for (path, bytes) in identity {
             if let Some(bytes) = bytes {

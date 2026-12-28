@@ -6,6 +6,7 @@ use qdos::apps::{self, Grant};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -14,6 +15,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Distro {
+    /// The image's logo, which the shell shows before all else (`Distro::logo`): a PNG file, relative to the
+    /// profile's directory as written, joined to it by `load`.
+    pub logo: Option<PathBuf>,
     /// Its apps, in name order: `[app.<name>]`.
     #[serde(default)]
     pub app: BTreeMap<apps::Name, App>,
@@ -56,8 +60,8 @@ impl Distro {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
         let mut distro = Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
-        for program in distro.app.values_mut().flat_map(|app| &mut app.program) {
-            *program = profile.with_file_name(&*program);
+        for file in distro.app.values_mut().flat_map(|app| &mut app.program).chain(&mut distro.logo) {
+            *file = profile.with_file_name(&*file);
         }
         Ok(distro)
     }
@@ -67,6 +71,16 @@ impl Distro {
         let distro: Distro = toml::from_str(text).map_err(|e| e.to_string())?;
         apps::check(&distro.manifest()).map_err(|e| e.to_string())?;
         Ok(distro)
+    }
+
+    /// The file of its logo, if it has one. Refused if it is no PNG that the shell can show.
+    pub fn logo(&self) -> io::Result<Option<Vec<u8>>> {
+        let Some(path) = &self.logo else { return Ok(None) };
+        let error = |e: &dyn Display| io::Error::other(format!("logo {}: {e}", path.display()));
+        let file = fs::read(path).map_err(|e| error(&e))?;
+        let size = pictures::size(&file).ok_or_else(|| error(&"not a PNG"))?;
+        pictures::read(&file, size).map_err(|e| error(&e))?;
+        Ok(Some(file))
     }
 
     /// The manifest the daemon reads: each app, its grants, whether it is optional
@@ -98,6 +112,30 @@ mod tests {
                 crate::licences::read(&app.licences, &path, &root).unwrap();
             }
         }
+    }
+
+    /// The logo is beside the profile; one that the shell couldn't show is refused, saying why.
+    #[test]
+    fn a_distros_logo_is_a_picture_that_the_shell_can_show() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-logo");
+        fs::create_dir_all(&dir).unwrap();
+        let logo = |file: &[u8]| {
+            fs::write(dir.join("logo.png"), file).unwrap();
+            fs::write(dir.join("distro.toml"), "logo = \"logo.png\"").unwrap();
+            Distro::load(&dir.join("distro.toml")).unwrap().logo().map_err(|e| e.to_string())
+        };
+        let png = |depth, bytes| {
+            let mut file = Vec::new();
+            let mut png = png::Encoder::new(&mut file, 2, 1);
+            png.set_depth(depth);
+            png.write_header().unwrap().write_image_data(&[255; 4][..bytes]).unwrap();
+            file
+        };
+        let good = png(png::BitDepth::Eight, 2);
+        assert_eq!(logo(&good).unwrap(), Some(good));
+        assert!(logo(&png(png::BitDepth::Sixteen, 4)).unwrap_err().contains("has not 8 bits a channel"));
+        assert!(logo(b"<svg/>").unwrap_err().ends_with("logo.png: not a PNG"));
+        assert_eq!(Distro::parse("").unwrap().logo().unwrap(), None);
     }
 
     /// The manifest has the apps in name order, each grant once, optional only if

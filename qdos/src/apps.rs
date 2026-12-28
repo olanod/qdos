@@ -42,6 +42,8 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST: &str = "/etc/qdos/apps";
 /// Where the image has the apps' programs, each named as its app.
 pub const DIR: &str = "/apps";
+/// Where the image has its logo, a PNG, if it has one.
+pub const LOGO: &str = "/usr/share/logo.png";
 
 /// An app in the manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
