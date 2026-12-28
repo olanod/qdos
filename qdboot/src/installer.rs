@@ -278,7 +278,7 @@ fn gzip(kernel: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 /// `initrd` as the kernel unpacks it. On the A7Z that takes 2 s less than from xz, which would save
-/// 0.6 s of reading. The highest levels take off a tenth more, in eight times as long.
+/// 0.3 s of reading. The highest levels take off a tenth more, in eight times as long.
 fn zstd(initrd: &[u8]) -> io::Result<Vec<u8>> {
     let zstd = compress_slice_to_vec(initrd, CompressionLevel::from_level(9));
     unpacks(StreamingDecoder::new(&zstd[..]), initrd)?;
@@ -443,7 +443,7 @@ impl Build {
         let firmware = firmware.transpose()?;
         let path = out_dir.join(&*boot.image);
         let slot = slot(out_dir, board, boot)?;
-        let mut files = vec![("boot.scr", image::boot_scr(boot.before_booti.as_deref()))];
+        let mut files = vec![("boot.scr", image::boot_scr(boot.after_dev.as_deref(), boot.before_booti.as_deref()))];
         // A profile with `uboot_env` and no `firmware` is refused.
         if let (Some(env), Some(f), Some((blob, _))) = (&boot.uboot_env, &boot.firmware, &firmware) {
             let env = image::uboot_env::build(blob, env).map_err(|e| eyre!("{}: {e}", f.file.0.display()))?;

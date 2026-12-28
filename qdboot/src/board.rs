@@ -195,6 +195,8 @@ pub struct Boot {
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
+    /// A U-Boot command `boot.scr` runs once it chose the disk, before it reads from it.
+    pub after_dev: Option<UbootCommand>,
     /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
     /// tree is at `fdt_addr_r`.
     pub before_booti: Option<UbootCommand>,
