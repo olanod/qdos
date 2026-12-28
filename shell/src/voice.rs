@@ -949,6 +949,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the log has said of the microphone.
+    pub(crate) fn logged(voice: &Voice) -> Vec<String> {
+        voice.lock().log.said.clone()
+    }
+
     /// Such a process, and the shell's part, which it wakes.
     struct Played {
         voice: Voice,

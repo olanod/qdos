@@ -2,7 +2,9 @@
 //! nor what field it is for.
 //!
 //! For the log it opens as the process that hears is asked to open it, and closes once that says so, or is let go of:
-//! it may be open for less long than the log says, but not for longer.
+//! it may be open for less long than the log says, but not for longer. If that closes it by itself, the line comes only
+//! with the reason, after the last text: when it closed is told by how long it was open. As the shell ends the line may
+//! be missing: the system's line that it ended stands for it.
 
 use std::time::Instant;
 
@@ -60,18 +62,19 @@ impl MicLog {
         self.closed(id, asked.unwrap_or(why), now);
     }
 
-    /// The process that hears is let go of by `now`, and why.
+    /// The process that hears is let go of by `now`, and why, whatever the shell had it close for: this is what did.
     pub fn is_let_go(&mut self, why: &str, now: Instant) {
         while let Some(&Open { id, .. }) = self.open.first() {
             self.closed(id, why, now);
         }
     }
 
-    /// The same, as it hangs or does what it is not to.
+    /// The same, as it hangs or does what it is not to. One that it said to be closed may have been open until now.
     pub fn hangs(&mut self, now: Instant) {
         if self.open.is_empty() {
             self.say("Microphone: may have been open unasked: what hears is ended".into());
         }
+        self.open.iter_mut().for_each(|open| open.closed = None);
         self.is_let_go("what hears hangs, and is ended", now);
     }
 
@@ -95,7 +98,8 @@ mod tests {
     use std::time::Duration;
 
     /// Each has one line as it opens and one as it closes, and is taken to be open until what hears says that it isn't,
-    /// also as the next opens meanwhile. How long is up to when it closed, though why comes later, or never.
+    /// also as the next opens meanwhile. How long is up to when it closed, though why comes later, or never; but what
+    /// one says that then hangs doesn't count.
     #[test]
     fn each_microphone_opens_and_closes_in_the_log_once() {
         let (mut log, start) = (MicLog::default(), Instant::now());
@@ -114,6 +118,9 @@ mod tests {
         log.opens(4, None, Language::ENGLISH, "a field is picked", at(12.0));
         log.hangs(at(14.0));
         log.hangs(at(15.0));
+        log.opens(5, None, Language::ENGLISH, "a field is picked", at(16.0));
+        log.is_closed(5, at(17.0));
+        log.hangs(at(19.0));
         let said = [
             "opens for panel 1, in EN: a field is picked",
             "opens, in ES: it is unmuted",
@@ -124,6 +131,8 @@ mod tests {
             "opens, in EN: a field is picked",
             "closed after 2.0 s: what hears hangs, and is ended",
             "may have been open unasked: what hears is ended",
+            "opens, in EN: a field is picked",
+            "closed after 3.0 s: what hears hangs, and is ended",
         ];
         assert_eq!(log.said, said.map(|line| format!("Microphone: {line}")));
     }

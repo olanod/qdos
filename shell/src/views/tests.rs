@@ -29,7 +29,7 @@ use crate::{
         tests::{aside, on, placed},
     },
     speaker::tests::Mouth,
-    voice::tests::Ear,
+    voice::tests::{Ear, logged},
 };
 
 /// `levels`, on a panel that asks for nothing.
@@ -4865,6 +4865,22 @@ fn a_mute_holds_for_the_next_process() {
         two.views.speak(0, Language::ENGLISH);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
     }
+}
+
+/// The log says that the microphone opens as the user unmuted it, also if they did as the last text was still written.
+#[test]
+fn the_log_says_that_it_is_unmuted_as_it_writes() {
+    let (mut two, mut ear) = heard_so_far("Water the");
+    two.views.speak(0, Language::ENGLISH);
+    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+    ear.hears(Heard::Closed);
+    two.until(|two, _| logged(&two.views.voice).len() == 2);
+    two.views.speak(0, Language::ENGLISH);
+    two.taken();
+    ear.hears(Heard::Ended(Ok(())));
+    assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+    two.until(|two, _| logged(&two.views.voice).len() == 3);
+    assert_eq!(logged(&two.views.voice)[2], "Microphone: opens for panel 1, in EN: it is unmuted");
 }
 
 /// Where there is no model at all the marker says so, and nothing is asked again as the user types on,

@@ -191,7 +191,7 @@ the screen can mute, change the language and take a sentence back too.
 - **If `voice` hangs,** the shell lets go of it, and the system kills it. It does so too if the
   shell ends.
 - **The log** has a line each time the microphone opens and one each time it closes, with why and for how long it
-  was open, but nothing of what was heard.
+  was open, but nothing of what was heard. If the shell ends, the system's line for that may stand for the last one.
 - **Two cases can't be caught:** a `voice` that says that it closed the microphone but keeps it
   open, and one that is stuck in the kernel, which nothing can end.
 
