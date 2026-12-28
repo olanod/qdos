@@ -147,7 +147,8 @@ pub fn unpack(path: &Path, mut file: impl Read) -> io::Result<Vec<u8>> {
 /// The module `ko` without its debug information, which nothing on the device reads. A
 /// section with it, or with relocations for it, becomes an unused one, which the kernel
 /// skips: so every other keeps its number, by which symbols and sections name each other.
-/// A module that has none stays as it is, with the signature that may follow its sections.
+/// A module that has none stays as it is, with the signature that may follow its sections. One
+/// that has some loses its signature, which would no longer fit.
 pub fn without_debug(ko: &[u8]) -> object::Result<Cow<'_, [u8]>> {
     let endian = LittleEndian;
     let mut header = *FileHeader64::parse(ko)?;
