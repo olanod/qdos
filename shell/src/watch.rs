@@ -99,9 +99,10 @@ pub struct Watch {
     /// When sharpness was last taken back, as others may have been since.
     sharp: Option<Duration>,
     room: Room,
-    /// For each panel that is open, the steps that were taken as it opened, and the waits; and when one closed last.
+    /// For each panel that is open, the steps that were taken as it opened, and the waits; and when the last two
+    /// closed that had any go.
     open: Vec<(Vec<Step>, [Duration; 2])>,
-    closed: Option<Duration>,
+    closed: [Option<Duration>; 2],
     /// Since when the world flies.
     flies: Option<Duration>,
 }
@@ -130,7 +131,7 @@ impl Watch {
             sharp: None,
             room: Room::default(),
             open: Vec::new(),
-            closed: None,
+            closed: [None; 2],
             flies: None,
         }
     }
@@ -140,19 +141,23 @@ impl Watch {
         self.left.iter().map(|left| left.step).collect()
     }
 
-    /// Told, before each frame at `now`, how many panels are `open`. One that closes so soon after another may be opening
-    /// and closing by itself: what went then waits for room as ever, so that one doesn't see it go back and forth.
+    /// Told, before each frame at `now`, how many panels are `open`. The third that closes within ten
+    /// seconds may be opening and closing by itself: what went then waits for room, so that one doesn't see it go back and
+    /// forth.
     pub fn opens(&mut self, now: Duration, open: usize) {
         if self.open.len() < open {
             self.open.resize(open, (self.left(), self.waits));
         }
         let Some((left, waits)) = self.open.drain(open..).next() else { return };
-        let before = self.left.len();
-        if self.closed.replace(now).is_none_or(|last| now.saturating_sub(last) >= WAIT) {
-            self.left.retain(|now| left.contains(&now.step));
+        let stays = |now: &Left| left.contains(&now.step);
+        if self.left.iter().all(stays) {
+            return;
         }
-        if self.left.len() < before {
-            self.waits = waits;
+        self.waits = waits;
+        let [before, last] = self.closed;
+        self.closed = [last, Some(now)];
+        if before.is_none_or(|before| now.saturating_sub(before) >= 2 * WAIT) {
+            self.left.retain(stays);
             self.takes(now, false);
         }
     }
@@ -584,17 +589,18 @@ mod tests {
         assert!((10..=17).contains(&goes), "{goes}");
     }
 
-    /// Frames as the A733 takes for a card that one reads, beside a panel `is_open` by the frame, with a `load` more: how
+    /// Frames as the A733 takes for a card that one reads, beside so many panels that are `open` at each, with a `load` more: how
     /// often it gets soft, and in how many frames it is so with the panel closed.
-    fn reads(row: &mut Row, frames: usize, is_open: impl Fn(usize) -> bool, load: impl Fn(usize) -> f32) -> [usize; 2] {
+    fn reads(row: &mut Row, frames: usize, open: impl Fn(usize) -> usize, load: impl Fn(usize) -> f32) -> [usize; 2] {
         let Row(watch, now, gives) = row;
         let is_soft = |watch: &Watch| watch.left().contains(&Step::Sharp);
         let (mut took, mut opened, mut counts) = (None, 0, [0; 2]);
         for nth in 0..frames {
             *now += FRAME;
-            let (was_soft, open) = (is_soft(watch), is_open(nth));
+            let (was_soft, count) = (is_soft(watch), open(nth));
+            let open = count > 0;
             opened = if open { opened + 1 } else { 0 };
-            watch.opens(*now, 1 + usize::from(open));
+            watch.opens(*now, 1 + count);
             watch.frame(*now, took, gives);
             // While it opens it takes more.
             let panel = [0.0, 2.8, 1.35][usize::from(open) + usize::from(opened > 12)];
@@ -612,25 +618,37 @@ mod tests {
         Row::of([vec![Step::Sharp], all(6)].concat())
     }
 
-    /// Whoever opens a menu beside a card each minute, for an hour, finds the card sharp whenever that is closed.
+    /// Whoever opens a menu beside a card each minute, for an hour, finds the card sharp whenever that is closed; also if
+    /// something in the menu opened and closed until then, or it opens twice in a row. More often in a row it takes a while,
+    /// but no longer each time.
     #[test]
     fn a_menu_leaves_nothing_soft_behind() {
-        assert_eq!(reads(&mut card(), 60 * 60 * 60, |nth| nth / 60 % 60 >= 40, |_| 0.0), [60, 0]);
+        assert_eq!(reads(&mut card(), 60 * 60 * 60, |nth| (nth / 60 % 60 >= 40).into(), |_| 0.0), [60, 0]);
+        let busy = |nth| match nth / 60 % 60 {
+            second @ 50.. => 1 + second % 2,
+            second => usize::from(second >= 40),
+        };
+        assert_eq!(reads(&mut card(), 60 * 60 * 60, busy, |_| 0.0), [60, 0]);
+        let twice = |nth| usize::from([40, 41, 44, 45].contains(&(nth / 60 % 60)));
+        assert_eq!(reads(&mut card(), 60 * 60 * 60, twice, |_| 0.0), [120, 0]);
+        let often = |nth| usize::from([32, 35, 38, 41].contains(&(nth / 60 % 60)));
+        let [_, soft] = reads(&mut card(), 60 * 60 * 60, often, |_| 0.0);
+        assert!(soft < 60 * 60 * 25, "{soft}");
     }
 
     /// Nor do its menus make it wait longer after a load that has nothing to do with them.
     #[test]
     fn a_menu_is_not_a_step_that_failed() {
         let load = |nth| if (600..607).contains(&(nth % (60 * 250))) { 5.0 } else { 0.0 };
-        let soft = |is_open: fn(usize) -> bool| reads(&mut card(), 60 * 300, is_open, load)[1];
-        assert_eq!(soft(|nth| (60 * 60..60 * 240).contains(&nth) && nth / 60 % 30 >= 20), soft(|_| false));
+        let soft = |open: fn(usize) -> usize| reads(&mut card(), 60 * 300, open, load)[1];
+        assert_eq!(soft(|nth| ((60 * 60..60 * 240).contains(&nth) && nth / 60 % 30 >= 20).into()), soft(|_| 0));
     }
 
     /// A panel that opens and closes by itself each second makes nothing go back and forth.
     #[test]
     fn a_panel_that_blinks_changes_little() {
-        let [goes, _] = reads(&mut card(), 60 * 60 * 10, |nth| nth % 60 >= 30, |_| 0.0);
-        assert!(goes <= 2, "{goes}");
+        let [goes, _] = reads(&mut card(), 60 * 60 * 10, |nth| (nth % 60 >= 30).into(), |_| 0.0);
+        assert!(goes <= 3, "{goes}");
     }
 
     /// As a panel closes, all is there that was as it opened, and what came back since; what was left out then stays so.
