@@ -1348,7 +1348,8 @@ impl Weighs {
 /// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by the high detail of the others
 /// and by the shades, then by how sharp those are, as one may be reading there, and then thing by thing: what is in the
 /// sky first, and what looks smallest. Never by one that shows something, as that can be pressed too, nor by what one
-/// looks at or is on: the nearest, what is about the viewer, and what is as near as it is large.
+/// looks at or is on: the nearest, what is about the viewer, and what looks large, as what a card that is
+/// open came out of.
 fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]) -> Gives {
     let far = seen.each_ref().map(|seen| far(things, seen));
     let looks = |n: usize| far.iter().map(|far| things[n].size / far[n]).fold(0.0, f32::max);
@@ -1359,8 +1360,8 @@ fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]
         all.min_by(|&a, &b| near(a).0.cmp(&near(b).0).then(near(a).1.total_cmp(&near(b).1)))
     });
     let is_kept = |n: usize| {
-        let Weighs { node, about, .. } = things[n];
-        about || showing.contains(&node) || looks(n) >= 1.0 || nearest.contains(&Some(n))
+        let Weighs { node, about, in_sky, .. } = things[n];
+        about || showing.contains(&node) || looks(n) >= if in_sky { 1.0 } else { 0.5 } || nearest.contains(&Some(n))
     };
     let (kept, mut others): (Vec<_>, Vec<_>) = (0..things.len()).partition(|&n| is_kept(n));
     others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
@@ -1842,7 +1843,7 @@ pub(crate) mod tests {
 
     /// A world gives way by what is seen least: the detail of what shows nothing and isn't the nearest, the shades, how
     /// sharp a view and pictures are, and then what is in the sky and what looks smallest. What shows something, the
-    /// nearest, what one is on and what is as near as it is large always stay, by where one is and where one goes.
+    /// nearest, what one is on and what is near for its size always stay, by where one is and where one goes.
     #[test]
     fn a_world_gives_way_step_by_step() {
         let thing = |nth: usize, at: [f32; 3], size: f32| Weighs {
@@ -1882,6 +1883,15 @@ pub(crate) mod tests {
         let tiny = |nth| thing(nth, [0.0, 0.0, -1.0], 0.05);
         assert_eq!(gives(&[tiny(0), thing(1, [0.0, 0.0, -3.0], 1.0)], false, &[], &here).kept, [1]);
         assert_eq!(gives(&[tiny(0)], false, &[], &here).kept, [0]);
+        // What a card came out of stays, as it is on a ground that is nearer.
+        let ground = thing(0, [0.0, -3.0, 0.0], 15.0);
+        let held = [
+            ground,
+            thing(1, [0.0, 0.0, -1.85], 1.2),
+            thing(2, [0.0, 0.0, -1.7], 0.5),
+            thing(3, [0.0, 0.0, -9.0], 1.2),
+        ];
+        assert_eq!(gives(&held, true, &[2], &here).kept, [0, 1, 2]);
         // A thing alone, in the detail that it has, has nothing to give; nor has a world of none.
         assert_eq!(gives(&[Weighs { shaded: false, ..thing(0, [0.0, 0.0, -2.0], 1.0) }], false, &[], &here).steps, []);
         assert_eq!(gives(&[], false, &[], &here).steps, []);
