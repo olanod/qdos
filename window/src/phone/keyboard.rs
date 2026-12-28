@@ -71,7 +71,10 @@ jni::bind_java_type! { Parent => "android.view.ViewParent" }
 jni::bind_java_type! {
     Group => "android.view.ViewGroup",
     type_map { View => "android.view.View" },
-    methods { fn remove_view(view: View) }
+    methods {
+        fn get_child_at(nth: jint) -> View,
+        fn remove_view(view: View),
+    }
 }
 jni::bind_java_type! {
     Manager => "android.view.inputmethod.InputMethodManager",
@@ -310,13 +313,16 @@ fn selected(env: &mut Env, edit: &Edit) -> Java<[i32; 2]> {
     Ok([edit.get_selection_start(env)?, edit.get_selection_end(env)?])
 }
 
-/// Takes the field from what the phone shows.
+/// Takes the field from what the phone shows, and has its focus go to the window's own view, the first there. Else the
+/// focus would be nowhere, and the keyboard still for the field: it would take the next key of one with a cable.
 fn remove(env: &mut Env, edit: &Edit) -> Java<()> {
     let parent = edit.get_parent(env)?;
     if parent.is_null() {
         return Ok(());
     }
-    Group::cast_local(env, parent)?.remove_view(env, edit)
+    let group = Group::cast_local(env, parent)?;
+    group.get_child_at(env, 0)?.set_focusable_in_touch_mode(env, true)?;
+    group.remove_view(env, edit)
 }
 
 fn manager<'a>(env: &mut Env<'a>, activity: &Activity) -> Java<Manager<'a>> {

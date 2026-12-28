@@ -70,6 +70,7 @@ jni::bind_java_type! {
         fn get_root_window_insets() -> Insets,
         fn get_display() -> Screen,
         fn get_window_token() -> Token,
+        fn set_focusable_in_touch_mode(focusable: bool),
         fn perform_haptic_feedback(kind: jint) -> bool,
     }
 }

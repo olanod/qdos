@@ -35,10 +35,10 @@ const START: Duration = Duration::from_secs(1);
 /// the board, one went and was answered within 3 ms.
 const COMMAND: Duration = Duration::from_millis(20);
 /// How long after the glasses are given their display's mode is asked, and so set, and
-/// asked again, while they are there, if the question did not go:
-/// on the board, a mode set 0.2 s after their USB device came was mostly ignored or
-/// taken late, though they said it was set. From 0.5 s after, it was always taken.
-const READY: Duration = Duration::from_secs(2);
+/// asked again until they answer. On the board, a mode set 0.2 s after their USB device came
+/// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always
+/// taken. At 0.6 s they send a last message of their start, and this leaves them 0.4 s more.
+const READY: Duration = Duration::from_secs(1);
 /// The most lines of the controller's messages logged in a second.
 const NOTES: u32 = 4;
 /// The most times a run sets the display back to the mode kept.
@@ -51,7 +51,7 @@ pub struct Device {
     controller: Endpoints,
     fusion: Fusion,
     steady: Steady,
-    /// When to ask the display's mode, until it is asked.
+    /// When to ask the display's mode, until the glasses said it.
     ask_at: Option<Instant>,
     /// The display's mode, once the glasses said it.
     mode: Option<Mode>,
@@ -132,8 +132,8 @@ impl Device {
     /// failed too often.
     pub fn read(&mut self, name: &str) -> io::Result<Told> {
         if self.ask_at.is_some_and(|at| Instant::now() >= at) {
-            // Again later if it did not go.
-            self.ask_at = (!self.send(self.model.ask_mode)).then(|| Instant::now() + READY);
+            self.send(self.model.ask_mode);
+            self.ask_at = Some(Instant::now() + READY);
         }
         let (mut events, mut answers) = (Vec::new(), Vec::new());
         let Device { model, reader, imu, controller, fusion, steady, .. } = self;
@@ -171,6 +171,7 @@ impl Device {
                     None => eprintln!("Glasses {name}: not recentred: the head faces straight up or down"),
                 },
                 Event::Mode(said) => {
+                    self.ask_at = None;
                     self.note(name, &format!("the display is in {said}"));
                     let ((kept, set), was) = (kept(self.model), self.mode.replace(said));
                     match step(was, said, kept) {
@@ -179,8 +180,9 @@ impl Device {
                             if self.send(set) {
                                 self.set_backs += 1;
                             } else {
-                                // Set back again once said again.
+                                // Set back again once said again, which it is asked for.
                                 self.mode = was;
+                                self.ask_at = Some(Instant::now() + READY);
                             }
                         }
                         Step::SetBack => self.note(name, &format!("not set back: set back {SET_BACKS} times")),
