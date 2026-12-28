@@ -149,9 +149,9 @@ dtb_file = "a7z.dtb"
 # can be asked for from the bench without a power cycle. A product profile leaves it
 # out. Move the console adapter only while the board is off: noise on the line can
 # read as a BREAK and a key.
-# Last, no text console on the display: whenever no app shows on it, the kernel would switch it to
-# that console, which takes 1.1 s of each start in the glasses.
-cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpuidle.off=1 vt.global_cursor_default=0 sysrq_always_enabled drm_kms_helper.fbdev_emulation=0"
+# The text console on the display stays, though it takes 1.1 s of a start in the glasses: without it
+# (`drm_kms_helper.fbdev_emulation=0`) their side by side picture came out broken.
+cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpuidle.off=1 vt.global_cursor_default=0 sysrq_always_enabled"
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
