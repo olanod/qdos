@@ -31,7 +31,7 @@ const LIGHT: Duration = Duration::from_millis(10);
 /// without a step being taken.
 const WAIT: Duration = Duration::from_secs(5);
 /// The longest that this wait becomes: for how soft the world is, and for what is missing in it. It doubles each time that
-/// a step has to be taken so soon after one was taken back.
+/// a step has to be taken so soon after one was taken back. Detail and shades wait for sharpness, and so may as long as it.
 const LONGEST: [Duration; 2] = [Duration::from_secs(300), Duration::from_secs(30)];
 /// How long what a missing thing saved is held to be so, as a load may have ended just after it went; and if it had to go
 /// again so soon after it came back, by the least of all times. Then it is tried without.
