@@ -18,6 +18,9 @@
 //! one it prefers, and set up afresh for it if the glasses come after it was found. A frame is drawn for
 //! each eye, each on its half, while the display shown is of that size; else once, for the head's eye.
 //!
+//! A display found in one picture shows the image's logo first, if it has one (`logo`), or the dark: with glasses,
+//! until theirs goes for the stereo mode, which begins in the dark and then shows all; with none known, for `LOGO`.
+//!
 //! Their DisplayPort sink shows a picture again only after a fresh lease and mode set. So the shell asks
 //! to be started afresh (`qdos::RESTART`):
 //!
@@ -47,8 +50,9 @@ use qdos::{
 use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
+    logo::Logo,
     scene::{self, Aim, Nearer, PANELS, Reticle, Scene, Shown},
-    views::{May, Views},
+    views::{May, Typed, Views},
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -79,6 +83,10 @@ const AWAY: Duration = Duration::from_secs(15);
 /// picture was right 1.27 s after that frame at most, in the four starts measured. The background mustn't be black:
 /// the driver goes by the glasses' checksum of the picture, and that of a black one is zero as of a right one.
 const CLEARS: Duration = Duration::from_millis(1400);
+/// How long a display found in one picture shows the logo alone, as it may be the glasses': from its first frame, and
+/// again from when they are known, which was 1.9 s later on the board. Then it goes for their stereo mode, there within
+/// 2.2 s.
+const LOGO: Duration = Duration::from_secs(3);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
 /// How often the pace of the frames is logged.
@@ -100,7 +108,7 @@ enum Screen {
     /// look at it.
     Waiting { card: String, lease: OwnedFd, look: Look },
     /// One shown, and when the frame committed last must be shown by; and from when it shows more than the
-    /// background, once its first frame was shown.
+    /// background, or the logo: in stereo, once its first frame was shown.
     Shown { display: Box<Display>, due: Instant, clear: Option<Instant> },
     /// One shown whose connector was disconnected, as while the glasses change their
     /// mode: kept, and left alone, until a connector is connected, or at most `until`.
@@ -211,6 +219,7 @@ fn run(connection: OwnedFd) -> Result<End> {
     system.ready()?;
     // And when the glasses' display has settled, once it came back to the mode kept.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
+    let logo = Logo::read();
     let mut show =
         |display: &mut Display,
          glasses: Option<&Glasses>,
@@ -243,6 +252,11 @@ fn run(connection: OwnedFd) -> Result<End> {
             frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
             if !clear {
                 frame.leaves_background();
+            }
+            // Seen the same as the glasses come to be known. Their stereo picture, which may be broken, has none.
+            let size = display.mode.size();
+            if let Some(logo) = logo.as_ref().filter(|_| !clear && !may_be_halves(size)) {
+                frame = logo.scene(frame.time, size);
             }
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
@@ -309,19 +323,20 @@ fn run(connection: OwnedFd) -> Result<End> {
         }
         // The glasses' selects, then the keyboards' keys, read before the keyboards
         // change, to the panel faced as last reported; the selects with where the head
-        // looks on it, if it does, or to the menu. They are dropped while no picture shows, as while
-        // their display settles into the mode kept: the wearer saw nothing to press.
+        // looks on it, if it does, or to the menu. All but the keys for the sound are dropped while no picture shows,
+        // or the logo alone, as while their display settles into the mode kept: the wearer saw nothing to press.
         let (shown, menu) = (views.shown(), views.menu());
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead, &shown);
         let shows = screen.is_clear() && settled.is_none();
+        let selects = if shows { told.selects } else { 0 };
         let [on_menu, gaze] = looks(glasses.as_ref(), menu.as_ref(), shown[ahead].as_ref());
         let tracks = tracked(glasses.as_ref()).is_some();
         let lost = mem::replace(&mut tracked_before, tracks) && !tracks;
         // Pressed beside the panel, or no look is there to follow any more.
-        if lost || told.selects > 0 && gaze.is_none() {
+        if lost || selects > 0 && gaze.is_none() {
             views.put_back();
         }
-        for _ in 0..if shows { told.selects } else { 0 } {
+        for _ in 0..selects {
             if !views.select_menu(on_menu, keyboards.on_screen()) {
                 match gaze {
                     Some(gaze) => views.select(ahead, gaze, keyboards.on_screen()),
@@ -330,7 +345,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 }
             }
         }
-        for typed in keyboards.read(typed) {
+        for typed in keyboards.read(typed).into_iter().filter(|typed| shows || matches!(typed, Typed::Sound(_))) {
             views.typed(ahead, typed);
         }
         views.asks(|request| system.request(request))?;
@@ -375,6 +390,13 @@ fn run(connection: OwnedFd) -> Result<End> {
                     {
                         let why = format!("display {}: the glasses' stereo mode is offered", display.card);
                         return Ok(End::Afresh(why));
+                    }
+                    // Or it is in that mode already, or will be found in it once they changed.
+                    if let Screen::Shown { display, clear: Some(clear), .. } = &mut screen
+                        && *clear > Instant::now()
+                        && !may_be_halves(display.mode.size())
+                    {
+                        *clear = Instant::now() + LOGO;
                     }
                 }
                 Update::Event(Event::Glasses(GlassesEvent::Removed { name }))
@@ -455,13 +477,14 @@ fn run(connection: OwnedFd) -> Result<End> {
             match Display::find(card, lease, &gpu, size)? {
                 Found::Display(mut display) => {
                     let halves = size == Some(display.mode.size());
-                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead, !halves)?;
+                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead, false)?;
+                    let clear = (!halves).then(|| Instant::now() + LOGO);
                     let eyes = if halves { ", a half to each eye" } else { "" };
                     eprintln!("Showing {} on {card}{eyes}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
-                    screen = Screen::Shown { display, due, clear: (!halves).then(Instant::now) };
+                    screen = Screen::Shown { display, due, clear };
                 }
                 Found::Nothing => {
                     if *look == Look::Now {
@@ -504,6 +527,11 @@ fn scene<'a>(glasses: Option<&Glasses>, shown: &'a [Option<Shown>; PANELS]) -> S
 /// The size of the stereo mode of `glasses`, if they have one.
 fn stereo(glasses: Option<&Glasses>) -> Option<[u32; 2]> {
     Some(glasses?.model.stereo.as_ref()?.size)
+}
+
+/// Whether a screen of this `size` shows a half to each eye, if it is that of glasses, known by now or not.
+fn may_be_halves(size: [u32; 2]) -> bool {
+    glasses::MODELS.iter().filter_map(|model| model.stereo.as_ref()).any(|stereo| stereo.size == size)
 }
 
 /// The pace of the frames since a frame shown, until it is logged: when that frame
@@ -633,6 +661,13 @@ fn facing(orientation: Quat) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The logo doesn't show across the halves of glasses that aren't known yet.
+    #[test]
+    fn a_screen_of_a_stereo_modes_size_may_be_halves() {
+        assert!(may_be_halves([3840, 1080]));
+        assert!([[1920, 1080], [3840, 2160]].iter().all(|&size| !may_be_halves(size)));
+    }
 
     /// The mean is over the spans added; the longest is kept.
     #[test]
