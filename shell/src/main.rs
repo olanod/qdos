@@ -235,7 +235,8 @@ fn run(connection: OwnedFd) -> Result<End> {
             }
             let world = backdrop.as_mut().and_then(|backdrop| {
                 if things.is_some() {
-                    backdrop.took(frame.time, took);
+                    let open = shown.iter().chain([&menu]).flatten().map(|shown| shown.levels.len()).sum();
+                    backdrop.took(frame.time, took, open);
                 }
                 backdrop.world(things.as_ref())
             });

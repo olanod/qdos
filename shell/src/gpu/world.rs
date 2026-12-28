@@ -383,9 +383,10 @@ impl Backdrop {
         lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
     }
 
-    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known: the world gives way to
-    /// the panels if it took too long, and comes back as there is room.
-    pub fn took(&mut self, now: Duration, took: Option<Duration>) {
+    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known, and how many panels are `open`: the
+    /// world gives way to them if it took too long, and comes back as there is room, or as one closes.
+    pub fn took(&mut self, now: Duration, took: Option<Duration>, open: usize) {
+        self.watch.opens(now, open);
         if let Some(world) = &self.world {
             let gives = world.gives();
             let took = self.watch.frame(now, took, &gives);
@@ -814,7 +815,7 @@ impl World {
 
     /// Leaves this out for the panels' sake from the next frame on, but for things that it doesn't have or that it keeps
     /// as it `gives` way now: what the log is to say of it, if that is another number of steps than before, as frames
-    /// `took` the GPU so long by the watch's count, or without that as other things came or one came near.
+    /// `took` the GPU so long by the watch's count, or without that as other things came, one came near or a panel closed.
     pub(super) fn leaves(&self, left: Vec<Step>, took: Option<Duration>, gives: &Gives) -> Option<String> {
         let goes = |step: &Step| !matches!(step, Step::Thing(_)) || gives.steps.contains(step);
         let left: Vec<_> = left.into_iter().filter(goes).collect();
@@ -842,7 +843,7 @@ impl World {
                 let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
                 format!("The world has room again, as {frames}: it gives way {by}. Until now: {what}")
             }
-            None => format!("The world is another, or seen from elsewhere: it gives way {by}"),
+            None => format!("The world is another or seen from elsewhere, or a panel closed: it gives way {by}"),
         })
     }
 
