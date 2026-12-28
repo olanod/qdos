@@ -527,7 +527,10 @@ mod tests {
     use s4_conduit::s4_protocol::{Document, Route};
 
     use super::*;
-    use crate::{scene::MENU, voice::tests::Ear};
+    use crate::{
+        scene::{BODY, MENU},
+        voice::tests::Ear,
+    };
 
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
@@ -547,15 +550,38 @@ mod tests {
 
     /// What can be pressed on it, and where that shows. All of it has room.
     pub(super) fn shown(page: &Page) -> Vec<(Target, Option<Rect>)> {
-        let root = Box::new(View::new(page.page().unwrap()).into_protocol());
+        let view = drawn(page.page().unwrap(), page.inside);
+        assert!(!view.cut());
+        view.targets().to_vec()
+    }
+
+    /// `node` alone on the menu's panel, or in the room `inside` of an app's main menu.
+    fn drawn(node: Node<Message>, inside: bool) -> panels::View {
+        let root = Box::new(View::new(node).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let mut kept = Kept::default();
         // The room that the narrowest menu of an app has.
         let [ch, line] = [MENU.pixel_width / MENU.columns, MENU.pixel_height / MENU.rows].map(|size| size as f32);
-        kept.stands_within(page.inside.then_some([[50.0; 2], [50.0 + INSIDE[0] * ch, 50.0 + INSIDE[1] * line]]));
-        let view = Layout::kept(&document, MENU, &kept).clear().draw(&mut kept);
-        assert!(!view.cut());
-        view.targets().to_vec()
+        kept.stands_within(inside.then_some([[50.0; 2], [50.0 + INSIDE[0] * ch, 50.0 + INSIDE[1] * line]]));
+        Layout::kept(&document, MENU, &kept).clear().draw(&mut kept)
+    }
+
+    /// What is said of the battery is in one line with its name, and apart from that, also inside of an app's menu.
+    #[test]
+    fn the_battery_s_row_has_a_gap() {
+        let (mut page, _asked) = page(Voice::default());
+        let left = |percent, low| battery::Event::Left { percent, low };
+        for battery in [battery::Event::OnCharger, left(100, false), left(20, true), battery::Event::Empty] {
+            page.battery = Some(battery);
+            let view = drawn(page.battery().unwrap(), true);
+            let mut letters: Vec<Rect> =
+                view.levels().iter().flat_map(|level| &level.ink).map(|quad| quad.rect).collect();
+            letters.sort_by(|a, b| a[0][0].total_cmp(&b[0][0]));
+            let gap = letters.windows(2).map(|two| two[1][0][0] - two[0][1][0]).fold(0.0, f32::max);
+            let [top, bottom] = [0, 1].map(|end| letters.iter().map(move |rect| rect[end][1]));
+            let high = bottom.fold(0.0, f32::max) - top.fold(f32::MAX, f32::min);
+            assert!(gap > BODY && high < 1.5 * BODY, "{gap} {high} {:?}", page.battery);
+        }
     }
 
     /// Of all characters, each that shows as itself has a glyph of its own, but for those that are boxes.
