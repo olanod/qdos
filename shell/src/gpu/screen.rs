@@ -192,7 +192,7 @@ pub(super) struct Hung {
     down: [f32; 4],
 }
 
-/// Where someone looks on the view on a screen: in its pixels, and on which one ([`Small::nth`]).
+/// Where someone looks on the view on a screen: in its pixels, and on which one (`Small::nth`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Looked {
     pub at: [f32; 2],

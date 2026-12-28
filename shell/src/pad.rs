@@ -1,29 +1,36 @@
 //! Keys on the screen, to type with the head and the glasses' button alone. They are the
 //! shell's own, drawn over an app's view, and the app is told nothing of them: one that is
-//! pressed types in the field as the same key of a keyboard does.
+//! pressed types in the field as the same key of a keyboard does. What is typed, and which key is
+//! pressed, is never logged. An app may draw keys that look like these, and gains nothing by it:
+//! these type only in its own fields.
+//!
+//! # When and where
 //!
 //! They open as the glasses' select begins the typing in a field while there is no keyboard,
 //! and close as the typing ends, or a keyboard is used after all. They stand under the field,
 //! or above it if there is no room, on a level in front of all the view's, and stay there
-//! unless the field comes under them: of one of many lines, the line typed on. As the head
-//! turns they come to meet the look (`scene::Counter`), as far as leaves the field in sight: the
-//! frames move them, and what the user looks at is worked out here the same way. What is pressed
-//! is the key nearest to that, which has the ring, so that none is missed by a little. A press
+//! unless the field comes under them: of one of many lines, the line typed on.
+//!
+//! As the head turns they come to meet the look (`scene::Counter`), as far as leaves the field in
+//! sight: the frames move them, and what the user looks at is worked out here the same way. What is
+//! pressed is the key nearest to that, which has the ring, so that none is missed by a little. A press
 //! that misses them all by no more than a key does nothing, nor is it the view's.
+//!
+//! # Which
+//!
+//! - **Words** over the keys complete the one typed so far (`words`), but never in a password.
+//! - **To speak** there is one beside Space, if the system can hear the user, with one for the language,
+//!   but not in a field for a password or a number. As they speak it shows how loud they are, as a
+//!   `voice::Wave` drawn on it, which takes no layout, and a press on it mutes.
+//! - **To take back** what was said last, or pasted, there is one as long as that is what was typed last.
+//!
+//! # How they are drawn
 //!
 //! They are a document that the shell writes itself (`Page::keys`), laid out and drawn by `panels`
 //! as an app's is, in a viewport of their own (`scene::PAD`): each key is a button, and `does` says
 //! what each does, in the order of the layout's targets. So a pixel is counted from the corner of
 //! the panel, where the look and the view are, or of the room for the keys, where they are laid
 //! out: `Pad::point` goes there, and `Pad::level` back. Their surface goes `MARGIN` beyond the room.
-//!
-//! Over the keys are words that complete the one typed so far (`words`), but never in a
-//! password. Nor is there a key to speak there; elsewhere it is beside Space, if the system can hear
-//! the user, with one for the language. As they speak it shows how loud they are, as a `voice::Wave`
-//! drawn on it, which takes no layout, and a press on it mutes. What was said last, or pasted, can be taken back
-//! by a key as long as it is what was typed last. What is typed, and which key is pressed, is never
-//! logged. An app may draw keys that look like these, and gains nothing by it: these type only in its
-//! own fields.
 
 use std::{mem, ops::Range, slice, time::Duration};
 
