@@ -669,7 +669,10 @@ impl Views {
         let (pointer, sizes, voice) = (self.pointer, self.sizes, self.voice.clone());
         let viewer = Viewer::new(panel, VIEWPORT, app);
         let has_system = may.have_world && self.menu.is_some();
-        let viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, has_system, ..viewer };
+        let mut viewer = Viewer { pointer, wake, clipboard, sizes, voice, may, has_system, ..viewer };
+        if pointer {
+            viewer.kept.points();
+        }
         match viewer.begin(socket) {
             Ok(view) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
@@ -1959,7 +1962,7 @@ impl Viewer {
                 if self.press_pad(client, aim, at, now)? {
                     return Ok(true);
                 }
-                let (on, typed_in) = (self.gazed(), self.typed_in());
+                let (on, typed_in, pointer) = (self.gazed(), self.typed_in(), self.pointer);
                 self.pressed = on.is_some();
                 // One too many for a pill that is gone does nothing.
                 let is_over = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
@@ -1975,6 +1978,9 @@ impl Viewer {
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
+                        if pointer && taken.is_some() {
+                            kept.points();
+                        }
                         let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
                         layout.select(view, kept, taken).or(beside)
                     })?;
@@ -2588,7 +2594,11 @@ impl Viewer {
             self.dwell = None;
             let field = |at| self.shown.as_ref().is_some_and(|shown| shown.layout.is_field(at));
             if !self.pointer || !(field(on) || self.kept.focus().is_some_and(field)) {
+                let was = self.kept.focus();
                 self.kept.rest_on(on);
+                if self.pointer && self.kept.focus() != was {
+                    self.kept.points();
+                }
             }
             if self.draw() {
                 self.hand_over(false);

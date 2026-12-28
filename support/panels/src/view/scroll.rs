@@ -576,7 +576,7 @@ impl Layout {
                     pen.mark(Quad { rect: full, slant: [0.0; 2], uv: SOLID, color: pen.color(within.ground) })?;
                 }
                 let raised = pen.rise(raised::pill(rect, target, around, focused, kept), Some((rect, high)));
-                pen.surface(rect, &surface, within.ground, focused)?;
+                pen.surface(rect, &surface, within.ground, focused && kept.rings_focus())?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
                 pen.risen(raised);
                 Some(())

@@ -146,6 +146,8 @@ presses.
 
 - **Looking never presses.** It moves the focus to what the small ring rests on. Under an open dialog
   nothing can be pressed, and beside an open menu a press only closes it.
+- **In a window and on a phone** a mouse or a finger moves the focus too. What has it is framed only
+  once a key moves it on from there, or while the user types in it.
 - **While the user types,** the keys stay with that field, wherever the head turns. If a key is
   lost, as when the field goes away meanwhile, the next ones go to no view until the user presses
   something or Escape. So the rest of a password can't end up in another app's field.
