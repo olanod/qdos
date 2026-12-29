@@ -182,6 +182,9 @@ pub struct Boot {
     pub image: Name,
     /// The kernel's file name in the package's `boot/`, or at a tarball's root.
     pub kernel: Name,
+    /// A kernel packed in place of that one, uncompressed and of the same release, so that the
+    /// package's modules load in it.
+    pub kernel_file: Option<BuiltFile>,
     /// Its path in the kernel package; it becomes the slot's `dtb` as it is.
     pub dtb: Option<RelativePath>,
     /// Or a device tree beside the profile, relative to its directory, taken as it is.
@@ -478,8 +481,9 @@ impl Board {
         for dtb in board.boot.iter_mut().flat_map(|b| &mut b.dtb_file) {
             *dtb = dir.join(&*dtb);
         }
+        let kernel = board.boot.iter_mut().flat_map(|b| &mut b.kernel_file);
         let modules = board.module_files.values_mut().chain(board.extra_modules.values_mut());
-        for built in modules.chain(board.library_files.values_mut()) {
+        for built in kernel.chain(modules).chain(board.library_files.values_mut()) {
             built.file = normal(&dir.join(&built.file));
         }
         if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
@@ -711,9 +715,10 @@ mod tests {
     }
 
     /// A module file is named as the kernel names the module, a library file by its path in
-    /// the initrd, and each is found relative to the profile, without `..` where it can.
+    /// the initrd, and each, as the kernel's, is found relative to the profile, without `..`
+    /// where it can.
     #[test]
-    fn a_profile_names_its_module_and_library_files() {
+    fn a_profile_names_the_files_built_apart() {
         let library = module_file("usr/lib/l.so", "../a/l.so").replace("module_file", "library_file");
         let board = load("module-file", &format!("{LOADS}{}{library}", module_file("usb-storage", "../a/u.ko"))).unwrap();
         let [(path, library)] = &board.library_files.iter().collect::<Vec<_>>()[..] else { panic!("one library file") };
@@ -724,6 +729,9 @@ mod tests {
         assert!(module.file.ends_with("target/a/u.ko"), "{}", module.file.display());
         assert!(!module.file.components().any(|c| c == Component::ParentDir), "{}", module.file.display());
         assert_eq!(normal(Path::new("../a/./b/../c")), Path::new("../a/c"));
+        let kernel = module_file("", "../a/Image").replace("module_file.\"\"", "boot.kernel_file");
+        let kernel = load("kernel-file", &format!("{BOOT}{kernel}")).unwrap().boot.unwrap().kernel_file.unwrap();
+        assert!(kernel.file.ends_with("target/a/Image"), "{}", kernel.file.display());
     }
 
     /// A kernel tarball and a file the initrd carries, each pinned by URL and hash.

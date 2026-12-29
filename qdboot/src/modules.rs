@@ -194,6 +194,16 @@ pub fn same_vermagic(built: &[u8], ko: &[u8]) -> Result<(), String> {
     }
 }
 
+/// Fails unless `kernel`, uncompressed, loads modules with the `vermagic` of `ko`: it holds the
+/// one it compares theirs with.
+pub fn loaded_by(kernel: &[u8], ko: &[u8]) -> Result<(), String> {
+    let wanted = vermagic(ko).filter(|v| !v.is_empty()).ok_or("the package's modules have no vermagic")?;
+    match kernel.windows(wanted.len()).any(|w| w == wanted) {
+        true => Ok(()),
+        false => Err(format!("it hasn't the vermagic of the package's modules, {:?}", String::from_utf8_lossy(wanted))),
+    }
+}
+
 fn vermagic(ko: &[u8]) -> Option<&[u8]> {
     modinfo(ko, b"\0vermagic=")
 }
