@@ -1602,7 +1602,7 @@ mod tests {
     use spatial::{Cuboid, VIEW_BOXES};
 
     use crate::scene::{
-        Level, PANELS, Shown, VIEWPORT,
+        Level, Marks, PANELS, Shown, VIEWPORT,
         tests::{cuboid, placed},
     };
     use crate::voice::tests::markers;
@@ -2041,7 +2041,7 @@ mod tests {
         let boxes = [&near_by[..]];
         let mut scene = scene(Quat::IDENTITY, Some([width, height]), &plain, &boxes);
         scene.menu = &plain[1].as_ref().unwrap().levels;
-        markers().next().into_iter().for_each(|marker| scene.marks(marker, None, [width, height], &mut false));
+        markers().next().into_iter().for_each(|marker| scene.marks(marker, None, [width, height], &mut Marks::default()));
         let mut others = |scene: &Scene| {
             drawn(gpu.draw(&mut target, scene, None).unwrap());
             let all = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));

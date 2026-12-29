@@ -56,7 +56,7 @@ use qdos_shell::{
     Result, clock, failed,
     gpu::{self, Backdrop, Gpu},
     logo::Logo,
-    scene::{self, Aim, Nearer, PANELS, Reticle, Scene, Shown},
+    scene::{self, Aim, Marks, Nearer, PANELS, Reticle, Scene, Shown},
     views::{May, Views},
 };
 use rustix::{
@@ -245,8 +245,8 @@ fn run(connection: OwnedFd) -> Result<()> {
     let mut unseen = None::<Instant>;
     // Whether it rests, as nobody wears the glasses.
     let mut rests = false;
-    // Whether the microphone's marker was by the keys on the screen as it showed last.
-    let mut marked_by_keys = false;
+    // Where the microphone's marker showed last.
+    let mut marks = Marks::default();
     let logo = Logo::read();
     let mut show =
         |display: &mut Display,
@@ -282,7 +282,7 @@ fn run(connection: OwnedFd) -> Result<()> {
             // It is as far apart as the panels, though it isn't on one.
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
             if let Some(marker) = views.marker(Instant::now()) {
-                frame.marks(marker, shown[ahead].as_ref(), display.mode.size(), &mut marked_by_keys);
+                frame.marks(marker, shown[ahead].as_ref(), display.mode.size(), &mut marks);
             }
             if !clear {
                 frame.leaves_background();

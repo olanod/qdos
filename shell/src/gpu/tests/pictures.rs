@@ -20,7 +20,7 @@ use speech::Language;
 use super::*;
 use crate::{
     gpu,
-    scene::{Went, tests::panel},
+    scene::{Marks, Went, tests::panel},
     views::{
         Views,
         tests::{
@@ -227,7 +227,7 @@ fn the_keys_are_drawn_as_pictures() {
         let mut scene = scene(orientation, None, &panels, &[]);
         if let Some(&level) = levels.last() {
             let marker = Marker::Listens { language: Language::ENGLISH, level, hint: false };
-            scene.marks(marker, panels[0].as_ref(), [1920, 1080], &mut false);
+            scene.marks(marker, panels[0].as_ref(), [1920, 1080], &mut Marks::default());
         }
         drawn(gpu.draw(&mut target, &scene, None).unwrap());
         write(name, [1920, 1080], pixel);

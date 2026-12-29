@@ -174,7 +174,7 @@ const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
 /// be over it.
 const HAIR: f32 = 0.2;
 /// How far above where the head faces the microphone's marker is on glasses, in a panel's pixels, or below
-/// that before a panel at the top (`marker_at`): about 9°, clear of what the reticle is on, and within the
+/// that ([`Scene::marks`]): about 9°, clear of what the reticle is on, and within the
 /// picture.
 pub(crate) const MARKER_UP: f32 = 410.0;
 /// How much nearer to white the face is of what is pressed down.
@@ -370,7 +370,8 @@ const COUNTER: [f32; 2] = [1.0, 0.5];
 /// How far from the look an eye sees, across and down, in pixels: half of the glasses' 1920 by
 /// 1080, and a little less.
 const SIGHT: [f32; 2] = [940.0, 530.0];
-/// How far within that the marker is kept that goes with it, in pixels, for it to stay there as the head trembles.
+/// How far within that the marker is kept that goes with it, in pixels, and how far the look goes past the middle of the
+/// keys before one before the head is on their other side: for it to stay as the head trembles.
 const INSIDE: f32 = 30.0;
 /// How much of an eye's picture has all of the marker as it comes to the keys on the screen: with `INSIDE` it does.
 const WELL: f32 = 0.96;
@@ -503,20 +504,16 @@ impl Level {
         Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, swipes, ..empty }
     }
 
-    /// This, how it goes counter to the head, and how far below its middle the marker goes with it, if that does.
-    fn keys(&self) -> Option<(&Level, Counter, f32)> {
-        let counter = self.counter?;
-        Some((self, counter, counter.marker?))
-    }
-
-    /// The `ink` of the marker so far `down` from the middle of this, which goes as this does by its `counter`.
-    fn marked(&self, ink: &[Quad], counter: Counter, down: f32) -> Level {
-        let Level { panel, size, middle, rose, glides, .. } = *self;
+    /// The `ink` of the marker by these keys, which goes as they do, if this is keys that have it.
+    fn marked(&self, ink: &[Quad]) -> Option<Level> {
+        let Level { panel, size, middle, rose, glides, counter, .. } = *self;
+        let counter = counter?;
+        let down = counter.marker?;
         let on_panel = |[x, y]: [f32; 2]| [counter.middle[0] + x, counter.middle[1] + down + y];
         let ink: Vec<_> = ink.iter().map(|quad| Quad { rect: quad.rect.map(on_panel), ..*quad }).collect();
         let mut ink = placed(panel, size, &ink);
         nearer(&mut ink, panel, self.surfaces.first().map_or(0.0, |&(_, height)| height));
-        Level { middle, ink, rose, glides, counter: Some(counter), ..Level::empty(panel, size) }
+        Some(Level { middle, ink, rose, glides, counter: Some(counter), ..Level::empty(panel, size) })
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -886,6 +883,14 @@ fn within([from, to]: Rect, at: [f32; 2]) -> bool {
     (0..2).all(|i| (from[i]..to[i]).contains(&at[i]))
 }
 
+/// Where the marker was in the last frame, for it not to go to and fro as the head trembles: by the keys on the screen,
+/// as it is once it is well in sight there and as long as it is at all; and if not, below where the head faces.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Marks {
+    by_keys: bool,
+    low: bool,
+}
+
 /// The microphone's marker, placed.
 pub enum Marked {
     /// By the keys on the screen, as a part of them.
@@ -1167,23 +1172,24 @@ impl Scene<'_> {
 
     /// Has this `marker` of the microphone show on a screen `size` of glasses, before what is `shown` on the panel
     /// ahead: by the keys on the screen, as a part of them, while each eye sees all of it there; or else above where
-    /// the head faces, or below that if those keys or a panel at the top are above. It comes to the keys once it is
-    /// well in sight there, and stays `by_keys` as long as it is at all.
-    pub fn marks(&mut self, marker: Marker, shown: Option<&Shown>, size: [u32; 2], by_keys: &mut bool) {
-        let edge = if mem::take(by_keys) { 1.0 } else { WELL };
-        let mut low = shown.is_some_and(|shown| shown.place == Some(panel::Place::Top));
-        if let Some((level, counter, down)) = shown.and_then(|shown| shown.levels.iter().find_map(Level::keys)) {
-            let marked = level.marked(&marker.ink(), counter, down);
-            let ink = marked.parts(true, self.time, self.steady).concat();
-            if self.eyes(size).iter().all(|eye| ink.iter().all(|vertex| within_sight(&eye.world, vertex.at, edge))) {
-                *by_keys = true;
-                self.marker = Some(Marked::ByKeys(Box::new(marked)));
-                return;
-            }
-            let gaze = look_on(self.steady, FORWARD, level.panel, level.size);
-            low |= gaze.is_some_and(|gaze| counter.middle[1] + counter.away(gaze)[1] < gaze[1]);
+    /// the head faces, or below that if those keys are above, or without any a panel at the top. It goes by where it
+    /// `was`, and tells that.
+    pub fn marks(&mut self, marker: Marker, shown: Option<&Shown>, size: [u32; 2], was: &mut Marks) {
+        let ahead = |low| Marked::ahead(marker, [0.0, if low { -MARKER_UP } else { MARKER_UP }]);
+        let ink = marker.ink();
+        let Some(marked) = shown.and_then(|shown| shown.levels.iter().find_map(|level| level.marked(&ink))) else {
+            *was = Marks { by_keys: false, low: shown.is_some_and(|shown| shown.place == Some(panel::Place::Top)) };
+            self.marker = Some(ahead(was.low));
+            return;
+        };
+        let (ink, edge) = (marked.parts(true, self.time, self.steady).concat(), if was.by_keys { 1.0 } else { WELL });
+        let sees = |eye: &Eye| ink.iter().all(|vertex| within_sight(&eye.world, vertex.at, edge));
+        was.by_keys = self.eyes(size).iter().all(sees);
+        if let Some((gaze, keys)) = look_on(self.steady, FORWARD, marked.panel, marked.size).zip(marked.counter) {
+            let below = gaze[1] - keys.middle[1] - keys.away(gaze)[1];
+            was.low = below > if was.low { -INSIDE } else { INSIDE };
         }
-        self.marker = Some(Marked::ahead(marker, [0.0, if low { -MARKER_UP } else { MARKER_UP }]));
+        self.marker = Some(if was.by_keys { Marked::ByKeys(Box::new(marked)) } else { ahead(was.low) });
     }
 
     /// The eyes a screen `size` shows: side by side if it is of the size `stereo`,
@@ -2048,7 +2054,7 @@ pub(crate) mod tests {
     /// Whether the marker is above where the head faces, before what is `shown`.
     fn is_up(shown: Option<&Shown>) -> bool {
         let mut scene = looking(Quat::IDENTITY);
-        scene.marks(Marker::Opens, shown, STEREO, &mut false);
+        scene.marks(Marker::Opens, shown, STEREO, &mut Marks::default());
         let Some(Marked::Ahead(ink)) = scene.marker else { panic!("it has no keys") };
         ink.iter().all(|vertex| vertex.at[1] > 0.0)
     }
@@ -2372,19 +2378,23 @@ pub(crate) mod tests {
     }
 
     /// Has the widest marker show at `time` before these `keys`, if there are any, with the head turned by so many
-    /// degrees left and up, and rolled: each eye sees all of it. How far apart from the keys it is at least.
-    fn marks(keys: Option<&Level>, [left, up, rolled]: [f32; 3], time: Duration, by_keys: &mut bool) -> f32 {
+    /// degrees left and up, and rolled: each eye sees all of it as it is drawn, over all else. How far apart from the
+    /// keys it is at least; or if it is by them its middle, on the side away from the field.
+    fn marks(keys: Option<&Level>, [left, up, rolled]: [f32; 3], time: Duration, was: &mut Marks) -> f32 {
         let marker = markers().max_by_key(|marker| marker.ink().len()).unwrap();
         let turned = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
         let head = turned([0.0, left, 0.0]) * turned([up, 0.0, 0.0]) * turned([0.0, 0.0, rolled]);
-        let mut scene = Scene { time, ..looking(head) };
+        let menu = [Level::default()];
+        let mut scene = Scene { time, menu: &menu, ..looking(head) };
         let typing = keys.map(|keys| Shown { levels: [keys.clone()].into(), ..full(0, None) });
-        scene.marks(marker, typing.as_ref(), STEREO, by_keys);
-        let (ink, on_head) = match scene.marker.as_ref().unwrap() {
-            Marked::ByKeys(level) => (level.parts(true, time, scene.steady).concat(), false),
-            Marked::Ahead(ink) => (ink.clone(), true),
-        };
-        assert!(on_head != *by_keys && ink.len() == 6 * marker.ink().len());
+        scene.marks(marker, typing.as_ref(), STEREO, was);
+        let mut runs = scene.runs();
+        let before_head = runs.pop().unwrap();
+        assert!(before_head.on_head && before_head.parts.len() == if was.by_keys { 1 } else { 2 });
+        let last = if was.by_keys { runs.pop().unwrap() } else { before_head };
+        assert!(last.on_head != was.by_keys && last.over_boxes == was.by_keys);
+        let (ink, on_head) = (last.parts.last().unwrap().to_vec(), last.on_head);
+        assert_eq!(ink.len(), 6 * marker.ink().len());
         let solid = keys.map_or(Vec::new(), |keys| keys.parts(false, time, scene.steady).concat());
         let apart = scene.eyes(STEREO).into_iter().map(|eye| {
             let ends = |clip: &Matrix, of: &[Vertex]| {
@@ -2397,6 +2407,11 @@ pub(crate) mod tests {
             let turned = [left, up, rolled];
             assert!(from.into_iter().chain(to).all(|at| at.abs() <= 1.0), "{turned:?} {time:?}: {from:?} {to:?}");
             let [low, high] = ends(&eye.world, &solid);
+            if let Some(counter) = keys.and_then(|keys| keys.counter).filter(|_| was.by_keys && rolled == 0.0) {
+                // The ends of a panel seen from the side are not level.
+                let middle = (from[1] + to[1]) / 2.0;
+                return if counter.marker > Some(0.0) { low[1] - middle } else { middle - high[1] };
+            }
             (0..2).map(|i| (from[i] - high[i]).max(low[i] - to[i])).fold(-1e9, f32::max)
         });
         apart.fold(1e9, f32::min)
@@ -2410,16 +2425,17 @@ pub(crate) mod tests {
         for top in [0.0, 200.0, 350.0, 500.0, pixels(VIEWPORT)[1] - 62.0] {
             let keys = Level { rose: Went::default(), ..keys(top) };
             let [[_, from], [_, to]] = keys.surfaces[0].0;
-            let (mut by_keys, mut places) = (false, HashSet::new());
+            let (mut was, mut places) = (Marks::default(), HashSet::new());
+            assert_eq!(from > top, keys.counter.unwrap().marker > Some(0.0));
             for (left, rolled) in [(-25.0, 0.0), (-9.0, 0.0), (0.0, 12.0), (4.0, 0.0), (18.0, 0.0)] {
                 for up in (-28..28).map(|up| up as f32) {
                     let mut changes = 0;
                     for trembles in [0.0, 0.2, -0.2, 0.4, 0.2, 0.6] {
-                        let (was, turned) = (by_keys, [left, up + trembles, rolled]);
-                        let apart = marks(Some(&keys), turned, Duration::ZERO, &mut by_keys);
-                        // By the keys, it is beyond their edge there.
-                        assert!(by_keys || rolled != 0.0 || apart >= 0.0, "{top} {turned:?}: {apart}");
-                        changes += usize::from(was != by_keys);
+                        let (last, turned) = (was, [left, up + trembles, rolled]);
+                        let apart = marks(Some(&keys), turned, Duration::ZERO, &mut was);
+                        assert!(rolled != 0.0 || apart >= 0.0, "{top} {turned:?}: {apart}");
+                        let by_keys = was.by_keys;
+                        changes += usize::from(last != was);
                         places.insert(by_keys);
                         let head = Quat::from_rotation_vector([0.0, left.to_radians(), 0.0])
                             * Quat::from_rotation_vector([turned[1].to_radians(), 0.0, 0.0]);
@@ -2438,13 +2454,31 @@ pub(crate) mod tests {
     #[test]
     fn the_marker_is_in_sight_as_the_keys_come_and_go() {
         for up in [-20.0, -8.0, 0.0, 8.0, 20.0] {
-            let (keys, mut by_keys) = (keys(200.0), false);
+            let (keys, mut was) = (keys(200.0), Marks::default());
             for passed in (0..60).map(|frame| GOES * frame / 50) {
-                marks(Some(&keys), [2.0, up, 0.0], keys.rose.since + passed, &mut by_keys);
+                marks(Some(&keys), [2.0, up, 0.0], keys.rose.since + passed, &mut was);
             }
-            assert!(by_keys || up != 0.0);
-            marks(None, [2.0, up, 0.0], Duration::ZERO, &mut by_keys);
-            assert!(!by_keys);
+            assert!(was.by_keys || up != 0.0);
+            marks(None, [2.0, up, 0.0], Duration::ZERO, &mut was);
+            assert!(!was.by_keys);
+        }
+    }
+
+    /// The marker goes with the keys as they rise and glide, and is before the head on their other side also where a
+    /// panel at the top would have it over them.
+    #[test]
+    fn the_marker_goes_as_the_keys_do() {
+        let [rose, across] = [-2.0, 0.1].map(|from| Went { from, since: GOES });
+        let keys = Level { rose, glides: [across, Went::default()], ..keys(200.0) };
+        let marked = keys.marked(&Marker::Opens.ink()).unwrap();
+        assert!((marked.rose, marked.glides) == (rose, keys.glides));
+        assert!(Level::default().marked(&[]).is_none());
+        for (up, low) in [(25.0f32, false), (-25.0, true)] {
+            let mut scene = looking(Quat::from_rotation_vector([up.to_radians(), 0.0, 0.0]));
+            let shown = Shown { levels: [keys.clone()].into(), ..full(0, Some(panel::Place::Top)) };
+            let mut marks = Marks::default();
+            scene.marks(Marker::Opens, Some(&shown), STEREO, &mut marks);
+            assert!(!marks.by_keys && marks.low == low, "{up}");
         }
     }
 
