@@ -152,7 +152,7 @@ pub(crate) const PAD: Viewport = {
 pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, the keys on the
 /// screen, which are over the one view typed in, the shell's own menu, the view on a thing's screen, and what
-/// is behind that, the reticle, and the marker of the microphone. About 305,500, 7.3 MB of each
+/// is behind that, the reticle, and the marker of the microphone. About 305,500, 8.6 MB of each
 /// display buffer's vertex buffer, which the eyes share.
 pub(crate) const MAX_VERTICES: usize = 6
     * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS)
@@ -236,6 +236,8 @@ pub struct Vertex {
     /// Where in the texture.
     pub uv: [f32; 2],
     pub color: Color,
+    /// And further in, as [`Quad::inner`] says.
+    pub inner: Color,
 }
 
 /// How far something came from as it went over to where it is, in pixels, and since when, by
@@ -558,10 +560,10 @@ impl Level {
             }
             // And as light as it is down from where it rests.
             let light = LIGHT * ((raised.rest - out) / (raised.rest + DIP)).clamp(0.0, 1.0);
-            for Vertex { color: [rgb @ .., _], .. } in
-                parts.iter_mut().take(end).skip(shaded).flat_map(|part| part.to_mut())
-            {
-                *rgb = rgb.map(|of| of + (light * f32::from(255 - of)) as u8);
+            for Vertex { color, inner, .. } in parts.iter_mut().take(end).skip(shaded).flat_map(|part| part.to_mut()) {
+                for [rgb @ .., _] in [color, inner] {
+                    *rgb = rgb.map(|of| of + (light * f32::from(255 - of)) as u8);
+                }
             }
         }
         let rises = self.rose.away(time);
@@ -574,13 +576,13 @@ impl Level {
             let away = counter.away(gaze);
             parts.iter_mut().for_each(|part| shift(part.to_mut(), self.panel, away));
         }
-        for (Pill { ink, rim, .. }, shows, went) in self.pills.iter().filter(|_| blended) {
+        for (Pill { ink, around, .. }, shows, went) in self.pills.iter().filter(|_| blended) {
             let share = f32::from(*shows) + went.fades(time);
             if share == 1.0 {
                 continue;
             }
-            let [start, filled, end] = [ink.start, ink.start + rim, ink.end].map(|quad| cut(&mut parts, 6 * quad));
-            // Its rim goes in the first third, under all of its fill, and that in the rest.
+            let [start, filled, end] = [ink.start, ink.start + around, ink.end].map(|quad| cut(&mut parts, 6 * quad));
+            // What is around it goes in the first third, under all of it, and that in the rest.
             for (first, last, much) in [(start, filled, 3.0 * share - 2.0), (filled, end, 1.5 * share)] {
                 for vertex in parts.iter_mut().take(last).skip(first).flat_map(|part| part.to_mut()) {
                     vertex.color[3] = (f32::from(vertex.color[3]) * much.clamp(0.0, 1.0)) as u8;
@@ -1018,7 +1020,9 @@ impl Reticle {
 static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
     let top_left = [-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -FAR];
     let (across, down) = ([2.0 * RETICLE_HALF_SIDE, 0.0, 0.0], [0.0, -2.0 * RETICLE_HALF_SIDE, 0.0]);
-    [(Role::Panel, RIM), (Role::Focus, RING)].map(|(role, uv)| quad(top_left, across, down, role.color(), uv)).concat()
+    [(Role::Panel, RIM), (Role::Focus, RING)]
+        .map(|(role, uv)| quad(top_left, across, down, [role.color(); 2], uv))
+        .concat()
 });
 
 impl<'a> Scene<'a> {
@@ -1219,11 +1223,11 @@ fn eye(orientation: Quat) -> [f32; 3] {
 /// `quads`, in the pixels of `panel`, from the top left of its `size`, placed on it in the world.
 pub fn placed(panel: Stand, size: Viewport, quads: &[Quad]) -> Vec<Vertex> {
     let across = across(panel);
-    let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], slant, uv, color }| {
+    let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], slant, uv, color, inner }| {
         let top_left = on_panel(panel, size, [left, top]);
         let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
         (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
-        quad(top_left, right, down, color, uv)
+        quad(top_left, right, down, [color, inner], uv)
     });
     placed.collect()
 }
@@ -1244,9 +1248,9 @@ pub(crate) fn fov_of(pixels: f32) -> f32 {
 /// `quads`, in a panel's pixels around their `middle`, which is so many of them right of where the head
 /// faces, and above it: placed in the head's frame, as far as the middle of the panel faced.
 fn before(quads: &[Quad], [right, up]: [f32; 2]) -> Vec<Vertex> {
-    let placed = quads.iter().flat_map(|&Quad { rect: [from, to], uv, color, .. }| {
+    let placed = quads.iter().flat_map(|&Quad { rect: [from, to], uv, color, inner, .. }| {
         let top_left = [(right + from[0]) * PIXEL, (up - from[1]) * PIXEL, -FAR];
-        quad(top_left, [(to[0] - from[0]) * PIXEL, 0.0, 0.0], [0.0, (from[1] - to[1]) * PIXEL, 0.0], color, uv)
+        quad(top_left, [(to[0] - from[0]) * PIXEL, 0.0, 0.0], [0.0, (from[1] - to[1]) * PIXEL, 0.0], [color, inner], uv)
     });
     placed.collect()
 }
@@ -1380,12 +1384,13 @@ fn on_panel(panel: Stand, size: Viewport, [x, y]: [f32; 2]) -> [f32; 3] {
 }
 
 /// A rectangle from `top_left`, `across` to its right and `down` to its bottom, as
-/// two triangles of `color`, in the shape the atlas's distance field has in `uv`.
-fn quad(top_left: [f32; 3], across: [f32; 3], down: [f32; 3], color: Color, uv: Uv) -> [Vertex; 6] {
+/// two triangles of a colour, and of the inner one, in the shape the atlas's distance field has in `uv`.
+fn quad(top_left: [f32; 3], across: [f32; 3], down: [f32; 3], [color, inner]: [Color; 2], uv: Uv) -> [Vertex; 6] {
     let corner = |x: f32, y: f32| Vertex {
         at: std::array::from_fn(|i| top_left[i] + x * across[i] + y * down[i]),
         uv: std::array::from_fn(|i| uv[0][i] + [x, y][i] * (uv[1][i] - uv[0][i])),
         color,
+        inner,
     };
     let [bottom_left, bottom_right, top_right, top_left] =
         [corner(0.0, 1.0), corner(1.0, 1.0), corner(1.0, 0.0), corner(0.0, 0.0)];
@@ -1786,7 +1791,7 @@ pub(crate) mod tests {
     #[test]
     fn a_quad_is_two_triangles_over_its_rectangle() {
         let (color, uv) = ([1, 2, 3, 4], [[0.25, 0.5], [0.75, 1.0]]);
-        let vertices = quad([-2.0, 1.0, -1.0], [4.0, 0.0, 0.0], [0.0, -2.0, 0.0], color, uv);
+        let vertices = quad([-2.0, 1.0, -1.0], [4.0, 0.0, 0.0], [0.0, -2.0, 0.0], [color; 2], uv);
         let corners = [[-2.0, -1.0], [2.0, -1.0], [2.0, 1.0], [-2.0, -1.0], [2.0, 1.0], [-2.0, 1.0]];
         for (vertex, [x, y]) in vertices.iter().zip(corners) {
             assert!(near(vertex.at, [x, y, -1.0]), "{vertex:?}");
@@ -1830,7 +1835,7 @@ pub(crate) mod tests {
     /// panel is; and only then do its boxes show.
     #[test]
     fn a_panel_glides_from_where_it_was() {
-        let quads = [Quad { rect: [[90.0, 50.0], [300.0, 400.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] }];
+        let quads = [Quad::new([[90.0, 50.0], [300.0, 400.0]], SOLID, [255; 4])];
         let (from, to) = (aside(1), Stand::new(1, Some(panel::Place::Top)));
         let glides = from.off(to).map(|from| Went { from, since: GOES });
         let there = placed(to, &quads);
@@ -2069,7 +2074,7 @@ pub(crate) mod tests {
             let middle = pixels(size).map(|side| side / 2.0);
             let rect = by.map(|by| std::array::from_fn(|i| middle[i] + by[i]));
             // What rises comes to the eye about a point of it.
-            let (quad, middle) = (Quad { rect, slant: [0.0; 2], uv: SOLID, color: [255; 4] }, rect[0]);
+            let (quad, middle) = (Quad::new(rect, SOLID, [255; 4]), rect[0]);
             let raised = Raised {
                 solid: 0..1,
                 ink: 0..0,
@@ -2160,7 +2165,7 @@ pub(crate) mod tests {
                 let apart = |clip: &dyn Fn(&Eye) -> Matrix, at| {
                     (shown(&clip(left), at).0[0] - shown(&clip(right), at).0[0]) * MONO[0] as f32 / 2.0
                 };
-                let mut on = placed(panel, &[Quad { rect: [point; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] }]);
+                let mut on = placed(panel, &[Quad::new([point; 2], SOLID, [0; 4])]);
                 nearer(&mut on, panel.into(), height);
                 let before = apart(&|eye| eye.on_head, [0.0, 0.0, -ahead]) - apart(&|eye| eye.world, on[0].at);
                 worst = worst.max((before - HAIR).abs());
@@ -2260,7 +2265,7 @@ pub(crate) mod tests {
         let mut small = over(0, Vec::new());
         small[0].as_mut().unwrap().levels = [Level { size, surfaces: vec![(card, 5.0)], ..Level::default() }].into();
         for (x, is_on) in [(50.0, true), (-50.0, false)] {
-            let point = Quad { rect: [[x, 350.0]; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
+            let point = Quad::new([[x, 350.0]; 2], SOLID, [0; 4]);
             let look = facing(super::placed(0.into(), size, &[point])[0].at);
             let far = settled(&mut Reticle::default(), look, 0, &over(0, vec![(WHOLE, 5.0)]));
             assert_eq!(settled(&mut Reticle::default(), look, 0, &small), if is_on { far } else { FAR });
@@ -2327,8 +2332,7 @@ pub(crate) mod tests {
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let time = Duration::from_secs(9);
         let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0, right: 5.0 };
-        let quads =
-            |panel, uv| placed(panel, &[Quad { rect: [[0.0; 2], [9.0; 2]], slant: [0.0; 2], uv, color: [255; 4] }]);
+        let quads = |panel, uv| placed(panel, &[Quad::new([[0.0; 2], [9.0; 2]], uv, [255; 4])]);
         let level = |panel| Level {
             panel,
             solid: quads(panel, SOLID),
@@ -2371,7 +2375,7 @@ pub(crate) mod tests {
     /// level's ink they are.
     #[test]
     fn a_picture_that_is_not_there_is_not_drawn() {
-        let quad = |x| Quad { rect: [[x, 0.0], [x + 9.0, 9.0]], slant: [0.0; 2], uv: RING, color: [255; 4] };
+        let quad = |x| Quad::new([[x, 0.0], [x + 9.0, 9.0]], RING, [255; 4]);
         let quads: Vec<_> = (0..7).map(|n| quad(n as f32 * 10.0)).collect();
         let of = PictureRef { digest: [7; 32], width: 9, height: 9 };
         let pictures = [0..2, 4..6].map(|instead| (Pictured { of, instead, size: [9.0; 2], radius: 1.0 }, None));
@@ -2426,7 +2430,7 @@ pub(crate) mod tests {
                 met = [met[0].min(under[0]), met[1].max(under[0])];
                 let at: [f32; 2] = std::array::from_fn(|i| KEYS.middle[i] + under[i]);
                 let rect = [at.map(|at| at - 9.0), at.map(|at| at + 9.0)];
-                let mut solid = placed(panel, &[Quad { rect, slant: [0.0; 2], uv: SOLID, color: [255; 4] }]);
+                let mut solid = placed(panel, &[Quad::new(rect, SOLID, [255; 4])]);
                 nearer(&mut solid, panel.into(), HIGH);
                 let rect = [-1.0, 1.0].map(|side| std::array::from_fn(|i| KEYS.middle[i] + side * KEYS.half[i]));
                 let level = Level {
@@ -2464,12 +2468,7 @@ pub(crate) mod tests {
     /// over slows down to where it rests.
     #[test]
     fn quads_move_by_the_time() {
-        let quads = [0.0, 100.0, 200.0, 300.0, 400.0].map(|x| Quad {
-            rect: [[x, 50.0], [x + 20.0, 70.0]],
-            slant: [0.0; 2],
-            uv: RING,
-            color: [255; 4],
-        });
+        let quads = [0.0, 100.0, 200.0, 300.0, 400.0].map(|x| Quad::new([[x, 50.0], [x + 20.0, 70.0]], RING, [255; 4]));
         // As a swing begins, and with it a turn, which takes half as long.
         let since = 2000 * SWING;
         let motions = [(Motion::Turns, 30.0), (Motion::Swings, 30.0), (Motion::Swings, 900.0), (Motion::Goes(7), 30.0)];
@@ -2533,9 +2532,8 @@ pub(crate) mod tests {
 
     /// A small quad in the middle of a panel, and near two corners of others.
     fn quads() -> [(usize, Quad); 3] {
-        [(0, [646.0, 430.0]), (2, [30.0, 40.0]), (5, [1200.0, 800.0])].map(|(panel, [x, y])| {
-            (panel, Quad { rect: [[x, y], [x + 60.0, y + 20.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] })
-        })
+        [(0, [646.0, 430.0]), (2, [30.0, 40.0]), (5, [1200.0, 800.0])]
+            .map(|(panel, [x, y])| (panel, Quad::new([[x, y], [x + 60.0, y + 20.0]], SOLID, [255; 4])))
     }
 
     /// What is in front of a panel covers what it does in its layout, for a head that faces the
@@ -2612,14 +2610,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// A pill fades to nothing and comes back, its rim first to go and last to come, and else nothing
+    /// A pill fades to nothing and comes back, what is around it first to go and last to come, and else nothing
     /// changes; once it is there or gone, nothing moves. Turned back halfway it goes on from there.
     #[test]
     fn a_pill_fades() {
         let (_, quad) = quads()[0];
         let mut drawn = panels::Level::default();
         drawn.ink = vec![quad; 5];
-        drawn.pills = vec![panels::Pill { scroll: 7, ink: 1..4, rim: 1, rect: quad.rect }];
+        drawn.pills = vec![panels::Pill { scroll: 7, ink: 1..4, around: 1, rect: quad.rect }];
         let (drawn, mut places) = ([drawn], Vec::new());
         let mut watched = |shows, now| {
             let mut levels = drawn.each_ref().map(|level| Level::new(0.into(), VIEWPORT, level));
@@ -2628,7 +2626,7 @@ pub(crate) mod tests {
             levels
         };
         let whole = placed(0, &drawn[0].ink);
-        // How much there is of the rim and of the rest, and whether it goes on.
+        // How much there is of what is around it and of the rest, and whether it goes on.
         let seen = |levels: &[Level; 1], time| {
             let ink = levels[0].parts(true, time, Quat::IDENTITY).concat();
             assert_eq!([&ink[..6], &ink[24..]], [&whole[..6], &whole[24..]]);
@@ -2655,7 +2653,7 @@ pub(crate) mod tests {
     #[test]
     fn what_is_pressed_goes_down_and_springs_up() {
         let (rect, rest, most) = ([[600.0, 300.0], [700.0, 340.0]], 3.0, 5.0);
-        let quad = Quad { rect, slant: [0.0; 2], uv: SOLID, color: [100, 100, 100, 200] };
+        let quad = Quad::new(rect, SOLID, [100, 100, 100, 200]);
         let mut drawn = panels::Level::default();
         drawn.ink = vec![quad; 2];
         let mut seen = |out, from, after| {
@@ -2683,7 +2681,7 @@ pub(crate) mod tests {
     /// rectangle's.
     #[test]
     fn a_quad_slants() {
-        let quad = Quad { rect: [[10.0, 20.0], [30.0, 25.0]], slant: [2.0, -8.0], uv: SOLID, color: [0; 4] };
+        let quad = Quad { slant: [2.0, -8.0], ..Quad::new([[10.0, 20.0], [30.0, 25.0]], SOLID, [0; 4]) };
         let vertices = placed(3, &[quad]);
         let corners = [5, 2, 1, 0].map(|corner| on(3, vertices[corner].at));
         for ([x, y, _], [at_x, at_y]) in corners.iter().zip([[10.0, 20.0], [30.0, 12.0], [32.0, 17.0], [12.0, 25.0]]) {
@@ -2706,7 +2704,7 @@ pub(crate) mod tests {
         let reticle = |scene: &Scene| scene.runs().iter().all(|run| run.on_head);
         let mut shown: [Option<Shown>; PANELS] = Default::default();
         assert!(reticle(&Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown)));
-        let quad = |rect| Quad { rect, slant: [0.0; 2], uv: SOLID, color: [1, 2, 3, 4] };
+        let quad = |rect| Quad::new(rect, SOLID, [1, 2, 3, 4]);
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let level = Level { panel: 2.into(), solid: placed(2, &quads), ..Level::default() };
         shown[2] = Some(Shown { levels: [level].into(), ..Shown::default() });

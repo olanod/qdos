@@ -39,8 +39,7 @@ impl Logo {
         let of = picture.of;
         let size = [of.width, of.height].map(|side| side as f32);
         let half = size.map(|side| side / 2.0);
-        let place =
-            Quad { rect: [half.map(|side| -side), half], slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color: [255; 4] };
+        let place = Quad::new([half.map(|side| -side), half], [[0.0; 2], [1.0; 2]], [255; 4]);
         let ink = scene::straight_ahead(&[place]);
         let pictures = vec![(Pictured { of, instead: 0..0, size, radius: 0.0 }, Some(Arc::new(picture)))];
         let mut shown = [const { None }; PANELS];

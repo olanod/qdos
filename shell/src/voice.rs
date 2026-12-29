@@ -647,14 +647,12 @@ impl Marker {
         let right = (picture + said + bar) / 2.0;
         let (left, top) = (-right, -high / 2.0);
         let edge = if open { Role::Accent } else { Role::Border };
-        let surface = |beyond: f32, role: Role| {
-            let [aside, above] = [EDGE[0] + beyond, high / 2.0 + EDGE[1] + beyond];
-            panels::plate([[left - aside, -above], [right + aside, above]], above, role.color())
-        };
-        let mut ink = [surface(LINE, edge), surface(0.0, Role::Panel)].concat();
+        let [aside, above] = [EDGE[0], high / 2.0 + EDGE[1]].map(|by| by + LINE);
+        let surface = [[left - aside, -above], [right + aside, above]];
+        let mut ink = panels::pill(surface, LINE, [edge, Role::Panel].map(Role::color)).to_vec();
         if open {
             let rect = [[left, -ICON / 2.0], [left + ICON, ICON / 2.0]];
-            ink.push(Quad { rect, slant: [0.0; 2], uv: Icon::Microphone.uv(), color: Role::Accent.color() });
+            ink.push(Quad::new(rect, Icon::Microphone.uv(), Role::Accent.color()));
         }
         let role = if open { Role::Text } else { Role::Muted };
         ink.extend(panels::quads(&says, NOTICE, [left + picture, top], role.color()));

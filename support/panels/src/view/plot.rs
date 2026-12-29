@@ -167,7 +167,7 @@ impl Pen {
     /// Marks a point of `series`, its middle `at`.
     fn mark_point(&mut self, at: [f32; 2], series: &Series, ground: Role) -> Option<()> {
         let [color, ground] = [series.role, ground].map(|role| self.color(role));
-        let mark = |radius: f32, uv, color| Quad { rect: inset([at; 2], -radius), slant: [0.0; 2], uv, color };
+        let mark = |radius: f32, uv, color| Quad::new(inset([at; 2], -radius), uv, color);
         match series.shape {
             Shape::Disc => self.ink(mark(MARK, ROUND, color)),
             Shape::Ring => {
@@ -197,7 +197,7 @@ impl Pen {
             let (from, across) = if down > 0.0 { (x, across) } else { (to_x, -across) };
             ([[from - half, top], [from + half, bottom]], [across, 0.0], [[u, middle_v], [to_u, middle_v]])
         };
-        self.ink(Quad { rect, slant, uv, color })
+        self.ink(Quad { slant, ..Quad::new(rect, uv, color) })
     }
 }
 

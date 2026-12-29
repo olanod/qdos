@@ -378,10 +378,11 @@ pub(crate) fn is_soft(quad: &Quad) -> bool {
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its
-/// corners; of a pill, which has no sides; and of a pill's border.
+/// corners; of a pill, which has no sides; of a pill's border; and of a pill with one, whose corners have both.
 pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
 pub(crate) const RIM: usize = 2 + 4;
+pub(crate) const RIMMED: usize = RIM + PILL - 4;
 /// And those of the shade around what stands out: two less around a pill.
 pub(crate) const SHADED: usize = 4 + 4;
 
@@ -417,11 +418,11 @@ pub(crate) fn assert_view_readable(view: &View) {
             assert!(contrast(line, ground) >= 2.0, "a line on {ground:?}");
         }
         for Quad { rect, slant, color, .. } in marks {
-            // In a pill's round end, or else on what is solid.
+            // In a pill's round end, past its edge, or else on what is solid.
             let [x, y] = middle(*rect);
             let middle = [x + slant[0] / 2.0, y + slant[1] / 2.0];
             let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
-            let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
+            let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().inner;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));
         }
         for &([[left, top], [right, bottom]], _) in hits.iter().filter(|(_, target)| target.is_some()) {

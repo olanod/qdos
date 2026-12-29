@@ -130,7 +130,7 @@ mod tests {
     }
 
     fn quad(rect: Rect) -> Quad {
-        Quad { rect, slant: [0.0; 2], uv: SOLID, color: [255; 4] }
+        Quad::new(rect, SOLID, [255; 4])
     }
 
     fn square([left, top]: [f32; 2]) -> Rect {
