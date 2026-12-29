@@ -240,6 +240,16 @@ impl Layout {
         None
     }
 
+    /// Has the caret go to where the user pressed, `at` this point of the panel, in the field of `view` that they are
+    /// typing in, if they are: as near to that as it is between two characters, or the dots of a password. As a key
+    /// does, it keeps the words heard so far.
+    pub fn caret_to(&self, view: &View, kept: &mut Kept, at: [f32; 2]) {
+        let Some((node, field)) = self.typed_in(view, kept).filter(|_| kept.typing()) else { return };
+        let Some(to) = view.place(field, &kept.shown(node, field).0, at) else { return };
+        self.keep_heard(kept);
+        kept.caret_to(node, field, to);
+    }
+
     /// The field that has the focus, if it shows or the user is typing in it.
     fn typed_in(&self, view: &View, kept: &Kept) -> Option<(NodeId, &Field)> {
         let focus = kept.focus().filter(|&target| kept.typing() || view.shows(target))?;

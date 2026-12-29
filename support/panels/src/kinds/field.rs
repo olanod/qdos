@@ -682,6 +682,51 @@ mod tests {
         assert!(after(&[Escape, Char('x')]), "again");
     }
 
+    /// A press in the field that the user is typing in puts the caret where they looked: at each place where a key takes
+    /// it, on each line, between two dots too, and in what shows of a long text. The words heard so far stay.
+    #[test]
+    fn a_press_puts_the_caret_there() {
+        let middle = |view: &View| caret(view).map(|[from, to]| [0, 1].map(|n| (from[n] + to[n]) / 2.0)).unwrap();
+        let at = |kept: &Kept| kept.typing.caret.after;
+        for (field, long) in [
+            (field("Wim né€"), false),
+            (field("Wim né€").password(), false),
+            (field("Beans\n\nDill").multiline(), false),
+            (field(&"Beans and peas ".repeat(20)), true),
+        ] {
+            let (layout, mut kept) = typing(view::column().child(field));
+            let mut places = Vec::new();
+            loop {
+                let view = layout.draw(&mut kept);
+                let (place, after) = (middle(&view), at(&kept));
+                layout.caret_to(&view, &mut kept, place);
+                assert_eq!(at(&kept), after);
+                if places.last() == Some(&(place, after)) {
+                    break;
+                }
+                places.push((place, after));
+                typed(&layout, &mut kept, &[Key::Left]);
+            }
+            for (place, after) in places.into_iter().filter(|_| !long) {
+                let view = typed(&layout, &mut kept, &[Key::End]);
+                layout.caret_to(&view, &mut kept, place);
+                assert_eq!(at(&kept), after, "{place:?}");
+            }
+        }
+
+        let (layout, mut kept) = typing(view::column().child(field("Sow ")));
+        let start = middle(&typed(&layout, &mut kept, &[Key::Home]));
+        let view = typed(&layout, &mut kept, &[Key::End]);
+        assert!(layout.listen(&view, &mut kept) && kept.hears("beans"));
+        let view = layout.draw(&mut kept);
+        layout.caret_to(&view, &mut kept, start);
+        let view = typed(&layout, &mut kept, &[Key::Char('x')]);
+        assert_eq!((kept.text(kept.focus().unwrap().node, ""), kept.listens()), ("xSow beans", true));
+        kept.set_typing(false);
+        layout.caret_to(&view, &mut kept, start);
+        assert!(!kept.typing());
+    }
+
     /// In the next field the caret is at the end of its text, wherever it was in the one before.
     #[test]
     fn the_caret_starts_at_the_end_of_each_field() {

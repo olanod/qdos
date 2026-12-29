@@ -2016,6 +2016,9 @@ impl Viewer {
                         if pointer && taken.is_some() {
                             kept.points();
                         }
+                        if taken.is_some() && taken == kept.focus() {
+                            layout.caret_to(view, kept, aim.gaze);
+                        }
                         let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
                         layout.select(view, kept, taken).or(beside)
                     })?;

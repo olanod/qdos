@@ -176,6 +176,12 @@ impl Kept {
         self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret)
     }
 
+    /// Has the caret go before the byte `to` of the text of `field`, the node `node`, which the user is typing in.
+    pub(crate) fn caret_to(&mut self, node: NodeId, field: &Field, to: usize) {
+        let after = self.text(node, &field.value).len().saturating_sub(to);
+        (self.typing.caret, self.moved) = (Caret { after, ..Caret::default() }, true);
+    }
+
     /// Types `key` in `field`, the node `node`, which has the focus, in the document
     /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing, and
     /// take a number up or down; and else go past it.
