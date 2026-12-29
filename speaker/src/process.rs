@@ -78,7 +78,12 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<Exi
     let maker = Maker::new(load, REST)?;
     let mut process = Process::new(maker, open, on_a_device);
     if on_a_device {
-        let brought = File::open(SOUNDS).inspect_err(|error| eprintln!("the image brings no sounds: {error}"));
+        let brought = File::open(SOUNDS).inspect_err(|error| {
+            // Most images bring none.
+            if error.kind() != ErrorKind::NotFound {
+                eprintln!("the sounds of the image: {error}");
+            }
+        });
         process.kept = Sounds::new(brought.ok().map(OwnedFd::from));
     }
     loop {

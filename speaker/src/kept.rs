@@ -12,14 +12,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use qdos::apps::{SOUND_MAX, is_sound};
 use rustix::fs::{AtFlags, Dir, Mode, OFlags, fsync, openat, renameat, unlinkat};
 use sha2::{Digest, Sha256};
 use speech::speaker::Utterance;
 
 use crate::{FILES, RATE};
 
-/// The longest that is kept, in samples: 15 seconds.
-pub const LONGEST: usize = 15 * RATE;
+/// The longest that is kept, in samples.
+pub const LONGEST: usize = SOUND_MAX / size_of::<i16>();
 /// All of them together, in samples: some three and a half minutes, or 10 MB.
 const ROOM: usize = 210 * RATE;
 /// Goes with each name, beside the model's files: to be counted up as the same text comes to sound another way.
@@ -206,11 +207,10 @@ fn read_one(folder: &OwnedFd, name: &str) -> io::Result<(SystemTime, Vec<i16>)> 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut file = File::from(openat(folder, name, flags, Mode::empty())?);
     let meta = file.metadata()?;
-    let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-    if name == NEW || !meta.is_file() || len == 0 || len > LONGEST * size_of::<i16>() {
+    if name == NEW || !meta.is_file() || !is_sound(meta.len()) {
         return Err(ErrorKind::InvalidData.into());
     }
-    let mut bytes = vec![0; len];
+    let mut bytes = vec![0; meta.len() as usize];
     file.read_exact(&mut bytes)?;
     Ok((meta.modified()?, bytes.as_chunks().0.iter().map(|&sample| i16::from_le_bytes(sample)).collect()))
 }
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn an_image_brings_sounds() {
         let (brought, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        for (name, sound) in [("one", &[1, 0][..]), ("two", &[2, 0]), ("none", &[])] {
+        for (name, sound) in [("one", &[1, 0][..]), ("two", &[2, 0]), ("none", &[1, 0, 2])] {
             fs::write(brought.path().join(name), sound).unwrap();
         }
         let mut kept = Sounds::new(Some(File::open(brought.path()).unwrap().into()));

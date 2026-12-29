@@ -47,6 +47,13 @@ pub const LOGO: &str = "/usr/share/logo.png";
 /// Where the image has the sounds of what its apps say that were made ahead, if it has some: for the app that speaks,
 /// which knows the name of each (`speaker::name`).
 pub const SOUNDS: &str = "/usr/share/sounds";
+/// The most bytes of a sound that is kept or brought: 15 seconds of 24,000 samples each, of two bytes.
+pub const SOUND_MAX: usize = 15 * 24_000 * 2;
+
+/// Whether a file of so many bytes can be a sound: what packs or writes one refuses any that the app that speaks would.
+pub fn is_sound(bytes: u64) -> bool {
+    (1..=SOUND_MAX as u64).contains(&bytes) && bytes.is_multiple_of(2)
+}
 
 /// An app in the manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

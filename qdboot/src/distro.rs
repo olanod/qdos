@@ -91,18 +91,27 @@ impl Distro {
         Ok(Some(file))
     }
 
-    /// The sounds that its apps bring, by the names of their files. Refused if one can't be a sound's.
+    /// The sounds that its apps bring, by the names of their files. Refused if one is none that the device would play.
     pub fn sounds(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
         let mut sounds = BTreeMap::new();
         for folder in self.app.values().filter_map(|app| app.sounds.as_ref()) {
             let error = |e: &dyn Display| io::Error::other(format!("sounds {}: {e}", folder.display()));
             for entry in fs::read_dir(folder).map_err(|e| error(&e))? {
-                let path = entry.map_err(|e| error(&e))?.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let entry = entry.map_err(|e| error(&e))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
                 if name.len() != 64 || !name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
                     return Err(error(&format!("{name} is not the name of a sound")));
                 }
-                sounds.insert(name.into(), fs::read(&path).map_err(|e| error(&e))?);
+                // Not what a link leads to.
+                let of = entry.metadata().map_err(|e| error(&e))?;
+                if !of.is_file() || !apps::is_sound(of.len()) {
+                    return Err(error(&format!("{name} is no sound of up to 15 s")));
+                }
+                let sound = fs::read(entry.path()).map_err(|e| error(&e))?;
+                if sounds.get(&name).is_some_and(|other| *other != sound) {
+                    return Err(error(&format!("{name} is another sound than that of another app")));
+                }
+                sounds.insert(name, sound);
             }
         }
         Ok(sounds)
@@ -163,22 +172,38 @@ mod tests {
         assert_eq!(Distro::parse("").unwrap().logo().unwrap(), None);
     }
 
-    /// The sounds that an app brings are in a folder beside the profile. Another file there is refused, by its name.
+    /// The sounds that an app brings are in a folder beside the profile. Nothing else may be there.
     #[test]
     fn an_app_brings_sounds() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-sounds");
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("said")).unwrap();
-        let app = "[app.a]\npackage = \"p\"\ngrants = [\"say\"]\nsounds = \"said\"\n";
-        fs::write(dir.join("distro.toml"), app).unwrap();
+        for app in ["a", "b"] {
+            fs::create_dir_all(dir.join(app)).unwrap();
+        }
+        let app = |app| format!("[app.{app}]\npackage = \"p\"\ngrants = [\"say\"]\nsounds = \"{app}\"\n");
+        fs::write(dir.join("distro.toml"), app("a") + &app("b")).unwrap();
         let name = "0a".repeat(32);
-        fs::write(dir.join("said").join(&name), [1, 0]).unwrap();
-        let sounds = || Distro::load(&dir.join("distro.toml")).unwrap().sounds();
-        assert_eq!(sounds().unwrap(), BTreeMap::from([(name, vec![1, 0])]));
-        fs::write(dir.join("said/README"), "").unwrap();
-        assert!(sounds().unwrap_err().to_string().ends_with("said: README is not the name of a sound"));
-        fs::remove_dir_all(dir.join("said")).unwrap();
-        assert!(sounds().unwrap_err().to_string().contains("said: "));
+        let sounds = || Distro::load(&dir.join("distro.toml")).unwrap().sounds().map_err(|e| e.to_string());
+        let [file, other] = ["a", "b"].map(|app| dir.join(app).join(&name));
+        for sound in [vec![1, 0], vec![0; apps::SOUND_MAX]] {
+            fs::write(&file, &sound).unwrap();
+            assert_eq!(sounds().unwrap(), BTreeMap::from([(name.clone(), sound)]));
+        }
+        for none in [vec![], vec![1], vec![0; apps::SOUND_MAX + 2]] {
+            fs::write(&file, none).unwrap();
+            assert!(sounds().unwrap_err().ends_with("is no sound of up to 15 s"));
+        }
+        fs::write(&other, [1, 0]).unwrap();
+        fs::write(&file, [2, 0]).unwrap();
+        assert!(sounds().unwrap_err().ends_with("is another sound than that of another app"));
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert!(sounds().unwrap_err().ends_with("is no sound of up to 15 s"));
+        fs::remove_file(&file).unwrap();
+        fs::write(dir.join("a/README"), "").unwrap();
+        assert!(sounds().unwrap_err().ends_with("a: README is not the name of a sound"));
+        fs::remove_dir_all(dir.join("a")).unwrap();
+        assert!(sounds().is_err());
     }
 
     /// The manifest has the apps in name order, each grant once, optional only if

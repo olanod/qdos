@@ -155,7 +155,8 @@ says $text="Hello. The window is open, and it is 5 degrees outside." $voice="pla
     cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text
 
 # An app whose texts are always the same has them said from the first start on so: its distro names the folder as its
-# `sounds`. A sound has the name of its app, voice and text, and of the model: with another of these it is not found.
+# `sounds`, and `app` is its name there, that of `[app.<app>]`. The file is named after the app, the voice, the text
+# and the model: with another of these it is not found.
 # Fetch the model that speaks, unless it is there, and write the sound of the `app` saying `text` into `folder`.
 renders $app $voice $text $folder:
     cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
