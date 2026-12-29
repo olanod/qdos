@@ -11,7 +11,7 @@ pub const BOUND: Duration = Duration::from_micros(13_500);
 /// The most that nine in ten may take, a step taken back, for it to be taken back: as close to the bound as frames
 /// differ from each other. If that fails, the wait that doubles keeps it seldom.
 const ROOM: Duration = Duration::from_micros(13_200);
-/// How much longer both may be before what one may be reading is soft: at rest, as one reads, frames of 14.1 ms came in time
+/// How much longer both may be before the first step that one sees: at rest, as one reads, frames of 14.1 ms came in time
 /// on the A733 too. Where they don't, the late ones say so.
 const READS: Duration = Duration::from_micros(500);
 /// What it takes the A733's GPU at most to draw things sharp: 0.6 to 2.6 ms. If more was saved, a load ended just then.
@@ -21,11 +21,10 @@ const OVER: usize = 4;
 const LAST: usize = 8;
 /// It is too much too if so many frames came late within this time: the GPU has less than the bound if the
 /// frames take their thread longer.
-const LATE: usize = 3;
-const WITHIN: Duration = Duration::from_secs(1);
-/// Before what one may be reading is soft, so many times as many have to come late, in as many times as long: mostly
-/// it is over by then.
-const PATIENT: usize = 2;
+const LATE: (usize, Duration) = (3, Duration::from_secs(1));
+/// The same before the first step that one sees, as mostly it is over by then: more frames, but in so long that a few late
+/// ones again and again are too much too.
+const OFTEN: (usize, Duration) = (6, WAIT);
 /// A frame is late if it shows so long after the last: a sixtieth of a second, and half of one.
 const APART: Duration = Duration::from_millis(25);
 /// It isn't the world that made it late if the GPU took no longer than this for it.
@@ -126,7 +125,7 @@ impl Watch {
             last: VecDeque::with_capacity(LAST),
             first: true,
             shown: None,
-            late: VecDeque::with_capacity(PATIENT * LATE),
+            late: VecDeque::with_capacity(OFTEN.0),
             before: None,
             taken: None,
             back: Vec::new(),
@@ -206,17 +205,21 @@ impl Watch {
         let steps = gives.steps.iter().copied().filter(|step| self.left.iter().all(|left| left.step != *step));
         // Of the things first what came back too soon.
         let next = steps.min_by_key(|step| step.is_thing().then(|| self.back.iter().all(|left| left.step != *step)));
-        let (bound, times) = if next == Some(Step::Sharp) { (BOUND + READS, PATIENT) } else { (BOUND, 1) };
+        // One doesn't see detail and shades go, but what one may be reading, and a thing if none is missing yet.
+        let sees = |step| matches!(step, Step::Sharp | Step::Thing(_));
+        let is_first =
+            next == Some(Step::Sharp) || next.is_some_and(sees) && !self.left.iter().any(|left| sees(left.step));
+        let (bound, (late, within)) = if is_first { (BOUND + READS, OFTEN) } else { (BOUND, LATE) };
         // The newest too, as the others may be of another world.
         let over = longest.len() == OVER && longest.iter().chain(self.last.back()).all(|&took| took > bound);
         let is_late = apart > Some(APART) && took > Some(LIGHT);
         if is_late {
             self.late.push_back(now);
         }
-        while self.late.front().is_some_and(|&first| now.saturating_sub(first) > times as u32 * WITHIN) {
+        while self.late.front().is_some_and(|&first| now.saturating_sub(first) > within) {
             self.late.pop_front();
         }
-        let too_much = over || is_late && self.late.len() >= times * LATE;
+        let too_much = over || is_late && self.late.len() >= late;
         let mean = longest.iter().sum::<Duration>() / longest.len().max(1) as u32;
         if (too_much || self.last.len() == LAST)
             && let Some(before) = self.before.take()
@@ -362,7 +365,7 @@ mod tests {
     #[test]
     fn it_goes_down_to_where_the_panels_are_in_time() {
         assert_eq!(Row::new(5).goes(60.0, |_, _| Some(13.0)), []);
-        assert_eq!(Row::new(5).goes(1.0, |_, step| Some([14.0, 13.0][step])).len(), 1);
+        assert_eq!(Row::new(5).goes(1.0, |_, step| Some([14.1, 13.0][step])).len(), 1);
         let mut row = Row::new(5);
         let steps = row.goes(29.0, |_, step| Some([20.0, 17.0, 14.0, 11.0, 9.0, 9.0][step]));
         assert_eq!(steps.iter().map(|step| step.1).collect::<Vec<_>>(), [1, 2, 3]);
@@ -372,14 +375,15 @@ mod tests {
     }
 
     /// Three late frames within a second are too much though the GPU took less than the bound: it goes down until
-    /// they are fewer. They don't count if the GPU took little, as then the world has no part in it.
+    /// they are fewer. They don't count if the GPU took little, as then the world has no part in it. Where one sees the
+    /// step go, it takes six in 5 s.
     #[test]
     fn late_frames_are_too_much_too() {
         // Of 10 s of frames, one of so many is late, but for a light world: how many steps it goes down, and after
         // how many ms at first.
-        let goes = |every: u32, took: [f32; 3]| {
+        let goes = |every: u32, took: [f32; 3], step: Step| {
             let (mut watch, begun, mut first) = (Watch::new(), Duration::from_secs(1000), None);
-            let (mut now, gives) = (begun, Gives { steps: all(2), ..Gives::default() });
+            let (mut now, gives) = (begun, Gives { steps: vec![step, Step::Thing(1)], ..Gives::default() });
             for nth in 1..600 {
                 let took = took[watch.left.len()];
                 now += if nth % every == 0 && took > 9.0 { 2 * FRAME } else { FRAME };
@@ -389,14 +393,22 @@ mod tests {
             }
             (watch.left.len(), first)
         };
-        let (steps, first) = goes(20, [11.7, 10.8, 9.0]);
-        assert!(steps == 2 && first.is_some_and(|first| (900..1100).contains(&first)), "{steps}, {first:?}");
-        assert_eq!(goes(20, [9.9; 3]), (0, None));
-        assert_eq!(goes(40, [11.7; 3]), (0, None));
+        for (step, least) in [(Step::Shades, 900), (Step::Thing(0), 2000)] {
+            let (steps, first) = goes(20, [11.7, 10.8, 9.0], step);
+            assert!(
+                steps == 2 && first.is_some_and(|first| (least..least + 200).contains(&first)),
+                "{steps}, {first:?}"
+            );
+            assert_eq!(goes(20, [9.9; 3], step), (0, None));
+        }
+        assert_eq!(goes(40, [11.7; 3], Step::Shades), (0, None));
+        assert_eq!(goes(60, [11.7; 3], Step::Thing(0)), (0, None));
     }
 
-    /// Frames as in two minutes on the A733, by the seconds of its log at which some took too long or came late: what one
-    /// reads stays sharp. A step that makes no room, as the detail of a few plants, went and came back each time.
+    /// Short loads, at the seconds of a log of the A733 at which its world gave way: what one reads stays sharp, or the
+    /// first thing there where nothing is sharp. How many frames were too long and by how much is assumed. With a step that
+    /// makes no room, as the detail of a few plants was, it went and came back each time: nine changes in that log, which
+    /// ended before the last came back, and ten here. No second step ever followed in the log, so the loads were short.
     #[test]
     fn short_loads_leave_what_one_reads_sharp() {
         // In one second three frames come late, and in another a third of them take too long.
@@ -418,7 +430,27 @@ mod tests {
             }
             steps_taken
         };
-        assert_eq!([changes(&[Step::Sharp]), changes(&[Step::Detail, Step::Sharp])], [0, 10]);
+        assert_eq!([changes(&[Step::Sharp]), changes(&all(3)), changes(&[Step::Detail, Step::Sharp])], [0, 0, 10]);
+    }
+
+    /// A few frames that come late every 3 s, each time fewer than are too much at once, don't go on for long: of 36,000
+    /// in 10 minutes some dozens. So it is where a thing is the first step that one sees.
+    #[test]
+    fn late_frames_again_and_again_are_too_much_too() {
+        for (step, few) in [(Step::Sharp, 50), (Step::Thing(0), 70)] {
+            for burst in 3..=5 {
+                let (mut watch, mut now, mut late) = (Watch::new(), Duration::from_secs(1000), 0);
+                let gives = Gives { steps: vec![step], ..Gives::default() };
+                for nth in 0..10 * 60 * 60 {
+                    let is_late = watch.left.is_empty() && nth % 180 < burst;
+                    now += if is_late { 2 * FRAME } else { FRAME };
+                    late += usize::from(is_late);
+                    let took = if watch.left.is_empty() { 12.8 } else { 11.0 };
+                    watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives);
+                }
+                assert!((1..=few).contains(&late), "{step:?}, {burst}: {late}");
+            }
+        }
     }
 
     /// Where frames come late though the GPU takes less than there must be room for, it goes up into that seldom: into
@@ -816,7 +848,7 @@ mod tests {
     #[test]
     fn a_wait_that_has_grown_is_forgotten() {
         let mut row = Row::new(10);
-        let heavy = |_, step: usize| Some(if step < 10 { 14.0 } else { 9.0 });
+        let heavy = |_, step: usize| Some(if step < 10 { 14.1 } else { 9.0 });
         row.0.waits = LONGEST;
         assert_eq!(row.goes(5.0, heavy).len(), 10);
         let back = row.goes(100.0, |_, _| Some(6.0));
