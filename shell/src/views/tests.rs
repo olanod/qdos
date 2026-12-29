@@ -1437,7 +1437,7 @@ impl Steps {
     /// The view of `app` on `panel`, and its shell's hello sent.
     fn connecting(panel: usize, app: impl App + Send) -> Steps {
         let (shell, view) = pair(SocketType::SEQPACKET);
-        let client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+        let client = Client::connect(shell, VIEWPORT, Offers { world: true, speech: true, system: false }).unwrap();
         let viewer = Viewer::new(panel, VIEWPORT, "app");
         Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
     }
@@ -6984,13 +6984,82 @@ pub(crate) fn at_rest() -> (Shown, panels::Rect) {
     (lock(&steps.viewer.shared).shown.clone(), rect)
 }
 
-/// The log says what came of a text, and why it isn't said.
+/// Says something as it starts and at each press of its button, whatever comes of it.
+struct Talks;
+
+impl App for Talks {
+    type Message = bool;
+
+    fn view(&self, _: &ViewContext) -> s4_conduit::s4_rui::View<bool> {
+        s4_conduit::s4_rui::View::new(view::column().button("say", true))
+    }
+
+    fn start(&mut self, cx: &mut Cx<bool>) {
+        self.update(true, cx);
+    }
+
+    fn update(&mut self, says: bool, cx: &mut Cx<bool>) {
+        if says {
+            cx.effect(s4_conduit::say("Good morning", speaker::Voice::Calm, |_| false).unwrap());
+        }
+    }
+}
+
+/// The log has why a text is not said, also as a newer one takes its place before that is known.
 #[test]
 fn the_log_has_why_a_text_is_not_said() {
-    use speaker::Said::{Begun, NotKept, Refused};
-    assert_eq!(came_of(0, Begun, None), "Speech for panel 1: it begins");
-    let unsaid = |said, why| came_of(1, said, why).split_once(": a text is not said: ").unwrap().1.to_owned();
-    assert_eq!(unsaid(NotKept, None), "its sound isn't made yet");
-    assert_eq!(unsaid(Refused, None), "what speaks can't say it");
-    assert_eq!(unsaid(Refused, Some(Unsaid::Microphone)), "the microphone is open, or about to be");
+    use speaker::Said::{Begun, NotKept};
+    let mut steps = Steps::new(Talks);
+    steps.viewer.may.speak = true;
+    let mut now = Instant::now();
+    let mut line = |steps: &mut Steps| {
+        steps.viewer.spoke(&mut steps.client).unwrap();
+        // Long enough for each to be written.
+        now += Duration::from_secs(60);
+        steps.viewer.says_log.due(now)
+    };
+    let unsaid = |why| Some(format!("Speech for panel 1: a text is not said: {why}"));
+    let press = |steps: &mut Steps| {
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+    };
+    let (mut mouth, socket) = Mouth::new();
+    let voice = steps.viewer.voice.clone();
+    let turns: [(&dyn Fn(), _); 3] = [
+        (&|| (), "its panel didn't show before the user in time"),
+        (&|| voice.faces(0, Instant::now()), "nothing was there to speak in time"),
+        (&|| voice.speak_by(rustix::io::dup(&socket).unwrap()), "it was cut, or what speaks went away"),
+    ];
+    for (turn, why) in turns {
+        turn();
+        assert_eq!(line(&mut steps), None);
+        press(&mut steps);
+        assert_eq!(line(&mut steps), unsaid(why));
+        if why != turns[2].1 {
+            // It stays so, however often the app tries.
+            press(&mut steps);
+            assert_eq!(line(&mut steps), None);
+        }
+    }
+    let begins = Some("Speech for panel 1: it begins".to_owned());
+    for (nth, said, written) in [(2, NotKept, unsaid("its sound isn't made yet")), (3, Begun, begins)] {
+        while mouth.id < nth {
+            mouth.asked();
+        }
+        mouth.tells(nth, said);
+        assert_eq!(line(&mut steps), written);
+        press(&mut steps);
+        assert_eq!(line(&mut steps), None);
+    }
+}
+
+/// It has, too, why the sound of a text isn't kept.
+#[test]
+fn the_log_has_why_a_text_is_not_kept() {
+    let mut steps = Steps::new(Greets::default());
+    steps.viewer.may.speak = true;
+    steps.viewer.keeps.as_mut().unwrap().until = Instant::now();
+    steps.viewer.kept(&mut steps.client).unwrap();
+    let line = steps.viewer.says_log.due(Instant::now()).unwrap();
+    assert_eq!(line, "Speech for panel 1: a sound is not made ahead: nothing was there to speak in time");
 }

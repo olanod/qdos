@@ -121,7 +121,7 @@ pub(crate) struct Dictation {
 pub(crate) enum Unsaid {
     /// The microphone may be open, or is about to be.
     Microphone,
-    /// The user doesn't have its panel before them: they may, soon.
+    /// Its panel doesn't show before the user: it may, soon.
     NotAhead,
     /// Nothing is there to speak, or it has too much to answer: it may be, soon.
     NoSpeaker,
@@ -134,7 +134,7 @@ impl Unsaid {
     pub fn text(self) -> &'static str {
         match self {
             Unsaid::Microphone => "the microphone is open, or about to be",
-            Unsaid::NotAhead => "the user didn't have its panel before them in time",
+            Unsaid::NotAhead => "its panel didn't show before the user in time",
             Unsaid::NoSpeaker => "nothing was there to speak in time",
             Unsaid::NotAllowed => "its app may not speak",
         }
