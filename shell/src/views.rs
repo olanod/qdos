@@ -1738,7 +1738,7 @@ impl Viewer {
                 Some(Received::Say { call, voice, text }) => {
                     let until = Instant::now() + SAYS_BY;
                     let what = Utterance { app: (&*self.app).into(), voice, text };
-                    let says = Says { what, until, speech: Err(Unsaid::NotAhead), call: Some(call), begun: false };
+                    let says = Says { what, until, speech: Err(Unsaid::NotTried), call: Some(call), begun: false };
                     // The newer cuts the older.
                     if let Some(last) = self.says.replace(says) {
                         if !last.begun {

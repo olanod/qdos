@@ -119,6 +119,8 @@ pub(crate) struct Dictation {
 /// Why a text is not said.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Unsaid {
+    /// It only just came.
+    NotTried,
     /// The microphone may be open, or is about to be.
     Microphone,
     /// Its panel doesn't show before the user: it may, soon.
@@ -133,6 +135,7 @@ impl Unsaid {
     /// For the log.
     pub fn text(self) -> &'static str {
         match self {
+            Unsaid::NotTried => "a newer one came at once",
             Unsaid::Microphone => "the microphone is open, or about to be",
             Unsaid::NotAhead => "its panel didn't show before the user in time",
             Unsaid::NoSpeaker => "nothing was there to speak in time",

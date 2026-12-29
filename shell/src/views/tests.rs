@@ -7023,6 +7023,8 @@ fn the_log_has_why_a_text_is_not_said() {
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
     };
+    press(&mut steps);
+    assert_eq!(line(&mut steps), unsaid("a newer one came at once"));
     let (mut mouth, socket) = Mouth::new();
     let voice = steps.viewer.voice.clone();
     let turns: [(&dyn Fn(), _); 3] = [
