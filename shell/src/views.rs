@@ -2037,8 +2037,9 @@ impl Viewer {
                 // The keys stay as they are while it is the same field.
                 if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                     let was = self.pad.take();
-                    let (opened, secret) = (keymap.zip(self.typed_on()), self.is_secret());
-                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in(), secret));
+                    // In the menu for a password that shows too, for the keys to be the same.
+                    let (opened, digits) = (keymap.zip(self.typed_on()), self.menu.is_some() || self.is_secret());
+                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in(), digits));
                     drawn |= was.is_some() || self.pad.is_some();
                     self.draw();
                 }
