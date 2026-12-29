@@ -485,6 +485,31 @@ fn wifi_joins_a_hidden_network() {
     }
 }
 
+/// One look easily misses a network, so for one that the user chose the system looks once more before it says that it
+/// isn't heard. Here it opens at the end of the first look.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn wifi_looks_twice_for_a_chosen_network() {
+    let words = "rdinit=/apps/granted QDOS_LOG=debug qd.user-test=granted:hidden hidden=1 high=1 late=1";
+    let mut vm = boot_two_apps("wifi_looks_twice_for_a_chosen_network", words, &[]);
+    let told = |log: &str| {
+        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
+        replies.map(String::from).collect::<Vec<_>>()
+    };
+    // The app says only then that the network hides its name, and a wrong password.
+    let answers = [&["Wifi(NotHeard)"; 4][..], &["Wifi(WrongPassword)"]].concat();
+    if vm.booted() {
+        vm.wait_until(Duration::from_secs(120), |log| told(log).len() >= answers.len());
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    let log = vm.log();
+    assert_eq!(told(&log)[..answers.len()], answers);
+    let (before, _) = log.split_once("wlan5: AP-ENABLED").unwrap();
+    assert!(before.contains("wlan0: asks for 1 hidden network(s) on 1 channel(s)"), "it was there in the first look");
+    assert_no_password(&log);
+}
+
 /// A USB sound card, which QEMU plays to nowhere, is quiet at first and then as loud as the app says, also
 /// after a boot. Muted it gets silent, and stays so when it is plugged in again and after a boot. The app
 /// gets its sound only once it is silent.

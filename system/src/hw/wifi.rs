@@ -208,6 +208,8 @@ struct Choice {
     /// It hides its name.
     hidden: bool,
     answer: oneshot::Sender<Reply>,
+    /// A look didn't hear it, as one easily misses what is there.
+    missed: bool,
     /// Why each access point that was tried didn't let us in, by its key.
     tried: Vec<((Address, u32), io::Error)>,
 }
@@ -280,7 +282,10 @@ impl Attendant {
                         .partition(|heard| has_password(heard.network.security));
                     match joinable.is_empty() && chosen.tried.is_empty() {
                         true if only_wpa2.contains(&chosen.name) => chosen.failed(Failure::OnlyWpa2),
-                        true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
+                        true if !other.is_empty() => chosen.failed(Failure::Unsupported),
+                        true if chosen.missed => chosen.failed(Failure::NotHeard),
+                        // Another look follows at once.
+                        true => choice = Some(Choice { missed: true, ..chosen }),
                         false => (lasted, choice) = self.join_one(joinable, Some(chosen), &mut failed).await,
                     }
                     backoff = Backoff::default();
@@ -308,7 +313,7 @@ impl Attendant {
                 (Err(e), chosen) => {
                     warn!("{interface}: no networks heard: {e}");
                     if let Some(chosen) = chosen {
-                        // Those that were tried after the look before tell more.
+                        // The look before tells more.
                         let why = chosen.verdict().unwrap_or(Failure::NoRadio);
                         chosen.failed(why);
                     }
@@ -470,7 +475,7 @@ impl Attendant {
         match request {
             Request::List => _ = tokio::spawn(list(self.info.clone(), self.radio.clone(), answer)),
             Request::Join { name, password, hidden } => {
-                let choice = Choice { name, password, hidden, answer, tried: Vec::new() };
+                let choice = Choice { name, password, hidden, answer, missed: false, tried: Vec::new() };
                 // Before we leave the network that we are in.
                 match known().await {
                     Err(e) => choice.failed(failure(&e)),
@@ -501,9 +506,12 @@ impl Choice {
         }
     }
 
-    /// What to tell the user of those that were tried, if any were.
+    /// What to tell the user of those that were tried, or that a look missed it.
     fn verdict(&self) -> Option<Failure> {
-        (!self.tried.is_empty()).then(|| likeliest(self.tried.iter().map(|(_, why)| why)))
+        match self.tried.is_empty() {
+            true => self.missed.then_some(Failure::NotHeard),
+            false => Some(likeliest(self.tried.iter().map(|(_, why)| why))),
+        }
     }
 
     fn was_silent(&self, key: (Address, u32)) -> bool {
@@ -964,7 +972,7 @@ mod tests {
     fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
         let (answer, answered) = oneshot::channel();
         let name = Name::try_from(name.as_bytes().to_vec()).unwrap();
-        (Choice { name, password: None, hidden: false, answer, tried: Vec::new() }, answered)
+        (Choice { name, password: None, hidden: false, answer, missed: false, tried: Vec::new() }, answered)
     }
 
     /// An access point that is tried again keeps its place, by which the strongest counts.
@@ -972,6 +980,8 @@ mod tests {
     fn a_choice_knows_what_each_access_point_did_last() {
         let (mut choice, _) = choice("ours");
         assert_eq!(choice.verdict(), None);
+        choice.missed = true;
+        assert_eq!(choice.verdict(), Some(Failure::NotHeard));
         let [strong, weak, far] = [1, 2, 3].map(|n| ([n; 6], 2437));
         let silent = || ErrorKind::TimedOut.into();
         for key in [strong, weak, far] {

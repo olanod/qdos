@@ -50,7 +50,7 @@ pub enum Event {
 pub enum Failure {
     /// There is no radio, or it doesn't work.
     NoRadio,
-    /// The network is not heard. It may hide its name, but wasn't said to be `hidden`; or it is, and
+    /// The network is not heard, in two looks. It may hide its name, but wasn't said to be `hidden`; or it is, and
     /// has no password that we can join by.
     NotHeard,
     /// It is secured in a way that we can't join yet, or not at all.
