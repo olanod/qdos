@@ -65,6 +65,18 @@
 	};
 
 	/*
+	 * What the firmware lets wake the board from a deep sleep, for the driver
+	 * of a7z-sleep-wakeup.patch. Whoever starts a sleep sets the alarm first,
+	 * or nothing ends it. By its code it takes no others than the
+	 * clock's alarm, the pins PL and PM (SPI 198 and 200), USB (157 to 160)
+	 * and infrared (206).
+	 */
+	wakeup {
+		compatible = "allwinner,sun60i-a733-wakeup";
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>; /* the clock's alarm */
+	};
+
+	/*
 	 * The Wi-Fi chip, an AIC8800D80 on USB 1 without a hub between: its power,
 	 * then its enable line. Both stay on, as in the vendor tree.
 	 */
@@ -397,6 +409,15 @@
 	assigned-clock-rates = <32768>;
 };
 
+/*
+ * The two timers of the main domain. A deep sleep empties them, their driver
+ * doesn't bring them back, and the kernel then waited forever for one to count.
+ * The cores' own timers do all that they did.
+ */
+&{/soc@0/timer@2052000} {
+	status = "disabled";
+};
+
 &tcon_tv1 {
 	status = "okay";
 };
@@ -450,32 +471,6 @@
 
 &ohci1 {
 	status = "okay";
-};
-
-/*
- * USB 1's host reads and writes memory in bursts of 16 (INCR16, bit 11 of its
- * interface register) in place of 8 (bit 10), as under the vendor's kernel. With
- * 8, DockSeed's A7S lost the same chip within 40 s once the GPU or another part
- * loaded the memory; their Linux 6.18 has the PHY driver write 16
- * (phy-sun4i-usb-use-incr16-bursts-on-the-a733). In the release we use that
- * driver writes 8, once, as the host starts. No property of its own changes that,
- * so the two bits are given to the kernel as a multiplexer that nobody switches:
- * it writes its idle state, 16, as it starts. `extcon` only has it start after
- * the host. This node goes once a release writes 16 itself.
- */
-&{/soc@0} {
-	syscon@4200800 {
-		compatible = "syscon", "simple-mfd";
-		reg = <0x04200800 0x4>;
-
-		mux-controller {
-			compatible = "mmio-mux";
-			#mux-control-cells = <1>;
-			mux-reg-masks = <0x0 0xc00>;
-			idle-states = <2>;
-			extcon = <&ehci1>;
-		};
-	};
 };
 
 &vo1_ccu {

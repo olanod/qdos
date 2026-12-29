@@ -1,0 +1,98 @@
+Has the pins of the main banks come back from a deep sleep as they were, which takes their
+registers. Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sun60i-a733.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sun60i-a733.c
+@@ -5,11 +5,13 @@
+  * Copyright (C) 2025 Arm Ltd.
+  */
+ 
++#include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/pinctrl/pinctrl.h>
++#include <linux/pm.h>
+ 
+ #include "pinctrl-sunxi.h"
+ 
+@@ -34,6 +36,70 @@
+ 			 BIT(9) | BIT(10),
+ };
+ 
++/* The voltages of the banks, before the registers of the first bank */
++#define A733_PIO_POW_REGS	0x40
++
++/*
++ * The registers of a bank in the order they are written back, after what its
++ * pins put out: how they do, then their functions, then their interrupts,
++ * enabled last.
++ */
++static const u8 a733_bank_regs[] = {
++	0x20, 0x24, 0x28, 0x2c,			/* drive strength */
++	0x30, 0x34,				/* pulls */
++	0x00, 0x04, 0x08, 0x0c,			/* function */
++	0x40, 0x44, 0x48, 0x4c, 0x58, 0x50,	/* interrupts */
++};
++
++/* The chip has one of these controllers */
++static u32 a733_pow_saved[(A733_BANK_OFFSET - A733_PIO_POW_REGS) / sizeof(u32)];
++static u32 a733_bank_saved[SUNXI_PINCTRL_MAX_BANKS][ARRAY_SIZE(a733_bank_regs)];
++
++/*
++ * System suspend takes the registers. The noirq phase runs after the devices
++ * have suspended and before they resume.
++ */
++static int a733_pinctrl_suspend_noirq(struct device *dev)
++{
++	struct sunxi_pinctrl *pctl = dev_get_drvdata(dev);
++	void __iomem *bank = pctl->membase + A733_BANK_OFFSET;
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(a733_pow_saved); i++)
++		a733_pow_saved[i] = readl(pctl->membase + A733_PIO_POW_REGS +
++					  i * sizeof(u32));
++
++	for (i = 0; i < SUNXI_PINCTRL_MAX_BANKS; i++, bank += A733_BANK_OFFSET) {
++		for (j = 0; j < ARRAY_SIZE(a733_bank_regs); j++)
++			a733_bank_saved[i][j] = readl(bank + a733_bank_regs[j]);
++	}
++
++	return 0;
++}
++
++static int a733_pinctrl_resume_noirq(struct device *dev)
++{
++	struct sunxi_pinctrl *pctl = dev_get_drvdata(dev);
++	void __iomem *bank = pctl->membase + A733_BANK_OFFSET;
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(a733_pow_saved); i++)
++		writel(a733_pow_saved[i], pctl->membase + A733_PIO_POW_REGS +
++					  i * sizeof(u32));
++
++	for (i = 0; i < SUNXI_PINCTRL_MAX_BANKS; i++, bank += A733_BANK_OFFSET) {
++		/* A read gives the level of an input, not what was written */
++		writel(pctl->dat_shadow[i], bank + DATA_REGS_OFFSET);
++		for (j = 0; j < ARRAY_SIZE(a733_bank_regs); j++)
++			writel(a733_bank_saved[i][j], bank + a733_bank_regs[j]);
++	}
++
++	return 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(a733_pinctrl_pm_ops, a733_pinctrl_suspend_noirq,
++			       a733_pinctrl_resume_noirq);
++
+ static int a733_pinctrl_probe(struct platform_device *pdev)
+ {
+ 	return sunxi_pinctrl_dt_table_init(pdev, a733_nr_bank_pins,
+@@ -52,6 +118,7 @@
+ 	.driver	= {
+ 		.name		= "sun60i-a733-pinctrl",
+ 		.of_match_table	= a733_pinctrl_match,
++		.pm		= pm_sleep_ptr(&a733_pinctrl_pm_ops),
+ 	},
+ };
+ builtin_platform_driver(a733_pinctrl_driver);
