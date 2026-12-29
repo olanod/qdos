@@ -160,8 +160,9 @@ pub struct Pad {
     page: Page,
     /// How loud the user was the last times, while they speak.
     wave: Option<Wave>,
-    /// Whether what was typed last is the space after a word that was completed, and it is still
-    /// there.
+    /// Whether a word that is completed is to have a space after it; and whether what was typed last is that space,
+    /// and it is still there.
+    spaces: bool,
     spaced: bool,
     /// When Shift was pressed last.
     shifts: Option<Instant>,
@@ -192,8 +193,8 @@ impl Pad {
         kept.leave_out_shades();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
-        let (wave, spaced, shifts, aim, places) = (None, false, None, None, Vec::new());
-        Pad { page, wave, spaced, shifts, size, middle, since, aim, does, layout, kept, view, places }
+        let (wave, spaces, spaced, shifts, aim, places) = (None, true, false, None, None, Vec::new());
+        Pad { page, wave, spaces, spaced, shifts, size, middle, since, aim, does, layout, kept, view, places }
     }
 
     /// Has them stand on a panel of this `size`, by the `field` typed in, if that shows, once it is another.
@@ -204,14 +205,15 @@ impl Pad {
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
-    /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
+    /// them complete the word that what is `typed` before the caret ends in, if any, with a space after it but where
+    /// more follows on the line. With `undoes`, a key takes back what was put in
     /// last at once. The one to speak shows the `wave` while the user does; without a `language` they can't
     /// now. Whether what is on them changed.
     pub fn keep_up(
         &mut self,
         view: &View,
         field: Option<Rect>,
-        typed: Option<&str>,
+        typed: Option<(&str, &str)>,
         undoes: bool,
         language: Option<Language>,
         wave: Option<Wave>,
@@ -220,7 +222,8 @@ impl Pad {
             self.middle = beside(field, self.size);
         }
         let on = view.levels().last().map_or(0.0, |level| level.height);
-        let typed = typed.unwrap_or_default();
+        let (typed, after) = typed.unwrap_or_default();
+        self.spaces = after.is_empty() || after.starts_with('\n');
         // Some fields take no space, and the caret may be elsewhere by now.
         self.spaced &= typed.ends_with(' ');
         let typed = words::last(typed).into();
@@ -314,9 +317,9 @@ impl Pad {
                 typed.push(types(key));
             }
             Does::Completes(rest) => {
-                let shift = self.page.shift;
-                typed.extend(rest.chars().chain([' ']).map(|c| types(Key::Char(shift.of_rest(c)))));
-                self.spaced = true;
+                let rest = rest.chars().map(|c| self.page.shift.of_rest(c)).chain(self.spaces.then_some(' '));
+                typed.extend(rest.map(Key::Char).map(types));
+                self.spaced = self.spaces;
             }
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
             Does::Turns(language) => voice.speak_in(language),
@@ -608,7 +611,7 @@ pub(crate) mod tests {
 
     /// Has `pad` keep up with a `field` where this is `typed`.
     fn keep_up(pad: &mut Pad, field: Option<Rect>, typed: Option<&str>) {
-        pad.keep_up(&View::default(), field, typed, false, None, None);
+        pad.keep_up(&View::default(), field, typed.map(|typed| (typed, "")), false, None, None);
     }
 
     /// A field a line high, its top at `top`.
@@ -664,7 +667,7 @@ pub(crate) mod tests {
         let mut pad = pad(100.0);
         let mut heard = |wave| {
             // With as many keys as there are.
-            pad.keep_up(&View::default(), Some(field(100.0)), Some("g"), true, Some(Language::ENGLISH), wave);
+            pad.keep_up(&View::default(), Some(field(100.0)), Some(("g", "")), true, Some(Language::ENGLISH), wave);
             (pad.drawn(), pad.view.targets().to_vec())
         };
         let wave = |level| Some(voice::tests::wave(level));

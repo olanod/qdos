@@ -240,12 +240,13 @@ impl Layout {
         None
     }
 
-    /// Has the caret go to where the user pressed, `at` this point of the panel, in the field of `view` that they are
-    /// typing in, if they are: as near to that as it is between two characters, or the dots of a password. As a key
-    /// does, it keeps the words heard so far.
+    /// Has the caret go to where the user pressed, `at` this point of the panel, in the field of `view` with the focus:
+    /// as near to that as it is between two characters, or the dots of a password, if they are typing there; and else,
+    /// as the press has them begin, to the end. As a key does, it keeps the words heard so far.
     pub fn caret_to(&self, view: &View, kept: &mut Kept, at: [f32; 2]) {
-        let Some((node, field)) = self.typed_in(view, kept).filter(|_| kept.typing()) else { return };
-        let Some(to) = view.place(field, &kept.shown(node, field).0, at) else { return };
+        let Some((node, field)) = self.typed_in(view, kept) else { return };
+        let text = &kept.shown(node, field).0;
+        let Some(to) = (if kept.typing() { view.place(field, text, at) } else { Some(text.len()) }) else { return };
         self.keep_heard(kept);
         kept.caret_to(node, field, to);
     }

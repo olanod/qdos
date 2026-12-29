@@ -722,9 +722,10 @@ mod tests {
         layout.caret_to(&view, &mut kept, start);
         let view = typed(&layout, &mut kept, &[Key::Char('x')]);
         assert_eq!((kept.text(kept.focus().unwrap().node, ""), kept.listens()), ("xSow beans", true));
+        assert_ne!(at(&kept), 0);
         kept.set_typing(false);
         layout.caret_to(&view, &mut kept, start);
-        assert!(!kept.typing());
+        assert_eq!((at(&kept), kept.typing()), (0, false));
     }
 
     /// In the next field the caret is at the end of its text, wherever it was in the one before.

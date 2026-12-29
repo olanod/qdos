@@ -2543,7 +2543,7 @@ impl Viewer {
         let language = self.speaks_in();
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
         // The words that the keys complete are no names or passwords.
-        let typed = self.kept.before_caret(&shown.layout).filter(|_| self.menu.is_none());
+        let typed = self.kept.around_caret(&shown.layout).filter(|_| self.menu.is_none());
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
