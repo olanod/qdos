@@ -184,6 +184,13 @@ struct Glasses {
     device: Option<Device>,
 }
 
+impl Glasses {
+    /// Whether this display is theirs, as its EDID says.
+    fn have(&self, display: &Display) -> bool {
+        self.model.is_display(&display.edid)
+    }
+}
+
 fn main() -> ExitCode {
     // Mesa runs the A733's GPU (BXM-4-64, BVNC 36.56.104.183) only as a driver that
     // is not conformant yet, if told so; the system starts the shell with no
@@ -303,7 +310,7 @@ fn run(connection: OwnedFd) -> Result<()> {
     loop {
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let is_clear = screen.is_clear();
-        let is_theirs = |display: &Display| glasses.as_ref().is_some_and(|held| held.model.is_display(&display.edid));
+        let is_theirs = |display: &Display| glasses.as_ref().is_some_and(|glasses| glasses.have(display));
         let off = device.is_some_and(Device::is_off);
         let rested = mem::replace(&mut rests, off && screen.display().is_none_or(is_theirs));
         // The marker that the microphone is open shows with the picture, or not at all.
@@ -428,7 +435,11 @@ fn run(connection: OwnedFd) -> Result<()> {
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
                     // Unplugged or taken back by now, they change nothing.
                     let Some(device) = there(&info.name, "start", Device::start(&info, model, fd))? else { continue };
-                    glasses = Some(Glasses { name: info.name, model, device: Some(device) });
+                    let given = Glasses { name: info.name, model, device: Some(device) };
+                    if let Some(display) = screen.display().filter(|display| !given.have(display)) {
+                        eprintln!("Display {}: not known as the glasses'", display.card);
+                    }
+                    glasses = Some(given);
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
@@ -535,7 +546,9 @@ fn run(connection: OwnedFd) -> Result<()> {
                         show(&mut display, glasses.as_ref(), &mut views, &mut backdrop, &mut pace, ahead, false)?;
                     let clear = (!halves).then(|| Instant::now() + LOGO);
                     let eyes = if halves { ", a half to each eye" } else { "" };
-                    eprintln!("Showing {} on {card}{eyes}", display.mode);
+                    let is_other = glasses.as_ref().is_some_and(|glasses| !glasses.have(&display));
+                    let whose = if is_other { ", not known as the glasses'" } else { "" };
+                    eprintln!("Showing {} on {card}{eyes}{whose}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
@@ -600,8 +613,7 @@ fn may_be_halves(size: [u32; 2]) -> bool {
 /// Whether the next frame shows more than the background, or the logo, on a display that `is_clear` by now or not; or
 /// none if there is to be no other, as the shell `rests` and the last was `bare` of it already.
 fn next_is_clear(rests: bool, is_clear: bool, bare: bool) -> Option<bool> {
-    let clear = is_clear && !rests;
-    (clear || !is_clear || !bare).then_some(clear)
+    (!(rests && is_clear && bare)).then_some(is_clear && !rests)
 }
 
 /// The pace of the frames since a frame shown, until it is logged: when that frame

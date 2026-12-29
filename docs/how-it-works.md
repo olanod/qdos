@@ -199,7 +199,7 @@ the screen can mute, change the language and take a sentence back too.
 
 An app with the grant `say` can have a text said, in one of five voices, by the app `speaker`
 ([say.rs](../support/s4-conduit/src/say.rs)). It needs no press of the user's for that. A text is
-said only while the app's panel is ahead and the glasses are on, and is refused if it isn't within 10 s,
+said only while the app's panel is ahead and a picture shows, and is refused if it isn't within 10 s,
 which the app is told. A press, a newer text, or a turn to another panel cuts it short. The microphone goes first:
 while it is open every text is refused, and it opens only once all is silent.
 
@@ -221,11 +221,12 @@ the head.
   mode, the shell sets theirs back, three times at most, and sets the display up afresh, so the picture is
   gone for some seconds. All else goes on meanwhile. Each time stereo begins it stays dark for 1.4 s more: every other time these
   glasses show it broken at first, until our driver has seen that and started its stream again.
-- **Taken off,** the glasses turn their picture off, and the top button does so too. Then the shell rests: it draws
-  nothing, the microphone closes, and the field and the menu that were open are left. Once the picture is on again
-  all is where it was, but a field listens only once it is picked anew. Apps go on meanwhile, but none can have
-  anything said. A monitor that shows in place of the glasses is drawn on. If the shell starts anew while the glasses
-  are off, it doesn't know that: it draws and listens until they say so the next time.
+- **Taken off,** the glasses turn their picture off, and the top button does so too. Then the shell rests: only the
+  background stays, with nothing drawn anew, the microphone closes, and the field and the menu that were open are left.
+  Once the picture is on again all is where it was, but a field listens only once it is picked anew. If only the
+  background shows, take the glasses off and put them on again. Apps go on meanwhile, but none can have anything said.
+  A monitor that shows in place of the glasses is drawn on. If the shell starts anew while the glasses are off, it
+  doesn't know that: it draws and listens until they say so the next time.
 
 How the glasses are read is in [support/glasses](../support/glasses/src/lib.rs), and how a display is
 found and set up in [shell/src/main.rs](../shell/src/main.rs).
