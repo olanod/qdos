@@ -144,8 +144,8 @@ opt-level = 3
 [profile.release.package.rten-vecmath]
 opt-level = 3
 
-# Nor the shell, and what it lays the panels out with: all of that runs at each key that the user types, which takes
-# half as long so, and a part of it for each frame. Its program has 4.7 MB instead of 3.4.
+# The shell isn't built for size either, and what it lays the panels out with: all of that runs at each key that the user
+# types, and a part of it for each frame.
 [profile.release.package.qdos-shell]
 opt-level = 3
 
@@ -162,9 +162,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.s4-rui]
-opt-level = 3
-
-[profile.release.package.postcard]
 opt-level = 3
 
 [profile.release.package.spatial]
