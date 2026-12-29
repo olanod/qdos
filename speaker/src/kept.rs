@@ -61,7 +61,7 @@ impl Sounds {
         Self { sounds: Vec::new(), folder: None, brought }
     }
 
-    /// The sound of this name, if it is kept, from now on all others go before it, or else if it is brought.
+    /// The sound of this name, if it is kept or brought. A kept one is now the last to make room.
     pub fn sound(&mut self, name: &str) -> Option<Vec<i16>> {
         let Some(at) = self.sounds.iter().position(|(known, _)| known == name) else { return self.brought(name) };
         if at + 1 < self.sounds.len() {

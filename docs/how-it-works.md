@@ -204,7 +204,7 @@ which the app is told. A press, a newer text, or a turn to another panel cuts it
 while it is open every text is refused, and it opens only once all is silent.
 
 The A7Z makes speech three times slower than it is heard. So on a device a text is said only if the
-app has had its sound made ahead: there, or once for all by `just renders`, for an image to bring. An app's
+app has had its sound made ahead, by the device itself or by `just renders` for the image to bring. An app's
 `sounds = "<folder>"` in the distro names the folder of those. They lie in the initrd, and so in memory for as
 long as the device runs: 48 kB for each second.
 

@@ -4,7 +4,7 @@
 use std::{env, error::Error, fs, path::Path, sync::mpsc, thread, time::Instant};
 
 use pulse::Player;
-use qdos::apps::is_sound;
+use qdos::apps::{Name, is_sound};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use speaker::{KEEP_SOUND_MAX, RATE, Speaker, Utterance, Voice, name};
 
@@ -27,15 +27,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     match to {
         [] => play(&speaker, *voice, text),
         [app, folder] => {
-            let what = Utterance { app: app.clone().try_into()?, voice: *voice, text: text.clone().try_into()? };
+            let app = Name::try_from(app.clone())?;
+            let what = Utterance { app: (&*app).into(), voice: *voice, text: text.clone().try_into()? };
             let file = Path::new(folder).join(name(&what));
-            fs::create_dir_all(folder)?;
             let sound = speaker.say(text, *voice, KEEP_SOUND_MAX)?.collect::<Result<Vec<_>, _>>()?.concat();
             let long = sound.len() as f32 / RATE as f32;
             let sound: Vec<_> = sound.iter().flat_map(|sample| sample.to_le_bytes()).collect();
             if !is_sound(sound.len() as u64) {
                 return Err(format!("{long:.1} s is too long for a device, or nothing to hear").into());
             }
+            fs::create_dir_all(folder)?;
             fs::write(&file, sound)?;
             Ok(println!("{}: {long:.1} s", file.display()))
         }

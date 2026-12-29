@@ -91,23 +91,30 @@ impl Distro {
         Ok(Some(file))
     }
 
-    /// The sounds that its apps bring, by the names of their files. Refused if one is none that the device would play.
+    /// The sounds that its apps bring, by the names of their files. Refused if one is none that the device would play,
+    /// or if an app names a folder with none.
     pub fn sounds(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
         let mut sounds = BTreeMap::new();
         for folder in self.app.values().filter_map(|app| app.sounds.as_ref()) {
             let error = |e: &dyn Display| io::Error::other(format!("sounds {}: {e}", folder.display()));
-            for entry in fs::read_dir(folder).map_err(|e| error(&e))? {
+            let mut files = fs::read_dir(folder).map_err(|e| error(&e))?.peekable();
+            if files.peek().is_none() {
+                return Err(error(&"there are none"));
+            }
+            for entry in files {
                 let entry = entry.map_err(|e| error(&e))?;
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.len() != 64 || !name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
                     return Err(error(&format!("{name} is not the name of a sound")));
                 }
                 // Not what a link leads to.
-                let of = entry.metadata().map_err(|e| error(&e))?;
-                if !of.is_file() || !apps::is_sound(of.len()) {
-                    return Err(error(&format!("{name} is no sound of up to 15 s")));
+                if !entry.file_type().map_err(|e| error(&e))?.is_file() {
+                    return Err(error(&format!("{name} is no file")));
                 }
                 let sound = fs::read(entry.path()).map_err(|e| error(&e))?;
+                if !apps::is_sound(sound.len() as u64) {
+                    return Err(error(&format!("{name} is no sound of up to 15 s")));
+                }
                 if sounds.get(&name).is_some_and(|other| *other != sound) {
                     return Err(error(&format!("{name} is another sound than that of another app")));
                 }
@@ -185,8 +192,11 @@ mod tests {
         let name = "0a".repeat(32);
         let sounds = || Distro::load(&dir.join("distro.toml")).unwrap().sounds().map_err(|e| e.to_string());
         let [file, other] = ["a", "b"].map(|app| dir.join(app).join(&name));
+        fs::write(&file, [1, 0]).unwrap();
+        assert!(sounds().unwrap_err().ends_with("b: there are none"));
         for sound in [vec![1, 0], vec![0; apps::SOUND_MAX]] {
             fs::write(&file, &sound).unwrap();
+            fs::write(&other, &sound).unwrap();
             assert_eq!(sounds().unwrap(), BTreeMap::from([(name.clone(), sound)]));
         }
         for none in [vec![], vec![1], vec![0; apps::SOUND_MAX + 2]] {
@@ -198,7 +208,7 @@ mod tests {
         assert!(sounds().unwrap_err().ends_with("is another sound than that of another app"));
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&other, &file).unwrap();
-        assert!(sounds().unwrap_err().ends_with("is no sound of up to 15 s"));
+        assert!(sounds().unwrap_err().ends_with("is no file"));
         fs::remove_file(&file).unwrap();
         fs::write(dir.join("a/README"), "").unwrap();
         assert!(sounds().unwrap_err().ends_with("a: README is not the name of a sound"));
