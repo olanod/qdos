@@ -957,14 +957,16 @@ impl Views {
         }
     }
 
-    /// The picture was gone for so long that somebody else may see the next: no field is typed in any more, or listens
-    /// by itself, and the menu closes.
+    /// The glasses were taken off, or the picture was gone for so long that somebody else may see the next: no field is
+    /// typed in any more, or listens by itself, and the menu closes. What is typed on in the dark is lost still
+    /// ([`Views::typed_unseen`]), and the next keys are for no view if the menu was open, as they may be a password's.
     pub fn forget(&mut self) {
-        self.lost = false;
-        self.last = None;
         self.voice.unpick();
         self.views.iter_mut().flatten().for_each(|view| view.left = !view.inputs.give(Input::StopTyping));
-        self.open_menu().into_iter().for_each(|own| own.menu.opens(false));
+        if let Some(own) = self.open_menu() {
+            own.menu.opens(false);
+            self.lost = true;
+        }
     }
 
     /// None of the next keys is for the view that the user typed in, if they did.

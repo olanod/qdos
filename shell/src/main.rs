@@ -28,6 +28,11 @@
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
 //! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
 //!   their mode changes. The display is kept until then.
+//!
+//! While the glasses say that their picture is off, as when nobody wears them, the shell rests: it draws one last
+//! frame, of the background alone, as that is what they show first when they are put on, and no field listens. It
+//! goes on where it was, with ahead where that was, as their motion sensor is read meanwhile. In doubt it draws and
+//! listens: until the glasses say something of their picture, and on a display that isn't theirs by its EDID.
 
 mod device;
 mod display;
@@ -100,9 +105,9 @@ enum Screen {
     /// One given, with the card's name and its lease, not shown yet, and when to
     /// look at it.
     Waiting { card: String, lease: OwnedFd, look: Look },
-    /// One shown, and when the frame committed last must be shown by; and from when it shows more than the
-    /// background, or the logo: in stereo, once its first frame was shown.
-    Shown { display: Box<Display>, due: Instant, clear: Option<Instant> },
+    /// One shown, and when the frame committed last must be shown by, until it is; and from when it shows more than the
+    /// background, or the logo: in stereo, once its first frame was shown; and whether that frame shows only those.
+    Shown { display: Box<Display>, due: Option<Instant>, clear: Option<Instant>, bare: bool },
     /// One shown whose connector was disconnected, as while the glasses change their
     /// mode: kept, and left alone, until a connector is connected, or at most `until`.
     /// With its lease closed, the kernel probes the glasses, and may light them: on
@@ -165,7 +170,7 @@ impl Screen {
         match self {
             Screen::None => None,
             Screen::Waiting { look, .. } => look.due(),
-            Screen::Shown { due, .. } => Some(*due),
+            Screen::Shown { due, .. } => *due,
             Screen::Away { until, .. } => Some(*until),
         }
     }
@@ -177,6 +182,13 @@ struct Glasses {
     name: String,
     model: &'static Model,
     device: Option<Device>,
+}
+
+impl Glasses {
+    /// Whether this display is theirs, as its EDID says.
+    fn have(&self, display: &Display) -> bool {
+        self.model.is_display(&display.edid)
+    }
 }
 
 fn main() -> ExitCode {
@@ -205,7 +217,7 @@ fn main() -> ExitCode {
 fn run(connection: OwnedFd) -> Result<()> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
-    // From the first frame shown.
+    // From the first frame shown, and again after a rest.
     let mut pace = None::<Pace>;
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
     // The panel the keys go to.
@@ -223,17 +235,20 @@ fn run(connection: OwnedFd) -> Result<()> {
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
     // Since when the wearer sees nothing of what is drawn.
     let mut unseen = None::<Instant>;
+    // Whether it rests, as nobody wears the glasses.
+    let mut rests = false;
     let logo = Logo::read();
     let mut show =
         |display: &mut Display,
          glasses: Option<&Glasses>,
          views: &mut Views,
          backdrop: &mut Option<Backdrop>,
+         pace: &mut Option<Pace>,
          ahead: usize,
          clear: bool|
-         -> Result<Instant> {
+         -> Result<Option<Instant>> {
             if display.is_new() {
-                pace = None;
+                *pace = None;
             }
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             let head = tracked(glasses);
@@ -280,25 +295,49 @@ fn run(connection: OwnedFd) -> Result<()> {
             // In the dark it is only copied to the GPU, which takes half a second, and isn't drawn.
             display.show(&gpu, &frame, world.filter(|world| !alone && (clear || !world.is_there())))?;
             views.rests(backdrop.as_ref().and_then(Backdrop::rests));
-            match &mut pace {
+            match pace {
                 Some(pace) => pace.shown(views, took, head, ahead),
                 None => {
                     // The views' threads' CPU time counts from the first frame too.
                     views.spent();
-                    pace = Some(Pace::new());
+                    *pace = Some(Pace::new());
                 }
             }
-            Ok(Instant::now() + SHOWN)
+            Ok(Some(Instant::now() + SHOWN))
         };
     // What this thread starts from here on leaves its core, and what the driver started is on any.
     cores::keep_to(Work::Frames);
     loop {
-        // The marker that the microphone is open shows with the picture, or not at all.
-        let seen = screen.is_clear() && settled.is_none();
-        views.marker_seen(seen);
-        unseen = if seen { None } else { unseen.or_else(|| Some(Instant::now())) };
-        // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
+        let is_clear = screen.is_clear();
+        let is_theirs = |display: &Display| glasses.as_ref().is_some_and(|glasses| glasses.have(display));
+        let off = device.is_some_and(Device::is_off);
+        let rested = mem::replace(&mut rests, off && screen.display().is_none_or(is_theirs));
+        // The marker that the microphone is open shows with the picture, or not at all.
+        let seen = is_clear && settled.is_none() && !rests;
+        views.marker_seen(seen);
+        match (rested, rests) {
+            (false, true) => {
+                eprintln!("At rest: the glasses' picture is off");
+                // Somebody else may put them on.
+                views.forget();
+            }
+            (true, false) if device.is_none() => eprintln!("At rest no more: the glasses are gone"),
+            (true, false) if off => eprintln!("At rest no more: another display shows"),
+            (true, false) => eprintln!("At rest no more: the glasses' picture is on"),
+            _ => {}
+        }
+        if rested && !rests {
+            pace = None;
+        }
+        unseen = if seen { None } else { unseen.or_else(|| Some(Instant::now())) };
+        if let Screen::Shown { display, due: due @ None, bare, .. } = &mut screen
+            && let Some(clear) = next_is_clear(rests, is_clear, *bare)
+        {
+            *due = show(display, glasses.as_ref(), &mut views, &mut backdrop, &mut pace, ahead, clear)?;
+            *bare = !clear;
+        }
+        // While a frame is shown, the lease says when; once reports came, the device.
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
         fds.extend(screen.display().map(|display| PollFd::new(display, PollFlags::IN)));
         fds.extend(device.map(|device| PollFd::new(device, PollFlags::OUT)));
@@ -330,10 +369,11 @@ fn run(connection: OwnedFd) -> Result<()> {
         // The glasses' selects, then the keyboards' keys, read before the keyboards
         // change, to the panel faced as last reported; the selects with where the head
         // looks on it, if it does, or to the menu. All but the keys for the sound are dropped while no picture shows,
-        // or the logo alone, as while their display settles into the mode kept: the wearer saw nothing to press.
+        // or the logo alone, as while their display settles into the mode kept, or it rests: the wearer saw nothing to
+        // press.
         let (shown, menu) = (views.shown(), views.menu());
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead, &shown);
-        let shows = screen.is_clear() && settled.is_none();
+        let shows = screen.is_clear() && settled.is_none() && !rests;
         let selects = if shows { told.selects } else { 0 };
         let [on_menu, gaze] = looks(glasses.as_ref(), menu.as_ref(), shown[ahead].as_ref());
         let tracks = tracked(glasses.as_ref()).is_some();
@@ -359,16 +399,17 @@ fn run(connection: OwnedFd) -> Result<()> {
             }
         }
         views.asks(|request| system.request(request))?;
-        if let Screen::Shown { display, due, clear } = &mut screen {
+        if let Screen::Shown { display, due, clear, .. } = &mut screen {
             if flipped.contains(PollFlags::IN) {
                 let mut events = [0; 256];
                 let read = rustix::io::read(&**display, &mut events)?;
                 if rusty_drm::flips(events.get(..read).unwrap_or_default()) > 0 {
-                    let clear = *clear.get_or_insert_with(|| Instant::now() + CLEARS) <= Instant::now();
-                    *due = show(display, glasses.as_ref(), &mut views, &mut backdrop, ahead, clear)?;
+                    clear.get_or_insert_with(|| Instant::now() + CLEARS);
+                    // The next is drawn as the loop comes round.
+                    *due = None;
                 }
             }
-            if Instant::now() >= *due {
+            if due.is_some_and(|due| Instant::now() >= due) {
                 return Err(format!("no frame was shown within {} s", SHOWN.as_secs()).into());
             }
         }
@@ -394,7 +435,11 @@ fn run(connection: OwnedFd) -> Result<()> {
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
                     // Unplugged or taken back by now, they change nothing.
                     let Some(device) = there(&info.name, "start", Device::start(&info, model, fd))? else { continue };
-                    glasses = Some(Glasses { name: info.name, model, device: Some(device) });
+                    let given = Glasses { name: info.name, model, device: Some(device) };
+                    if let Some(display) = screen.display().filter(|display| !given.have(display)) {
+                        eprintln!("Display {}: not known as the glasses'", display.card);
+                    }
+                    glasses = Some(given);
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
@@ -497,14 +542,17 @@ fn run(connection: OwnedFd) -> Result<()> {
                         device.shows();
                     }
                     let halves = size == Some(display.mode.size());
-                    let due = show(&mut display, glasses.as_ref(), &mut views, &mut backdrop, ahead, false)?;
+                    let due =
+                        show(&mut display, glasses.as_ref(), &mut views, &mut backdrop, &mut pace, ahead, false)?;
                     let clear = (!halves).then(|| Instant::now() + LOGO);
                     let eyes = if halves { ", a half to each eye" } else { "" };
-                    eprintln!("Showing {} on {card}{eyes}", display.mode);
+                    let is_other = glasses.as_ref().is_some_and(|glasses| !glasses.have(&display));
+                    let whose = if is_other { ", not known as the glasses'" } else { "" };
+                    eprintln!("Showing {} on {card}{eyes}{whose}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
-                    screen = Screen::Shown { display, due, clear };
+                    screen = Screen::Shown { display, due, clear, bare: true };
                 }
                 Found::Nothing => {
                     if *look == Look::Now {
@@ -560,6 +608,12 @@ fn stereo(glasses: Option<&Glasses>) -> Option<[u32; 2]> {
 /// Whether a screen of this `size` shows a half to each eye, if it is that of glasses, known by now or not.
 fn may_be_halves(size: [u32; 2]) -> bool {
     glasses::MODELS.iter().filter_map(|model| model.stereo.as_ref()).any(|stereo| stereo.size == size)
+}
+
+/// Whether the next frame shows more than the background, or the logo, on a display that `is_clear` by now or not; or
+/// none if there is to be no other, as the shell `rests` and the last was `bare` of it already.
+fn next_is_clear(rests: bool, is_clear: bool, bare: bool) -> Option<bool> {
+    (!(rests && is_clear && bare)).then_some(is_clear && !rests)
 }
 
 /// The pace of the frames since a frame shown, until it is logged: when that frame
@@ -709,6 +763,26 @@ mod tests {
     fn a_screen_of_a_stereo_modes_size_may_be_halves() {
         assert!(may_be_halves([3840, 1080]));
         assert!([[1920, 1080], [3840, 2160]].iter().all(|&size| !may_be_halves(size)));
+    }
+
+    /// As the shell comes to rest it draws one frame more, without what the user was at, and then none; but a display
+    /// that was just set up is drawn on until it is clear, as its driver may still mend it. After the rest it draws all
+    /// at once.
+    #[test]
+    fn one_bare_frame_is_the_last_before_a_rest() {
+        // From a frame that shows all, by whether it rests and whether the display is clear at each.
+        let frames = |mut bare: bool, turns: &[[bool; 2]]| -> Vec<Option<bool>> {
+            let next = |&[rests, is_clear]: &[bool; 2]| {
+                let next = next_is_clear(rests, is_clear, bare);
+                bare = next.map_or(bare, |clear| !clear);
+                next
+            };
+            turns.iter().map(next).collect()
+        };
+        let [on, rests] = [[false, true], [true, true]];
+        assert_eq!(frames(false, &[on, rests, rests, rests, on]), [Some(true), Some(false), None, None, Some(true)]);
+        let set_up = [[true, false], [true, false], rests, [false, false], on];
+        assert_eq!(frames(true, &set_up), [Some(false), Some(false), None, Some(false), Some(true)]);
     }
 
     /// The mean is over the spans added; the longest is kept.

@@ -56,6 +56,8 @@ pub struct Device {
     mode: Option<Mode>,
     /// The times it was set back to the mode kept since the shell set it up.
     set_backs: u32,
+    /// Whether the glasses said last that their picture is off. If they said nothing yet, it counts as on.
+    off: bool,
     /// When the second in which lines were logged started, and how many were.
     noted: (Instant, u32),
 }
@@ -115,7 +117,8 @@ impl Device {
         let reader = Reader::new(file, &queues)?;
         let (fusion, steady, now) = (Fusion::default(), Steady::default(), Instant::now());
         let (ask_at, noted) = (Some(now + READY), (now, 0));
-        let device = Device { model, reader, imu, controller, fusion, steady, ask_at, mode: None, set_backs: 0, noted };
+        let (mode, set_backs, off) = (None, 0, false);
+        let device = Device { model, reader, imu, controller, fusion, steady, ask_at, mode, set_backs, off, noted };
         rusty_usb::write(&device.reader, device.imu.output, model.start, START)?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
@@ -189,6 +192,10 @@ impl Device {
                         Step::Nothing => {}
                     }
                 }
+                Event::Picture(on) => {
+                    self.note(name, if on { "the picture is on" } else { "the picture is off" });
+                    self.off = !on;
+                }
                 Event::Note(note) => self.note(name, &note),
             }
         }
@@ -204,6 +211,11 @@ impl Device {
         if self.mode.take().is_some() {
             self.ask_at = Some(Instant::now() + READY);
         }
+    }
+
+    /// Whether the glasses' picture is off, as when nobody wears them.
+    pub fn is_off(&self) -> bool {
+        self.off
     }
 
     /// The head's orientation, once the sensor gave it.

@@ -315,6 +315,20 @@ pub fn mode_blob(card: impl AsFd, mode: &ModeInfo) -> io::Result<u32> {
     Ok(blob.blob_id)
 }
 
+/// What the blob `blob` holds, the value of a property as a connector's `EDID`, which is whatever the display says.
+pub fn blob(card: impl AsFd, blob: u32) -> io::Result<Vec<u8>> {
+    let mut held = Vec::new();
+    loop {
+        let mut get = GetBlob { blob_id: blob, length: held.len() as u32, data: held.as_mut_ptr() as u64 };
+        // SAFETY: the kernel writes `length` bytes, which `held` has, or none if the blob isn't as long.
+        unsafe { update::<GETPROPBLOB, _>(card.as_fd(), &mut get)? };
+        if get.length as usize == held.len() {
+            return Ok(held);
+        }
+        held.resize(get.length as usize, 0);
+    }
+}
+
 /// Frees blob `blob`, which `card` made, once nothing holds it.
 pub fn destroy_blob(card: impl AsFd, blob: u32) -> io::Result<()> {
     let mut blob = blob;
@@ -436,6 +450,7 @@ const CREATE_LEASE: Opcode = opcode::read_write::<CreateLease>(D, 0xC6);
 const SET_CLIENT_CAP: Opcode = opcode::write::<ClientCap>(D, 0x0D);
 const PRIME_HANDLE_TO_FD: Opcode = opcode::read_write::<PrimeHandle>(D, 0x2D);
 const GETPROPERTY: Opcode = opcode::read_write::<GetProperty>(D, 0xAA);
+const GETPROPBLOB: Opcode = opcode::read_write::<GetBlob>(D, 0xAC);
 const GETPLANERESOURCES: Opcode = opcode::read_write::<PlaneRes>(D, 0xB5);
 const GETPLANE: Opcode = opcode::read_write::<GetPlane>(D, 0xB6);
 const OBJ_GETPROPERTIES: Opcode = opcode::read_write::<ObjProperties>(D, 0xB9);
@@ -519,6 +534,14 @@ struct Atomic {
     prop_values_ptr: u64,
     reserved: u64,
     user_data: u64,
+}
+
+/// `struct drm_mode_get_blob`.
+#[repr(C)]
+struct GetBlob {
+    blob_id: u32,
+    length: u32,
+    data: u64,
 }
 
 /// `struct drm_mode_create_blob`.
@@ -674,6 +697,7 @@ mod tests {
         assert_eq!(GETPLANE, 0xc020_64b6);
         assert_eq!(OBJ_GETPROPERTIES, 0xc020_64b9);
         assert_eq!(ATOMIC, 0xc038_64bc);
+        assert_eq!(GETPROPBLOB, 0xc010_64ac);
         assert_eq!(CREATEPROPBLOB, 0xc010_64bd);
         assert_eq!(DESTROYPROPBLOB, 0xc004_64be);
         assert_eq!(SYNC_FILE_INFO, 0xc038_3e04);
@@ -695,6 +719,7 @@ mod tests {
         assert_eq!(size_of::<GetPlane>(), 32);
         assert_eq!(size_of::<ObjProperties>(), 32);
         assert_eq!(size_of::<Atomic>(), 56);
+        assert_eq!(size_of::<GetBlob>(), 16);
         assert_eq!(size_of::<CreateBlob>(), 16);
         assert_eq!(size_of::<SyncFileInfo>(), 56);
         assert_eq!(size_of::<FenceInfo>(), 80);

@@ -79,6 +79,8 @@ pub struct Display {
     /// What the first commit sets besides the frame: the mode, which is a blob.
     modeset: Option<Vec<Change>>,
     pub mode: ModeInfo,
+    /// What the display says of itself, if it does.
+    pub edid: Vec<u8>,
     blob: u32,
     /// The sizes of the connector's modes, but those no CRTC showed.
     offered: Vec<[u32; 2]>,
@@ -251,6 +253,9 @@ impl Display {
         let mut offered: Vec<_> = wired.modes.iter().map(ModeInfo::size).collect();
         let properties = |id| rusty_drm::properties(&lease, id).map_err(failed("listing properties"));
         let at_connector = properties(connector)?;
+        // None if the kernel has another by now, as the display changed: it says so then.
+        let edid = find(&at_connector, "EDID").ok().and_then(|edid| rusty_drm::blob(&lease, edid.value as u32).ok());
+        let edid = edid.unwrap_or_default();
         let planes = rusty_drm::planes(&lease).map_err(failed("listing the lease's planes"))?;
         let mut refused = Vec::new();
         for mode in tried(&wired.modes, size) {
@@ -297,6 +302,7 @@ impl Display {
                         off,
                         modeset: Some(modeset),
                         mode,
+                        edid,
                         blob,
                         offered,
                     };

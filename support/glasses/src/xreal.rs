@@ -37,13 +37,17 @@
 //!   mode (`VOLUME_UP` and `VOLUME_DOWN`) does nothing but beep and send a volume
 //!   key, by an input device of the glasses' own; outside it the rocker steps the
 //!   brightness (`07` for its down). The top button's short press cycles
-//!   the lenses' dimming (`0C`), and a slightly longer one turns the screen off or
+//!   the lenses' dimming (`0C`), and a slightly longer one turns the picture off or
 //!   on, as message `6C04` alone. A long press of the rocker's down toggles volume
 //!   mode (`0F`); no command is known to set it.
 //!   So only in volume mode does the rocker ask anything: its up recenters, and its
 //!   down selects. Leaving volume mode by that long press may select once first, as
 //!   the glasses report no release: on the board, a `VOLUME_DOWN` came just before
 //!   the `0F`.
+//! - **The picture** goes off (`6C04` with 0) about a second after the glasses are taken
+//!   off, and on (with 1) as they are put on: so in two trials on the board, and older logs, without the
+//!   value, fit it. They say so once 0.6 s after their start too, but nothing of it to who comes later.
+//!   `6C18` comes with it, but with a change of the display's mode as well, so it is not read.
 //! - **A heartbeat**, `6C02` then `6C12`, comes every 20 s.
 //!
 //! The glasses also hold a calibration (gyroscope and accelerometer biases), which
@@ -55,6 +59,8 @@ pub const AIR_2_PRO: Model = Model {
     name: "XREAL Air 2 Pro",
     vendor: 0x3318,
     product: 0x0432,
+    // MRG, 0x3135.
+    edid: [0x36, 0x47, 0x35, 0x31],
     // As XREAL states it.
     fov: 46f32.to_radians(),
     imu: 3,
@@ -76,6 +82,7 @@ const HEADER: usize = 17;
 /// The ids of the messages read.
 const READ_MODE: u16 = 0x07;
 const WRITE_MODE: u16 = 0x08;
+const PICTURE: u16 = 0x6C04;
 const PRESSED: u16 = 0x6C05;
 const HEARTBEAT: [u16; 2] = [0x6C02, 0x6C12];
 /// The status of a command done.
@@ -133,6 +140,7 @@ fn event(report: &[u8]) -> (Option<Event>, Answer) {
             MODE_2D | MODE_3D => (None, Some(&ASK_MODE)),
             _ => note(format!("a press: button {button}, action {action}, value {value}")),
         },
+        (PICTURE, &[on @ (0 | 1)]) => (Some(Event::Picture(on == 1)), None),
         (READ_MODE, &[DONE, MONO, ..]) => (Some(Event::Mode(Mode::Mono)), None),
         (READ_MODE, &[DONE, STEREO, ..]) => (Some(Event::Mode(Mode::Stereo)), None),
         (READ_MODE, &[DONE, number, ..]) => (Some(Event::Mode(Mode::Other(number))), None),
@@ -345,6 +353,32 @@ mod tests {
         broken[2] ^= 1;
         let note = "a message framed or sealed wrong: fd 93 28 7a 79 13 00 00 …";
         assert_eq!((AIR_2_PRO.event)(&broken).0, Some(Event::Note(note.into())));
+    }
+
+    /// As the glasses told it on the board while somebody put them on, took them off and put them on again: at their
+    /// start, with the change to side by side, off, and on. Only `6C04` counts, and only as the glasses send it.
+    #[test]
+    fn the_picture_goes_off_and_on_as_the_glasses_are_worn() {
+        let picture = |(id, data): (u16, &[u8])| match (AIR_2_PRO.event)(&message(0, id, data)) {
+            (Some(Event::Picture(on)), None) => Some(on),
+            (Some(Event::Note(_)), None) => None,
+            other => panic!("{other:?}"),
+        };
+        let told = |all: &[(u16, u8)]| -> Vec<_> { all.iter().filter_map(|&(id, on)| picture((id, &[on]))).collect() };
+        assert_eq!(told(&[(0x6C18, 1), (0x6C04, 1), (0x6C18, 0), (0x6C18, 1)]), [true]);
+        assert_eq!(told(&[(0x6C18, 0), (0x6C04, 0), (0x6C18, 1), (0x6C04, 1)]), [false, true]);
+        for data in [&[][..], &[2], &[0, 0]] {
+            assert_eq!(picture((0x6C04, data)), None, "{data:?}");
+        }
+    }
+
+    /// Its display is known by its EDID, as the board read it, whatever its mode: no other, nor one that has none.
+    #[test]
+    fn its_display_is_known_by_its_edid() {
+        let edid = |ids: [u8; 4]| [&[0, 255, 255, 255, 255, 255, 255, 0][..], &ids, &[0; 116]].concat();
+        assert!(AIR_2_PRO.is_display(&edid([0x36, 0x47, 0x35, 0x31])));
+        assert!(!AIR_2_PRO.is_display(&edid([0x36, 0x47, 0x35, 0x32])));
+        assert!(!AIR_2_PRO.is_display(&edid([0x36, 0x47, 0x35, 0x31])[..11]) && !AIR_2_PRO.is_display(&[]));
     }
 
     /// The rocker's down selects in volume mode alone: outside it, where it steps
