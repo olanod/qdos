@@ -1,7 +1,8 @@
 Has the display's screen go black, whole, before its stream ends, and stay blank at the
-start of XREAL's glasses' 3840x1080 until their picture is right: without it they keep the
-last picture, cut off, and show a broken one for up to a second. Ours, not DockSeed's.
-On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
+start of XREAL's glasses' 3840x1080 until their checksum says that the picture is right, or
+until 0.8 s after the stream was started again, which mends it. Without it they keep the last
+picture, cut off, and show a broken one for up to a second. Ours, not DockSeed's. On top of
+a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
 
 --- a/drivers/gpu/drm/sun4i/sun60i_dp.c
 +++ b/drivers/gpu/drm/sun4i/sun60i_dp.c
@@ -20,16 +21,17 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  
  /* Transmitter controller registers (user manual section 15.4.7) */
  #define SUN60I_DP_LINK_BW_SET			0x0000
-@@ -198,6 +201,8 @@
+@@ -198,6 +201,9 @@
   * trained. The count isn't known here, but the sink's frame checksum tells: it
   * is zero while the picture is right, and the picture's, zero for black alone,
   * while it is broken. The first is there about 145 ms after it is asked for.
 + * The screen is blank meanwhile, in a grey next to black as the checksum of
-+ * black says nothing, and shows the picture once it is right.
++ * black says nothing. It shows the picture once that is right, or 800 ms after
++ * a restart, which mends it; the checksum is then looked at once more.
   */
  #define SUN60I_DP_SETTLE_HDISPLAY		3840
  #define SUN60I_DP_SETTLE_MS			350
-@@ -957,6 +962,20 @@ static void sun60i_dp_stream_restart(struct sun60i_dp *dp)
+@@ -957,6 +963,20 @@
  		writel(audio, dp->regs + SUN60I_DP_SEC0_AUDIO_ENABLE);
  }
  
@@ -50,7 +52,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  /* Whether the sink's checksum of the frames it shows is other than zero */
  static int sun60i_dp_sink_crc(struct sun60i_dp *dp, bool *nonzero)
  {
-@@ -990,8 +1009,9 @@ static int sun60i_dp_sink_crc(struct sun60i_dp *dp, bool *nonzero)
+@@ -990,8 +1010,9 @@
  }
  
  /*
@@ -62,7 +64,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
   */
  static void sun60i_dp_settle(struct work_struct *work)
  {
-@@ -1000,24 +1020,24 @@ static void sun60i_dp_settle(struct work_struct *work)
+@@ -1000,24 +1021,24 @@
  	bool broken;
  	int ret;
  
@@ -101,7 +103,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  	dp->settle_restarts++;
  	dev_info(dp->dev, "the sink's picture is broken, starting the stream again\n");
  	sun60i_dp_stream_restart(dp);
-@@ -1082,12 +1102,16 @@ static void sun60i_dp_bridge_atomic_enable(struct drm_bridge *bridge,
+@@ -1082,12 +1103,17 @@
  {
  	struct sun60i_dp *dp = bridge_to_sun60i_dp(bridge);
  	const struct drm_display_mode *mode;
@@ -113,12 +115,13 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  		return;
  
 +	settles = dp->settles && mode->hdisplay == SUN60I_DP_SETTLE_HDISPLAY;
-+	sun60i_dp_blank(dp, settles ? SUNXI_BLANK_GREY : SUNXI_BLANK_NONE);
++	if (settles)
++		sun60i_dp_blank(dp, SUNXI_BLANK_GREY);
 +
  	ret = pm_runtime_resume_and_get(dp->dev);
  	if (ret < 0) {
  		dev_err(dp->dev, "failed to resume: %d\n", ret);
-@@ -1111,7 +1135,7 @@ static void sun60i_dp_bridge_atomic_enable(struct drm_bridge *bridge,
+@@ -1111,7 +1137,7 @@
  	scoped_guard(mutex, &dp->lock)
  		dp->enabled = true;
  
@@ -127,7 +130,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  		dp->settle_restarts = 0;
  		schedule_delayed_work(&dp->settle_work,
  				      msecs_to_jiffies(SUN60I_DP_SETTLE_MS));
-@@ -1138,6 +1162,15 @@ static void sun60i_dp_bridge_atomic_disable(struct drm_bridge *bridge,
+@@ -1138,6 +1164,15 @@
  		return;
  
  	cancel_delayed_work_sync(&dp->settle_work);
@@ -143,7 +146,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  	sun60i_dp_stream_off(dp);
  	/* Tell the sink that the stream is gone */
  	if (dp->dpcd_valid)
-@@ -1206,10 +1239,6 @@ static void sun60i_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+@@ -1206,10 +1241,6 @@
  	struct sun60i_dp *dp = bridge_to_sun60i_dp(bridge);
  	bool hpd = status == connector_status_connected;
  
@@ -156,7 +159,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  	dp->hpd_reports++;
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -251,6 +251,30 @@ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format)
+@@ -251,6 +251,30 @@
  	return -EINVAL;
  }
  
@@ -187,7 +190,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  static void sun8i_mixer_commit(struct sunxi_engine *engine,
  			       struct drm_crtc *crtc,
  			       struct drm_atomic_commit *state)
-@@ -307,8 +331,13 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -307,8 +331,13 @@
  
  	regmap_write(bld_regs, SUN8I_MIXER_BLEND_ROUTE(bld_base), route);
  	regmap_write(bld_regs, SUN8I_MIXER_BLEND_PREMULTIPLY(bld_base), premul);
@@ -203,23 +206,21 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  
  	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
  		regmap_write(engine->regs, SUN8I_MIXER_GLOBAL_DBUFF,
-@@ -485,9 +514,12 @@ static void sun8i_mixer_disable(struct sunxi_engine *engine,
+@@ -485,16 +514,15 @@
  			sun8i_ui_layer_disable(layer);
  	}
  
 -	regmap_update_bits(sun8i_blender_regmap(mixer),
 -			   SUN8I_MIXER_BLEND_PIPE_CTL(sun8i_blender_base(mixer)),
 -			   SUN8I_MIXER_BLEND_PIPE_CTL_EN_MSK, 0);
-+	scoped_guard(mutex, &mixer->blank_lock) {
++	scoped_guard(mutex, &mixer->blank_lock)
 +		mixer->pipe_en = 0;
-+		regmap_update_bits(sun8i_blender_regmap(mixer),
-+				   SUN8I_MIXER_BLEND_PIPE_CTL(sun8i_blender_base(mixer)),
-+				   SUN8I_MIXER_BLEND_PIPE_CTL_EN_MSK, 0);
-+	}
  
- 	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
- 		regmap_write(engine->regs, SUN8I_MIXER_GLOBAL_DBUFF,
-@@ -495,6 +527,7 @@ static void sun8i_mixer_disable(struct sunxi_engine *engine,
+-	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
+-		regmap_write(engine->regs, SUN8I_MIXER_GLOBAL_DBUFF,
+-			     SUN8I_MIXER_GLOBAL_DBUFF_ENABLE);
++	/* A blank ends with its picture */
++	sun8i_mixer_blank(engine, SUNXI_BLANK_NONE);
  }
  
  static const struct sunxi_engine_ops sun8i_engine_ops = {
@@ -227,7 +228,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  	.commit		= sun8i_mixer_commit,
  	.disable	= sun8i_mixer_disable,
  	.layers_init	= sun8i_layers_init,
-@@ -574,6 +607,9 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+@@ -574,6 +602,9 @@
  	dev_set_drvdata(dev, mixer);
  	mixer->engine.ops = &sun8i_engine_ops;
  	mixer->engine.node = dev->of_node;
@@ -247,7 +248,7 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  /* The following numbers are some still unknown magic numbers */
  #define SUN8I_MIXER_BLEND_MODE_DEF		0x03010301
  
-@@ -226,6 +227,11 @@ struct sun8i_mixer {
+@@ -226,6 +227,11 @@
  
  	struct regmap			*top_regs;
  	struct regmap			*disp_regs;
@@ -261,10 +262,10 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
  enum {
 --- a/drivers/gpu/drm/sun4i/sunxi_engine.h
 +++ b/drivers/gpu/drm/sun4i/sunxi_engine.h
-@@ -20,6 +20,14 @@ struct sunxi_engine;
-  * These hooks are used by the common part of the DRM driver to
-  * implement the proper behaviour.
-  */
+@@ -14,6 +14,14 @@
+ 
+ struct sunxi_engine;
+ 
 +/* What hides the picture of an engine */
 +enum sunxi_blank {
 +	SUNXI_BLANK_NONE,
@@ -273,10 +274,10 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
 +	SUNXI_BLANK_GREY,
 +};
 +
- struct sunxi_engine_ops {
- 	/**
- 	 * @atomic_begin:
-@@ -137,6 +145,19 @@ struct sunxi_engine_ops {
+ /**
+  * struct sunxi_engine_ops - helper operations for sunXi engines
+  *
+@@ -137,6 +145,20 @@
  	 * This function is optional.
  	 */
  	void (*disable)(struct sunxi_engine *engine, struct drm_crtc *crtc);
@@ -287,8 +288,9 @@ On top of a7z-dp-glasses-settle.patch and a7z-asu-scaler.patch.
 +	 * This callback hides all planes behind a blank screen, or shows
 +	 * them again. What is committed meanwhile shows once they do. It is
 +	 * for outputs whose picture must not be seen for a while, and may
-+	 * only be called while the CRTC is enabled. Called right after a
-+	 * vertical blank it changes no frame halfway.
++	 * only be called while the CRTC is enabled; disabling that ends
++	 * it. Called right after a vertical blank it changes no frame
++	 * halfway.
 +	 *
 +	 * This function is optional.
 +	 */
