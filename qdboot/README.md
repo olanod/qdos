@@ -190,6 +190,9 @@ licences = ["LICENSE", "../fonts/OFL.txt", "support/s4-conduit/AGPL-3.0.txt"]
 with `..` is looked for only from there too; an absolute one is refused. The build stops if a
 file isn't there, or is in both places, or if an app names two with the same file name.
 
+The folder with the sounds of what an app always says is named in `sounds`, relative to the profile's directory:
+`just renders` makes them, and the image carries them at `/usr/share/sounds`.
+
 The models an app reads, too large for the initrd, are in a list that it names in
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
 texts of their `licences`, found by the same rule, from the list's directory or this tree. The
