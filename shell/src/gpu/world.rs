@@ -41,7 +41,7 @@ use crate::{
     Result,
     rare::{self, Rare},
     scene::{Eye, Leans},
-    watch::{self, Gives, Step, Watch},
+    watch::{Gives, Step, Watch},
 };
 
 /// How far away the floor ends, all but in haze there, and the sky is, in metres. What is further is over the
@@ -75,6 +75,10 @@ const FADES: f32 = 0.1;
 /// How large a thing looks at the least to be drawn in high detail, its longest side to its distance: about where
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
+/// The world doesn't leave out high detail if that is no more triangles than this in all: they take the A733's GPU 0.2 to
+/// 0.5 ms a frame, by what `MOST` says. Nor that of what is round the things that keep their own, up to so many in all:
+/// without it the plants round an agent near by would be a few spikes.
+const LITTLE: usize = 4000;
 /// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
 /// it, and how much it may take up to become so: at 0.23 that takes the A733's GPU 1.5 to 2.3 ms a frame more, of the
 /// 2 to 3 that a world leaves it, and longer the larger it is. Between the two it stays as it is, as what moves may go to
@@ -815,8 +819,9 @@ impl World {
 
     /// Leaves this out for the panels' sake from the next frame on, but for things that it doesn't have or that it keeps
     /// as it `gives` way now: what the log is to say of it, if that is another number of steps than before, as frames
-    /// `took` the GPU so long by the watch's count, or without that as other things came, one came near or a panel closed.
-    pub(super) fn leaves(&self, left: Vec<Step>, took: Option<Duration>, gives: &Gives) -> Option<String> {
+    /// `took` the GPU so long by the watch's count, of the bound it held them to, or without that as other things came, one
+    /// came near or a panel closed.
+    pub(super) fn leaves(&self, left: Vec<Step>, took: Option<[Duration; 2]>, gives: &Gives) -> Option<String> {
         let goes = |step: &Step| !matches!(step, Step::Thing(_)) || gives.steps.contains(step);
         let left: Vec<_> = left.into_iter().filter(goes).collect();
         let before = mem::replace(&mut *lock(&self.left), left.clone());
@@ -831,15 +836,14 @@ impl World {
         let more = gives.steps.iter().filter(|step| !left.contains(step)).count();
         let by = format!("by {} of {} steps", left.len(), left.len() + more);
         let ms = |time: Duration| 1000.0 * time.as_secs_f32();
-        let bound = ms(watch::BOUND);
-        Some(match took.map(ms) {
-            Some(took) if left.len() > before.len() => {
+        Some(match took.map(|took| took.map(ms)) {
+            Some([took, bound]) if left.len() > before.len() => {
                 // Under the bound it is these.
                 let late = if took > bound { "" } else { ", and some came late" };
                 let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
                 format!("The world gives way {by}, as {frames}. The last: {what}")
             }
-            Some(took) => {
+            Some([took, bound]) => {
                 let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
                 format!("The world has room again, as {frames}: it gives way {by}. Until now: {what}")
             }
@@ -851,7 +855,9 @@ impl World {
     fn says(&self, step: Step) -> String {
         match step {
             Step::Sharp => "what shows a view or a picture is no sharper than the others".into(),
-            Step::Detail => "only the nearest thing and what shows something are in high detail".into(),
+            Step::Detail => {
+                "only the nearest thing, what shows something and what little is round them are in high detail".into()
+            }
             Step::Shades => "no thing has a shade".into(),
             Step::Thing(node) => {
                 let thing = self.weighs.iter().find(|thing| thing.node == node);
@@ -1346,11 +1352,11 @@ impl Weighs {
 }
 
 /// How a world of these things gives way to the panels, if one `is_sharp`, and those of these nodes are `showing` a view
-/// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by the high detail of the others
-/// and by the shades, then by how sharp those are, as one may be reading there, and then thing by thing: what is in the
-/// sky first, and what looks smallest. Never by one that shows something, as that can be pressed too, nor by what one
-/// looks at or is on: the nearest, what is about the viewer, and what looks large, as what a card that is
-/// open came out of.
+/// or a picture, as it is `seen` now and will be in the end: by what is seen least. First by the high detail of the others,
+/// if that makes room, and by the shades, then by how sharp those are, as one may be reading there, and then thing by
+/// thing: what is in the sky first, and what looks smallest. Never by one that shows something, as that can be pressed
+/// too, nor by what one looks at or is on: the nearest, what is about the viewer, and what looks large, as what a card
+/// that is open came out of.
 fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]) -> Gives {
     let far = seen.each_ref().map(|seen| far(things, seen));
     let looks = |n: usize| far.iter().map(|far| things[n].size / far[n]).fold(0.0, f32::max);
@@ -1366,7 +1372,9 @@ fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]
     };
     let (kept, mut others): (Vec<_>, Vec<_>) = (0..things.len()).partition(|&n| is_kept(n));
     others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
-    let thins = in_high(things, None, seen) != in_high(things, Some(showing), seen);
+    let [all, few] = [None, Some(showing)].map(|few| in_high(things, few, seen));
+    let goes = (0..things.len()).filter(|&n| all[n] && !few[n]).filter_map(|n| things[n].more());
+    let thins = goes.map(|more| more[1]).sum::<usize>() > LITTLE;
     let first =
         [(thins, Step::Detail), (things.iter().any(|thing| thing.shaded), Step::Shades), (is_sharp, Step::Sharp)];
     let first = first.into_iter().filter(|(any, _)| *any).map(|(_, step)| step);
@@ -1388,28 +1396,40 @@ fn far(things: &[Weighs], seen: &Pose) -> Vec<f32> {
 /// Which of these things are in high detail, as their world is `seen` now and will be in the end: those that have no
 /// other, and the nearest first those that look large, as far as there is room for them, also beside what is out of
 /// view, so that none changes as one turns one's head. What will look large does so from twice as far. If only a `few`
-/// are to be, it is the nearest of them, unless that is about the viewer, as a ground is not what one looks at, and
-/// those of these nodes, on whose screens something may show that they have in this detail only.
+/// are to be, it is the nearest of them, unless that is about the viewer, as a ground is not what one looks at, those of
+/// these nodes, on whose screens something may show that they have in this detail only, and what is round one of these,
+/// as the plants round an agent, the nearest first, with only a `LITTLE` more in all.
 fn in_high(things: &[Weighs], few: Option<&[NodeId]>, seen: &[Pose; 2]) -> Vec<bool> {
-    let [away, then] = seen.each_ref().map(|seen| far(things, seen));
+    let [now, then] = seen.each_ref().map(|seen| far(things, seen));
     let mut left = things
         .iter()
         .map(Weighs::least)
         .fold([MOST[1], MOST[2]], |left, takes| [0, 1].map(|n: usize| left[n].saturating_sub(takes[n])));
     let mut high: Vec<_> = things.iter().map(|thing| thing.takes[1].is_none()).collect();
     let mut nearest_first: Vec<_> = (0..things.len()).filter(|&n| things[n].more().is_some()).collect();
-    nearest_first.sort_by(|&a, &b| things[a].about.cmp(&things[b].about).then(away[a].total_cmp(&away[b])));
-    let mut nearest = true;
+    nearest_first.sort_by(|&a, &b| things[a].about.cmp(&things[b].about).then(now[a].total_cmp(&now[b])));
+    nearest_first.retain(|&n| {
+        let small = if things[n].size >= SMALL * then[n] { SMALL / 2.0 } else { SMALL };
+        things[n].size >= small * now[n]
+    });
+    let nearest = nearest_first.first().copied().filter(|&n| !things[n].about);
+    let keeps = |n: usize, few: &[NodeId]| nearest == Some(n) || few.contains(&things[n].node);
+    let is_round = |n: usize, one: usize| {
+        let apart = [0, 1, 2].map(|axis| things[n].middle[axis] - things[one].middle[axis]);
+        !things[n].about && things[n].in_sky == things[one].in_sky && away(apart) <= things[n].size / 2.0
+    };
+    let mut little = LITTLE;
     for n in nearest_first {
         let Some(more) = things[n].more() else { continue };
-        let small = if things[n].size >= SMALL * then[n] { SMALL / 2.0 } else { SMALL };
-        if things[n].size < small * away[n] {
-            continue;
-        }
-        let is_nearest = mem::take(&mut nearest) && !things[n].about;
         if more[0] <= left[0] && more[1] <= left[1] {
             left = [0, 1].map(|n| left[n] - more[n]);
-            high[n] = is_nearest || few.is_none_or(|few| few.contains(&things[n].node));
+            let is_one = few.is_none_or(|few| keeps(n, few));
+            let mut ones = (0..things.len()).filter(|&one| few.is_some_and(|few| keeps(one, few)));
+            let is_round = !is_one && more[1] <= little && ones.any(|one| is_round(n, one));
+            if is_round {
+                little -= more[1];
+            }
+            high[n] = is_one || is_round;
         }
     }
     high
@@ -1741,11 +1761,22 @@ pub(crate) mod tests {
         assert_eq!(high(18_000, None, from(0.0, 2.0, 1.0)), [true, false, true, false]);
         for (right, nearest) in [(0.0, 0), (12.0, 3)] {
             let only = |also: usize| (0..4).map(|nth| nth == nearest || nth == also).collect::<Vec<_>>();
-            assert_eq!(high(1000, Some(&[]), from(right, 2.0, 1.0)), only(nearest));
-            assert_eq!(high(1000, Some(&[2]), from(right, 2.0, 1.0)), only(2));
+            assert_eq!(high(5000, Some(&[]), from(right, 2.0, 1.0)), only(nearest));
+            assert_eq!(high(5000, Some(&[2]), from(right, 2.0, 1.0)), only(2));
         }
+        // What little is round one that keeps its detail does too, but not so much, nor what is only beside it.
+        let round = |high: usize, right: f32| {
+            let plants = Weighs { middle: [right, -0.5, 0.0], ..weighs(3, high) };
+            in_high(&[weighs(0, 9000), plants, weighs(2, 1000)], Some(&[]), &[from(0.0, 2.0, 1.0); 2])
+        };
+        assert_eq!(round(4000, 0.5), [true, true, false]);
+        assert_eq!([round(4200, 0.5), round(4000, 1.0)], [[true, false, false]; 2]);
+        // Nor more than that in all: of three the two nearest.
+        let plants = |nth: usize| Weighs { middle: [0.1 * nth as f32, -0.5, 0.0], ..weighs(nth, 1600) };
+        let things = [weighs(0, 9000), plants(4), plants(2), plants(3)];
+        assert_eq!(in_high(&things, Some(&[]), &[from(0.0, 2.0, 1.0); 2]), [true, false, true, true]);
         // What is nearer still but looks small doesn't count as the nearest.
-        let things = [Weighs { size: 0.1, ..weighs(0, 1000) }, weighs(2, 1000), weighs(3, 1000)];
+        let things = [Weighs { size: 0.1, ..weighs(0, 5000) }, weighs(2, 5000), weighs(3, 5000)];
         assert_eq!(in_high(&things, Some(&[]), &[from(0.0, 2.0, 1.0); 2]), [false, true, false]);
         // On the way to another it has its detail from twice as far, and the first none any more.
         let things = [0, 3].map(|nth| weighs(nth, 1000));
@@ -1850,7 +1881,7 @@ pub(crate) mod tests {
         let thing = |nth: usize, at: [f32; 3], size: f32| Weighs {
             node: nth as u64,
             nth,
-            takes: [Some([900; 2]), Some([90; 2])],
+            takes: [Some([5000; 2]), Some([90; 2])],
             shaded: nth == 0,
             middle: at,
             in_sky: false,
@@ -1874,6 +1905,15 @@ pub(crate) mod tests {
         let few = [Step::Detail, Step::Shades];
         let Gives { steps, kept, .. } = gives(&things, false, &[], &here);
         assert_eq!((steps, kept), (all(&few, &[4, 5, 3, 2]), vec![0, 1, 6]));
+        // Little detail makes no room, unless it is that of many.
+        let first = |many: u64, high: usize| {
+            let one = |nth| Weighs {
+                takes: [Some([high; 2]), Some([0; 2])],
+                ..thing(nth as usize, [0.0, 0.0, -2.0 - nth as f32], 1.5)
+            };
+            gives(&(0..many).map(one).collect::<Vec<_>>(), false, &[], &here).steps[0]
+        };
+        assert_eq!([first(5, 1000), first(5, 1001), first(2, 4000)], [Step::Shades, Step::Detail, Step::Shades]);
         let shows = gives(&things, true, &[5, 4], &here);
         let three = [Step::Detail, Step::Shades, Step::Sharp];
         assert_eq!((shows.steps, shows.kept), (all(&three, &[3, 2]), vec![0, 1, 4, 5, 6]));

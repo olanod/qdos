@@ -460,9 +460,11 @@ fn stays_and_is_pressed(card: &OwnedFd, gpu: &Gpu, model: Model, groups: Vec<Arc
         Thing { node: 0, nth: 0, model: Arc::new(model), groups, pose: pose([0.0, -1.0, -3.6], 1.0), in_sky: false };
     let (mut both, group) = cube(Material::Glows, Detail::High);
     both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
-    let (both, group) = (Arc::new(both), Arc::new(group));
+    // So many triangles that leaving them out makes room.
+    let many = Group { triangles: group.triangles.repeat(400), ..group.clone() };
+    let (both, groups) = (Arc::new(both), [many, group].map(Arc::new).to_vec());
     let of_both = |node: u64, at, size| {
-        let groups = vec![group.clone(); 2];
+        let groups = groups.clone();
         Thing { node, nth: node as usize, model: both.clone(), groups, pose: pose(at, size), in_sky: false }
     };
     let all = [
