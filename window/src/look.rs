@@ -324,7 +324,7 @@ pub(crate) mod tests {
         let [shift, shift_behind] = look.shifts();
         let scene = Scene::new(Duration::ZERO, look.orientation(), look.fov(), None, &nothing);
         let scene = Scene { shift, shift_behind, ..scene };
-        let quad = Quad { rect: [at; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] };
+        let quad = Quad::new([at; 2], SOLID, [0; 4]);
         let [x, y, z] = placed(Stand::new(panel, None), size, &[quad])[0].at;
         let clip = scene.eyes(window)[0].world;
         let [x, y, _, w] = [0, 1, 2, 3].map(|n| clip[0][n] * x + clip[1][n] * y + clip[2][n] * z + clip[3][n]);

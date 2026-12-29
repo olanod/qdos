@@ -13,7 +13,7 @@ const AFTER: [u8; 3] = [30, 30, 200];
 /// The picture that is `size` large on the first panel, on a `ground` of one colour, its corners round
 /// by `radius`, with something over its first 40 pixels.
 fn page(png: &s4_conduit::s4_rui::Picture, size: [f32; 2], radius: f32, ground: [u8; 3]) -> Panels {
-    let quad = |rect, uv, [r, g, b]: [u8; 3]| panels::Quad { rect, slant: [0.0; 2], uv, color: [r, g, b, 255] };
+    let quad = |rect, uv, [r, g, b]: [u8; 3]| panels::Quad::new(rect, uv, [r, g, b, 255]);
     let at = [[300.0, 200.0], [300.0 + size[0], 200.0 + size[1]]];
     let whole = [[0.0; 2], [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32)];
     let ink = [

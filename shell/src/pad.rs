@@ -145,6 +145,7 @@ impl Pad {
         let page = Page { keymap, language, hears: language.is_some(), ..Page::default() };
         let (does, layout) = page.keys();
         let mut kept = Kept::default();
+        kept.leave_out_shades();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
         let (wave, spaced, aim, places) = (None, false, None, Vec::new());
@@ -354,9 +355,7 @@ impl Pad {
                 for (role, faded) in
                     [(Role::Muted, Role::Surface), (Role::Raised, Role::Surface), (Role::Text, Role::Faint)]
                 {
-                    if quad.color == role.color() {
-                        quad.color = faded.color();
-                    }
+                    quad.recolor(role.color(), faded.color());
                 }
             }
         }
@@ -561,6 +560,12 @@ pub(crate) mod tests {
             }
             assert!((' '..='~').all(|c| typed.contains(&c)), "{typed:?}");
         }
+    }
+
+    #[test]
+    fn the_keys_stand_out_with_no_shade() {
+        let keys = pad(9.0).drawn().raised;
+        assert!(keys.len() > 30 && keys.iter().all(|key| key.height > 0.0 && key.shade == 0), "{keys:?}");
     }
 
     /// The wave goes up and down with its key, and nothing else does. No press of the key moves the others,

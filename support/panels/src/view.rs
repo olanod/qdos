@@ -34,6 +34,7 @@ use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Swipe, Target, Way, Weight, glyph, height,
+    inner,
     kinds::{IN_HAND, OVER},
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
@@ -174,9 +175,9 @@ pub struct Moving {
 pub struct Pill {
     pub scroll: NodeId,
     pub ink: Range<usize>,
-    /// How many of its ink, the first, are its rim and the shade around it. Its fill is over them at its
-    /// round ends, and so must stay until they are gone.
-    pub rim: usize,
+    /// How many of its ink, the first, are the shade around it and the focus's ring. The rest is over them at
+    /// its round ends, and so must stay until they are gone.
+    pub around: usize,
     pub rect: Rect,
 }
 
@@ -367,9 +368,7 @@ impl Pen {
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Picture(picture) => self.picture(picture, rect, ground, focused),
-            What::Icon(icon, role) => {
-                self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
-            }
+            What::Icon(icon, role) => self.mark(Quad::new(rect, icon.uv(), self.color(*role))),
         }
     }
 
@@ -510,12 +509,18 @@ impl Pen {
         // With no ground, what is behind a box with no fill still shows in the ring.
         let is_open = self.bare && fill.is_none() && radius < TOO_ROUND;
         self.goes_over(rect);
-        let mut within = 0.0;
+        let (mut within, mut has_corners) = (0.0, false);
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
         while let Some((role, width)) = coats.next() {
+            let (rect, radius) = (inset(rect, within), radius - within);
             let rim = (coats.peek().is_some() || is_open).then_some(width);
-            self.round(inset(rect, within), radius - within, rim, role)?;
-            within += width;
+            // The corners of two coats at once cost the GPU half of what they do one over the other.
+            let (radius, color) = (rounded(rect, radius), self.color(role));
+            let next = coats.peek().filter(|_| !has_corners);
+            let next = next.and_then(|&(next, _)| inner(self.color(next), width, radius));
+            let corners = (!has_corners).then_some(next.unwrap_or(color));
+            self.round(rect, radius, rim, color, corners)?;
+            (within, has_corners) = (within + width, next.is_some());
         }
         Some(())
     }
@@ -549,7 +554,8 @@ impl Pen {
         let [[left, top], [right, bottom]] = rect;
         let instead = self.level.ink.len();
         self.over_ink = true;
-        self.round(rect, radius, None, Role::Raised)?;
+        let color = self.color(Role::Raised);
+        self.round(rect, rounded(rect, radius), None, color, Some(color))?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
         self.text(alt, [[left, top + aside], [right, bottom - aside]], Role::Raised)?;
         self.pictured(of, instead, picture.within(rect), radius)
@@ -559,7 +565,7 @@ impl Pen {
     /// on, as much of it as shows. None once the view is full.
     fn pictured(&mut self, of: PictureRef, instead: usize, rect: Rect, radius: f32) -> Option<()> {
         let color = if self.dimmed { dimmed([255; 4]) } else { [255; 4] };
-        let place = Quad { rect, slant: [0.0; 2], uv: [[0.0; 2], [1.0; 2]], color };
+        let place = Quad::new(rect, [[0.0; 2], [1.0; 2]], color);
         let Some(place) = clipped(place, self.clip) else { return Some(()) };
         // Only the one or the other is drawn.
         let covered: f32 = self.level.ink.iter().skip(instead).map(|quad| area(quad.rect)).sum();
@@ -578,13 +584,12 @@ impl Pen {
             self.all_ink || self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
     }
 
-    /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
-    /// its middle, either side between the corners, and the corners, quarters of the
-    /// atlas's disc. If the next coat is to cover all but its `rim`, that wide, only the
-    /// rim's strips are filled, and the corners.
-    fn round(&mut self, rect: Rect, radius: f32, rim: Option<f32>, role: Role) -> Option<()> {
-        let ([[left, top], [right, bottom]], color) = (rect, self.color(role));
-        let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
+    /// Fills `rect`, its corners round by `radius`: down its middle, either side between the
+    /// corners, and the corners, quarters of the atlas's disc of this [`Quad::inner`] colour, unless
+    /// the last coat's have this one's in them. If the next coat is to cover all but its `rim`, that
+    /// wide, only the rim's strips are filled, and the corners.
+    fn round(&mut self, rect: Rect, radius: f32, rim: Option<f32>, color: Color, corners: Option<Color>) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
         let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
         let sides = [[left, from_x + LAP], [to_x - LAP, right]];
         let (rows, columns) = match rim.and_then(|rim| visible(inset(rect, rim + LAP))) {
@@ -601,9 +606,10 @@ impl Pen {
         for [from, to] in columns.into_iter().filter(|_| to_y - from_y > LAP) {
             self.solid([[from, from_y], [to, to_y]], color)?;
         }
+        let Some(inner) = corners else { return Some(()) };
         for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {
             for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
-                let disc = Quad { rect: inset([[x, y]; 2], -radius), slant: [0.0; 2], uv: ROUND, color };
+                let disc = Quad { inner, ..Quad::new(inset([[x, y]; 2], -radius), ROUND, color) };
                 if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
                     self.mark(corner)?;
                 }
@@ -638,7 +644,7 @@ impl Pen {
             if let Some(icon) = icon {
                 let above = line_top + (line_height - text.size) / 2.0;
                 let rect = [[left, above], [left + text.size, above + text.size]];
-                self.ink(Quad { rect, slant: [0.0; 2], uv: text.weight.uv(icon.uv()), color })?;
+                self.ink(Quad::new(rect, text.weight.uv(icon.uv()), color))?;
             }
             let glyphs = text.weight.quads(at, text.size, [left + lead, line_top], color);
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
@@ -658,7 +664,7 @@ impl Pen {
     /// Adds a solid quad, `rect` of `color`, as much of it as shows; or as ink, over ink.
     /// None once the view is full: of quads, or of the area they fill.
     fn solid(&mut self, rect: Rect, color: Color) -> Option<()> {
-        let quad = Quad { rect, slant: [0.0; 2], uv: SOLID, color };
+        let quad = Quad::new(rect, SOLID, color);
         if self.over_ink {
             return self.mark(quad);
         }
@@ -687,6 +693,11 @@ impl Pen {
         self.level.ink.push(quad);
         Some(())
     }
+}
+
+/// `radius`, or as much of it as the corners of `rect` have room for.
+fn rounded([[left, top], [right, bottom]]: Rect, radius: f32) -> f32 {
+    radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0)
 }
 
 fn area([[left, top], [right, bottom]]: Rect) -> f32 {
@@ -786,6 +797,8 @@ impl Layout {
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
         let offsets = self.offsets(focused, kept);
         kept.drawn(self);
+        // More than there is, if there are to be no shades.
+        let shaded = if kept.unshaded { f32::INFINITY } else { MAX_PANELS_INKED - PANELS_SHADED };
         let (stands, more) = self.stands(kept);
         let mut drawing = Drawing {
             layout: self,
@@ -805,7 +818,7 @@ impl Layout {
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
-                shaded: Left { quads: self.max_quads / 2, ink: (MAX_PANELS_INKED - PANELS_SHADED) * area, solid: 0.0 },
+                shaded: Left { quads: self.max_quads / 2, ink: shaded * area, solid: 0.0 },
             },
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,

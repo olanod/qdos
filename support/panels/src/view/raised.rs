@@ -105,7 +105,7 @@ impl Pen {
         let (mid_u, mid_v, half) = ((u + to_u) / 2.0, (v + to_v) / 2.0, (to_v - v) / 2.0 / SPREAD);
         let [none, all] = [1.0 + FALL, 1.0 - FALL].map(|far| half * far - mid_v);
         let [from, to] = if down { [none, all] } else { [all, none] };
-        self.ink(Quad { rect, slant: [0.0; 2], uv: [[-mid_u, from], [-mid_u, to]], color: self.color(ground) })
+        self.ink(Quad::new(rect, [[-mid_u, from], [-mid_u, to]], self.color(ground)))
     }
 
     /// Draws the shade around what is at `rect`, its corners round by `radius`: `wide` pixels
@@ -113,7 +113,7 @@ impl Pen {
     /// once the view is full.
     fn shade(&mut self, rect: Rect, radius: f32, wide: f32) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
-        let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
+        let radius = rounded(rect, radius);
         let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
         let [[out_left, out_top], [out_right, out_bottom]] = inset(rect, -wide);
         // The disc's field falls from all to nothing as far to either side of its edge as `fall`
@@ -124,7 +124,7 @@ impl Pen {
         let color = [0, 0, 0, (DARK / edge).min(1.0).mul_add(255.0, 0.5) as u8];
         let [[u, v], [to_u, to_v]] = DISC_CELL.map(|at| at.map(|t| -t));
         let (mid_u, mid_v) = ((u + to_u) / 2.0, (v + to_v) / 2.0);
-        let mut quad = |rect, uv, shows| match clipped(Quad { rect, slant: [0.0; 2], uv, color }, shows) {
+        let mut quad = |rect, uv, shows| match clipped(Quad::new(rect, uv, color), shows) {
             Some(quad) => self.ink_above(quad, self.shaded),
             None => Some(()),
         };

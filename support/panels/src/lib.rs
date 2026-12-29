@@ -94,6 +94,32 @@ pub struct Quad {
     pub slant: [f32; 2],
     pub uv: Uv,
     pub color: Color,
+    /// The colour it has further in, from where the field is as much of all as its alpha says: that is none of how
+    /// see-through it is. The same colour, if it has only one.
+    pub inner: Color,
+}
+
+impl Quad {
+    /// One that is upright, of one colour.
+    pub fn new(rect: Rect, uv: Uv, color: Color) -> Quad {
+        Quad { rect, slant: [0.0; 2], uv, color, inner: color }
+    }
+
+    /// Has what is of the colour `from`, further in or not, be of the colour `to`.
+    pub fn recolor(&mut self, [from @ .., _]: Color, [to @ .., _]: Color) {
+        for [rgb @ .., _] in [&mut self.color, &mut self.inner] {
+            if *rgb == from {
+                *rgb = to;
+            }
+        }
+    }
+}
+
+/// `color` as the [`Quad::inner`] of a part of the disc, that is drawn with this `radius`, from so far `within` its edge
+/// on; None if its field ends before that, or hardly after it.
+fn inner([red, green, blue, _]: Color, within: f32, radius: f32) -> Option<Color> {
+    let part = within / radius / FALL;
+    (part <= 0.9).then(|| [red, green, blue, (127.5 * (1.0 + part)).round() as u8])
 }
 
 /// A line of wrapped text, and how wide it is with what is before it, in ems.
@@ -247,11 +273,8 @@ impl Weight {
             let Glyph { advance, shape, .. } = self.glyph(c);
             let x = pen;
             pen += advance * size;
-            shape.map(|Shape { rect, uv }| Quad {
-                rect: rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]),
-                slant: [0.0; 2],
-                uv,
-                color,
+            shape.map(|Shape { rect, uv }| {
+                Quad::new(rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]), uv, color)
             })
         })
     }
@@ -276,7 +299,7 @@ fn words(paragraph: &str) -> impl Iterator<Item = (usize, usize)> {
 /// The quads of a plate of `color` at `rect`, for [`quads`] of a text to be read on, its corners
 /// round by `radius`, at most half its height or width. They cover each other: `color` is opaque.
 pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) -> [Quad; 6] {
-    let quad = |rect, uv| Quad { rect, slant: [0.0; 2], uv, color };
+    let quad = |rect, uv| Quad::new(rect, uv, color);
     let corner = |x: f32, y: f32| quad([[x, y], [x + 2.0 * radius, y + 2.0 * radius]], ROUND);
     let (far, low) = (right - 2.0 * radius, bottom - 2.0 * radius);
     [
@@ -287,6 +310,19 @@ pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) ->
         corner(left, low),
         corner(far, low),
     ]
+}
+
+/// The quads of a pill at `rect`, wider than it is high: its round ends, and what is between them. So far `within` its
+/// edge, which is less than a fifth of its radius, its colour is the second.
+pub fn pill([[left, top], [right, bottom]]: Rect, within: f32, [edge, color]: [Color; 2]) -> [Quad; 3] {
+    let (radius, [[u, v], [to_u, to_v]]) = ((bottom - top) / 2.0, ROUND);
+    let (mid_u, inner) = ((u + to_u) / 2.0, inner(color, within, radius).unwrap_or(edge));
+    let quad = |[from, to]: [f32; 2], [u, to_u]: [f32; 2]| Quad {
+        inner,
+        ..Quad::new([[from, top], [to, bottom]], [[u, v], [to_u, to_v]], edge)
+    };
+    let [from, to] = [left + radius, right - radius];
+    [quad([left, from], [u, mid_u]), quad([from, to], [mid_u; 2]), quad([to, right], [mid_u, to_u])]
 }
 
 /// The quads of `line` set at `size`, coloured `color`, its box's top left `at`:
@@ -451,6 +487,20 @@ mod tests {
         assert_eq!([inside(RING), inside(RIM)], [Vec::from_iter(17..=21), Vec::from_iter(15..=23)]);
     }
 
+    /// The quads of a pill are beside each other, each as high as it is, with its second colour from as far within its edge
+    /// on as the disc's field goes from there.
+    #[test]
+    fn a_pill_is_one_layer() {
+        let [edge, color] = [[1, 2, 3, 255], [4, 5, 6, 255]];
+        let quads = pill([[10.0, 20.0], [90.0, 60.0]], 2.5, [edge, color]);
+        assert_eq!(quads.map(|quad| quad.rect.map(|[x, _]| x)), [[10.0, 30.0], [30.0, 70.0], [70.0, 90.0]]);
+        assert!(quads.iter().all(|quad| quad.rect.map(|[_, y]| y) == [20.0, 60.0] && quad.color == edge));
+        let [[left, top], [right, _]] = ROUND.map(|[u, v]| [u * ATLAS.width as f32, v * ATLAS.height as f32]);
+        // The disc is 24 texels in radius there, and so three of them are that far.
+        let field = [2, 3].map(|within| texel(((left + right) / 2.0) as usize, top as usize + within));
+        assert!((field[0]..=field[1]).contains(&quads[1].inner[3]) && quads[1].inner[..3] == color[..3], "{field:?}");
+    }
+
     /// An icon is its strokes: a chevron down is inside at its ends and its tip, and
     /// outside between them, over and under it.
     #[test]
@@ -542,7 +592,7 @@ mod tests {
         for (quad, c) in quads.iter().zip(['H', 'i', 'y']) {
             let Shape { rect, uv } = glyph(c).shape.unwrap();
             let rect = rect.map(|[x, y]| [pen + x * SIZE, baseline + y * SIZE]);
-            assert_eq!(quad, &Quad { rect, slant: [0.0; 2], uv, color });
+            assert_eq!(quad, &Quad::new(rect, uv, color));
             pen += glyph(c).advance * SIZE + if c == 'i' { space } else { 0.0 };
         }
         // H's cap is at the cap height above the baseline, y's tail below it; the

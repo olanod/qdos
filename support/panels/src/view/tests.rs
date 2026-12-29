@@ -6,7 +6,7 @@ use s4_rui::{ButtonVariant, Id, ListItem, MenuItem, Node, view};
 
 use super::{testing::*, *};
 use crate::{
-    ATLAS, Key, LINE_HEIGHT,
+    ATLAS, FALL, Key, LINE_HEIGHT,
     kept::Scrolled,
     layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
     max_quads,
@@ -114,7 +114,7 @@ fn what_is_over_another_view_has_an_edge() {
 
 /// A round surface's quads are its shape, and nothing else: each point in it shows its
 /// border's colour near its edge, and its fill's further in, from a solid quad or from a
-/// quarter of the disc, which goes round the corner's centre. A border fills no more than
+/// quarter of the disc, which goes round the corner's centre, and has both. A border fills no more than
 /// its rim.
 #[test]
 fn a_surface_s_quads_are_its_shape() {
@@ -155,25 +155,28 @@ fn a_surface_s_quads_are_its_shape() {
             let [dx, dy] = [(x - left).min(right - x) - r, (y - top).min(bottom - y) - r];
             let inside = if dx < 0.0 && dy < 0.0 { r - dx.hypot(dy) } else { dx.min(dy) + r };
             // As the atlas's disc has it, 24 texels in radius, where the quad samples it.
-            let inked = |quad: &&Quad| {
+            let field = |quad: &Quad| {
                 let [u, v] = [0, 1].map(|k| {
                     let along = ([x, y][k] - quad.rect[0][k]) / (quad.rect[1][k] - quad.rect[0][k]);
                     let uv = quad.uv[0][k] + along * (quad.uv[1][k] - quad.uv[0][k]);
                     (uv - SOLID[0][k]) * [ATLAS.width, ATLAS.height][k] as f32
                 });
-                contains(&quad.rect, [x, y]) && u.hypot(v) < 24.0
+                0.5 + 0.5 * (1.0 - u.hypot(v) / 24.0) / FALL
             };
-            let ink = pen.level.ink.iter().rfind(inked);
-            let shown = ink.or(pen.level.solid.iter().rfind(|quad| contains(&quad.rect, [x, y])));
+            let on =
+                |quads: &[Quad]| quads.iter().filter(|quad| contains(&quad.rect, [x, y])).copied().collect::<Vec<_>>();
+            let ink = on(&pen.level.ink).into_iter().rfind(|quad| field(quad) > 0.5);
+            let ink = ink.map(|quad| if field(&quad) * 255.0 < quad.inner[3].into() { quad.color } else { quad.inner });
+            let shown = ink.or(on(&pen.level.solid).last().map(|quad| quad.color));
             let edge = border.map_or(0.0, |_| BORDER);
             let expected = match inside {
                 _ if inside < 0.0 => None,
                 _ if inside < edge => border,
                 _ => Some(Role::Accent),
             };
-            let on_an_edge = inside.abs() < 0.01 || (inside - edge).abs() < 0.01;
-            let shown = shown.map(|quad| quad.color);
-            assert!(on_an_edge || shown == expected.map(Role::color), "{x} {y} of {rect:?}: {inside} {shown:?}");
+            let on_an_edge = inside.abs() < 0.01 || (inside - edge).abs() < 0.05;
+            let [shown, expected] = [shown, expected.map(Role::color)].map(|color| color.map(|[rgb @ .., _]| rgb));
+            assert!(on_an_edge || shown == expected, "{x} {y} of {rect:?}: {inside} {shown:?}");
         }
     }
 }
@@ -415,8 +418,7 @@ fn a_scroll_starts_at_its_top() {
 /// A quad is cut to its clip, its rectangle of the atlas with it.
 #[test]
 fn a_clipped_quad_keeps_its_shape() {
-    let quad =
-        Quad { rect: [[0.0, 0.0], [10.0, 20.0]], slant: [0.0; 2], uv: [[0.5, 0.0], [1.0, 1.0]], color: [255; 4] };
+    let quad = Quad::new([[0.0, 0.0], [10.0, 20.0]], [[0.5, 0.0], [1.0, 1.0]], [255; 4]);
     let cut = clipped(quad, [[5.0, -5.0], [100.0, 15.0]]).unwrap();
     assert_eq!(cut.rect, [[5.0, 0.0], [10.0, 15.0]]);
     assert_eq!(cut.uv, [[0.75, 0.0], [1.0, 0.75]]);
@@ -566,7 +568,7 @@ fn the_quads_are_capped() {
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 6 && shown == fills, "{shown} {fills}");
     let shaded = level(&view).ink.iter().filter(|quad| is_soft(quad)).count();
-    assert_eq!(all(&view).len(), SURFACE + shaded + shown * (RIM + PILL + label.len()));
+    assert_eq!(all(&view).len(), SURFACE + shaded + shown * (RIMMED + label.len()));
     let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();

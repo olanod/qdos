@@ -160,7 +160,7 @@ fn the_world_apart_shows_as_in_one_frame() {
     let mut shown = at_rest().0;
     let veil = |left, color| {
         let rect = [[left, 0.0], [left + 200.0, 400.0]];
-        panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color }
+        panels::Quad::new(rect, panels::SOLID, color)
     };
     let veils = [veil(-500.0, [0, 0, 0, 90]), veil(-300.0, [255, 255, 255, 170])];
     let veils = Level { ink: placed(0, &veils), ..Level::default() };
