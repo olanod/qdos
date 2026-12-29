@@ -167,7 +167,8 @@ pub enum Update {
     /// Glasses (`glasses::Event::Added`), and a usbfs file of their USB device that
     /// holds the model's interfaces; what it may do is in `qdos-system`'s
     /// `app::glasses::open`. The interfaces are released, and the file may claim
-    /// none, before the glasses' `Removed` comes.
+    /// none, before the glasses' `Removed` comes. If the kernel resets the device, as at
+    /// the end of a deep sleep, the file loses them, and the same glasses come again with another.
     Glasses {
         info: glasses::GlassesInfo,
         #[serde(with = "conduits::fd")]

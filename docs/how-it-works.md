@@ -227,6 +227,9 @@ the head.
   background shows, take the glasses off and put them on again. Apps go on meanwhile, but none can have anything said.
   A monitor that shows in place of the glasses is drawn on. If the shell starts anew while the glasses are off, it
   doesn't know that: it draws and listens until they say so the next time.
+- **After a deep sleep** the kernel resets the glasses' USB device, as it may when their port fails too. The
+  system then hands them to the shell anew. The view goes on from where the head was, or, if that was more than 3 s
+  ago, ahead is where the head faces then. The shell draws at once, even if the glasses were off before.
 
 How the glasses are read is in [support/glasses](../support/glasses/src/lib.rs), and how a display is
 found and set up in [shell/src/main.rs](../shell/src/main.rs).
