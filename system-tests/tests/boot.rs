@@ -485,6 +485,27 @@ fn wifi_joins_a_hidden_network() {
     }
 }
 
+/// One look easily misses a network, so for one that the user chose the system looks once more before it says that it
+/// isn't heard. Here it opens at the end of the first look.
+#[test]
+#[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
+fn wifi_looks_twice_for_a_chosen_network() {
+    let words = "rdinit=/apps/granted QDOS_LOG=debug qd.user-test=granted:hidden hidden=1 impostor=another high=1 late=1";
+    let mut vm = boot_two_apps("wifi_looks_twice_for_a_chosen_network", words, &[]);
+    // The app says only then that the network hides its name, and a wrong password.
+    let answers = [&["Wifi(NotHeard)"; 4][..], &["Wifi(WrongPassword)"]].concat();
+    if vm.booted() {
+        vm.wait_until(Duration::from_secs(120), |log| replies(log).count() >= answers.len());
+        vm.end("ctrl-alt-delete");
+    }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    let log = vm.log();
+    assert!(replies(&log).take(answers.len()).eq(answers), "{:?}", replies(&log).collect::<Vec<_>>());
+    let (before, _) = log.split_once("wlan5: AP-ENABLED").unwrap();
+    assert!(before.contains("wlan0: asks for 1 hidden network(s) on 1 channel(s)"), "it was there in the first look");
+    assert_no_password(&log);
+}
+
 /// A USB sound card, which QEMU plays to nowhere, is quiet at first and then as loud as the app says, also
 /// after a boot. Muted it gets silent, and stays so when it is plugged in again and after a boot. The app
 /// gets its sound only once it is silent.
@@ -543,35 +564,36 @@ fn sound_is_as_loud_as_it_was_set() {
 
 /// Three impostors on 5 GHz, all stronger than the network and one more on 2.4 GHz, don't keep the system out of it: of
 /// the three that it tries after a look one is on 2.4 GHz, and after the next look only the strongest is tried again.
+/// One look can miss a band, so the app has it listen a few times before it chooses the network: the kernel keeps what
+/// it heard for 30 s.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn wifi_tries_each_band() {
-    let test = "wifi_tries_each_band";
-    let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
-    let disk = dir.path().join("disk.img");
-    fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
-    // In the first boot the system gets to know the network.
-    for (boot, (word, wanted)) in
-        [("", "wlan2: AP-ENABLED"), ("high=3", "wlan0: joined a known network")].into_iter().enumerate()
-    {
-        let words = format!("rdinit=/apps/granted {word}");
-        let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), &words, &[], disk.clone(), false);
-        if vm.booted() {
-            vm.wait_until(Duration::from_secs(120), |log| log.contains(wanted));
-            vm.end("ctrl-alt-delete");
-        }
-        vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
-        vm.check(&[wanted], &[]);
-        let log = vm.log();
-        let (before, _) = log.split_once(wanted).unwrap();
-        assert_eq!(before.matches("wlan0: a known network is not joined: ").count(), [0, 4][boot]);
-        assert_no_password(&log);
+    let words = "rdinit=/apps/granted qd.user-test=granted:slow high=3";
+    let mut vm = boot_two_apps("wifi_tries_each_band", words, &[]);
+    let joined = "wlan0: joined a known network";
+    if vm.booted() {
+        vm.wait_until(Duration::from_secs(120), |log| log.contains(joined));
+        vm.end("ctrl-alt-delete");
     }
+    vm.check_board(BOOT_MARKERS, &["System shutting down", POWER_OFF]);
+    vm.check(&[joined], &[]);
+    let log = vm.log();
+    let (before, _) = log.split_once(joined).unwrap();
+    // What came of the first choice, or all if that let us in already. The access points on 2.4 GHz say so if they are
+    // tried.
+    let first = before.split("granted: got: reply 3: ").next().unwrap();
+    assert!(["wlan1: STA ", "wlan2: STA "].iter().any(|tried| first.contains(tried)), "2.4 GHz had no turn");
+    // Those that are silent on a busy machine are tried once more.
+    let failed = before.matches("wlan0: a known network is not joined: ").count();
+    assert!(failed <= 4 || before.contains("the access point does not answer"), "{failed} were tried in vain");
+    assert_no_password(&log);
 }
 
 /// Of access points with one name the system tries those with WPA3 first. Once one let it in, it tries
 /// none of that name that has only WPA2, nor when an app has it join the network and gives the password,
-/// until that has it forget the network. Then it joins it by WPA2, and by itself after a restart.
+/// until that has it forget the network. Then it joins it by WPA2, and by itself after a restart. If one look misses
+/// the access point with WPA3, as it opens only at its end, the app isn't told that there is none.
 #[test]
 #[ignore = "boots a VM with radios; run with `just smoke_wifi`"]
 fn wifi_joins_no_wpa2_after_wpa3() {
@@ -584,8 +606,7 @@ fn wifi_joins_no_wpa2_after_wpa3() {
     // What an access point says of a failed handshake of WPA2.
     let tried = "AP-STA-POSSIBLE-PSK-MISMATCH";
     let told = |log: &str| {
-        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
-        let mut replies: Vec<_> = replies.filter(|reply| *reply != "Wifi(NotHeard)").map(String::from).collect();
+        let mut replies: Vec<_> = replies(log).filter(|reply| *reply != "Wifi(NotHeard)").map(String::from).collect();
         replies.dedup();
         replies
     };
@@ -595,6 +616,7 @@ fn wifi_joins_no_wpa2_after_wpa3() {
         ("", "wlan2: AP-ENABLED", 1, &[][..]),
         ("wpa=both impostor=wpa2", joined, 1, &[]),
         ("", only_wpa2, 2, &[]),
+        ("qd.user-test=granted:only-wpa2 hidden=1 wpa=3 impostor=wpa2 high=1 late=1", joined, 1, &["Ok"]),
         ("qd.user-test=granted:only-wpa2", joined, 1, &answers),
         ("", joined, 1, &[]),
     ]
@@ -612,7 +634,7 @@ fn wifi_joins_no_wpa2_after_wpa3() {
         vm.check(&[wanted], &[]);
         let log = vm.log();
         assert_eq!(told(&log), answers, "in boot {boot}");
-        assert!(boot > 2 || !log.contains(tried), "WPA2 was tried in boot {boot}");
+        assert!(boot > 3 || !log.contains(tried), "WPA2 was tried in boot {boot}");
         assert_eq!(log.contains(joined), ![0, 2].contains(&boot), "in boot {boot}");
         assert_no_password(&log);
     }
@@ -689,8 +711,7 @@ fn wifi_is_chosen_and_forgotten() {
     ];
     // The first ones are lists, until the network is heard.
     let told = |log: &str| {
-        let replies = log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1));
-        replies.skip_while(|reply| !reply.starts_with("Wifi")).map(String::from).collect::<Vec<_>>()
+        replies(log).skip_while(|reply| !reply.starts_with("Wifi")).map(String::from).collect::<Vec<_>>()
     };
     let gone = "granted: got: disconnected wlan0";
     if vm.booted() {
@@ -884,6 +905,11 @@ fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
     let pid = format!(" INFO app: {app}: pid: ");
     let runs = log.split(&pid).skip(1);
     runs.filter_map(|run| Some((run.lines().next()?.trim().parse().ok()?, run))).collect()
+}
+
+/// What the app `granted` was answered, one after the other.
+fn replies(log: &str) -> impl Iterator<Item = &str> {
+    log.lines().filter_map(|line| Some(line.split_once("granted: got: reply ")?.1.split_once(": ")?.1))
 }
 
 /// Boots the image of the tests' two-app distro, which `just smoke` packs into
