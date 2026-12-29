@@ -53,7 +53,8 @@ pub enum Failure {
     /// The network is not heard, in two looks. It may hide its name, but wasn't said to be `hidden`; or it is, and
     /// has no password that we can join by.
     NotHeard,
-    /// It is secured in a way that we can't join yet, or not at all.
+    /// It is secured in a way that we can't join yet, or not at all: told after two looks, but after one if only our
+    /// radio can't do it.
     Unsupported,
     /// It was joined by WPA3 before, and is heard only with WPA2 now, in two looks. Somebody may pretend to be it, to
     /// get at its password; or its access point was changed. Only if the user says so, `Forget` it, and
