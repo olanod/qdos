@@ -131,7 +131,7 @@ its world ([world.rs](../support/s4-conduit/src/world.rs)).
 
 The panels come first. If frames take the GPU too long, the world gives way: it loses fine detail,
 where that makes room, and the shades, only then the sharpness of pictures and views in it, as the
-user may be reading there, and then thing by thing what is seen least. It gets all back once there
+user may be reading there, and then, where that makes room, thing by thing what is seen least. It gets all back once there
 is room, and what went while a panel was open as soon as that closes. What the user looks at
 stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world has limits too,
 but the most that they let through is more than the A7Z's GPU can draw smoothly.
