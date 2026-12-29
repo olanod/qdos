@@ -219,7 +219,7 @@ the head.
 - **In stereo** each eye has a picture of its own, 1920x1080 at 60 Hz. The A7Z needs our build of
   the display's driver for that, which its board profile names. If the glasses change to another
   mode, the shell sets theirs back, three times at most, and sets the display up afresh, so the picture is
-  gone for some seconds. All else goes on meanwhile. Each time stereo begins it stays dark for 1.4 s more: every other time these
+  gone for some seconds. All else goes on meanwhile. Each time stereo begins it stays dark for 1.5 s more: every other time these
   glasses show it broken at first, until our driver has seen that and started its stream again.
 - **Taken off,** the glasses turn their picture off. Then the shell rests: only the background stays, with nothing
   drawn anew, the microphone closes, and the field and the menu that were open are left.
@@ -309,8 +309,8 @@ From power to the picture there are four steps, here on the A7Z:
    distro names one. Once the glasses have changed to their stereo mode it sets the display up afresh for
    that and shows the rest. On another display the rest comes after 3 s, as glasses would be known by then.
 
-**Where the time goes:** about 31.8 s from the start of the first stage to the stereo picture, on an A7Z
-with a newly written card: two restarts in December 2026, and since then the 1.4 s that the
+**Where the time goes:** about 31.9 s from the start of the first stage to the stereo picture, on an A7Z
+with a newly written card: two restarts in December 2026, and since then the 1.5 s that the
 picture stays dark. The parts are rounded.
 
 | Until | Takes |
@@ -319,7 +319,7 @@ picture stays dark. The parts are rounded.
 | U-Boot has read the slot from the card and starts the kernel | 6.6 s |
 | the system has its drivers and starts the apps | 1.0 s |
 | the shell shows its first picture | 1.6 s |
-| the picture is in stereo | 5.8 s |
+| the picture is in stereo | 5.9 s |
 
 - **The kernel's command line** is the slot's text, then what the script adds, among others which slot it
   is, whether it is a trial, and which disk to mount. Where both name something the script's counts. That

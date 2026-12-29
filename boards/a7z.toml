@@ -77,12 +77,15 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 #
 # It also has a7z-dp-glasses-settle.patch, which is ours alone: these glasses show every other
 # stream since their start broken. In 3840x1080 the driver then sees that by their checksum of
-# the picture, and starts the stream again; the shell keeps the picture dark until then
-# (`CLEARS`). Drop that patch and `CLEARS` once a release does the like, or once the glasses
-# don't need it; the module goes once neither patch is needed.
+# the picture, and starts the stream again. With a7z-dp-blank.patch, ours too, the screen is
+# blank until the checksum says that the picture is right, or until 0.8 s after the stream was
+# started again, which mends it; then it is checked once more. It also goes black before a
+# stream ends, of which the glasses would keep the last picture, cut off. The shell waits as
+# long (`CLEARS`). Drop both patches and `CLEARS` once a release does the like, or once the
+# glasses don't need it; the module goes once no patch is needed.
 [module_file.sun60i_dp]
 file = "../target/a7z/sun60i_dp.ko"
-sha256 = "e7f6bea71150c9bca0ea7fa1e3881069a4e85d6a9760d64172ffefc724fa8a8c"
+sha256 = "31f39f08b26bf875003f241aeb39e60029b45069ca86b59d4bfbb4d7858ba402"
 recipe = "display_modules"
 
 # The A733's display engine can scale its first plane, and no other, by a scaler that the
@@ -92,9 +95,12 @@ recipe = "display_modules"
 # would scale it can ask first. It is packed in place of theirs until a release's mixer
 # scales that plane and gives it SCALING_FILTER; if one scales it without the property,
 # what asks for the property changes with the drop. DockSeed has no pull request for it.
+#
+# Don't drop this module before a7z-dp-blank.patch: sun60i_dp blanks the screen by a function of
+# this one, which the release's own hasn't room for in its table.
 [module_file.sun8i_mixer]
 file = "../target/a7z/sun8i-mixer.ko"
-sha256 = "656b034a1f1d8b903b81eaaee576ab54090d8d87ec8708de555e640a6ed4a932"
+sha256 = "56696bfb64c8e5a00811ddc64b586a12e1ca477f3aae542fe21509bcdda90155"
 recipe = "display_modules"
 
 # The Wi-Fi chip's driver, which mainline Linux hasn't: `just wifi_modules` tells its source.
