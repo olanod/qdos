@@ -23,6 +23,9 @@ const LAST: usize = 8;
 /// frames take their thread longer.
 const LATE: usize = 3;
 const WITHIN: Duration = Duration::from_secs(1);
+/// Before what one may be reading is soft, so many times as many have to come late, in as many times as long: mostly
+/// it is over by then.
+const PATIENT: usize = 2;
 /// A frame is late if it shows so long after the last: a sixtieth of a second, and half of one.
 const APART: Duration = Duration::from_millis(25);
 /// It isn't the world that made it late if the GPU took no longer than this for it.
@@ -123,7 +126,7 @@ impl Watch {
             last: VecDeque::with_capacity(LAST),
             first: true,
             shown: None,
-            late: VecDeque::with_capacity(LATE),
+            late: VecDeque::with_capacity(PATIENT * LATE),
             before: None,
             taken: None,
             back: Vec::new(),
@@ -203,17 +206,17 @@ impl Watch {
         let steps = gives.steps.iter().copied().filter(|step| self.left.iter().all(|left| left.step != *step));
         // Of the things first what came back too soon.
         let next = steps.min_by_key(|step| step.is_thing().then(|| self.back.iter().all(|left| left.step != *step)));
-        let bound = if next == Some(Step::Sharp) { BOUND + READS } else { BOUND };
+        let (bound, times) = if next == Some(Step::Sharp) { (BOUND + READS, PATIENT) } else { (BOUND, 1) };
         // The newest too, as the others may be of another world.
         let over = longest.len() == OVER && longest.iter().chain(self.last.back()).all(|&took| took > bound);
         let is_late = apart > Some(APART) && took > Some(LIGHT);
         if is_late {
             self.late.push_back(now);
         }
-        while self.late.front().is_some_and(|&first| now.saturating_sub(first) > WITHIN) {
+        while self.late.front().is_some_and(|&first| now.saturating_sub(first) > times as u32 * WITHIN) {
             self.late.pop_front();
         }
-        let too_much = over || is_late && self.late.len() >= LATE;
+        let too_much = over || is_late && self.late.len() >= times * LATE;
         let mean = longest.iter().sum::<Duration>() / longest.len().max(1) as u32;
         if (too_much || self.last.len() == LAST)
             && let Some(before) = self.before.take()
@@ -390,6 +393,32 @@ mod tests {
         assert!(steps == 2 && first.is_some_and(|first| (900..1100).contains(&first)), "{steps}, {first:?}");
         assert_eq!(goes(20, [9.9; 3]), (0, None));
         assert_eq!(goes(40, [11.7; 3]), (0, None));
+    }
+
+    /// Frames as in two minutes on the A733, by the seconds of its log at which some took too long or came late: what one
+    /// reads stays sharp. A step that makes no room, as the detail of a few plants, went and came back each time.
+    #[test]
+    fn short_loads_leave_what_one_reads_sharp() {
+        // In one second three frames come late, and in another a third of them take too long.
+        let (late, long) = ([5, 133], [15, 30, 90]);
+        let changes = |steps: &[Step]| {
+            let (mut watch, mut now, mut steps_taken) = (Watch::new(), Duration::from_secs(1000), 0);
+            let gives = Gives { steps: steps.to_vec(), ..Gives::default() };
+            for nth in 0..140 * 60 {
+                let (second, frame) = (nth / 60, nth % 60);
+                let is_late = late.contains(&second) && [0, 20, 40].contains(&frame);
+                now += if is_late { 2 * FRAME } else { FRAME };
+                let took = match long.contains(&second) {
+                    true if frame < 20 => 13.9,
+                    false if !late.contains(&second) => 11.9 + 0.5 * (nth as f32 / 7.0).sin(),
+                    _ => 12.8,
+                };
+                steps_taken +=
+                    usize::from(watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives).is_some());
+            }
+            steps_taken
+        };
+        assert_eq!([changes(&[Step::Sharp]), changes(&[Step::Detail, Step::Sharp])], [0, 10]);
     }
 
     /// Where frames come late though the GPU takes less than there must be room for, it goes up into that seldom: into
