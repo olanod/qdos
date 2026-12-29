@@ -521,9 +521,9 @@ fn empty(dir: &Path) -> Result<()> {
 /// Packs the board's packages: an Alpine package whole, but for the kernel modules
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one or a
 /// tarball only what the image is made of. Two that give the same file of `out_dir`
-/// are an error. A module the board has a file for is packed from that file instead,
-/// and its extra modules are packed with the package's: all must be built for the same
-/// kernel, that is, have the `vermagic` of the package's modules. The postmarketOS packages
+/// are an error. A module the board has a file for is packed from that file instead, as
+/// is its kernel, and its extra modules are packed with the package's: all must be built
+/// for the same kernel, that is, have the `vermagic` of the package's modules. The postmarketOS packages
 /// go to `out_dir` whole. Then the board's files.
 fn pack_packages(
     board: &Board,
@@ -543,6 +543,8 @@ fn pack_packages(
         false => Err(io::Error::other(format!("{}: two packages give it", path.display()))),
     };
     // Each read and checked against its pin before any package is fetched.
+    let kernel = board.boot.as_ref().and_then(|b| Some((Path::new(&*b.kernel), b.kernel_file.as_ref()?)));
+    let kernel = kernel.map(|(name, file)| file.read().map(|built| (name, file, built))).transpose()?;
     let module_files = board.module_files.iter().map(|(name, m)| m.read().map(|ko| (&**name, (m, ko))));
     let mut module_files = module_files.collect::<io::Result<HashMap<_, _>>>()?;
     let extra = board.extra_modules.iter().map(|(name, m)| m.read().map(|ko| (&**name, ko)));
@@ -571,6 +573,9 @@ fn pack_packages(
                     let mut ko = modules::unpack(&path, file)?;
                     // Once: any module of the package has its `vermagic`.
                     if stored.is_empty() {
+                        if let Some((_, file, built)) = &kernel {
+                            modules::loaded_by(built, &ko).map_err(|e| wrong_kernel(file, &e))?;
+                        }
                         for (name, m) in &board.extra_modules {
                             for_this_kernel(m, &extra[&**name], &ko)?;
                         }
@@ -584,7 +589,10 @@ fn pack_packages(
                 }
                 (apk::Entry::File(mut file), _) if let Some(boot_output) = boot_output => {
                     boot_file(&boot_output)?;
-                    copy_into(out_dir, &boot_output, 0o644, &mut file)?;
+                    match &kernel {
+                        Some((name, _, built)) if boot_output == *name => copy_into(out_dir, &boot_output, 0o644, &mut &built[..])?,
+                        _ => copy_into(out_dir, &boot_output, 0o644, &mut file)?,
+                    }
                     report(Update::BootFile(boot_output))
                 }
                 (_, _) if !whole => report(Update::Ignored(path)),
@@ -648,10 +656,12 @@ fn pack_packages(
 
 /// Fails unless `built`, the contents of `file`, is for the kernel that `ko` is a module of.
 fn for_this_kernel(file: &BuiltFile, built: &[u8], ko: &[u8]) -> io::Result<()> {
-    modules::same_vermagic(built, ko).map_err(|e| {
-        let (file, recipe) = (file.file.display(), &file.recipe);
-        io::Error::other(format!("{file}: {e}; rebuild it with `just {recipe}` for the profile's kernel"))
-    })
+    modules::same_vermagic(built, ko).map_err(|e| wrong_kernel(file, &e))
+}
+
+fn wrong_kernel(file: &BuiltFile, why: &str) -> io::Error {
+    let (file, recipe) = (file.file.display(), &file.recipe);
+    io::Error::other(format!("{file}: {why}; rebuild it with `just {recipe}` for the profile's kernel"))
 }
 
 /// Copies the board's `bootloader` file, if it names one, to `out_dir`.
@@ -1199,6 +1209,32 @@ mod tests {
         assert_eq!(pack("pack", &twice, &served).err().unwrap().to_string(), "Image: two packages give it");
         let order = profile(&format!("[[file]]\n{}path = \"lib/modules/order\"\n", pin("fw.bin", &firmware)));
         assert_eq!(pack("pack", &order, &served).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
+    }
+
+    /// A kernel file goes in place of the package's kernel, if the package's modules load in it.
+    #[test]
+    fn a_kernel_file_takes_the_place_of_the_packages_kernel() {
+        use crate::{
+            lock::testing::{Files, PINNED},
+            modules::testing::module,
+        };
+        let tarball = kernel_tarball(&module(&[(".modinfo", b"\0vermagic=1.0-k SMP\0")]));
+        let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone())]);
+        let file = scratch("kernel-file").join("Image");
+        let pack = |built: &[u8]| {
+            fs::write(&file, built).unwrap();
+            let mut board = board(&format!("[[tarball]]\n{}", pin("k.tar.gz", &tarball)));
+            let sha256 = apk::sha256_hex(built).try_into().unwrap();
+            board.boot.as_mut().unwrap().kernel_file = Some(BuiltFile { file: file.clone(), sha256, recipe: "kernel".into() });
+            pack("pack-kernel", &board, &served)
+        };
+        let ours = b"ours\x001.0-k SMP\0";
+        assert_eq!(pack(ours).unwrap().1, ours);
+        let error = format!(
+            "{}: it hasn't the vermagic of the package's modules, \"1.0-k SMP\"; rebuild it with `just kernel` for the profile's kernel",
+            file.display()
+        );
+        assert_eq!(pack(b"1.0-j SMP\0").err().unwrap().to_string(), error);
     }
 
     /// A module file goes in place of the package's module, and an extra module with them, if
