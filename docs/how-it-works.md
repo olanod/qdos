@@ -221,8 +221,8 @@ the head.
   mode, the shell sets theirs back, three times at most, and sets the display up afresh, so the picture is
   gone for some seconds. All else goes on meanwhile. Each time stereo begins it stays dark for 1.4 s more: every other time these
   glasses show it broken at first, until our driver has seen that and started its stream again.
-- **Taken off,** the glasses turn their picture off, and the top button does so too. Then the shell rests: only the
-  background stays, with nothing drawn anew, the microphone closes, and the field and the menu that were open are left.
+- **Taken off,** the glasses turn their picture off. Then the shell rests: only the background stays, with nothing
+  drawn anew, the microphone closes, and the field and the menu that were open are left.
   Once the picture is on again all is where it was, but a field listens only once it is picked anew. If only the
   background shows, take the glasses off and put them on again. Apps go on meanwhile, but none can have anything said.
   A monitor that shows in place of the glasses is drawn on. If the shell starts anew while the glasses are off, it
