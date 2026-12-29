@@ -741,7 +741,7 @@ enum Test {
     Hidden,
     /// Joins one that had WPA3 before, and has only WPA2 now.
     OnlyWpa2,
-    /// Joins one whose access point is slow to answer.
+    /// Joins one once its access points had the time to open, until it is in.
     Slow,
     /// Makes a card louder, and one that isn't there, and mutes all.
     Loudness,
