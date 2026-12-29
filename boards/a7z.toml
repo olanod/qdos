@@ -57,12 +57,11 @@ modules = [
 #
 # With every new release, set its commit and revision in the justfile (`a7z_commit`), and
 # there in `wifi_modules` the address and the hash of its headers. Then run that and
-# `display_modules`, which build the modules below, and pin what they print.
+# `a7z_kernel`, which build the kernel and the modules below, and pin what they print.
 #
-# Once a release does what one of the display's modules is for, drop that one: its table
-# here, its patch, and its name in the recipe's two lists; with the second, the recipe goes
-# too. A patch that no longer applies stops the recipe: make its change by hand in the
-# release's source, as the patch's own words say.
+# Once a release does what one of the modules is for, drop that one: its table here, its
+# patch, and its name in the recipe's two lists. A patch that no longer applies stops the
+# recipe: make its change by hand in the release's source, as the patch's own words say.
 [[tarball]]
 url = "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1.tar.gz"
 size = 119765093
@@ -71,7 +70,7 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # The release's DisplayPort module caps the pixel clock at 154 MHz, a tested value,
 # not a limit of the hardware. On the A7Z, at 300 MHz, it drove XREAL Air 2 Pro
 # glasses at 3840x1080 and 60 Hz (297 MHz), the link steady for minutes. So this
-# module, which `just display_modules` builds from DockSeed's source of the release with
+# module, which `just a7z_kernel` builds from DockSeed's source of the release with
 # a7z-dp-pixel-clock.patch, is packed in place of theirs until a release carries
 # their pull request for it, https://github.com/DockSeed/a7s-linux-mainline/pull/2.
 #
@@ -85,8 +84,8 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # glasses don't need it; the module goes once no patch is needed.
 [module_file.sun60i_dp]
 file = "../target/a7z/sun60i_dp.ko"
-sha256 = "31f39f08b26bf875003f241aeb39e60029b45069ca86b59d4bfbb4d7858ba402"
-recipe = "display_modules"
+sha256 = "31a6deb1af95824d5df56cfe48001f18f6ff081e61db65c11a4db04e15ec3c36"
+recipe = "a7z_kernel"
 
 # The A733's display engine can scale its first plane, and no other, by a scaler that the
 # release's mixer module takes for another kind: the plane then shows black, and a test
@@ -100,17 +99,32 @@ recipe = "display_modules"
 # this one, which the release's own hasn't room for in its table.
 [module_file.sun8i_mixer]
 file = "../target/a7z/sun8i-mixer.ko"
-sha256 = "56696bfb64c8e5a00811ddc64b586a12e1ca477f3aae542fe21509bcdda90155"
-recipe = "display_modules"
+sha256 = "c15f769ab938e5932f040f8d657e9f460ed199cc59a7dca08abf883ed062ee98"
+recipe = "a7z_kernel"
+
+# Three modules that come back from a deep sleep, each with the one of the patches of `kernel_file`
+# below that is for it: the glasses' two PHYs, and the watchdog, which stops for the sleep.
+[module_file.phy_sun60i_a733_combophy]
+file = "../target/a7z/phy-sun60i-a733-combophy.ko"
+sha256 = "85b2584f954f0a893068d15ebf767269385dead226d0d0c1afc60236d14136f8"
+recipe = "a7z_kernel"
+[module_file.phy_sun60i_a733_dp_aux]
+file = "../target/a7z/phy-sun60i-a733-dp-aux.ko"
+sha256 = "54e017f158234f37365b4b13918f38055e2579f2297060c279c177b668dffe76"
+recipe = "a7z_kernel"
+[module_file.sunxi_wdt]
+file = "../target/a7z/sunxi_wdt.ko"
+sha256 = "b39e9d9680262a76a34f132bc1aced4ad0cf08e6f6716d27fb257a0a8c31cf9e"
+recipe = "a7z_kernel"
 
 # The Wi-Fi chip's driver, which mainline Linux hasn't: `just wifi_modules` tells its source.
 [extra_module.aic_load_fw]
 file = "../target/a7z/aic_load_fw.ko"
-sha256 = "b4bb202e91eac0d37762d7bc1ef1abedc2d60e9dff4729ee419b0769d5896070"
+sha256 = "c98bfc71318c893d19701bdb3869d5079032680a5197b60beb06307f6136a5e6"
 recipe = "wifi_modules"
 [extra_module.aic8800_fdrv]
 file = "../target/a7z/aic8800_fdrv.ko"
-sha256 = "6888051a92ac52f3adea886abd1917f1cf5b716f20bb6a87eec570ec1630c699"
+sha256 = "714e89df4e6e37eb24787ccf7b8db8b6b9b48b9d62860b5323fffbc92bcefed2"
 recipe = "wifi_modules"
 
 # Mesa checks in every fragment shader whether the pixel is discarded, also where
@@ -146,6 +160,12 @@ path = "lib/firmware/powervr/LICENSE.powervr"
 [boot]
 image = "qdos-a7z.img"
 kernel = "Image"
+# The release's kernel built by us, for a deep sleep: with a7z-kernel.config, and with the
+# a7z-sleep-*.patch, as the chip comes back from one with most registers of its main domain empty.
+# And with a7z-usb-incr16.patch, without which the Wi-Fi chip can be lost under load.
+# The release leaves the deep sleep out, as the A7S resets in it. Its modules load in this kernel.
+# This goes once a release has the setting and the patches.
+kernel_file = { file = "../target/a7z/Image", sha256 = "83bc695774520ba15ad42ed696db921159f979c6a2440e675870b84d14143700", recipe = "a7z_kernel" }
 # U-Boot reads the card at 11 MB/s, and unpacks the kernel in 0.6 s.
 compressed_kernel = true
 # a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
