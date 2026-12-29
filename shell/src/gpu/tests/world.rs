@@ -77,6 +77,13 @@ fn a_cube() -> Thing {
     Thing { node: 0, nth: 0, model: Arc::new(model), groups: vec![Arc::new(group)], pose, in_sky: false }
 }
 
+/// The same of so many triangles that leaving them out makes room.
+fn a_heavy_cube() -> Thing {
+    let cube = a_cube();
+    let group = Group { triangles: cube.groups[0].triangles.repeat(400), ..Group::clone(&cube.groups[0]) };
+    Thing { groups: vec![Arc::new(group)], ..cube }
+}
+
 /// The first world that `backdrop` makes, for `things`.
 fn made(backdrop: &mut Backdrop, things: &Things) -> Arc<World> {
     loop {
@@ -160,7 +167,7 @@ fn the_world_apart_shows_as_in_one_frame() {
     let mut shown = at_rest().0;
     let veil = |left, color| {
         let rect = [[left, 0.0], [left + 200.0, 400.0]];
-        panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color }
+        panels::Quad::new(rect, panels::SOLID, color)
     };
     let veils = [veil(-500.0, [0, 0, 0, 90]), veil(-300.0, [255, 255, 255, 170])];
     let veils = Level { ink: placed(0, &veils), ..Level::default() };
@@ -366,7 +373,7 @@ fn a_view_goes_with_its_screen() {
     let small = a_view(&model, &groups);
     let pose = Pose { at: [0.0, -1.0, -2.3], ..Pose::IDENTITY };
     let on = |model| Thing { node: 0, nth: 0, model: Arc::new(model), groups: groups.to_vec(), pose, in_sky: false };
-    let all = || [on(board().0), Thing { node: 1, nth: 1, ..a_cube() }];
+    let all = || [on(board().0), Thing { node: 1, nth: 1, ..a_heavy_cube() }];
     let (mut with, without) = (Things::new(true, all()), Things::new(true, all()));
     with.small = Some(small.clone());
     let mut backdrop = Backdrop::begin(&gpu, &with);
@@ -460,9 +467,9 @@ fn stays_and_is_pressed(card: &OwnedFd, gpu: &Gpu, model: Model, groups: Vec<Arc
         Thing { node: 0, nth: 0, model: Arc::new(model), groups, pose: pose([0.0, -1.0, -3.6], 1.0), in_sky: false };
     let (mut both, group) = cube(Material::Glows, Detail::High);
     both.groups.push(Placed { detail: Detail::Low, ..both.groups[0] });
-    // So many triangles that leaving them out makes room.
-    let many = Group { triangles: group.triangles.repeat(400), ..group.clone() };
-    let (both, groups) = (Arc::new(both), [many, group].map(Arc::new).to_vec());
+    // So many triangles that leaving them out makes room, in either detail.
+    let groups = [800, 400].map(|times| Group { triangles: group.triangles.repeat(times), ..group.clone() });
+    let (both, groups) = (Arc::new(both), groups.map(Arc::new).to_vec());
     let of_both = |node: u64, at, size| {
         let groups = groups.clone();
         Thing { node, nth: node as usize, model: both.clone(), groups, pose: pose(at, size), in_sky: false }
@@ -873,7 +880,7 @@ fn a_world_gives_way_to_the_panels() {
     let (card, gpu) = open();
     // Behind the cube, and seen under it.
     let pose = Pose { at: [-1.6, -1.15, -3.0], scale: [0.3; 3], ..Pose::IDENTITY };
-    let behind = Thing { node: 1, nth: 1, pose, ..a_cube() };
+    let behind = Thing { node: 1, nth: 1, pose, ..a_heavy_cube() };
     let [world, near, bare] =
         [vec![a_cube(), behind], vec![a_cube()], vec![]].map(|things| begun(&card, &gpu, &Things::new(true, things)));
     let nothing = Panels::default();

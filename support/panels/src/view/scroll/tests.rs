@@ -974,8 +974,8 @@ fn the_user_is_at_the_scrolls_they_look_at_or_go_in() {
     assert_eq!(scrolled(Some(dialog.into())), [false; 3]);
 }
 
-/// A pill at a side is all ink, which alone fades: first its shade, its ring if it has the focus,
-/// and its border, then all of its fill, and its icon.
+/// A pill at a side is all ink, which alone fades: first its shade, and its ring if it has the focus,
+/// then all of its border and its fill, and its icon.
 #[test]
 fn a_pill_is_ink_alone() {
     let (layout, mut kept, view) = shown(view::column().child(strip()));
@@ -984,13 +984,15 @@ fn a_pill_is_ink_alone() {
         kept.focus_on(focused.then_some(target));
         let view = layout.draw(&mut kept);
         let level = level(&view);
-        let [Pill { ink, rim, rect, .. }] = &level.pills[..] else { panic!("{:?}", level.pills) };
+        let [Pill { ink, around, rect, .. }] = &level.pills[..] else { panic!("{:?}", level.pills) };
         assert!(!level.solid.iter().any(|quad| intersect(quad.rect, *rect) == quad.rect));
-        let (around, rest) = level.ink[ink.clone()].split_at(*rim);
+        let (around, rest) = level.ink[ink.clone()].split_at(*around);
         let (icon, fill) = rest.split_last().unwrap();
         let is = |role: Role| move |quad: &Quad| quad.color == role.color();
-        assert!(around.iter().any(is(Role::Muted)) && !around.iter().any(is(Role::Raised)));
+        assert!(!around.is_empty() && !around.iter().any(is(Role::Muted)) && !around.iter().any(is(Role::Raised)));
         assert_eq!(around.iter().any(is(Role::Focus)), focused);
-        assert!(!fill.is_empty() && fill.iter().all(is(Role::Raised)) && icon.uv == Icon::ChevronRight.uv());
+        let filled = |quad: &Quad| quad.inner[..3] == Role::Raised.color()[..3];
+        assert!(fill.iter().any(filled) && fill.iter().all(|quad| is(Role::Muted)(quad) || filled(quad)));
+        assert!(fill.iter().any(is(Role::Muted)) && icon.uv == Icon::ChevronRight.uv());
     }
 }

@@ -74,6 +74,8 @@ pub struct Kept {
     pub(crate) held: Option<Held>,
     /// Whether nothing stands out of its level.
     pub(crate) flat: bool,
+    /// Whether what does has no shade.
+    pub(crate) unshaded: bool,
     /// Whether the focus does not show.
     pub(crate) hides_focus: bool,
     /// Whether it has its ring only once a key moves it ([`Kept::points`]).
@@ -269,6 +271,12 @@ impl Kept {
     /// shell draws over it.
     pub fn flatten(&mut self, flat: bool) {
         self.redraw |= mem::replace(&mut self.flat, flat) != flat;
+    }
+
+    /// Has what stands out of the view drawn without its shade, which costs the GPU more than it shows where there is much
+    /// of that.
+    pub fn leave_out_shades(&mut self) {
+        self.redraw |= !mem::replace(&mut self.unshaded, true);
     }
 
     /// Has the view drawn without its focus, if it `hides`, which stays where it is: as while the keys are for

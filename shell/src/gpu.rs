@@ -361,6 +361,7 @@ impl Gpu {
                         (float3, mem::offset_of!(Vertex, at)),
                         (vk::Format::R32G32_SFLOAT, mem::offset_of!(Vertex, uv)),
                         (rgba, mem::offset_of!(Vertex, color)),
+                        (rgba, mem::offset_of!(Vertex, inner)),
                     ],
                 }],
                 closed: false,
@@ -1680,7 +1681,7 @@ mod tests {
         let mut panels = Panels::default();
         for (panel, [r, g, b]) in PLAIN.into_iter().enumerate() {
             let color = [r, g, b, 255];
-            let ground = panels::Quad { rect: [[0.0; 2], side], slant: [0.0; 2], uv: panels::SOLID, color };
+            let ground = panels::Quad::new([[0.0; 2], side], panels::SOLID, color);
             let word: Vec<_> = panels::quads("qdos", 48.0, [48.0; 2], [0, 0, 0, 255]).collect();
             let ink = if panel == 0 { placed(panel, &word) } else { Vec::new() };
             let levels = [Level { solid: placed(panel, &[ground]), ink, ..Level::default() }].into();
@@ -1872,7 +1873,7 @@ mod tests {
         assert!(text.clone().map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
         // A second level, over that text: its solid quad hides it, though the
         // text is blended, and its own ink shows over that.
-        let quad = |rect, uv, role: Role| panels::Quad { rect, slant: [0.0; 2], uv, color: role.color() };
+        let quad = |rect, uv, role: Role| panels::Quad::new(rect, uv, role.color());
         let quads = |rect, uv, role| placed(0, &[quad(rect, uv, role)]);
         let solid = quads([[-60.0, -60.0], [600.0, 300.0]], panels::SOLID, Role::Accent);
         let ink = quads([[300.0, 100.0], [400.0, 200.0]], panels::SOLID, Role::Danger);
@@ -1933,7 +1934,7 @@ mod tests {
         shown[0] = Some(view.clone());
         draw(Quat::IDENTITY, &shown, &[]);
         assert_eq!(faces(at_rest).len(), 3);
-        let corners = placed(0, &[panels::Quad { rect, slant: [0.0; 2], uv: panels::SOLID, color: [0; 4] }]);
+        let corners = placed(0, &[panels::Quad::new(rect, panels::SOLID, [0; 4])]);
         let ([from_x, from_y], [to_x, to_y]) = (screen(corners[5].at), screen(corners[1].at));
         let blue = (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).filter(|&(x, y)| {
             let [r, _, b] = pixel(x, y);

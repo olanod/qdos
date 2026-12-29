@@ -29,25 +29,28 @@ struct Vertex {
     @location(0) at: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    // The colour further in, and from how much of the field on.
+    @location(3) inner: vec4<f32>,
 }
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) inner: vec4<f32>,
 }
 
 @vertex
 fn vs_main(vertex: Vertex) -> Corner {
-    return Corner(told.clip * vec4(vertex.at, 1.0), vertex.uv, vertex.color);
+    return Corner(told.clip * vec4(vertex.at, 1.0), vertex.uv, vertex.color, vertex.inner);
 }
 
 @fragment
 fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
-    return inked(corner.uv, corner.color);
+    return inked(corner.uv, corner.color, corner.inner);
 }
 
-fn inked(uv: vec2<f32>, color: vec4<f32>) -> vec4<f32> {
+fn inked(uv: vec2<f32>, color: vec4<f32>, inner: vec4<f32>) -> vec4<f32> {
     // The edge fades over about a pixel: over half as much of the field as a pixel
     // spans, on either side of it, so that a stem of text two pixels wide is solid;
     // never over none, where the field is flat.
@@ -56,8 +59,10 @@ fn inked(uv: vec2<f32>, color: vec4<f32>) -> vec4<f32> {
     // What is strong has it a texel further out, of the 12 from none of the field to all of it.
     let edge = select(0.5, 0.5 - 1.0 / 12.0, uv.y < 0.0);
     let inside = smoothstep(edge - half_pixel, edge + half_pixel, field);
+    // Where the inner colour begins has such an edge too, that ends before the field does.
+    let within = smoothstep(inner.a - half_pixel, min(inner.a + half_pixel, 1.0), field);
     // What is soft has no edge: it is as see-through as the field says.
-    return vec4(color.rgb, color.a * select(inside, field, uv.x < 0.0));
+    return vec4(mix(color.rgb, inner.rgb, within), color.a * select(inside, field, uv.x < 0.0));
 }
 
 // An opaque quad, solid: its colour, as `fs_main` would blend it, all of it.
@@ -96,6 +101,7 @@ struct Behind {
     @location(2) through: vec2<f32>,
     // How far within a solid quad it is, from its left and top, and from its right and bottom.
     @location(3) within: vec4<f32>,
+    @location(4) inner: vec4<f32>,
 }
 
 @vertex
@@ -112,12 +118,13 @@ fn vs_screen(vertex: Vertex, @builtin(vertex_index) index: u32) -> Behind {
     let position = vec4(at.xy, 1e-6 * at.w, at.w);
     // It comes out of the colour of its ground.
     let color = vec4(mix(told.ground.rgb, vertex.color.rgb, told.shows), vertex.color.a);
-    return Behind(position, vertex.uv, color, through, within);
+    let inner = vec4(mix(told.ground.rgb, vertex.inner.rgb, told.shows), vertex.inner.a);
+    return Behind(position, vertex.uv, color, through, within, inner);
 }
 
 @fragment
 fn fs_screen(behind: Behind) -> @location(0) vec4<f32> {
-    let ink = inked(behind.uv, behind.color);
+    let ink = inked(behind.uv, behind.color, behind.inner);
     let within = min(behind.within.xy, behind.within.zw);
     let pixels = clamp(within / max(fwidth(behind.within.xy), vec2(1e-6)) + 0.5, vec2(0.0), vec2(1.0));
     let alpha = select(ink.a, behind.color.a * pixels.x * pixels.y, behind.uv.x >= 2.0);

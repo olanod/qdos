@@ -573,11 +573,11 @@ impl Layout {
                         Way::Down => [[[left, top], [right, from]], [[left, from], [right, bottom]]],
                     };
                     pen.fades(fades, within.ground, way == Way::Down)?;
-                    pen.mark(Quad { rect: full, slant: [0.0; 2], uv: SOLID, color: pen.color(within.ground) })?;
+                    pen.mark(Quad::new(full, SOLID, pen.color(within.ground)))?;
                 }
                 let raised = pen.rise(raised::pill(rect, target, around, focused, kept), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused && kept.rings_focus())?;
-                pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
+                pen.mark(Quad::new(icon_at, icon.uv(), pen.color(role)))?;
                 pen.risen(raised);
                 Some(())
             };
@@ -588,10 +588,11 @@ impl Layout {
                 return None;
             }
             let ink = before.ink..pen.level.ink.len();
-            // The fill is the first of its colour: the shade, the focus's ring and the border are before it.
-            let filled = pen.level.ink.iter().skip(ink.start).position(|quad| quad.color == pen.color(fill));
+            // Its first quad is that of its edge: the shade and the focus's ring are before it.
+            let edge = pen.color(border.unwrap_or(fill));
+            let first = pen.level.ink.iter().skip(ink.start).position(|quad| quad.color == edge).unwrap_or_default();
             if scroll.across {
-                pen.level.pills.push(Pill { scroll: node, ink, rim: filled.unwrap_or_default(), rect });
+                pen.level.pills.push(Pill { scroll: node, ink, around: first, rect });
             }
             let shown = visible(intersect(hit, intersect(shows, around.seen)));
             pen.level.hits.extend(shown.map(|rect| (rect, Some(target))));
