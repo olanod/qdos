@@ -1792,6 +1792,39 @@ fn enter_waits_for_the_menu_to_be_laid_out() {
     }
 }
 
+/// It waits only in a field: on a button of a page that has changed it is dropped, as ever.
+#[test]
+fn enter_on_a_button_of_the_menu_does_not_wait() {
+    let names = Names { counts: true, ..Names::new(|text| text) };
+    let mut steps = Steps::new(names.clone());
+    steps.in_menu();
+    steps.keys(&[Key::Tab, Key::Char('a'), Key::Tab]);
+    steps.settle();
+    steps.keys(&[Key::Enter]);
+    steps.catch_up();
+    assert_eq!(names.got(), (vec!["a".into()], vec![]));
+}
+
+/// That of the keys on the screen waits too, and goes nowhere if the field is another then.
+#[test]
+fn enter_on_the_screen_waits_for_the_menu() {
+    for changes in [false, true] {
+        let names = Names { changes, counts: true, ..Names::new(|text| text) };
+        let mut steps = Steps::new(names.clone());
+        steps.in_menu();
+        // Its panel is of another size.
+        steps.lay_out();
+        steps.press(0);
+        for label in ["a", "Enter"] {
+            steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), label), steps.past_deaf());
+            steps.settle();
+        }
+        assert_eq!((names.got(), steps.viewer.held.len()), ((vec!["a".into()], vec![]), 1));
+        steps.catch_up();
+        assert_eq!(names.got().1.len(), usize::from(!changes));
+    }
+}
+
 /// Names in rows, each with a field for a message and a button that takes it away, all without ids of their own. The
 /// first goes as the user types anything.
 #[derive(Clone)]
