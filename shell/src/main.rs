@@ -84,10 +84,11 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// another connector may be connected, or this one unannounced. After as long with no picture what the user was in the
 /// midst of is forgotten.
 const AWAY: Duration = Duration::from_secs(15);
-/// How long the glasses show the background alone from the first frame of their stereo mode, which may come out
-/// broken: the display's driver then starts its stream again (`boards/a7z-dp-glasses-settle.patch`). On the board the
-/// picture was right 1.27 s after that frame at most, in the four starts measured. The background mustn't be black:
-/// the driver goes by the glasses' checksum of the picture, and that of a black one is zero as of a right one.
+/// How long the shell draws the background alone, and takes no press, from the first frame of the glasses' stereo mode.
+/// They may show that broken: the display's driver then starts its stream again, and keeps the screen blank until the
+/// picture is right (`boards/a7z-dp-glasses-settle.patch`, `a7z-dp-blank.patch`), 1.4 s after that frame on the board.
+/// The background mustn't be black: once the picture shows the driver looks once more, at the glasses' checksum of it,
+/// and that of a black one is zero as of a right one.
 const CLEARS: Duration = Duration::from_millis(1400);
 /// How long a display found in one picture shows the logo alone, as it may be the glasses': from its first frame, and
 /// again from when they are known, which was 1.9 s later on the board. Then it goes for their stereo mode, there within

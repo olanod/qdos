@@ -304,7 +304,7 @@ _a7z_make +args:
 # symbol the kernel lacks too would show only when the module loads.
 # Build the display's modules boards/a7z.toml takes in place of the release's: target/a7z/{sun60i_dp,sun8i-mixer}.ko.
 display_modules: _a7z_kernel
-    for patch in [a7z-dp-pixel-clock.patch a7z-dp-glasses-settle.patch a7z-asu-scaler.patch] { \
+    for patch in [a7z-dp-pixel-clock.patch a7z-dp-glasses-settle.patch a7z-asu-scaler.patch a7z-dp-blank.patch] { \
         cp $"boards/($patch)" {{ a7z_kernel }}/work/; \
         ^{{ a7z_kernel }}/build.sh shell patch -d /work/src -p1 --fuzz=0 --batch --forward -i $"/work/($patch)" \
     }; \
