@@ -29,7 +29,7 @@ use qdos_shell::{
     Result, clock,
     gpu::{Looked, Things},
     keymap::Keymap,
-    scene::{Aim, Leans, PANELS, Scene, Shown, Stand, VIEWPORT},
+    scene::{Aim, Leans, Marked, PANELS, Scene, Shown, Stand, VIEWPORT},
     views::{Clipboard, May, Typed, Views, notice},
     voice::Marker,
 };
@@ -701,8 +701,8 @@ impl Front {
         let [shift, shift_behind] = self.look.shifts();
         let (marker, world) = (self.views.marker(now), self.world());
         let leans = self.leans(world.as_ref());
-        let at = marker.map(|marker| (marker, self.look.marker()));
-        let scene = Scene { background: SKY, reticle: None, marker: at, shift, shift_behind, leans, ..scene };
+        let marked = marker.map(|marker| Marked::ahead(marker, self.look.marker()));
+        let scene = Scene { background: SKY, reticle: None, marker: marked, shift, shift_behind, leans, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene, world.as_ref())?;
         let (look, world) = (self.look, world.is_some());

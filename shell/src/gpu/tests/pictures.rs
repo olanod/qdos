@@ -15,6 +15,7 @@ use s4_conduit::{
         ScrollAxis, Side, SortDirection, TableCell, TableRow, TextVariant, Tone, view,
     },
 };
+use speech::Language;
 
 use super::*;
 use crate::{
@@ -27,6 +28,7 @@ use crate::{
             typed, typing, wifi_menu,
         },
     },
+    voice::Marker,
 };
 
 /// A picture's size: the panel, what is above it, and a margin around both.
@@ -211,6 +213,9 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-hears-next", 0, &["Speak", "Speak", "Speak"], &[], false, [2.0, -1.5]),
         ("keys-hears-loud", 0, &[], &[120, 190, 235, 160, 90, 180, 215], false, [2.6, -3.0]),
         ("keys-hears-spanish", 0, &["EN"], &[90, 140, 200, 230, 150, 110, 60], true, [2.0, -1.5]),
+        ("keys-hears-from-the-field", 0, &[], &[120, 190, 235, 160, 90, 180, 215], false, [3.0, 5.0]),
+        ("keys-hears-above", 0, &[], &[120, 190, 235, 160, 90, 180, 215], false, [0.0, 14.0]),
+        ("keys-hears-below", 0, &[], &[120, 190, 235, 160, 90, 180, 215], false, [0.0, -16.0]),
         ("keys-password", 1, &["b"], &[], false, [0.0, -1.5]),
         ("keys-over-dialog", 1, &["b", "e"], &[], false, [0.0, -1.5]),
     ] {
@@ -218,7 +223,14 @@ fn the_keys_are_drawn_as_pictures() {
         let orientation = turn([0.0, left, 0.0]) * turn([up, 0.0, 0.0]);
         let shown = tapped(field, labels, levels, down, orientation);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
-        seen(&card, &gpu, name, orientation, &panels);
+        let (mut target, pixel) = buffer(&card, &gpu, 1920, 1080);
+        let mut scene = scene(orientation, None, &panels, &[]);
+        if let Some(&level) = levels.last() {
+            let marker = Marker::Listens { language: Language::ENGLISH, level, hint: false };
+            scene.marks(marker, panels[0].as_ref(), [1920, 1080], &mut false);
+        }
+        drawn(gpu.draw(&mut target, &scene, None).unwrap());
+        write(name, [1920, 1080], pixel);
     }
 }
 

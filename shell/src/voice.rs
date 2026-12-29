@@ -87,6 +87,8 @@ pub(crate) const MARKER_QUADS: usize = 64;
 /// How wide it is at most, in a panel's pixels, whatever it says: a window has room for that beside a
 /// panel at the side.
 pub const MARKER_WIDTH: f32 = 612.0;
+/// Half of that, and of how high it is.
+pub(crate) const MARKER_HALF: [f32; 2] = [MARKER_WIDTH / 2.0, panels::LINE_HEIGHT * NOTICE / 2.0 + EDGE[1] + LINE];
 /// In a panel's pixels: how large the marker's picture is, how long and thick its bar, what is
 /// between them and the text, how far its surface goes beyond those, aside and above, and how wide its
 /// edge is.
@@ -647,7 +649,7 @@ impl Marker {
         let right = (picture + said + bar) / 2.0;
         let (left, top) = (-right, -high / 2.0);
         let edge = if open { Role::Accent } else { Role::Border };
-        let [aside, above] = [EDGE[0], high / 2.0 + EDGE[1]].map(|by| by + LINE);
+        let (aside, above) = (EDGE[0] + LINE, MARKER_HALF[1]);
         let surface = [[left - aside, -above], [right + aside, above]];
         let mut ink = panels::pill(surface, LINE, [edge, Role::Panel].map(Role::color)).to_vec();
         if open {

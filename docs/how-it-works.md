@@ -190,7 +190,8 @@ the screen can mute, change the language and take a sentence back too.
 - **All is done on the device,** by the app `voice`, which alone has the microphone. Nothing that is
   said is logged, and no app is told that the user speaks: it gets only the text of its own field.
 - **A marker shows over all else** for as long as the microphone may be open, until `voice` says
-  that it is closed. Where the marker can't be seen, nothing listens.
+  that it is closed. Where the marker can't be seen, nothing listens. It is by the shell's own keys, and moves
+  with them, while it is in sight there, or else above or below where the user looks.
 - **If `voice` hangs,** the shell lets go of it, and the system kills it. It does so too if the
   shell ends.
 - **The log** has a line each time the microphone opens and one each time it closes, with why and for how long it

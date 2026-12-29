@@ -2041,7 +2041,7 @@ mod tests {
         let boxes = [&near_by[..]];
         let mut scene = scene(Quat::IDENTITY, Some([width, height]), &plain, &boxes);
         scene.menu = &plain[1].as_ref().unwrap().levels;
-        scene.marker = markers().next().map(|marker| (marker, scene::marker_at(None)));
+        markers().next().into_iter().for_each(|marker| scene.marks(marker, None, [width, height], &mut false));
         let mut others = |scene: &Scene| {
             drawn(gpu.draw(&mut target, scene, None).unwrap());
             let all = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));

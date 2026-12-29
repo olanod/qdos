@@ -245,6 +245,8 @@ fn run(connection: OwnedFd) -> Result<()> {
     let mut unseen = None::<Instant>;
     // Whether it rests, as nobody wears the glasses.
     let mut rests = false;
+    // Whether the microphone's marker was by the keys on the screen as it showed last.
+    let mut marked_by_keys = false;
     let logo = Logo::read();
     let mut show =
         |display: &mut Display,
@@ -279,8 +281,9 @@ fn run(connection: OwnedFd) -> Result<()> {
             let looked_on = if on_menu.is_some() { menu.as_ref() } else { shown[ahead].as_ref() };
             // It is as far apart as the panels, though it isn't on one.
             frame.reticle = Some(reticle.at(&frame, looked_on, far.map(|far| far * frame.apart)));
-            let marker = views.marker(Instant::now());
-            frame.marker = marker.map(|marker| (marker, scene::marker_at(shown[ahead].as_ref())));
+            if let Some(marker) = views.marker(Instant::now()) {
+                frame.marks(marker, shown[ahead].as_ref(), display.mode.size(), &mut marked_by_keys);
+            }
             if !clear {
                 frame.leaves_background();
             }

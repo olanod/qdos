@@ -23,7 +23,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     f32::consts::{PI, TAU},
-    iter, mem,
+    iter, mem, slice,
     sync::{Arc, LazyLock},
     time::Duration,
     vec,
@@ -42,7 +42,7 @@ use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
 use crate::{
     gpu::{MOST, Picture},
-    voice::{MARKER_QUADS, Marker},
+    voice::{MARKER_HALF, MARKER_QUADS, Marker},
 };
 
 /// The nearest that is drawn, in metres. Nothing is too far.
@@ -358,6 +358,9 @@ pub(crate) struct Counter {
     /// Where its middle rests on its panel, and how far it goes to each side of that.
     pub middle: [f32; 2],
     pub half: [f32; 2],
+    /// How far below its middle that of the microphone's marker is, or above if less than 0, if that ever goes with
+    /// it.
+    pub marker: Option<f32>,
 }
 
 /// Across and down: 0 is what stands still. Less down, for a key to be as hard to miss either
@@ -367,6 +370,10 @@ const COUNTER: [f32; 2] = [1.0, 0.5];
 /// How far from the look an eye sees, across and down, in pixels: half of the glasses' 1920 by
 /// 1080, and a little less.
 const SIGHT: [f32; 2] = [940.0, 530.0];
+/// How far within that the marker is kept that goes with it, in pixels, for it to stay there as the head trembles.
+const INSIDE: f32 = 30.0;
+/// How much of an eye's picture has all of the marker as it comes to the keys on the screen: with `INSIDE` it does.
+const WELL: f32 = 0.96;
 /// Which part of its way it slows down in, before and past where it would stop at once.
 const EASES: f32 = 1.0 / 6.0;
 
@@ -400,7 +407,9 @@ impl Counter {
         std::array::from_fn(|i| {
             let (off, pixels) = (gaze[i] - self.middle[i], (EASES * reach[i]).max(1.0));
             let comes = eased(-COUNTER[i] * off, reach[i], pixels);
-            (off + eased(comes - off, SIGHT[i] - self.half[i], pixels)).clamp(-reach[i], reach[i])
+            let marked = self.marker.filter(|at| i == 1 && at * (comes - off) > 0.0);
+            let half = marked.map_or(self.half[i], |at| at.abs() + MARKER_HALF[1] + INSIDE);
+            (off + eased(comes - off, SIGHT[i] - half, pixels)).clamp(-reach[i], reach[i])
         })
     }
 }
@@ -492,6 +501,22 @@ impl Level {
         let swipes = level.swipes().map(|(rect, swipes)| (rect, swipes.to_vec())).collect();
         let empty = Level::empty(panel, size);
         Level { middle, solid, ink, moving, surfaces, pictures, rounds, pills, across, swipes, ..empty }
+    }
+
+    /// This, how it goes counter to the head, and how far below its middle the marker goes with it, if that does.
+    fn keys(&self) -> Option<(&Level, Counter, f32)> {
+        let counter = self.counter?;
+        Some((self, counter, counter.marker?))
+    }
+
+    /// The `ink` of the marker so far `down` from the middle of this, which goes as this does by its `counter`.
+    fn marked(&self, ink: &[Quad], counter: Counter, down: f32) -> Level {
+        let Level { panel, size, middle, rose, glides, .. } = *self;
+        let on_panel = |[x, y]: [f32; 2]| [counter.middle[0] + x, counter.middle[1] + down + y];
+        let ink: Vec<_> = ink.iter().map(|quad| Quad { rect: quad.rect.map(on_panel), ..*quad }).collect();
+        let mut ink = placed(panel, size, &ink);
+        nearer(&mut ink, panel, self.surfaces.first().map_or(0.0, |&(_, height)| height));
+        Level { middle, ink, rose, glides, counter: Some(counter), ..Level::empty(panel, size) }
     }
 
     /// Whether any of it is not at rest at `time`, or a picture on its way: it is otherwise a moment
@@ -603,6 +628,12 @@ impl Level {
         }
         parts
     }
+}
+
+/// Whether `clip` puts this place so far from the middle of its picture at the most, 1 being the edge.
+fn within_sight(clip: &Matrix, [x, y, z]: [f32; 3], edge: f32) -> bool {
+    let [x, y, w] = [0, 1, 3].map(|row| clip[0][row] * x + clip[1][row] * y + clip[2][row] * z + clip[3][row]);
+    x.abs().max(y.abs()) <= edge * w
 }
 
 /// Whether what has this `motion`, and `went` over so, is where it rests at `time`.
@@ -855,11 +886,20 @@ fn within([from, to]: Rect, at: [f32; 2]) -> bool {
     (0..2).all(|i| (from[i]..to[i]).contains(&at[i]))
 }
 
-/// Where the marker is on glasses (`Scene::marker`) before what is `shown` on the panel ahead: above where
-/// the head faces, or below that if a panel at the top would be under it.
-pub fn marker_at(shown: Option<&Shown>) -> [f32; 2] {
-    let at_top = shown.is_some_and(|shown| shown.place == Some(panel::Place::Top));
-    [0.0, if at_top { -MARKER_UP } else { MARKER_UP }]
+/// The microphone's marker, placed.
+pub enum Marked {
+    /// By the keys on the screen, as a part of them.
+    ByKeys(Box<Level>),
+    /// Where the head faces, and so in its frame.
+    Ahead(Vec<Vertex>),
+}
+
+impl Marked {
+    /// This `marker` with its middle so far right of where the head faces, and above it, in the pixels of the panel
+    /// faced.
+    pub fn ahead(marker: Marker, middle: [f32; 2]) -> Marked {
+        Marked::Ahead(before(&marker.ink(), middle))
+    }
 }
 
 /// Quads a frame draws at once, all of a kind; in the head's frame, or the world's; over all boxes, however near
@@ -925,9 +965,8 @@ pub struct Scene<'a> {
     /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
     pub reticle: Option<f32>,
-    /// What says that the microphone is open, if anything is to; and how far its middle is right of
-    /// where the head faces, and above it, in the pixels of the panel faced.
-    pub marker: Option<(Marker, [f32; 2])>,
+    /// What says that the microphone is open, if anything is to.
+    pub marker: Option<Marked>,
 }
 
 /// How who looks into a window leans.
@@ -1110,12 +1149,41 @@ impl Scene<'_> {
             let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
             RETICLE.iter().map(placed).collect()
         });
-        let marker = self.marker.map(|(marker, middle)| before(&marker.ink(), middle).into());
-        let parts: Vec<_> = reticle.into_iter().chain(marker).collect();
+        let ahead = match &self.marker {
+            Some(Marked::ByKeys(level)) => {
+                let on = self::runs(&[slice::from_ref(level)], self.time, self.steady);
+                runs.extend(on.into_iter().map(|run| Run { over_boxes: true, ..run }));
+                None
+            }
+            Some(Marked::Ahead(marker)) => Some(marker.into()),
+            None => None,
+        };
+        let parts: Vec<_> = reticle.into_iter().chain(ahead).collect();
         if !parts.is_empty() {
             runs.push(Run { kind: Kind::Ink, on_head: true, over_boxes: false, parts });
         }
         runs
+    }
+
+    /// Has this `marker` of the microphone show on a screen `size` of glasses, before what is `shown` on the panel
+    /// ahead: by the keys on the screen, as a part of them, while each eye sees all of it there; or else above where
+    /// the head faces, or below that if those keys or a panel at the top are above. It comes to the keys once it is
+    /// well in sight there, and stays `by_keys` as long as it is at all.
+    pub fn marks(&mut self, marker: Marker, shown: Option<&Shown>, size: [u32; 2], by_keys: &mut bool) {
+        let edge = if mem::take(by_keys) { 1.0 } else { WELL };
+        let mut low = shown.is_some_and(|shown| shown.place == Some(panel::Place::Top));
+        if let Some((level, counter, down)) = shown.and_then(|shown| shown.levels.iter().find_map(Level::keys)) {
+            let marked = level.marked(&marker.ink(), counter, down);
+            let ink = marked.parts(true, self.time, self.steady).concat();
+            if self.eyes(size).iter().all(|eye| ink.iter().all(|vertex| within_sight(&eye.world, vertex.at, edge))) {
+                *by_keys = true;
+                self.marker = Some(Marked::ByKeys(Box::new(marked)));
+                return;
+            }
+            let gaze = look_on(self.steady, FORWARD, level.panel, level.size);
+            low |= gaze.is_some_and(|gaze| counter.middle[1] + counter.away(gaze)[1] < gaze[1]);
+        }
+        self.marker = Some(Marked::ahead(marker, [0.0, if low { -MARKER_UP } else { MARKER_UP }]));
     }
 
     /// The eyes a screen `size` shows: side by side if it is of the size `stereo`,
@@ -1418,12 +1486,14 @@ pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::f32::consts::FRAC_PI_4;
+    use std::{collections::HashSet, f32::consts::FRAC_PI_4};
 
     use panels::{MARGIN, SOLID};
     use s4_conduit::s4_protocol::PictureRef;
 
-    use crate::voice::tests::markers;
+    use speech::Language;
+
+    use crate::{keymap::Keymap, pad::Pad, voice::tests::markers};
 
     /// Nothing, on the first panel, which asks for nothing.
     impl Default for Level {
@@ -1975,6 +2045,14 @@ pub(crate) mod tests {
         assert!((opens(5000.0).left + Stand::of_menu(1, None).left - 2.0 * middle).abs() < 1e-6);
     }
 
+    /// Whether the marker is above where the head faces, before what is `shown`.
+    fn is_up(shown: Option<&Shown>) -> bool {
+        let mut scene = looking(Quat::IDENTITY);
+        scene.marks(Marker::Opens, shown, STEREO, &mut false);
+        let Some(Marked::Ahead(ink)) = scene.marker else { panic!("it has no keys") };
+        ink.iter().all(|vertex| vertex.at[1] > 0.0)
+    }
+
     /// The panel at the top begins where `panel::Place::Top` says, in sight of either eye while the head faces
     /// what is straight ahead, with its app's name, which is on that edge; and ends there. The look that is on
     /// nothing there is on no panel, and the marker is below then.
@@ -1994,8 +2072,8 @@ pub(crate) mod tests {
         assert!(at_top.gaze(look, look).is_some());
         at_top.levels = [Level { surfaces: Vec::new(), ..at_top.levels[0].clone() }].into();
         assert!(at_top.gaze(look, look).is_none());
-        let markers = [None, Some(&full(0, None)), Some(&at_top)].map(marker_at);
-        assert_eq!(markers, [MARKER_UP, MARKER_UP, -MARKER_UP].map(|up| [0.0, up]));
+        let markers = [None, Some(&full(0, None)), Some(&at_top)].map(is_up);
+        assert_eq!(markers, [true, true, false]);
     }
 
     /// The panel at the bottom is as far down as that at the top is up: it ends in sight of either eye, with its app's
@@ -2012,7 +2090,7 @@ pub(crate) mod tests {
             y.atan2(-z).to_degrees()
         };
         assert!((up(0.0) - 7.8).abs() < 0.1 && (up(height) + 10.9).abs() < 0.1, "{} {}", up(0.0), up(height));
-        assert_eq!(marker_at(Some(&full(0, Some(panel::Place::Bottom)))), [0.0, MARKER_UP]);
+        assert!(is_up(Some(&full(0, Some(panel::Place::Bottom)))));
     }
 
     /// The upright head, turned and pitched, whose look from the eye goes through
@@ -2090,7 +2168,7 @@ pub(crate) mod tests {
             let mut drawn = panels::Level::default();
             (drawn.height, drawn.rect, drawn.solid, drawn.raised) = (5.0, rect, vec![quad], vec![raised.clone()]);
             let (went, counter) =
-                (Went { from: -2.0, since: Duration::ZERO }, Some(Counter { middle, half: [90.0; 2] }));
+                (Went { from: -2.0, since: Duration::ZERO }, Some(Counter { middle, half: [90.0; 2], marker: None }));
             Level { rose: went, rising: vec![(raised, went)], counter, ..Level::new(panel, size, &drawn) }
         };
         for (panel, size) in (0..PANELS).flat_map(|panel| [[600, 960], [600, 700]].map(|size| (panel, sized(size)))) {
@@ -2287,13 +2365,96 @@ pub(crate) mod tests {
         assert!(sides.concat().iter().all(|side| (side - sides[1][0]).abs() < 1e-5), "{sides:?}");
     }
 
+    /// The keys on the screen for a field with its top at `top`.
+    fn keys(top: f32) -> Level {
+        let field = [[64.0, top], [1228.0, top + 62.0]];
+        Pad::new(Keymap::default(), field, VIEWPORT, Some(Language::ENGLISH), false).at_rest(0.into())
+    }
+
+    /// Has the widest marker show at `time` before these `keys`, if there are any, with the head turned by so many
+    /// degrees left and up, and rolled: each eye sees all of it. How far apart from the keys it is at least.
+    fn marks(keys: Option<&Level>, [left, up, rolled]: [f32; 3], time: Duration, by_keys: &mut bool) -> f32 {
+        let marker = markers().max_by_key(|marker| marker.ink().len()).unwrap();
+        let turned = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
+        let head = turned([0.0, left, 0.0]) * turned([up, 0.0, 0.0]) * turned([0.0, 0.0, rolled]);
+        let mut scene = Scene { time, ..looking(head) };
+        let typing = keys.map(|keys| Shown { levels: [keys.clone()].into(), ..full(0, None) });
+        scene.marks(marker, typing.as_ref(), STEREO, by_keys);
+        let (ink, on_head) = match scene.marker.as_ref().unwrap() {
+            Marked::ByKeys(level) => (level.parts(true, time, scene.steady).concat(), false),
+            Marked::Ahead(ink) => (ink.clone(), true),
+        };
+        assert!(on_head != *by_keys && ink.len() == 6 * marker.ink().len());
+        let solid = keys.map_or(Vec::new(), |keys| keys.parts(false, time, scene.steady).concat());
+        let apart = scene.eyes(STEREO).into_iter().map(|eye| {
+            let ends = |clip: &Matrix, of: &[Vertex]| {
+                let seen = of.iter().map(|vertex| shown(clip, vertex.at)).filter(|(_, front)| *front);
+                seen.fold([[1e9; 2], [-1e9; 2]], |[from, to]: [[f32; 2]; 2], (at, _)| {
+                    [std::array::from_fn(|i| from[i].min(at[i])), std::array::from_fn(|i| to[i].max(at[i]))]
+                })
+            };
+            let [from, to] = ends(if on_head { &eye.on_head } else { &eye.world }, &ink);
+            let turned = [left, up, rolled];
+            assert!(from.into_iter().chain(to).all(|at| at.abs() <= 1.0), "{turned:?} {time:?}: {from:?} {to:?}");
+            let [low, high] = ends(&eye.world, &solid);
+            (0..2).map(|i| (from[i] - high[i]).max(low[i] - to[i])).fold(-1e9, f32::max)
+        });
+        apart.fold(1e9, f32::min)
+    }
+
+    /// While the user types on the screen, in any field of a panel down to its lowest, each eye sees all of the
+    /// microphone's marker wherever they look, and it never lies over the keys. While they look at the field's text or
+    /// at the keys it is by those; and as the head trembles it doesn't go to and fro.
+    #[test]
+    fn the_marker_is_by_the_keys_or_before_the_head() {
+        for top in [0.0, 200.0, 350.0, 500.0, pixels(VIEWPORT)[1] - 62.0] {
+            let keys = Level { rose: Went::default(), ..keys(top) };
+            let [[_, from], [_, to]] = keys.surfaces[0].0;
+            let (mut by_keys, mut places) = (false, HashSet::new());
+            for (left, rolled) in [(-25.0, 0.0), (-9.0, 0.0), (0.0, 12.0), (4.0, 0.0), (18.0, 0.0)] {
+                for up in (-28..28).map(|up| up as f32) {
+                    let mut changes = 0;
+                    for trembles in [0.0, 0.2, -0.2, 0.4, 0.2, 0.6] {
+                        let (was, turned) = (by_keys, [left, up + trembles, rolled]);
+                        let apart = marks(Some(&keys), turned, Duration::ZERO, &mut by_keys);
+                        // By the keys, it is beyond their edge there.
+                        assert!(by_keys || rolled != 0.0 || apart >= 0.0, "{top} {turned:?}: {apart}");
+                        changes += usize::from(was != by_keys);
+                        places.insert(by_keys);
+                        let head = Quat::from_rotation_vector([0.0, left.to_radians(), 0.0])
+                            * Quat::from_rotation_vector([turned[1].to_radians(), 0.0, 0.0]);
+                        let looks = gaze(head, 0).filter(|_| left.abs() < 20.0 && rolled == 0.0);
+                        let types = looks.is_some_and(|[_, y]| (from.min(top + 20.0)..to.max(top + 42.0)).contains(&y));
+                        assert!(by_keys || !types, "{top} {turned:?}");
+                    }
+                    assert!(changes < 2, "{top} {left} {up}");
+                }
+            }
+            assert_eq!(places.len(), 2);
+        }
+    }
+
+    /// As the keys come each eye sees all of the marker too, and so it does in the first frame without them.
+    #[test]
+    fn the_marker_is_in_sight_as_the_keys_come_and_go() {
+        for up in [-20.0, -8.0, 0.0, 8.0, 20.0] {
+            let (keys, mut by_keys) = (keys(200.0), false);
+            for passed in (0..60).map(|frame| GOES * frame / 50) {
+                marks(Some(&keys), [2.0, up, 0.0], keys.rose.since + passed, &mut by_keys);
+            }
+            assert!(by_keys || up != 0.0);
+            marks(None, [2.0, up, 0.0], Duration::ZERO, &mut by_keys);
+            assert!(!by_keys);
+        }
+    }
+
     /// The marker is over all there is, and the reticle too, wherever the head looks; on glasses each eye
     /// sees all of it, whatever it says, as far off as a panel that it faces.
     #[test]
     fn the_marker_is_over_all_else_wherever_the_head_looks() {
         for (marker, turned, up) in markers().flat_map(|marker| [(marker, 0.0, MARKER_UP), (marker, 1.0, -MARKER_UP)]) {
             let head = Quat::from_rotation_vector([0.3, turned, 0.0]);
-            let scene = Scene { marker: Some((marker, [0.0, up])), ..looking(head) };
+            let scene = Scene { marker: Some(Marked::ahead(marker, [0.0, up])), ..looking(head) };
             let last = scene.runs().pop().unwrap();
             assert!(last.on_head && last.parts.len() == 2 && last.parts[1].len() == 6 * marker.ink().len());
             let middles = scene.eyes(STEREO).into_iter().map(|eye| {
@@ -2404,7 +2565,7 @@ pub(crate) mod tests {
     }
 
     /// The keys on the screen, as they are over a page.
-    const KEYS: Counter = Counter { middle: [600.0, 500.0], half: [452.0, 193.0] };
+    const KEYS: Counter = Counter { middle: [600.0, 500.0], half: [452.0, 193.0], marker: None };
     /// How high they are there.
     const HIGH: f32 = 2.7;
 
