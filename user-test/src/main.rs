@@ -301,11 +301,12 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         24 => vec![join_one(NETWORK, Some("a wrong one"), true)],
         25 => vec![join_one(NETWORK, Some(PASSWORD), true)],
         26 => vec![wifi::Request::List],
-        // For as long as the access point takes to open.
-        ONLY_WPA2..46 => vec![join(NETWORK, None)],
-        46 => vec![join(NETWORK, Some("a wrong one"))],
-        47 => vec![forget],
-        48 => vec![join(NETWORK, Some(PASSWORD))],
+        // For as long as the access point takes to open. Then as one that may hide its name.
+        ONLY_WPA2..43 => vec![join(NETWORK, None)],
+        43 => vec![join_one(NETWORK, None, true)],
+        44 => vec![join(NETWORK, Some("a wrong one"))],
+        45 => vec![forget],
+        46 => vec![join(NETWORK, Some(PASSWORD))],
         // For as long as the access point takes to open.
         SLOW..63 => vec![wifi::Request::List],
         // On a busy machine the access point can be slow again.
@@ -898,12 +899,17 @@ enum AtReady {
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
-/// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`. As `hidden` says there they hide
-/// their name: by `1` an empty one, by `2` zeros. With `high` there are as many more impostors on 5 GHz. With `late`
-/// the first impostor has another name, and those on 5 GHz are where a look comes last. Returns why it failed.
+/// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`, and another name with
+/// `impostor=another`. As `hidden` says there they hide their name: by `1` an empty one, by `2` zeros. With `high` there
+/// are as many more impostors on 5 GHz. With `late` the one there is no impostor, and is where a look comes last.
+/// Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
+    if let Ok(hidden) = std::env::var("hidden") {
+        access_point += &format!("ignore_broadcast_ssid={hidden}\n");
+    }
+    let by_wpa2 = access_point.clone();
     // It is busy, and so asks for a token.
     let wpa3 = "ieee80211w=2\nsae_pwe=1\nsae_anti_clogging_threshold=0\n";
     match std::env::var("wpa").as_deref() {
@@ -911,21 +917,21 @@ fn first() -> std::io::Error {
         Ok("both") => access_point = access_point.replace("WPA-PSK", "WPA-PSK SAE") + "ieee80211w=1\nsae_pwe=2\n",
         _ => {}
     }
-    if let Ok(hidden) = std::env::var("hidden") {
-        access_point += &format!("ignore_broadcast_ssid={hidden}\n");
-    }
-    let has_wpa2 = std::env::var("impostor").is_ok_and(|impostor| impostor == "wpa2");
-    let impostor = if has_wpa2 { include_str!("access-point.conf") } else { &access_point };
-    let mut impostor = impostor.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
+    let impostor = match std::env::var("impostor").as_deref() {
+        Ok("wpa2") => by_wpa2,
+        Ok("another") => access_point.replace(NETWORK, "another"),
+        _ => access_point.clone(),
+    };
+    let impostor = impostor.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
-    let mut high = impostor.replace("wlan1", "wlan5").replace("hw_mode=g", "hw_mode=a").replace("channel=6", "channel=36");
-    if std::env::var_os("late").is_some() {
-        impostor = impostor.replace(NETWORK, "another");
-        high = high.replace("channel=36", "channel=165");
-    }
+    let mut high = match std::env::var_os("late") {
+        Some(_) => access_point.replace("wlan2", "wlan5").replace("channel=6", "channel=165"),
+        None => impostor.replace("wlan1", "wlan5").replace("channel=6", "channel=36"),
+    };
+    high = high.replace("hw_mode=g", "hw_mode=a");
     // What is of the network, not of the radio, which the others need too.
     let own = |line: &&str| ["ctrl", "ssid", "wpa", "rsn", "ieee80211w", "sae", "ignore"].iter().any(|own| line.starts_with(own));
     let own = high.lines().filter(own).collect::<Vec<_>>().join("\n");
