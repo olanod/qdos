@@ -295,8 +295,9 @@ fn run(connection: OwnedFd) -> Result<()> {
             let things = if things.is_some() && display.shows_worlds(&gpu)? { things } else { None };
             let world = backdrop.as_mut().and_then(|backdrop| {
                 if things.is_some() {
-                    let open = shown.iter().chain([&menu]).flatten().map(|shown| shown.levels.len()).sum();
-                    backdrop.took(frame.time, took, open);
+                    let mut all = shown.iter().chain([&menu]).flatten();
+                    let open = all.clone().map(|shown| shown.levels.len()).sum();
+                    backdrop.took(frame.time, took, open, all.any(Shown::types));
                 }
                 backdrop.world(things.as_ref())
             });

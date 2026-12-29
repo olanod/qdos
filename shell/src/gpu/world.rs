@@ -388,10 +388,11 @@ impl Backdrop {
         lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
     }
 
-    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known, and how many panels are `open`: the
-    /// world gives way to them if it took too long, and comes back as there is room, or as one closes.
-    pub fn took(&mut self, now: Duration, took: Option<Duration>, open: usize) {
+    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known, how many panels are `open`, and whether
+    /// the user `types`: the world gives way to them if it took too long, and comes back as there is room, or as one closes.
+    pub fn took(&mut self, now: Duration, took: Option<Duration>, open: usize, types: bool) {
         self.watch.opens(now, open);
+        self.watch.types(now, types);
         if let Some(world) = &self.world {
             let gives = world.gives();
             let took = self.watch.frame(now, took, &gives);
@@ -848,7 +849,9 @@ impl World {
                 let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
                 format!("The world has room again, as {frames}: it gives way {by}. Until now: {what}")
             }
-            None => format!("The world is another or seen from elsewhere, or a panel closed: it gives way {by}"),
+            None => {
+                format!("The world is another or seen from elsewhere, or a panel or a field came or went: it gives way {by}")
+            }
         })
     }
 
