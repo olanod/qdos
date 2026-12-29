@@ -245,6 +245,26 @@ pub fn companion_firmware(path: &Path, flash: FlashMib) -> Result<[(PathBuf, Vec
     Ok([(file(companion::FIRMWARE), image), (file(companion::FLASH_SIZE), size)])
 }
 
+/// Changes the firmware in `out_dir` so that its first stage takes the memory to be `gib` GiB. Refused
+/// unless the board's profile has the change for this size and this very firmware.
+fn know_memory(board: &Board, gib: u32, out_dir: &Path) -> Result<()> {
+    let boot = board.boot.as_ref();
+    let Some((firmware, known)) = boot.and_then(|b| b.firmware.as_ref().zip(b.known_memory.as_ref())) else {
+        return Err(eyre!("no first stage that can be given the memory's size is known for this board"));
+    };
+    if known.gib != gib {
+        return Err(eyre!("on this board it was tested with {} GiB only", known.gib));
+    }
+    let name = firmware.file.0.display();
+    let path = out_dir.join(&firmware.file.0);
+    let mut blob = fs::read(&path).map_err(|e| eyre!("{name}: {e}"))?;
+    known.sha256.check(&blob).map_err(|e| eyre!("{name} isn't the firmware it was tested with: {e}"))?;
+    for &(offset, byte) in &known.bytes {
+        *blob.get_mut(offset).ok_or_else(|| eyre!("{name} has no byte {offset:#x}"))? = byte;
+    }
+    Ok(fs::write(&path, blob)?)
+}
+
 /// The slot image, from the files `install` put in `out_dir`.
 pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
     let read = |path: &Path| fs::read(out_dir.join(path)).map_err(|e| eyre!("{}: {e}", path.display()));
@@ -412,6 +432,10 @@ impl Build {
         }
         copy_bootloader(&board, &lock, &mirror, out_dir, report)?;
         output.finish()?;
+        if let Some(gib) = distro.memory_gib {
+            know_memory(&board, gib, out_dir).map_err(|e| eyre!("{distro_profile}: `memory_gib = {gib}`: {e}"))?;
+            (self.say)(format!("This image is only for a board whose memory is known to be {gib} GiB: another starts wrongly or not at all"));
+        }
 
         if let Some(boot) = &board.boot {
             let mut models = BTreeMap::new();
@@ -848,6 +872,38 @@ mod tests {
         assert_eq!(apps, [("apps/shell".into(), "target/aarch64-unknown-linux-musl/release/qdos-shell".into())]);
         let err = Programs::of(&board, &shell, "release").err().unwrap().to_string();
         assert_eq!(err, "app shell: linked against Alpine's musl, which the board's libraries lack");
+    }
+
+    /// The firmware gets the board's change for a known memory, and nothing else, only if it is the one that
+    /// the change was tested with, and so is the memory's size; else it stays as it is.
+    #[test]
+    fn a_firmware_is_told_the_memorys_size_only_as_it_was_tested() {
+        let dir = scratch("memory");
+        let tested = b"first stage, U-Boot";
+        let table = |bytes: &str| {
+            let sha256 = crate::apk::sha256_hex(tested);
+            format!("[boot.known_memory]\ngib = 8\nsha256 = \"{sha256}\"\nbytes = [{bytes}]\n")
+        };
+        let known = table("[0, 0x46], [0xd, 0x55]");
+        let know = |table: &str, gib, blob: &[u8]| {
+            let boot = "image = \"a.img\"\nkernel = \"Image\"\ncmdline = \"\"\nfirst_partition = 32768\n\
+                        firmware = { file = \"spl.bin\", offset = 131072 }";
+            let board: Board = toml::from_str(&format!("arch = \"aarch64\"\n[boot]\n{boot}\n{table}")).unwrap();
+            fs::write(dir.join("spl.bin"), blob).unwrap();
+            let result = know_memory(&board, gib, &dir).map_err(|e| e.to_string());
+            (result, fs::read(dir.join("spl.bin")).unwrap())
+        };
+        assert_eq!(know(&known, 8, tested), (Ok(()), b"First stage, U-Boot".to_vec()));
+        for (table, gib, blob, error) in [
+            (&known, 4, &tested[..], "tested with 8 GiB only"),
+            (&known, 8, b"First stage, U-Boot", "spl.bin isn't the firmware it was tested with"),
+            (&String::new(), 8, tested, "no first stage that can be given the memory's size"),
+            (&table("[0, 0x46], [19, 0]"), 8, tested, "spl.bin has no byte 0x13"),
+        ] {
+            let (result, after) = know(table, gib, blob);
+            assert!(result.as_ref().is_err_and(|e| e.contains(error)), "{result:?}");
+            assert_eq!(after, blob, "{error}");
+        }
     }
 
     /// An ELF file for `machine`, of `kind`, which `loader` loads unless it is empty: a
