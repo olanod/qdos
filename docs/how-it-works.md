@@ -153,7 +153,8 @@ presses.
   lost, as when the field or the picture goes away meanwhile, the next ones go to no view until the user presses
   something or Escape. So the rest of a password can't end up in another app's field.
 - **Without a keyboard** the shell shows keys of its own by the field, with words that complete the
-  one typed, but not in a password, which has digits there. It learns nothing from what is typed, and never logs it.
+  one typed. A password, and the system's menu, have digits there instead. It learns nothing from what is typed, and
+  never logs it.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
   password too, and a character on by the arrows. The press that opens a field puts it at the end.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.

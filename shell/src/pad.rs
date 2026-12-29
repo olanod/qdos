@@ -140,7 +140,7 @@ pub enum Does {
 struct Page {
     keymap: Keymap,
     signs: bool,
-    /// Whether the digits are over the letters: in a password, which has no words to choose from.
+    /// Whether the digits are over the letters: where there are no words to choose from.
     digits: bool,
     shift: Shift,
     /// The language that the user speaks in, if there is a key for that, as when they could as the keys
@@ -340,7 +340,8 @@ impl Pad {
             }
             (Does::Shift, Shift::Next) if self.shifts.is_some_and(|last| at < last + TWICE) => Shift::Letters,
             (Does::Shift, _) => Shift::None,
-            (Does::Types(Key::Backspace | Key::Left | Key::Right), shift) | (_, shift @ Shift::Letters) => shift,
+            (Does::Types(Key::Backspace | Key::Left | Key::Right | Key::Char('0'..='9')), shift)
+            | (_, shift @ Shift::Letters) => shift,
             _ => Shift::None,
         };
         let signs = self.page.signs != (does == Does::Signs);
@@ -865,9 +866,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shift for the next character stays for it over an arrow and Delete, and changes no word that is offered.
+    /// Shift for the next character stays for it over a digit, an arrow and Delete, and changes no word that is
+    /// offered.
     #[test]
     fn shift_waits_for_the_next_character() {
+        let mut secret = Pad::new(Keymap::default(), field(100.0), VIEWPORT, None, true);
+        let typed = ["Shift", "7", "T", "t"].map(|label| {
+            let aim = at(&secret, label);
+            keys(&mut secret, aim)
+        });
+        assert_eq!(typed.concat(), ['7', 'T', 't'].map(Key::Char));
         let mut pad = pad(100.0);
         let tap = |pad: &mut Pad, label: &str| {
             let aim = self::at(pad, label);
@@ -884,8 +892,7 @@ pub(crate) mod tests {
         assert_eq!(tap(&mut pad, "The"), ['h', 'e', ' '].map(Key::Char));
     }
 
-    /// The digits over a password's letters stay digits with Shift, and no other key is elsewhere for them, on either
-    /// page.
+    /// No other key is elsewhere for the digits over a password's letters, on either page.
     #[test]
     fn digits_over_the_letters_move_no_key() {
         for (signs, first, other) in [(false, "q", "123"), (true, "1", "abc")] {
@@ -899,10 +906,6 @@ pub(crate) mod tests {
             });
             assert_eq!((with.0, with.1), (without.0, without.1 + if signs { 0 } else { 10 }));
         }
-        let mut pad = Pad::new(Keymap::default(), field(100.0), VIEWPORT, None, true);
-        pad.press(at(&pad, "Shift"), Instant::now(), &Voice::default());
-        let aim = at(&pad, "7");
-        assert_eq!(keys(&mut pad, aim), [Key::Char('7')]);
     }
 
     /// Two presses of Shift, one soon after the other, are for capitals until the next: of letters, of the words
