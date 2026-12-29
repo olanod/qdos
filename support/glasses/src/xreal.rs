@@ -45,8 +45,8 @@
 //!   the glasses report no release: on the board, a `VOLUME_DOWN` came just before
 //!   the `0F`.
 //! - **The picture** goes off (`6C04` with 0) about a second after the glasses are taken
-//!   off, and on (with 1) as they are put on, each time: in 64 of 64 on the board. They say so once 0.6 s after
-//!   their start too, but nothing of it to who comes later.
+//!   off, and on (with 1) as they are put on. In the board's logs no picture came back without that. They say
+//!   so once 0.6 s after their start too, but nothing of it to who comes later.
 //!   `6C18` comes with it, but with a change of the display's mode as well, so it is not read.
 //! - **A heartbeat**, `6C02` then `6C12`, comes every 20 s.
 //!
