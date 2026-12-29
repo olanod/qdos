@@ -16,6 +16,7 @@
 use std::{
     io,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -30,8 +31,11 @@ use rustix::time::ClockId;
 const SAMPLES: usize = 64;
 /// The controller's: it sends a report a press.
 const MESSAGES: usize = 8;
-/// The longest the sensor's start may take to go.
+/// The longest the sensor's start may take to go, how often it is tried, and how long after one that failed: just after
+/// a reset the glasses may not take it yet.
 const START: Duration = Duration::from_secs(1);
+const STARTS: u32 = 3;
+const START_AGAIN: Duration = Duration::from_millis(100);
 /// The longest a command to the controller may take to go, while frames wait: on
 /// the board, one went and was answered within 3 ms.
 const COMMAND: Duration = Duration::from_millis(20);
@@ -107,13 +111,36 @@ fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
     }
 }
 
+/// The fusion that goes on from `was`, of glasses read last at `read_at`, for a sensor that starts at `now`: with the
+/// head where it was, if that is less than `ANEW` ago.
+fn resumed(was: &Fusion, read_at: Duration, now: Duration) -> Fusion {
+    if now.saturating_sub(read_at) < ANEW { was.restarted() } else { Fusion::default() }
+}
+
+/// Has `send` start the sensor, up to `STARTS` times. A device gone isn't tried again.
+fn start_sensor(mut send: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 1..STARTS {
+        match send() {
+            Err(e) if !rusty_usb::gone(&e) => eprintln!("Glasses: their motion sensor doesn't start: {e}; tried again"),
+            sent => return sent,
+        }
+        thread::sleep(START_AGAIN);
+    }
+    send()
+}
+
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
     /// file is `file`, and says so. Their display's mode is asked `READY` after.
     /// If they `were` read within `ANEW`, the head is where it was then. Whether their picture was off isn't kept: they
     /// may have been put on since, and say it only as it changes.
     /// Fails as [`read`](Device::read) does once the device is gone.
-    pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd, were: Option<Device>) -> io::Result<Device> {
+    pub fn start(
+        info: &GlassesInfo,
+        model: &'static Model,
+        file: OwnedFd,
+        were: Option<&Device>,
+    ) -> io::Result<Device> {
         let descriptors = rusty_usb::descriptors(&file)?;
         let endpoints = |interface, what| {
             glasses::usb::endpoints(&descriptors, interface)
@@ -125,14 +152,13 @@ impl Device {
             .map(|(address, transfers)| Queue { address, transfers, length: model.report });
         let reader = Reader::new(file, &queues)?;
         let read_at = clock(ClockId::Boottime);
-        let were = were.filter(|were| read_at.saturating_sub(were.read_at) < ANEW);
-        let fusion = were.map(|were| were.fusion.restarted()).unwrap_or_default();
+        let fusion = were.map(|were| resumed(&were.fusion, were.read_at, read_at)).unwrap_or_default();
         let (steady, now) = (Steady::default(), Instant::now());
         let (ask_at, noted) = (Some(now + READY), (now, 0));
         let (mode, set_backs, off) = (None, 0, false);
         let device =
             Device { model, reader, imu, controller, fusion, steady, read_at, ask_at, mode, set_backs, off, noted };
-        rusty_usb::write(&device.reader, device.imu.output, model.start, START)?;
+        start_sensor(|| rusty_usb::write(&device.reader, device.imu.output, model.start, START))?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
     }
@@ -271,6 +297,38 @@ impl AsFd for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glasses::Sample;
+    use rustix::io::Errno;
+
+    /// Within 3 s the head is where it was; later, as after a night asleep, it starts anew.
+    #[test]
+    fn the_heading_stays_for_a_while_only() {
+        let mut was = Fusion::default();
+        was.update(&Sample { time: 1, gyro: [0.0; 3], accel: [0.0, 9.8, 0.0] });
+        assert!(was.orientation().is_some());
+        let read_at = Duration::from_secs(60);
+        for (after, stays) in [(0, true), (2_999, true), (3_000, false), (28_800_000, false)] {
+            let fusion = resumed(&was, read_at, read_at + Duration::from_millis(after));
+            assert_eq!(fusion.orientation(), was.orientation().filter(|_| stays), "after {after} ms");
+        }
+    }
+
+    /// A start that failed is tried again, but not without end, nor on a device gone.
+    #[test]
+    fn a_start_that_failed_is_tried_again() {
+        let tries = |errors: &[Errno]| {
+            let mut tries = 0;
+            let started = start_sensor(|| {
+                tries += 1;
+                errors.get(tries - 1).map_or(Ok(()), |&e| Err(e.into()))
+            });
+            (tries, started.is_ok())
+        };
+        assert_eq!(tries(&[]), (1, true));
+        assert_eq!(tries(&[Errno::TIMEDOUT, Errno::PROTO]), (3, true));
+        assert_eq!(tries(&[Errno::PIPE; 9]), (3, false));
+        assert_eq!(tries(&[Errno::PROTO, Errno::BUSY]), (2, false));
+    }
 
     /// A mode but the one kept is set back once from each; the one kept after
     /// another mode is a fresh setup; nothing else asks anything. Kept in one

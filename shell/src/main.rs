@@ -187,8 +187,8 @@ struct Glasses {
 }
 
 impl Glasses {
-    /// Their device, if it reads.
-    fn reads(&self) -> Option<&Device> {
+    /// Their device, while it reads.
+    fn reading(&self) -> Option<&Device> {
         self.device.as_ref().filter(|_| self.anew_by.is_none())
     }
 
@@ -347,9 +347,9 @@ fn run(connection: OwnedFd) -> Result<()> {
         // While a frame is shown, the lease says when; once reports came, the device.
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
         fds.extend(screen.display().map(|display| PollFd::new(display, PollFlags::IN)));
-        let reads = glasses.as_ref().and_then(Glasses::reads);
+        let reading = glasses.as_ref().and_then(Glasses::reading);
         let anew_by = glasses.as_ref().and_then(|glasses| glasses.anew_by);
-        fds.extend(reads.map(|device| PollFd::new(device, PollFlags::OUT)));
+        fds.extend(reading.map(|device| PollFd::new(device, PollFlags::OUT)));
         fds.extend(keyboards.files().map(|file| PollFd::from_borrowed_fd(file, PollFlags::IN)));
         let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).min();
         let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
@@ -358,7 +358,7 @@ fn run(connection: OwnedFd) -> Result<()> {
         let mut revents = fds.iter().map(PollFd::revents);
         let mut next = |polled: bool| polled.then(|| revents.next()).flatten().unwrap_or(PollFlags::empty());
         let (connection, flipped) = (next(true), next(screen.display().is_some()));
-        let reported = next(reads.is_some());
+        let reported = next(reading.is_some());
         // The keyboards', the rest; each that failed too, which its read drops.
         let typed: Vec<bool> = revents.map(|revents| !revents.is_empty()).collect();
         drop(fds);
@@ -446,8 +446,8 @@ fn run(connection: OwnedFd) -> Result<()> {
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
-                    let were = glasses.as_mut().filter(|glasses| glasses.name == info.name);
-                    let were = were.and_then(|glasses| glasses.device.take());
+                    let were = glasses.as_ref().filter(|glasses| glasses.name == info.name);
+                    let were = were.and_then(|glasses| glasses.device.as_ref());
                     // Unplugged or taken back by now, they change nothing.
                     let started = Device::start(&info, model, fd, were);
                     let Some(device) = there(&info.name, "start", started)? else { continue };

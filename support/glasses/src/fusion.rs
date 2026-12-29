@@ -73,8 +73,8 @@ impl Fusion {
 
     /// The same orientation and bias for a sensor that starts anew, whose clock may do so too: until its first sample
     /// the head counts as still.
-    pub fn restarted(self) -> Fusion {
-        Fusion { last: 0, window: Window::default(), ..self }
+    pub fn restarted(&self) -> Fusion {
+        Fusion { orientation: self.orientation, bias: self.bias, learnt: self.learnt, ..Fusion::default() }
     }
 
     /// Turns the world about up so that ahead is where the head faces. Returns how
