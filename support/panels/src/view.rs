@@ -34,7 +34,6 @@ use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Swipe, Target, Way, Weight, glyph, height,
-    inner,
     kinds::{IN_HAND, OVER},
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
@@ -516,11 +515,12 @@ impl Pen {
             let rim = (coats.peek().is_some() || is_open).then_some(width);
             // The corners of two coats at once cost the GPU half of what they do one over the other.
             let (radius, color) = (rounded(rect, radius), self.color(role));
+            let disc = Quad::new(rect, ROUND, color);
             let next = coats.peek().filter(|_| !has_corners);
-            let next = next.and_then(|&(next, _)| inner(self.color(next), width, radius));
-            let corners = (!has_corners).then_some(next.unwrap_or(color));
+            let both = next.and_then(|&(next, _)| disc.with_inner(self.color(next), width, radius));
+            let corners = (!has_corners).then_some(both.unwrap_or(disc));
             self.round(rect, radius, rim, color, corners)?;
-            (within, has_corners) = (within + width, next.is_some());
+            (within, has_corners) = (within + width, both.is_some());
         }
         Some(())
     }
@@ -555,7 +555,7 @@ impl Pen {
         let instead = self.level.ink.len();
         self.over_ink = true;
         let color = self.color(Role::Raised);
-        self.round(rect, rounded(rect, radius), None, color, Some(color))?;
+        self.round(rect, rounded(rect, radius), None, color, Some(Quad::new(rect, ROUND, color)))?;
         let aside = (bottom - top - alt.lines.len() as f32 * alt.line_height()) / 2.0;
         self.text(alt, [[left, top + aside], [right, bottom - aside]], Role::Raised)?;
         self.pictured(of, instead, picture.within(rect), radius)
@@ -585,10 +585,10 @@ impl Pen {
     }
 
     /// Fills `rect`, its corners round by `radius`: down its middle, either side between the
-    /// corners, and the corners, quarters of the atlas's disc of this [`Quad::inner`] colour, unless
-    /// the last coat's have this one's in them. If the next coat is to cover all but its `rim`, that
+    /// corners, and the corners, quarters of this `disc`, unless the last coat's have this one's in
+    /// them. If the next coat is to cover all but its `rim`, that
     /// wide, only the rim's strips are filled, and the corners.
-    fn round(&mut self, rect: Rect, radius: f32, rim: Option<f32>, color: Color, corners: Option<Color>) -> Option<()> {
+    fn round(&mut self, rect: Rect, radius: f32, rim: Option<f32>, color: Color, disc: Option<Quad>) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
         let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
         let sides = [[left, from_x + LAP], [to_x - LAP, right]];
@@ -606,10 +606,10 @@ impl Pen {
         for [from, to] in columns.into_iter().filter(|_| to_y - from_y > LAP) {
             self.solid([[from, from_y], [to, to_y]], color)?;
         }
-        let Some(inner) = corners else { return Some(()) };
+        let Some(disc) = disc else { return Some(()) };
         for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {
             for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
-                let disc = Quad { inner, ..Quad::new(inset([[x, y]; 2], -radius), ROUND, color) };
+                let disc = Quad { rect: inset([[x, y]; 2], -radius), ..disc };
                 if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
                     self.mark(corner)?;
                 }

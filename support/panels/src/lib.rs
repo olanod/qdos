@@ -94,8 +94,7 @@ pub struct Quad {
     pub slant: [f32; 2],
     pub uv: Uv,
     pub color: Color,
-    /// The colour it has further in, from where the field is as much of all as its alpha says: that is none of how
-    /// see-through it is. The same colour, if it has only one.
+    /// The colour further in. Its alpha is no alpha: it is the field's value from which on this colour is.
     pub inner: Color,
 }
 
@@ -103,6 +102,14 @@ impl Quad {
     /// One that is upright, of one colour.
     pub fn new(rect: Rect, uv: Uv, color: Color) -> Quad {
         Quad { rect, slant: [0.0; 2], uv, color, inner: color }
+    }
+
+    /// This part of the disc, drawn with this `radius`, with `color` from so far `within` its edge on: None if the field
+    /// doesn't go on for half a pixel more, in which the one colour fades into the other.
+    fn with_inner(self, [red, green, blue, _]: Color, within: f32, radius: f32) -> Option<Quad> {
+        let field = |within: f32| 0.5 + 0.5 * within / radius / FALL;
+        let from = (255.0 * field(within)).round() as u8;
+        (field(within + 0.5) <= 1.0).then_some(Quad { inner: [red, green, blue, from], ..self })
     }
 
     /// Has what is of the colour `from`, further in or not, be of the colour `to`.
@@ -113,13 +120,6 @@ impl Quad {
             }
         }
     }
-}
-
-/// `color` as the [`Quad::inner`] of a part of the disc, that is drawn with this `radius`, from so far `within` its edge
-/// on; None if its field ends before that, or hardly after it.
-fn inner([red, green, blue, _]: Color, within: f32, radius: f32) -> Option<Color> {
-    let part = within / radius / FALL;
-    (part <= 0.9).then(|| [red, green, blue, (127.5 * (1.0 + part)).round() as u8])
 }
 
 /// A line of wrapped text, and how wide it is with what is before it, in ems.
@@ -313,15 +313,14 @@ pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) ->
 }
 
 /// The quads of a pill at `rect`, wider than it is high: its round ends, and what is between them. So far `within` its
-/// edge, which is less than a fifth of its radius, its colour is the second.
+/// edge its colour is the second; or all over, if it is too small for two.
 pub fn pill([[left, top], [right, bottom]]: Rect, within: f32, [edge, color]: [Color; 2]) -> [Quad; 3] {
     let (radius, [[u, v], [to_u, to_v]]) = ((bottom - top) / 2.0, ROUND);
-    let (mid_u, inner) = ((u + to_u) / 2.0, inner(color, within, radius).unwrap_or(edge));
-    let quad = |[from, to]: [f32; 2], [u, to_u]: [f32; 2]| Quad {
-        inner,
-        ..Quad::new([[from, top], [to, bottom]], [[u, v], [to_u, to_v]], edge)
+    let quad = |[from, to]: [f32; 2], [u, to_u]: [f32; 2]| {
+        let of = |color| Quad::new([[from, top], [to, bottom]], [[u, v], [to_u, to_v]], color);
+        of(edge).with_inner(color, within, radius).unwrap_or(of(color))
     };
-    let [from, to] = [left + radius, right - radius];
+    let ([from, to], mid_u) = ([left + radius, right - radius], (u + to_u) / 2.0);
     [quad([left, from], [u, mid_u]), quad([from, to], [mid_u; 2]), quad([to, right], [mid_u, to_u])]
 }
 
@@ -499,6 +498,16 @@ mod tests {
         // The disc is 24 texels in radius there, and so three of them are that far.
         let field = [2, 3].map(|within| texel(((left + right) / 2.0) as usize, top as usize + within));
         assert!((field[0]..=field[1]).contains(&quads[1].inner[3]) && quads[1].inner[..3] == color[..3], "{field:?}");
+    }
+
+    /// A corner has two colours if there is half a pixel of the field left after its outline, and else one: so an outline of
+    /// 2 needs a radius of 10.
+    #[test]
+    fn a_small_corner_has_one_colour() {
+        let [edge, color] = [[1, 2, 3, 255], [4, 5, 6, 255]];
+        let has =
+            |radius: f32| pill([[0.0; 2], [90.0, 2.0 * radius]], 2.0, [edge, color]).map(|quad| quad.color == edge);
+        assert_eq!([9.9, 10.0].map(has), [[false; 3], [true; 3]]);
     }
 
     /// An icon is its strokes: a chevron down is inside at its ends and its tip, and
