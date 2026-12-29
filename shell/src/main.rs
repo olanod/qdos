@@ -64,7 +64,7 @@ use rustix::{
     time::ClockId,
 };
 
-use device::{Device, Told};
+use device::{ANEW, Device, Told};
 use display::{Display, Found};
 use keys::Keyboards;
 
@@ -177,14 +177,21 @@ impl Screen {
 }
 
 /// The glasses given: their device's name, their model, and their device while it
-/// reads.
+/// reads, or failed a moment ago.
 struct Glasses {
     name: String,
     model: &'static Model,
     device: Option<Device>,
+    /// Once their device's file failed, by when they are to be given anew: it is kept as it was till then, but not read.
+    anew_by: Option<Instant>,
 }
 
 impl Glasses {
+    /// Their device, while it reads.
+    fn reading(&self) -> Option<&Device> {
+        self.device.as_ref().filter(|_| self.anew_by.is_none())
+    }
+
     /// Whether this display is theirs, as its EDID says.
     fn have(&self, display: &Display) -> bool {
         self.model.is_display(&display.edid)
@@ -340,16 +347,18 @@ fn run(connection: OwnedFd) -> Result<()> {
         // While a frame is shown, the lease says when; once reports came, the device.
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
         fds.extend(screen.display().map(|display| PollFd::new(display, PollFlags::IN)));
-        fds.extend(device.map(|device| PollFd::new(device, PollFlags::OUT)));
+        let reading = glasses.as_ref().and_then(Glasses::reading);
+        let anew_by = glasses.as_ref().and_then(|glasses| glasses.anew_by);
+        fds.extend(reading.map(|device| PollFd::new(device, PollFlags::OUT)));
         fds.extend(keyboards.files().map(|file| PollFd::from_borrowed_fd(file, PollFlags::IN)));
-        let deadline = screen.deadline().into_iter().chain(settled).min();
+        let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).min();
         let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
         poll(&mut fds, timeout.transpose()?.as_ref())?;
         // Each polled's, in order; none for one not polled.
         let mut revents = fds.iter().map(PollFd::revents);
         let mut next = |polled: bool| polled.then(|| revents.next()).flatten().unwrap_or(PollFlags::empty());
         let (connection, flipped) = (next(true), next(screen.display().is_some()));
-        let reported = next(device.is_some());
+        let reported = next(reading.is_some());
         // The keyboards', the rest; each that failed too, which its read drops.
         let typed: Vec<bool> = revents.map(|revents| !revents.is_empty()).collect();
         drop(fds);
@@ -363,6 +372,10 @@ fn run(connection: OwnedFd) -> Result<()> {
             Some(glasses) if !reported.is_empty() => read(glasses)?,
             _ => Told::default(),
         };
+        if let Some(glasses) = glasses.as_mut().filter(|_| anew_by.is_some_and(|by| Instant::now() >= by)) {
+            eprintln!("Glasses {}: not given anew: the view faces ahead", glasses.name);
+            (glasses.device, glasses.anew_by) = (None, None);
+        }
         if told.came_back {
             settled = Some(Instant::now() + SETTLE);
         }
@@ -429,13 +442,16 @@ fn run(connection: OwnedFd) -> Result<()> {
                         screen = Screen::Waiting { card: info.card, lease, look: Look::Now };
                     }
                 },
-                // New glasses replace those held, which after a `Lagged` were taken back.
+                // New glasses replace those held, which after a `Lagged` or a reset were taken back.
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
+                    let were = glasses.as_ref().filter(|glasses| glasses.name == info.name);
+                    let were = were.and_then(|glasses| glasses.device.as_ref());
                     // Unplugged or taken back by now, they change nothing.
-                    let Some(device) = there(&info.name, "start", Device::start(&info, model, fd))? else { continue };
-                    let given = Glasses { name: info.name, model, device: Some(device) };
+                    let started = Device::start(&info, model, fd, were);
+                    let Some(device) = there(&info.name, "start", started)? else { continue };
+                    let given = Glasses { name: info.name, model, device: Some(device), anew_by: None };
                     if let Some(display) = screen.display().filter(|display| !given.have(display)) {
                         eprintln!("Display {}: not known as the glasses'", display.card);
                     }
@@ -570,17 +586,17 @@ fn run(connection: OwnedFd) -> Result<()> {
 }
 
 /// Takes in what the device of `glasses` reported, and returns what it tells the
-/// shell. A device gone tells nothing and leaves the view ahead.
+/// shell. A device gone tells nothing, and leaves the view as it is until it is given anew, for `ANEW` at most.
 fn read(glasses: &mut Glasses) -> Result<Told> {
     let Some(device) = &mut glasses.device else { return Ok(Told::default()) };
     let told = there(&glasses.name, "read", device.read(&glasses.name))?;
     if told.is_none() {
-        glasses.device = None;
+        glasses.anew_by = Some(Instant::now() + ANEW);
     }
     Ok(told.unwrap_or_default())
 }
 
-/// What the device of the glasses `name` `gave` as it was to `act`; none if it is gone, unplugged or taken back.
+/// What the device of the glasses `name` `gave` as it was to `act`; none if it is gone: unplugged, taken back or reset.
 fn there<T>(name: &str, act: &str, gave: io::Result<T>) -> Result<Option<T>> {
     match gave {
         Err(e) if rusty_usb::gone(&e) => {
@@ -745,17 +761,15 @@ mod tests {
     use super::*;
     use rustix::io::Errno;
 
-    /// Unplugged or taken back, the glasses only stop telling; anything else ends the shell.
+    /// Unplugged, taken back or reset, the glasses only stop telling; anything else ends the shell.
     #[test]
     fn glasses_taken_back_are_no_failure() {
         assert_eq!(there("1-1", "read", Ok(1)).unwrap(), Some(1));
-        for gone in [Errno::NODEV, Errno::SHUTDOWN, Errno::NOENT, Errno::ACCESS] {
+        // After a reset another driver may have them.
+        for gone in [Errno::NODEV, Errno::SHUTDOWN, Errno::NOENT, Errno::ACCESS, Errno::BUSY] {
             assert_eq!(there::<()>("1-1", "read", Err(gone.into())).unwrap(), None, "{gone}");
         }
-        // After a reset another driver may have them. Nobody gives them anew then, but the next start gets them.
-        for failed in [Errno::BUSY, Errno::PROTO] {
-            assert!(there::<()>("1-1", "read", Err(failed.into())).is_err(), "{failed}");
-        }
+        assert!(there::<()>("1-1", "read", Err(Errno::PROTO.into())).is_err());
     }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.

@@ -203,6 +203,8 @@ pub struct Connection {
     /// stream that is still there stays past its event and `Lagged`.
     held: HashMap<Device, Held>,
     open: Open,
+    /// Whether the kernel took glasses' file its interfaces.
+    lost: fn(&OwnedFd) -> bool,
     /// The app, and what its distro grants it.
     app: App,
     /// Where it says when the app is ready.
@@ -243,6 +245,7 @@ impl Connection {
             stopping: false,
             held: HashMap::new(),
             open,
+            lost: super::glasses::lost,
             app,
             essential,
             mailboxes,
@@ -434,7 +437,8 @@ impl Connection {
     /// - a message over the limit, which the app would refuse and is never cut;
     /// - a device that cannot be opened, which is not announced (without the folder, the
     ///   root still is);
-    /// - a device the app was not given, which is not taken back.
+    /// - a device the app was not given, which is not taken back;
+    /// - glasses announced again whose file the app can go on with, or that are unplugged, as `Removed` will tell.
     ///
     /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
     /// build, or `EMFILE` as its descriptor is copied) is not held, and the one it
@@ -464,7 +468,11 @@ impl Connection {
                 (Update::Display { info, lease }, held)
             }
             Update::Event(Event::Glasses(glasses::Event::Added(info))) => {
-                let (held, fd) = self.give(Device::Glasses(info.name.clone()))?;
+                let device = Device::Glasses(info.name.clone());
+                if self.held.get(&device).is_some_and(|held| !(self.lost)(&held.file)) {
+                    return None;
+                }
+                let (held, fd) = self.give(device)?;
                 (Update::Glasses { info, fd }, held)
             }
             Update::Event(Event::Sound(sound::Event::Added(info))) => {
@@ -1152,6 +1160,27 @@ mod tests {
             assert_eq!(t.peer.all().await, lagged, "{granted:?}");
             assert_eq!(t.opened.lock().unwrap().len(), opened, "{granted:?}");
             t.served.abort();
+        }
+    }
+
+    /// Glasses announced again are given anew, their old file closed first, only if the kernel took it its interfaces:
+    /// not after the claim of the app's own file, which pushes another driver out and has them announced too.
+    #[tokio::test]
+    async fn glasses_that_were_reset_are_given_anew() {
+        let (open, opened) = pipes(&[]);
+        let (mut connection, _peer) = pair(open, &[Grant::Glasses]);
+        let info = glasses::GlassesInfo { name: "1-1".into(), vendor: 0x3318, product: 0x0432 };
+        for (lost, given, read_ends) in [
+            (false, true, &[true][..]),
+            (false, false, &[true]),
+            (true, true, &[false, true]),
+            (false, false, &[false, true]),
+        ] {
+            connection.lost = if lost { |_| true } else { |_| false };
+            let sent = connection.outgoing(Update::Event(glasses::Event::Added(info.clone()).into()));
+            assert_eq!(sent.is_some(), given);
+            drop(sent);
+            assert_read_ends(&opened, read_ends);
         }
     }
 

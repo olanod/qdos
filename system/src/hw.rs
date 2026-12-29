@@ -65,10 +65,12 @@ struct Uevent {
     media: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Add,
     Remove,
+    /// Its driver is gone from it.
+    Unbind,
     Change,
 }
 
@@ -591,6 +593,7 @@ impl Devices {
             Some("usb") => match (event.action, event.path.rsplit_once('/')) {
                 (Action::Add, Some((_, name))) => glasses::add(&self.bus, name),
                 (Action::Remove, Some((_, name))) => glasses::remove(&self.bus, name),
+                (Action::Unbind, Some((_, name))) => glasses::unbound(&self.bus, name),
                 _ => {}
             },
             // A stream's, `snd/pcmC0D0c`, or another of a sound card's nodes.
@@ -650,7 +653,7 @@ impl Devices {
         match event.action {
             Action::Add => input::add(&self.bus, id),
             Action::Remove => input::remove(&self.bus, id),
-            Action::Change => {}
+            Action::Change | Action::Unbind => {}
         }
     }
 }
@@ -847,7 +850,7 @@ impl Devices {
                 self.disks.remove(devname);
                 self.add_block(devname).await;
             }
-            Action::Change => {}
+            Action::Change | Action::Unbind => {}
         }
     }
 
@@ -858,7 +861,7 @@ impl Devices {
         match event.action {
             Action::Add => self.displays.add(card_name).await,
             Action::Remove => self.displays.remove(card_name),
-            Action::Change => self.displays.refresh().await,
+            Action::Change | Action::Unbind => self.displays.refresh().await,
         }
     }
 
@@ -885,7 +888,7 @@ impl Devices {
                     let _ = self.net.send(Iface::Removed(iface_name.into())).await;
                 }
             }
-            Action::Change => {}
+            Action::Change | Action::Unbind => {}
         }
     }
 
@@ -994,6 +997,7 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
     let action = match *fields.get("ACTION")? {
         "add" => Action::Add,
         "remove" => Action::Remove,
+        "unbind" => Action::Unbind,
         _ => Action::Change,
     };
     let set = |key| fields.get(key) == Some(&"1");
@@ -1009,8 +1013,8 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AsyncFd, BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL,
-        link, memory_limit, module_parameters, recv, storage::GPT_READ_LIMIT, trial_deadline,
+        Action, AsyncFd, BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot,
+        TRIAL, link, memory_limit, module_parameters, recv, storage::GPT_READ_LIMIT, trial_deadline,
     };
     use rustix::net::{SendFlags, netlink::SocketAddrNetlink, sendto, sockopt};
 
@@ -1098,6 +1102,15 @@ mod tests {
             retries.failed(name, start);
         }
         assert_eq!(retries.take_due(start + ROOT_RETRY), ["sda1", "sda4", "vdb4"]);
+    }
+
+    /// A driver gone from a device, as from glasses that the kernel resets, is neither its removal nor a mere change.
+    #[test]
+    fn a_driver_gone_is_told_apart() {
+        for (action, wanted) in [("unbind", Action::Unbind), ("bind", Action::Change), ("remove", Action::Remove)] {
+            let uevent = format!("ACTION={action}\0DEVPATH=/devices/x/1-1/1-1:1.3\0SUBSYSTEM=usb");
+            assert_eq!(super::parse_uevent(uevent.as_bytes()).unwrap().action, wanted, "{action}");
+        }
     }
 
     #[test]
