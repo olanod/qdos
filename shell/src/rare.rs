@@ -27,9 +27,10 @@ impl Rare {
         self.next = line.filter(|line| self.last.as_ref() != Some(line));
     }
 
-    /// The same with what happened rather than stays: it is written also if it was the last one.
+    /// The same with what happened rather than stays: it is written also if it was the last one, and what stays
+    /// counts as new after it.
     pub fn happened(&mut self, line: String) {
-        self.next = Some(line);
+        (self.next, self.last) = (Some(line), None);
     }
 
     /// How long after `now` there is a line to write, if one waits.
@@ -92,9 +93,17 @@ mod tests {
         assert!(rare.after(Instant::now()).is_none());
         rare.happened("stays".into());
         assert_eq!(rare.due(Instant::now() + Duration::from_secs(90)).unwrap(), "stays");
+        // What happened between is not hidden, though it was too soon to be written.
+        let now = Instant::now() + Duration::from_secs(91);
+        rare.happened("happened".into());
+        assert_eq!(rare.due(now), None);
+        rare.says(Some("stays".into()));
+        assert_eq!(rare.due(now + APART).unwrap(), "stays");
+        rare.says(Some("stays".into()));
+        assert_eq!(rare.due(now + 2 * APART), None);
         // It is news again once it was gone.
         rare.says(None);
         rare.says(Some("stays".into()));
-        assert_eq!(rare.due(Instant::now() + Duration::from_secs(100)).unwrap(), "stays");
+        assert_eq!(rare.due(Instant::now() + Duration::from_secs(110)).unwrap(), "stays");
     }
 }

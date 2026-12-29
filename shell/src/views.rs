@@ -62,6 +62,7 @@ use crate::{
     on_screen::OnScreen,
     pad::{Does, Pad},
     pills::Pills,
+    rare::Rare,
     scene::{
         self, Aim, CHROME_QUADS, Level, MENU, PANELS, Place, Shown, Sizes, Spot, Stand, VIEWPORT, Went, go, pixels,
         placed,
@@ -350,15 +351,40 @@ impl Own {
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// What an app says, or is about to: until when that waits for its panel to be before the user, and for what
-/// speaks.
+/// speaks, and for which of the two it does.
 struct Says {
     what: Utterance,
     until: Instant,
-    speech: Option<Speech>,
+    speech: Result<Speech, Unsaid>,
     /// The app's call that is to be answered, once there is something new to tell.
     call: Option<u64>,
     /// Whether the app knows that the sound has begun.
     begun: bool,
+}
+
+/// Has the `log` say what came first of a text of the app on this `panel`. Never the text.
+fn log_said(log: &mut Rare, panel: usize, said: Result<speaker::Said, Unsaid>) {
+    let of = format!("Speech for panel {}", panel + 1);
+    let unsaid = |why| format!("{of}: a text is not said: {why}");
+    match said {
+        Ok(speaker::Said::Begun | speaker::Said::Spoken) => log.happened(format!("{of}: it begins")),
+        Ok(speaker::Said::NotKept) => log.happened(unsaid("its sound isn't made yet")),
+        Ok(speaker::Said::Cut) => log.happened(unsaid("it was cut, or what speaks went away")),
+        Ok(speaker::Said::Refused) => log.happened(unsaid("what speaks can't say it")),
+        // That may stay so for hours, however often the app tries.
+        Err(why) => log.says(Some(unsaid(why.text()))),
+    }
+}
+
+/// The same of one to be kept, if it isn't.
+fn log_kept(log: &mut Rare, panel: usize, kept: Result<speaker::Kept, Unsaid>) {
+    let unkept = |why| format!("Speech for panel {}: a sound is not made ahead: {why}", panel + 1);
+    match kept {
+        Ok(speaker::Kept::Yes) => {}
+        Ok(speaker::Kept::No) => log.happened(unkept("what speaks can't make it, or went away")),
+        Ok(speaker::Kept::TooLong) => log.happened(unkept("it is too long")),
+        Err(why) => log.says(Some(unkept(why.text()))),
+    }
 }
 
 /// What an app has kept, to be said later: until when that waits for what speaks, and the call to answer.
@@ -1363,6 +1389,8 @@ struct Viewer {
     speaks: Option<Dictation>,
     /// What the app says.
     says: Option<Says>,
+    /// What came of that, for the log.
+    says_log: Rare,
     keeps: Option<Keeps>,
     /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
     /// each with what it is for if it is to do nothing once that is another.
@@ -1467,6 +1495,7 @@ impl Viewer {
             voice: Voice::default(),
             speaks: None,
             says: None,
+            says_log: Rare::default(),
             keeps: None,
             holds_until: None,
             held: VecDeque::new(),
@@ -1559,8 +1588,9 @@ impl Viewer {
             self.shared.needs_sign.store(needs_sign, Ordering::Relaxed);
             let sign = sign.filter(|_| !needs_sign);
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
+            let log = self.says_log.after(Instant::now()).map(|after| Instant::now() + after);
             let (lays, up, pills) = (self.lays_out_at(), self.comes_up, self.pills.goes());
-            let due = [lays, draw, dwells, up, behind, pills, again, speech, sign].into_iter().flatten().min();
+            let due = [lays, draw, dwells, up, behind, pills, again, speech, sign, log].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -1586,6 +1616,9 @@ impl Viewer {
             self.spoke(&mut client)?;
             self.kept(&mut client)?;
             let now = Instant::now();
+            if let Some(line) = self.says_log.due(now) {
+                eprintln!("{line}");
+            }
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -1705,10 +1738,16 @@ impl Viewer {
                 Some(Received::Say { call, voice, text }) => {
                     let until = Instant::now() + SAYS_BY;
                     let what = Utterance { app: (&*self.app).into(), voice, text };
-                    let says = Says { what, until, speech: None, call: Some(call), begun: false };
+                    let says = Says { what, until, speech: Err(Unsaid::NotTried), call: Some(call), begun: false };
                     // The newer cuts the older.
-                    if let Some(call) = self.says.replace(says).and_then(|last| last.call) {
-                        client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
+                    if let Some(last) = self.says.replace(says) {
+                        if !last.begun {
+                            let said = last.speech.map(|speech| speech.said().unwrap_or(speaker::Said::Cut));
+                            log_said(&mut self.says_log, self.panel, said);
+                        }
+                        if let Some(call) = last.call {
+                            client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
+                        }
                     }
                 }
                 Some(Received::Keep { call, voice, text }) => {
@@ -1752,48 +1791,48 @@ impl Viewer {
     }
 
     /// Has the app's text said once its view shows and is before the user. Tells it that the sound of that
-    /// began, and once it is over, if it asked and doesn't know.
+    /// began, and once it is over, if it asked and doesn't know. The log has the first of these.
     fn spoke(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let Some(says) = &mut self.says else { return Ok(()) };
+        let now = Instant::now();
+        if says.speech.is_err() {
+            let may = if self.may.speak { Ok(()) } else { Err(Unsaid::NotAllowed) };
+            let shows = may.and(self.shown.as_ref().ok_or(Unsaid::NotAhead));
+            says.speech = shows.and_then(|_| self.voice.say(self.panel, &says.what, now));
+        }
         let said = match &says.speech {
-            Some(speech) => speech.said(),
-            None if !self.may.speak => Some(speaker::Said::Refused),
-            None => {
-                let now = Instant::now();
-                let shows = self.shown.as_ref().ok_or(Unsaid::NotYet);
-                match shows.and_then(|_| self.voice.say(self.panel, &says.what, now)) {
-                    Ok(speech) => {
-                        says.speech = Some(speech);
-                        None
-                    }
-                    Err(Unsaid::NotYet) if now < says.until => None,
-                    Err(_) => Some(speaker::Said::Refused),
-                }
-            }
+            Ok(speech) => speech.said().map(Ok),
+            Err(Unsaid::NotAhead | Unsaid::NoSpeaker) if now < says.until => None,
+            Err(unsaid) => Some(Err(*unsaid)),
         };
-        let said = said.filter(|&said| said != speaker::Said::Begun || !says.begun);
+        let said = said.filter(|&said| said != Ok(speaker::Said::Begun) || !says.begun);
         let Some((said, call)) = said.and_then(|said| Some((said, says.call.take()?))) else { return Ok(()) };
-        says.begun = true;
-        if said != speaker::Said::Begun {
+        if !mem::replace(&mut says.begun, true) {
+            log_said(&mut self.says_log, self.panel, said);
+        }
+        if said != Ok(speaker::Said::Begun) {
             self.says = None;
         }
-        client.said(call, said).map_err(|e| ended(&e))
+        client.said(call, said.unwrap_or(speaker::Said::Refused)).map_err(|e| ended(&e))
     }
 
-    /// Has the app's text kept, whether or not it is before the user, and tells it once that is so, or can't be.
+    /// Has the app's text kept, whether or not it is before the user, and tells it once that is so, or can't be,
+    /// which the log has, too.
     fn kept(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let Some(keeps) = &mut self.keeps else { return Ok(()) };
         if keeps.keep.is_none() && self.may.speak {
             keeps.keep = self.voice.keep(&keeps.what);
         }
         let kept = match &keeps.keep {
-            Some(keep) => keep.kept(),
-            None => (!self.may.speak || Instant::now() >= keeps.until).then_some(speaker::Kept::No),
+            Some(keep) => keep.kept().map(Ok),
+            None if !self.may.speak => Some(Err(Unsaid::NotAllowed)),
+            None => (Instant::now() >= keeps.until).then_some(Err(Unsaid::NoSpeaker)),
         };
         let Some(kept) = kept else { return Ok(()) };
         let call = keeps.call;
         self.keeps = None;
-        client.kept(call, kept).map_err(|e| ended(&e))
+        log_kept(&mut self.says_log, self.panel, kept);
+        client.kept(call, kept.unwrap_or(speaker::Kept::No)).map_err(|e| ended(&e))
     }
 
     /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
