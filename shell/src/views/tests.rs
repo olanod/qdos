@@ -4758,25 +4758,34 @@ fn a_field_listens_again_as_the_window_is_in_front() {
     assert!(ear.is_asked_nothing());
 }
 
-/// After a picture that was gone for long it doesn't, as somebody else may see the next, nor do the keys go there: until
-/// a field is picked again.
+/// Once the glasses were taken off, or the picture was gone for long, it doesn't, as somebody else may see the next, nor
+/// do the keys go there: until a field is picked again. What was said by then is written, also if its text comes only
+/// after that.
 #[test]
-fn a_field_is_forgotten_as_the_picture_is_gone_for_long() {
-    let (mut two, mut ear) = heard_so_far("Water the");
-    two.views.marker_seen(false);
-    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
-    ear.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
-    ear.hears(Heard::Ended(Ok(())));
-    two.gets(0, "Water the peas.", 0);
-    two.views.forget();
-    // At once, as the view may be busy until the next picture shows.
-    assert!(!two.views.voice.picked_on(0));
-    two.views.marker_seen(true);
-    two.keys(1, &typing("ok"));
-    two.gets(1, "ok", 0);
-    assert!(ear.is_asked_nothing());
-    two.views.select(0, two.field, None);
-    assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+fn a_field_is_forgotten_as_somebody_else_may_see_the_next_picture() {
+    for at_once in [true, false] {
+        let (mut two, mut ear) = heard_so_far("Water the");
+        two.views.marker_seen(false);
+        if at_once {
+            two.views.forget();
+        }
+        assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+        ear.hears(Heard::Sentence(Some(Line::new("Water the peas.").unwrap())));
+        ear.hears(Heard::Ended(Ok(())));
+        two.gets(0, "Water the peas.", 0);
+        if !at_once {
+            two.views.forget();
+        }
+        // At once, as the view may be busy until the next picture shows.
+        assert!(!two.views.voice.picked_on(0));
+        two.until(|two, _| !two.views.views[0].as_ref().unwrap().shared.may_hold());
+        two.views.marker_seen(true);
+        two.keys(1, &typing("ok"));
+        two.gets(1, "ok", 0);
+        assert!(ear.is_asked_nothing());
+        two.views.select(0, two.field, None);
+        assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+    }
 }
 
 /// If the process that hears ends as the user speaks, what was heard stays, once. Until it is
@@ -5508,6 +5517,40 @@ fn a_key_typed_with_no_picture_is_lost() {
         let texts: [&[&str]; 2] = [if lost.is_some() { &["x"] } else { &["x", "xp", "xpw"] }, &["o", "ok"]];
         assert_eq!(two.apps.each_ref().map(|app| app.got().0), texts, "{lost:?}");
     }
+}
+
+/// Also if the field was forgotten, as the glasses were taken off: who types on in the dark doesn't have the rest of a
+/// password go to the view ahead. Without that, the next keys are for it.
+#[test]
+fn a_key_typed_after_the_field_is_forgotten_is_lost() {
+    for types_on in [true, false] {
+        let mut two = Stepped::new();
+        two.keys(0, &[Key::Char('x')]);
+        two.take();
+        two.views.forget();
+        two.take();
+        if types_on {
+            two.views.typed_unseen(Typed::Key { key: Key::Char('s'), repeat: false });
+        }
+        two.keys(1, &typing("pw"));
+        two.take();
+        let texts: [&[&str]; 2] = [&["x"], if types_on { &[] } else { &["p", "pw"] }];
+        assert_eq!(two.apps.each_ref().map(|app| app.got().0), texts, "{types_on}");
+    }
+}
+
+/// Nor does what the user was typing in the menu, which closes: until an Escape.
+#[test]
+fn the_keys_are_for_none_once_the_menu_is_forgotten() {
+    let (mut two, _) = with_menu();
+    two.views.typed(0, Typed::Menu);
+    two.until(|two, _| two.views.menu.as_ref().is_some_and(super::Own::is_open));
+    two.views.forget();
+    two.until(|two, _| !two.views.menu.as_ref().is_some_and(super::Own::is_open));
+    two.keys(0, &typing("pw"));
+    two.keys(0, &[Key::Escape]);
+    two.keys(0, &typing("ok"));
+    two.gets(0, "ok", 0);
 }
 
 /// Also if they typed nothing yet in the field that they are in, as one that they came to by a Tab.

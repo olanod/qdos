@@ -54,6 +54,8 @@ pub struct Model {
     /// The USB device's ids.
     pub vendor: u16,
     pub product: u16,
+    /// The maker and the product in the EDID of its display.
+    pub edid: [u8; 4],
     /// The diagonal field of view of each eye, in radians: of one picture, and of
     /// each half side by side.
     pub fov: f32,
@@ -100,6 +102,11 @@ impl Model {
     pub fn interfaces(&self) -> [u8; 2] {
         [self.imu, self.controller]
     }
+
+    /// Whether the display that has this `edid` is the model's, and not a monitor beside the glasses.
+    pub fn is_display(&self, edid: &[u8]) -> bool {
+        edid.get(8..12) == Some(&self.edid)
+    }
 }
 
 /// What the controller of glasses tells.
@@ -112,6 +119,8 @@ pub enum Event {
     Select,
     /// The display's mode, as asked, and again whenever it changes.
     Mode(Mode),
+    /// Whether their picture is on, as that changes: off, nobody sees what is drawn.
+    Picture(bool),
     /// Something the model does not act on, for the log: a press of no use, a
     /// message not known, or one framed or sealed wrong.
     Note(String),
