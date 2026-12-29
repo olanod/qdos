@@ -67,6 +67,14 @@ pub fn revoke(file: &OwnedFd) -> io::Result<()> {
     dropped.and(tolerated(released))
 }
 
+/// Whether the interfaces of the glasses `file`, from [`open`], were taken from it though they are still plugged in, as
+/// the kernel does to reset them: at the end of a deep sleep, or if their port fails. Only another file can claim them.
+pub fn lost(file: &OwnedFd) -> bool {
+    model(file).is_ok_and(|model| {
+        model.interfaces().iter().any(|&interface| matches!(rusty_usb::is_claimed(file, interface), Ok(false)))
+    })
+}
+
 /// `done`, but for a device gone, or an interface released already.
 fn tolerated(done: io::Result<()>) -> io::Result<()> {
     match done {

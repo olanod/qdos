@@ -21,7 +21,9 @@ use std::{
 
 use glasses::{Event, Fusion, Mode, Model, Quat, Steady, usb::Endpoints};
 use qdos::glasses::GlassesInfo;
+use qdos_shell::clock;
 use rusty_usb::{Queue, Reader};
+use rustix::time::ClockId;
 
 /// The sensor's transfers kept queued: the reports of 64 ms at 1 kHz, more than a
 /// frame's work keeps the loop away.
@@ -38,6 +40,9 @@ const COMMAND: Duration = Duration::from_millis(20);
 /// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always
 /// taken. At 0.6 s they send a last message of their start, and this leaves them 0.4 s more.
 const READY: Duration = Duration::from_secs(1);
+/// How long glasses whose file failed count as they were, for the system to give them anew if the kernel reset them.
+/// Given later, as after a deep sleep of longer, they start as new ones do: ahead is where the head faces.
+pub const ANEW: Duration = Duration::from_secs(3);
 /// The most lines of the controller's messages logged in a second.
 const NOTES: u32 = 4;
 /// The most times the display is set back to the mode kept until it is set up afresh.
@@ -50,6 +55,8 @@ pub struct Device {
     controller: Endpoints,
     fusion: Fusion,
     steady: Steady,
+    /// When it was read last, by the clock that goes on in a deep sleep.
+    read_at: Duration,
     /// When to ask the display's mode, until the glasses said it.
     ask_at: Option<Instant>,
     /// The display's mode, once the glasses said it.
@@ -103,8 +110,10 @@ fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
     /// file is `file`, and says so. Their display's mode is asked `READY` after.
+    /// If they `were` read within `ANEW`, the head is where it was then. Whether their picture was off isn't kept: they
+    /// may have been put on since, and say it only as it changes.
     /// Fails as [`read`](Device::read) does once the device is gone.
-    pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd) -> io::Result<Device> {
+    pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd, were: Option<Device>) -> io::Result<Device> {
         let descriptors = rusty_usb::descriptors(&file)?;
         let endpoints = |interface, what| {
             glasses::usb::endpoints(&descriptors, interface)
@@ -115,10 +124,14 @@ impl Device {
         let queues = [(imu.input, SAMPLES), (controller.input, MESSAGES)]
             .map(|(address, transfers)| Queue { address, transfers, length: model.report });
         let reader = Reader::new(file, &queues)?;
-        let (fusion, steady, now) = (Fusion::default(), Steady::default(), Instant::now());
+        let read_at = clock(ClockId::Boottime);
+        let were = were.filter(|were| read_at.saturating_sub(were.read_at) < ANEW);
+        let fusion = were.map(|were| were.fusion.restarted()).unwrap_or_default();
+        let (steady, now) = (Steady::default(), Instant::now());
         let (ask_at, noted) = (Some(now + READY), (now, 0));
         let (mode, set_backs, off) = (None, 0, false);
-        let device = Device { model, reader, imu, controller, fusion, steady, ask_at, mode, set_backs, off, noted };
+        let device =
+            Device { model, reader, imu, controller, fusion, steady, read_at, ask_at, mode, set_backs, off, noted };
         rusty_usb::write(&device.reader, device.imu.output, model.start, START)?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
@@ -153,6 +166,7 @@ impl Device {
                 answers.extend(answer);
             }
         })?;
+        self.read_at = clock(ClockId::Boottime);
         answers.sort();
         answers.dedup();
         for answer in answers {

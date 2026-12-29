@@ -71,6 +71,12 @@ impl Fusion {
         self.orientation
     }
 
+    /// The same orientation and bias for a sensor that starts anew, whose clock may do so too: until its first sample
+    /// the head counts as still.
+    pub fn restarted(self) -> Fusion {
+        Fusion { last: 0, window: Window::default(), ..self }
+    }
+
     /// Turns the world about up so that ahead is where the head faces. Returns how
     /// far it faced from ahead before, in radians, turning left positive: for a
     /// head that faced ahead, the yaw drifted. Nothing before the first sample, or
@@ -206,6 +212,24 @@ mod tests {
         fusion.orientation = Some(pitched(40.0, -85.0));
         assert_eq!(fusion.recenter(), None);
         assert_eq!(fusion.orientation(), Some(pitched(40.0, -85.0)));
+    }
+
+    /// A sensor that starts anew goes on from where the head was, though its clock begins again, and no turn is made up
+    /// for the time between.
+    #[test]
+    fn a_restarted_sensor_goes_on_from_the_same_heading() {
+        let left = |fusion: &Fusion| {
+            let [x, _, z] = fusion.orientation().unwrap().rotate(AHEAD);
+            (-x).atan2(-z).to_degrees()
+        };
+        for start in [0, 60_000, 9_000_000] {
+            let mut fusion = Fusion::default();
+            feed(&mut fusion, 3_600_000, 1, [0.0, FRAC_PI_2, 0.0], LEVEL);
+            let mut fusion = fusion.restarted();
+            assert!((left(&fusion) - 90.0).abs() < 1.0, "from {start} ms: {}", left(&fusion));
+            feed(&mut fusion, start, 1, [0.0, -FRAC_PI_2, 0.0], LEVEL);
+            assert!(left(&fusion).abs() < 1.0, "from {start} ms: {}", left(&fusion));
+        }
     }
 
     /// A quarter turn a second to the left, for a second, faces left.
