@@ -384,7 +384,14 @@ impl Client {
         Some(Drawing { document: document.document, revision: document.revision })
     }
 
-    /// The generation of `node`, if it still means what it did in `drawn`, wherever it stands by now.
+    /// Whether `node` may be another by now than the one of this id in `drawn`, for a press at it.
+    pub fn may_be_another(&self, node: NodeId, drawn: Drawing) -> bool {
+        self.drawing().is_none_or(|now| now.document != drawn.document)
+            || self.documents().is_stale(node, drawn.revision)
+    }
+
+    /// The generation of `node`, if this id still means what it did in `drawn`, wherever it stands by now. It may be
+    /// another's by then, as of the next of several rows alike once one is gone, unless the app gave it.
     pub fn generation(&self, node: NodeId, drawn: Drawing) -> Option<u64> {
         self.drawing().filter(|now| now.document == drawn.document)?;
         self.documents().generation(node).filter(|&generation| generation <= drawn.revision)

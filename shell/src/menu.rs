@@ -100,23 +100,24 @@ impl Menu {
         let [open, closed, over_place, inside, alone, is_empty] = [false; 6].map(AtomicBool::new);
         let system = Mutex::default();
         let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
-        let (socket, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
-        let (ours, looks, power) = (menu.clone(), menu.clone(), Asks::Nothing);
+        let (same, power) = (menu.clone(), Asks::Nothing);
         let (stood, off) = (Stands::default(), Off::default());
         let ([open, inside], [turned, came], battery) = ([false; 2], [None; 2], None);
         let mut page =
-            Page { menu, said, voice, asks, open, inside, turned, came, stood, wifi, sound, battery, power, off };
+            Page { menu: same, said, voice, asks, open, inside, turned, came, stood, wifi, sound, battery, power, off };
         // An app's main menu may be open before the first word of the system.
         page.shows_system();
         let server = Server::new(theirs, page)?;
+        let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
             cores::leave();
             if let Err(e) = looks.serve(server) {
                 eprintln!("The menu ended: {e}");
             }
         })?;
-        Ok((ours, asked, socket))
+        Ok((menu, asked, ours))
     }
 
     fn serve(&self, mut server: Server) -> Result<()> {
@@ -480,7 +481,8 @@ impl App for Page {
             }
             // What was pressed twice was not chosen on the page that came by the first. To mute is never wrong.
             Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => false,
-            Message::Wifi(message) if message.is_press() && just_came || message.is_enter() && just_turned => false,
+            Message::Wifi(message) if message.is_press() && just_came => false,
+            Message::Wifi(wifi::Message::Enter) if just_turned => false,
             Message::Wifi(message) => self.wifi.update(message),
             Message::Lost => {
                 self.off.lost = true;

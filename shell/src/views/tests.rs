@@ -1750,23 +1750,93 @@ fn a_stale_press_is_dropped() {
     assert_eq!(*presses.0.lock().unwrap(), 2);
 }
 
-/// Enter in a field waits as the app has changed its page since the last layout, and what comes behind it too: the app
-/// would take it to be for what was there before. If the field is another then, neither goes anywhere.
+impl Steps {
+    /// Takes it for the shell's own menu, open.
+    fn in_menu(&mut self) {
+        let (menu, ..) = Menu::begin(Voice::default()).unwrap();
+        menu.opens(true);
+        self.viewer.menu = Some((menu, Spot::of_menu(0, None)));
+    }
+
+    /// Lets the app answer, lays that out, and does what waited for it.
+    fn catch_up(&mut self) {
+        self.settle();
+        self.lay_out();
+        self.keys(&[]);
+        self.settle();
+    }
+}
+
+/// Enter in a field of the menu waits for the layout as its page has changed since the last, and what comes behind it
+/// too, as Escape. If the field is another then, neither goes anywhere, nor does a press behind it on what may be.
 #[test]
-fn enter_waits_for_the_page_to_be_laid_out() {
-    for changes in [false, true] {
+fn enter_waits_for_the_menu_to_be_laid_out() {
+    let (enter, b) = (Key::Enter, Key::Char('b'));
+    for (changes, behind, typed, submitted) in [
+        (false, &[enter, b][..], "ab", 1),
+        (false, &[enter, Key::Escape], "a", 1),
+        (false, &[enter, Key::Tab, enter], "a", 1),
+        (true, &[enter, b], "a", 0),
+    ] {
         let names = Names { changes, counts: true, ..Names::new(|text| text) };
         let mut steps = Steps::new(names.clone());
+        steps.in_menu();
         steps.keys(&[Key::Tab, Key::Char('a')]);
         steps.settle();
-        steps.keys(&[Key::Enter, Key::Char('b')]);
+        steps.keys(behind);
         steps.settle();
-        assert_eq!(names.got(), (vec!["a".into()], vec![]));
-        steps.lay_out();
-        steps.keys(&[]);
+        assert_eq!(names.got(), (vec!["a".into()], vec![]), "{behind:?}");
+        steps.catch_up();
+        let (all, sent) = names.got();
+        assert_eq!((all.last().unwrap().as_str(), sent.len()), (typed, submitted), "{changes} {behind:?}");
+    }
+}
+
+/// Names in rows, each with a field for a message and a button that takes it away, all without ids of their own. The
+/// first goes as the user types anything.
+#[derive(Clone)]
+struct Messages {
+    names: Vec<&'static str>,
+    got: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
+}
+
+impl App for Messages {
+    type Message = (usize, Option<&'static str>);
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<Self::Message> {
+        let row = |(place, &name)| {
+            let field = view::field("", move |_| (place, None)).on_submit((place, Some("sent")));
+            view::row().text(name).child(field).button("Take", (place, Some("taken")))
+        };
+        s4_rui::View::new(self.names.iter().enumerate().map(row).fold(view::column(), NodeBuilder::child))
+    }
+
+    fn update(&mut self, (place, does): Self::Message, _cx: &mut Cx<Self::Message>) {
+        match does {
+            Some(does) => self.got.lock().unwrap().push((self.names[place], does)),
+            None if self.names.len() == 4 => drop(self.names.remove(0)),
+            None => {}
+        }
+    }
+}
+
+/// In an app nothing waits so: the field's id may be that of the next row's by then, and so a press behind Enter would
+/// be for another too.
+#[test]
+fn enter_goes_to_no_other_row() {
+    for (tabs, behind, take) in [(3, &[][..], None), (3, &[Key::Char('b')], None), (1, &[], Some(3))] {
+        let got = Arc::default();
+        let names = vec!["Ada", "Ben", "Cleo", "Dee"];
+        let mut steps = Steps::new(Messages { names, got: Arc::clone(&got) });
+        steps.keys(&[&vec![Key::Tab; tabs][..], &[Key::Char('a')]].concat());
         steps.settle();
-        let submitted = if changes { vec![] } else { vec!["a".to_string()] };
-        assert_eq!(names.got().1, submitted);
+        assert!(steps.viewer.changed);
+        steps.keys(&[&[Key::Enter], behind].concat());
+        if let Some(take) = take {
+            steps.select(steps.target(take).1);
+        }
+        steps.catch_up();
+        assert_eq!(*got.lock().unwrap(), [], "{tabs} {behind:?} {take:?}");
     }
 }
 

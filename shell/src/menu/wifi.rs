@@ -130,11 +130,6 @@ impl Message {
     pub(super) fn is_press(&self) -> bool {
         !matches!(self, Message::Back | Message::Name(_) | Message::Password(_) | Message::Hides(_) | Message::Enter)
     }
-
-    /// Whether it is by Enter in the field that is typed in, wherever that stands.
-    pub(super) fn is_enter(&self) -> bool {
-        matches!(self, Message::Enter)
-    }
 }
 
 fn says(message: Message) -> super::Message {
