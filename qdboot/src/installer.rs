@@ -371,12 +371,7 @@ impl Build {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
         };
-        let mut licences = Vec::new();
-        for (name, app) in &distro.app {
-            let dir = Path::new(LICENCES_DIR).join(name.to_string());
-            let texts = licences::read(&app.licences, distro_path, Path::new(""))?;
-            licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
-        }
+        let of_apps = of_apps(distro_path, &distro)?;
         let logo = distro.logo().map_err(|e| eyre!("{distro_profile}: {e}"))?;
         let mut lists = Vec::new();
         for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
@@ -396,8 +391,8 @@ impl Build {
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
         }
-        for (path, text) in licences {
-            output.bytes(&path, &text)?;
+        for (path, bytes) in of_apps {
+            output.bytes(&path, &bytes)?;
             report(Update::File(path))?;
         }
         // What the updater checks a bundle against: the board it names and the key
@@ -495,6 +490,21 @@ impl Build {
 fn board_name(profile: &Path) -> Result<&str> {
     let name = profile.file_stem().and_then(|s| s.to_str());
     name.ok_or_else(|| eyre!("{}: no name", profile.display()))
+}
+
+/// The files that the apps of the `distro` in the file `profile` bring beside their programs, each by its path in the
+/// image: licences and sounds.
+fn of_apps(profile: &Path, distro: &Distro) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut files = Vec::new();
+    for (name, app) in &distro.app {
+        let dir = Path::new(LICENCES_DIR).join(name.to_string());
+        let texts = licences::read(&app.licences, profile, Path::new(""))?;
+        files.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
+    }
+    let dir = Path::new(apps::SOUNDS.trim_start_matches('/'));
+    let sounds = distro.sounds().map_err(|e| eyre!("{}: {e}", profile.display()))?;
+    files.extend(sounds.into_iter().map(|(name, sound)| (dir.join(name), sound)));
+    Ok(files)
 }
 
 /// Fails unless `dir` is absent, empty or holds what qdboot wrote, which starts with
@@ -847,6 +857,20 @@ mod tests {
         let err = empty(&out).unwrap_err().to_string();
         assert!(err.ends_with("out: holds files qdboot did not write; empty it, or pack elsewhere"), "{err}");
         assert_eq!(fs::read(out.join("notes")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn an_app_brings_its_licences_and_sounds() {
+        let dir = scratch("of-apps");
+        let (profile, sound) = (dir.join("distro.toml"), "0a".repeat(32));
+        let text = "[app.a]\npackage = \"p\"\ngrants = []\nlicences = [\"OFL.txt\"]\nsounds = \"said\"\n";
+        fs::write(&profile, text).unwrap();
+        fs::write(dir.join("OFL.txt"), "free").unwrap();
+        fs::create_dir_all(dir.join("said")).unwrap();
+        fs::write(dir.join("said").join(&sound), [1, 0]).unwrap();
+        let files = of_apps(&profile, &Distro::load(&profile).unwrap()).unwrap();
+        let sound = PathBuf::from("usr/share/sounds").join(sound);
+        assert_eq!(files, [("usr/share/licenses/a/OFL.txt".into(), b"free".to_vec()), (sound, vec![1, 0])]);
     }
 
     /// The programs are where `just binaries` builds them, for the board's target and
