@@ -789,6 +789,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// A word has a space after it at the end of a line, and none before more on that.
+    #[test]
+    fn a_word_has_a_space_after_it_at_the_end_of_a_line() {
+        for (after, gives) in [("\nhens", &['e', ' '][..]), (" hens", &['e'])] {
+            let mut pad = pad(100.0);
+            pad.keep_up(&View::default(), Some(field(100.0)), Some(("greenhous", after)), false, None, None);
+            let word = at(&pad, "greenhouse");
+            assert_eq!(keys(&mut pad, word), gives.iter().copied().map(Key::Char).collect::<Vec<_>>());
+        }
+    }
+
     /// Wherever the field is, the keys leave it in sight however the head turns, under it if they
     /// can; the look reaches them all on the panel; and they stay, unless the field comes under
     /// them.
