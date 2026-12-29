@@ -144,6 +144,32 @@ opt-level = 3
 [profile.release.package.rten-vecmath]
 opt-level = 3
 
+# Nor the shell, and what it lays the panels out with: all of that runs at each key that the user types, which takes
+# half as long so, and a part of it for each frame. Its program has 4.7 MB instead of 3.4.
+[profile.release.package.qdos-shell]
+opt-level = 3
+
+[profile.release.package.panels]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.s4-protocol]
+opt-level = 3
+
+[profile.release.package.s4-conduit]
+opt-level = 3
+
+[profile.release.package.s4-rui]
+opt-level = 3
+
+[profile.release.package.postcard]
+opt-level = 3
+
+[profile.release.package.spatial]
+opt-level = 3
+
 # Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
 [profile.quick]
 inherits = "release"
