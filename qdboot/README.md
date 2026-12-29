@@ -157,6 +157,11 @@ interlaced, clear around its shape or black, of at most 4096 pixels a side and 4
 size on a screen 2160 pixels high, and half as large on one of 1080; with sides that four divides it is sharp on both.
 Without one the screen stays dark meanwhile.
 
+`memory_gib = 8`, there too, is for an image for one board whose memory is known: the board's first stage then
+doesn't search for it, which saves 13 s of each start on the A7Z. **On a board with other memory such a card
+starts wrongly or not at all.** The build refuses a size, a firmware or a board that this wasn't tested with
+(`[boot.known_memory]` in the board's profile).
+
 An app is built with eyra for the board's `rust_target`, unless it says
 `musl = true`, to load a C library: then it is built for the musl target of the
 board's architecture, linked dynamically against the musl of the board's
