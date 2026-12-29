@@ -1750,6 +1750,26 @@ fn a_stale_press_is_dropped() {
     assert_eq!(*presses.0.lock().unwrap(), 2);
 }
 
+/// Enter in a field waits as the app has changed its page since the last layout, and what comes behind it too: the app
+/// would take it to be for what was there before. If the field is another then, neither goes anywhere.
+#[test]
+fn enter_waits_for_the_page_to_be_laid_out() {
+    for changes in [false, true] {
+        let names = Names { changes, counts: true, ..Names::new(|text| text) };
+        let mut steps = Steps::new(names.clone());
+        steps.keys(&[Key::Tab, Key::Char('a')]);
+        steps.settle();
+        steps.keys(&[Key::Enter, Key::Char('b')]);
+        steps.settle();
+        assert_eq!(names.got(), (vec!["a".into()], vec![]));
+        steps.lay_out();
+        steps.keys(&[]);
+        steps.settle();
+        let submitted = if changes { vec![] } else { vec!["a".to_string()] };
+        assert_eq!(names.got().1, submitted);
+    }
+}
+
 /// What a press makes of the button of `Runs`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Then {
@@ -2459,6 +2479,8 @@ struct Names {
     name: String,
     takes: fn(String) -> String,
     changes: bool,
+    /// Whether it says how long the name is, under all else, once it has one.
+    counts: bool,
     ticks: Option<u32>,
     /// Whether it asks for the focus on the name at its start.
     asks: bool,
@@ -2474,7 +2496,7 @@ enum Got {
 impl Names {
     fn new(takes: fn(String) -> String) -> Names {
         let (got, name) = (Arc::default(), String::new());
-        Names { kind: |field| field, got, name, takes, changes: false, ticks: None, asks: false }
+        Names { kind: |field| field, got, name, takes, changes: false, counts: false, ticks: None, asks: false }
     }
 
     /// The texts typed, and those submitted.
@@ -2494,7 +2516,9 @@ impl App for Names {
         let changed = self.changes && !self.got().0.is_empty();
         let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
         let column = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
-        s4_rui::View::new(column.child(name).button("Next", Got::Submitted).child(field("last", "")))
+        let column = column.child(name).button("Next", Got::Submitted).child(field("last", ""));
+        let counts = self.counts && !self.name.is_empty();
+        s4_rui::View::new(if counts { column.text(self.name.len().to_string()) } else { column })
     }
 
     fn update(&mut self, got: Got, _cx: &mut Cx<Got>) {
@@ -3429,10 +3453,12 @@ impl Two {
         }
     }
 
-    /// Waits until the views' threads took all they were given.
+    /// Waits until the views' threads took all they were given, the menu's too.
     fn taken(&mut self) {
         self.until(|two, _| {
-            two.views.views.iter().flatten().all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
+            let menu = two.views.menu.iter().map(|own| &own.view);
+            let mut views = two.views.views.iter().flatten().chain(menu);
+            views.all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
         });
     }
 
@@ -3494,11 +3520,19 @@ fn menu_of(two: &mut Two, open: bool, listens: Option<bool>, keys: &[Key], why: 
 }
 
 /// Waits until nothing new comes of what was pressed, and of what the system replies to that, for its part
-/// ([`replies`]), and what is on the page then can be pressed. What the menu asked for.
+/// ([`replies`]), and what is on the page then can be pressed: the menu takes no press so soon after a page came,
+/// however late that was. What the menu asked for.
 fn settle(two: &mut Two, why: wifi::Failure) -> Vec<wifi::Request> {
     let asked = [(); 2].map(|()| {
-        let since = Instant::now();
-        two.until(|_, _| since.elapsed() > HELD + TWICE);
+        two.taken();
+        let (mut shown, mut since) = (two.views.menu(), Instant::now());
+        two.until(|two, _| {
+            let shows = two.views.menu();
+            if shows.is_some() != shown.is_some() || shows.iter().zip(&shown).any(|(shows, shown)| !shows.is(shown)) {
+                (shown, since) = (shows, Instant::now());
+            }
+            since.elapsed() > HELD + TWICE
+        });
         replies(&mut two.views, why)
     });
     asked.concat()

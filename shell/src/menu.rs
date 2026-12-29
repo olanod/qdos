@@ -100,24 +100,23 @@ impl Menu {
         let [open, closed, over_place, inside, alone, is_empty] = [false; 6].map(AtomicBool::new);
         let system = Mutex::default();
         let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
-        let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let (socket, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
-        let (menu_too, power) = (menu.clone(), Asks::Nothing);
+        let (ours, looks, power) = (menu.clone(), menu.clone(), Asks::Nothing);
         let (stood, off) = (Stands::default(), Off::default());
-        let ([open, inside], came, battery) = ([false; 2], None, None);
+        let ([open, inside], [turned, came], battery) = ([false; 2], [None; 2], None);
         let mut page =
-            Page { menu: menu_too, said, voice, asks, open, inside, came, stood, wifi, sound, battery, power, off };
+            Page { menu, said, voice, asks, open, inside, turned, came, stood, wifi, sound, battery, power, off };
         // An app's main menu may be open before the first word of the system.
         page.shows_system();
         let server = Server::new(theirs, page)?;
-        let looks = menu.clone();
         thread::Builder::new().name("menu".into()).spawn(move || {
             cores::leave();
             if let Err(e) = looks.serve(server) {
                 eprintln!("The menu ended: {e}");
             }
         })?;
-        Ok((menu, asked, ours))
+        Ok((ours, asked, socket))
     }
 
     fn serve(&self, mut server: Server) -> Result<()> {
@@ -189,10 +188,11 @@ struct Page {
     said: Receiver<Told>,
     voice: Voice,
     asks: Sender<Request>,
-    /// Whether it shows open, and inside of an app's main menu, and since when the page is there that shows, if
-    /// something else was there to press before.
+    /// Whether it shows open, and inside of an app's main menu; and since when the page is there that shows, and all on
+    /// it stands where it does, if something else was there to press before.
     open: bool,
     inside: bool,
+    turned: Option<Instant>,
     came: Option<Instant>,
     stood: Stands,
     wifi: Wifi,
@@ -461,7 +461,8 @@ impl App for Page {
             self.wifi.closes();
         }
         let had_others = self.open || self.menu.over_place.load(Ordering::Relaxed);
-        let just_came = self.came.is_some_and(|at| at.elapsed() < TWICE);
+        let [just_turned, just_came] =
+            [self.turned, self.came].map(|since| since.is_some_and(|at| at.elapsed() < TWICE));
         let turns = match message {
             Message::Look => {
                 let open = self.menu.is_open();
@@ -479,7 +480,7 @@ impl App for Page {
             }
             // What was pressed twice was not chosen on the page that came by the first. To mute is never wrong.
             Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => false,
-            Message::Wifi(message) if message.is_press() && just_came => false,
+            Message::Wifi(message) if message.is_press() && just_came || message.is_enter() && just_turned => false,
             Message::Wifi(message) => self.wifi.update(message),
             Message::Lost => {
                 self.off.lost = true;
@@ -494,6 +495,9 @@ impl App for Page {
         let stands = self.stands();
         if turns || stands != self.stood {
             self.came = had_others.then(Instant::now);
+        }
+        if turns {
+            self.turned = self.came;
         }
         self.stood = stands;
         // On the sign an Enter too many only closes it again, as one on what goes back only does that. Inside of an
@@ -540,8 +544,8 @@ mod tests {
         let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
-        let (open, inside, came) = (true, false, None);
-        (Page { menu, said, voice, asks, open, inside, came, stood, wifi, sound, battery, power, off }, asked)
+        let (open, inside, turned, came) = (true, false, None, None);
+        (Page { menu, said, voice, asks, open, inside, turned, came, stood, wifi, sound, battery, power, off }, asked)
     }
 
     pub(super) fn told(page: &mut Page, message: Message) {

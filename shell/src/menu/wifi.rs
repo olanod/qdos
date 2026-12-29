@@ -115,7 +115,8 @@ pub(super) enum Message {
     Password(String),
     Shows(bool),
     Hides(bool),
-    /// With what is typed, or this one with the password that is kept.
+    /// With what is typed: by Enter in the field, or its button; or this one with the password that is kept.
+    Enter,
     Join,
     Rejoin(Name),
     Forget(Name),
@@ -127,7 +128,12 @@ pub(super) enum Message {
 impl Message {
     /// Whether it is by a press on what stands somewhere, but for what goes back, which does nothing else.
     pub(super) fn is_press(&self) -> bool {
-        !matches!(self, Message::Back | Message::Name(_) | Message::Password(_) | Message::Hides(_))
+        !matches!(self, Message::Back | Message::Name(_) | Message::Password(_) | Message::Hides(_) | Message::Enter)
+    }
+
+    /// Whether it is by Enter in the field that is typed in, wherever that stands.
+    pub(super) fn is_enter(&self) -> bool {
+        matches!(self, Message::Enter)
     }
 }
 
@@ -344,7 +350,7 @@ impl Wifi {
             Message::Password(password) => form.password = password,
             Message::Shows(shows) => form.shows = shows,
             Message::Hides(hides) => form.hides = hides,
-            Message::Join => {
+            Message::Enter | Message::Join => {
                 let (hides, changed) = (form.hides, form.changed);
                 match form.typed() {
                     Ok((name, password)) => self.joins(name, Some(password), hides, changed),
@@ -544,7 +550,7 @@ impl Wifi {
             let field = view::identified(Id::root(NAME), view::field(name, |name| says(Message::Name(name))));
             page = page.child(muted(about)).child(view::form_field(field).label(view::text("Name")));
         }
-        let field = view::field(password, |password| says(Message::Password(password))).on_submit(says(Message::Join));
+        let field = view::field(password, |password| says(Message::Password(password))).on_submit(says(Message::Enter));
         let field = if *shows { field } else { field.password() };
         let field = view::identified(Id::root(PASSWORD), field);
         page = page.child(view::form_field(field).label(view::text("Password")));
@@ -871,6 +877,23 @@ mod tests {
         }
         told(&mut page, forget());
         assert_eq!(asked(&asks), [Asked::Forget(named("Upstairs"))]);
+    }
+
+    /// Enter goes to the password though something else came on the page meanwhile; but not right after its page came, as
+    /// a second one of what brought that.
+    #[test]
+    fn enter_is_for_the_password_as_something_moves() {
+        let (mut page, asks) = listed(vec![network("Upstairs", Security::Wpa2, false)]);
+        told(&mut page, Message::Picks(named("Upstairs")));
+        says_to(&mut page, says(Message::Enter));
+        assert!(page.wifi.failed.is_none());
+        told(&mut page, Message::Password("seven brown hens".into()));
+        page.turned = None;
+        tell(&mut page, up("wlan0", InterfaceKind::Wifi));
+        says_to(&mut page, says(Message::Join));
+        assert_eq!(asked(&asks), []);
+        says_to(&mut page, says(Message::Enter));
+        assert_eq!(asked(&asks), [join("Upstairs", Some("seven brown hens"), false)]);
     }
 
     /// One whose password could not be saved isn't said to be, though the radio is in it.
