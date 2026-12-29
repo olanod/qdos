@@ -84,6 +84,7 @@ pub(super) fn named(name: &str) -> Option<Icon> {
         "microphone-off" => Icon::MicrophoneOff,
         "power" => Icon::Power,
         "battery" => Icon::Battery,
+        "globe" => Icon::Globe,
         _ => return None,
     })
 }
