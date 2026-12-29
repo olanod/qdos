@@ -479,8 +479,8 @@ tells of the password. A network that has only WPA3, and lacks that, can't be jo
 only WPA2: at no access point of its name, and also not by a radio that can't do WPA3. If it is heard
 only so, the app that asks to join it is told. Somebody may be pretending to be it then, to have the
 password typed again. Only forgetting the network lifts this, so forget it only if you know that its
-access point was changed. The system says that it has joined only once it is written down that WPA3
-let us in. If that can't be, the network isn't protected until the next time.
+access point was changed. That WPA3 let us in is written down before the system says that it has joined.
+If it can't be written down, the log tells, and the network isn't protected until the next time.
 
 **What access points send** anyone in reach can make up, so the system process doesn't look at it. It
 hands it to processes that have a socket to it and nothing else: one reads what was heard, and one stays

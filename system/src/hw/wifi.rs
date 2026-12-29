@@ -418,7 +418,8 @@ impl Attendant {
                     let answer = keep(network, choice.take()).await;
                     info!("{}: joined a known network", self.info.name);
                     in_network = Some(InNetwork::new(&self.bus, &self.info.name, &self.radio, network));
-                    // After that, as it may say of the network that its password is not kept.
+                    // After that, as it may say of the network that its password is not kept. An app may still
+                    // hear the two in the other order.
                     if let Some((answer, reply)) = answer {
                         let _ = answer.send(reply);
                     }
