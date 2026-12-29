@@ -183,7 +183,7 @@ pub struct Boot {
     /// The kernel's file name in the package's `boot/`, or at a tarball's root.
     pub kernel: Name,
     /// A kernel packed in place of that one, uncompressed and of the same release, so that the
-    /// package's modules load in it.
+    /// package's modules load in it. That is only checked if the board loads one of them.
     pub kernel_file: Option<BuiltFile>,
     /// Its path in the kernel package; it becomes the slot's `dtb` as it is.
     pub dtb: Option<RelativePath>,
