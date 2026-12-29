@@ -58,8 +58,8 @@ members = [
 flate2 = "1.1.5"
 rustix = "1.1"
 # S4, at one pin for all that link it.
-s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "223ee599fc5b57124838da81abeeae554a343514" }
-s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "223ee599fc5b57124838da81abeeae554a343514" }
+s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "5f0efd4629e9bebc36294d7398ffe9aff4c5d4ac" }
+s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "5f0efd4629e9bebc36294d7398ffe9aff4c5d4ac" }
 
 # Unoptimised, an SLH-DSA signature takes seconds and its check 10 ms, and the bundle
 # tests make tens of thousands of checks. `bundle` holds the code generic over the
