@@ -332,7 +332,7 @@ impl Pad {
             }
             (Does::Shift, Shift::Next) if self.shifts.is_some_and(|last| at < last + TWICE) => Shift::Letters,
             (Does::Shift, _) => Shift::None,
-            (Does::Types(Key::Backspace), shift) | (_, shift @ Shift::Letters) => shift,
+            (Does::Types(Key::Backspace | Key::Left | Key::Right), shift) | (_, shift @ Shift::Letters) => shift,
             _ => Shift::None,
         };
         let signs = self.page.signs != (does == Does::Signs);
@@ -839,6 +839,25 @@ pub(crate) mod tests {
             assert!((heights[0] - is).abs() < 1e-4 && most <= 9.5, "{on}: {heights:?}");
             assert!(on > 5.4 || most > heights[0] + 1.0, "{on}: {heights:?}");
         }
+    }
+
+    /// Shift for the next character stays for it over an arrow and Delete, and changes no word that is offered.
+    #[test]
+    fn shift_waits_for_the_next_character() {
+        let mut pad = pad(100.0);
+        let tap = |pad: &mut Pad, label: &str| {
+            let aim = self::at(pad, label);
+            keys(pad, aim)
+        };
+        tap(&mut pad, "Shift");
+        for (label, key) in [("‹", Key::Left), ("›", Key::Right), ("Delete", Key::Backspace)] {
+            assert_eq!(tap(&mut pad, label), [key]);
+        }
+        assert_eq!(tap(&mut pad, "T"), [Key::Char('T')]);
+        keep_up(&mut pad, Some(field(100.0)), Some("T"));
+        tap(&mut pad, "Shift");
+        assert!(shows(&pad, "The"));
+        assert_eq!(tap(&mut pad, "The"), ['h', 'e', ' '].map(Key::Char));
     }
 
     /// Two presses of Shift, one soon after the other, are for capitals until the next: of letters, of the words
