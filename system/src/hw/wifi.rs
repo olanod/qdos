@@ -413,8 +413,15 @@ impl Attendant {
                 // First that we got in, then that we are out.
                 biased;
                 Some(()) = entered.recv() => {
+                    // Before we say that we are in, so that a stop right after that loses nothing. The task above
+                    // goes on with the connection meanwhile.
+                    let answer = keep(network, choice.take()).await;
+                    info!("{}: joined a known network", self.info.name);
                     in_network = Some(InNetwork::new(&self.bus, &self.info.name, &self.radio, network));
-                    keep(network, choice.take()).await;
+                    // After that, as it may say of the network that its password is not kept.
+                    if let Some((answer, reply)) = answer {
+                        let _ = answer.send(reply);
+                    }
                 }
                 ended = &mut joined => break ended,
                 Some(asked) = self.asked.recv() => {
@@ -508,8 +515,8 @@ impl Choice {
 }
 
 /// We are in the `network`, that of `choice` if there is one: the password was right, and is kept, with
-/// what the next try has to know.
-async fn keep(network: &Network, choice: Option<Choice>) {
+/// what the next try has to know. Returns what to answer the `choice`.
+async fn keep(network: &Network, choice: Option<Choice>) -> Option<(oneshot::Sender<Reply>, Reply)> {
     let Network { name, security } = network.clone();
     let (password, hidden, answer) = match choice {
         Some(Choice { password, hidden, answer, .. }) => (password, hidden, Some(answer)),
@@ -517,11 +524,11 @@ async fn keep(network: &Network, choice: Option<Choice>) {
     };
     let make = move |kept: Option<&Secret>| to_keep(kept, password.as_ref(), hidden, security);
     let kept = secrets(move |secrets| secrets.set(name.as_ref(), make)).await;
-    match (answer, kept) {
-        (Some(answer), kept) => _ = answer.send(reply(kept)),
-        (None, Err(e)) => warn!("That a network was joined by WPA3 is not kept: {e}"),
-        (None, Ok(())) => {}
+    if let (None, Err(e)) = (&answer, &kept) {
+        warn!("That a network was joined by WPA3 is not kept: {e}");
+        return None;
     }
+    Some((answer?, reply(kept)))
 }
 
 /// The networks whose password we have.

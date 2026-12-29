@@ -410,7 +410,6 @@ impl Connection<'_> {
             // Which has the interface configured.
             wait_for_link(self.info, true).await?;
             *self.since = Some(Instant::now());
-            info!("{}: joined a known network", self.info.name);
             if let Some(Entrance { told, air }) = self.entrance.take() {
                 let _ = told.try_send(());
                 drop(air);
