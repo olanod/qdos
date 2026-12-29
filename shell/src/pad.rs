@@ -22,6 +22,8 @@
 //! - **To speak** there is one beside Space, if the system can hear the user, with one for the language,
 //!   but not in a field for a password or a number. As they speak it shows how loud they are, as a
 //!   `voice::Wave` drawn on it, which takes no layout, and a press on it mutes.
+//! - **Shift** is for the next character, or as it is pressed twice, for all letters until it is pressed again:
+//!   it says Caps then.
 //! - **To take back** what was said last, or pasted, there is one as long as that is what was typed last.
 //! - **The arrows** take the caret a character on, as a press in the field puts it only about where the user
 //!   looks. They are at both sides of Space, or of the words where the keys to speak take that room.
@@ -34,7 +36,12 @@
 //! the panel, where the look and the view are, or of the room for the keys, where they are laid
 //! out: `Pad::point` goes there, and `Pad::level` back. Their surface goes `MARGIN` beyond the room.
 
-use std::{mem, ops::Range, slice, time::Duration};
+use std::{
+    mem,
+    ops::Range,
+    slice,
+    time::{Duration, Instant},
+};
 
 use panels::{Kept, Key, Layout, Rect, Role, Target, View};
 use rustix::time::ClockId;
@@ -83,13 +90,42 @@ const HALF: [f32; 2] = [SIZE[0] / 2.0 + MARGIN, SIZE[1] / 2.0 + MARGIN];
 /// look: a press shakes the head a little.
 const HOLDS: f32 = 12.0;
 
+/// How soon a second press of Shift comes after the first, for capitals until the next.
+const TWICE: Duration = Duration::from_millis(600);
+
+/// Which characters are shifted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Shift {
+    #[default]
+    None,
+    /// The next, whatever it is.
+    Next,
+    /// All letters.
+    Letters,
+}
+
+impl Shift {
+    fn of(self, c: char) -> char {
+        match self {
+            Shift::None => c,
+            Shift::Next => shifted(c),
+            Shift::Letters => c.to_ascii_uppercase(),
+        }
+    }
+
+    /// The same of a character of the rest of a word, which is never the next.
+    fn of_rest(self, c: char) -> char {
+        if self == Shift::Letters { self.of(c) } else { c }
+    }
+}
+
 /// What pressing a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Does {
     Types(Key),
     /// Types the rest of a word, and a space.
     Completes(&'static str),
-    /// Shifts the next character, or not after all.
+    /// Shifts the next character, or all letters, or none after all.
     Shift,
     /// Shows the digits and signs, or the letters again.
     Signs,
@@ -104,7 +140,7 @@ pub enum Does {
 struct Page {
     keymap: Keymap,
     signs: bool,
-    shift: bool,
+    shift: Shift,
     /// The language that the user speaks in, if there is a key for that, as when they could as the keys
     /// opened; and whether they can now, and do.
     language: Option<Language>,
@@ -127,6 +163,8 @@ pub struct Pad {
     /// Whether what was typed last is the space after a word that was completed, and it is still
     /// there.
     spaced: bool,
+    /// When Shift was pressed last.
+    shifts: Option<Instant>,
     /// The panel's size, and where the room for the keys rests on it, its middle.
     size: Viewport,
     middle: [f32; 2],
@@ -154,8 +192,8 @@ impl Pad {
         kept.leave_out_shades();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
-        let (wave, spaced, aim, places) = (None, false, None, Vec::new());
-        Pad { page, wave, spaced, size, middle, since, aim, does, layout, kept, view, places }
+        let (wave, spaced, shifts, aim, places) = (None, false, None, None, Vec::new());
+        Pad { page, wave, spaced, shifts, size, middle, since, aim, does, layout, kept, view, places }
     }
 
     /// Has them stand on a panel of this `size`, by the `field` typed in, if that shows, once it is another.
@@ -254,9 +292,9 @@ impl Pad {
         self.does.get(nth).copied()
     }
 
-    /// Presses the key the user looks at, if any, which is down until it is let go: what that types. The
-    /// one for the language sets that of `voice`, which the keys and a dictation learn as they keep up.
-    pub fn press(&mut self, aim: Aim, voice: &Voice) -> Vec<Typed> {
+    /// Presses the key the user looks `at` some time at, if any, which is down until it is let go: what that types.
+    /// The one for the language sets that of `voice`, which the keys and a dictation learn as they keep up.
+    pub fn press(&mut self, aim: Aim, at: Instant, voice: &Voice) -> Vec<Typed> {
         self.look(Some(aim));
         let Some(on) = self.kept.focus() else { return Vec::new() };
         let nth = self.view.targets().iter().position(|&(target, _)| target == on);
@@ -276,17 +314,23 @@ impl Pad {
                 typed.push(types(key));
             }
             Does::Completes(rest) => {
-                typed.extend(rest.chars().chain([' ']).map(Key::Char).map(types));
+                let shift = self.page.shift;
+                typed.extend(rest.chars().chain([' ']).map(|c| types(Key::Char(shift.of_rest(c)))));
                 self.spaced = true;
             }
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
             Does::Turns(language) => voice.speak_in(language),
             Does::Shift | Does::Signs => {}
         }
-        let shift = match does {
-            Does::Shift => !self.page.shift,
-            Does::Types(Key::Backspace) => self.page.shift,
-            _ => false,
+        let shift = match (does, self.page.shift) {
+            (Does::Shift, Shift::None) => {
+                self.shifts = Some(at);
+                Shift::Next
+            }
+            (Does::Shift, Shift::Next) if self.shifts.is_some_and(|last| at < last + TWICE) => Shift::Letters,
+            (Does::Shift, _) => Shift::None,
+            (Does::Types(Key::Backspace), shift) | (_, shift @ Shift::Letters) => shift,
+            _ => Shift::None,
         };
         let signs = self.page.signs != (does == Does::Signs);
         self.show(Page { shift, signs, ..self.page.clone() });
@@ -411,7 +455,8 @@ impl Page {
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
-            view::button(label, ()).selected(what == Does::Shift && shift).padding_x(PADDING).build().width_units(wide)
+            let shifts = what == Does::Shift && shift != Shift::None;
+            view::button(label, ()).selected(shifts).padding_x(PADDING).build().width_units(wide)
         };
         let row = || view::row().gap(APART).align(CrossAlign::Center);
         // Whether the arrows are there, as the keys to speak are beside Space.
@@ -427,7 +472,11 @@ impl Page {
             if undoes {
                 choice = choice.child(key("Undo", Does::Types(Key::Undo), NAMED));
             }
-            let words = words::rests(typed).map(|rest| (rest, [typed, rest].concat())).filter(|(_, word)| fits(word));
+            let word = |rest: &'static str| {
+                let word: String = typed.chars().chain(rest.chars().map(|c| shift.of_rest(c))).collect();
+                (rest, word)
+            };
+            let words = words::rests(typed).map(word).filter(|(_, word)| fits(word));
             for (rest, word) in words.take(WORDS - usize::from(undoes)) {
                 choice = choice.child(key(&word, Does::Completes(rest), WORD));
             }
@@ -440,9 +489,10 @@ impl Page {
         for (n, characters) in keymap.page(signs).into_iter().enumerate() {
             let mut keys = row();
             if n == 2 {
-                keys = keys.child(key("Shift", Does::Shift, NAMED));
+                let label = if shift == Shift::Letters { "Caps" } else { "Shift" };
+                keys = keys.child(key(label, Does::Shift, NAMED));
             }
-            for c in characters.chars().map(|c| if shift { shifted(c) } else { c }) {
+            for c in characters.chars().map(|c| shift.of(c)) {
                 keys = keys.child(key(c.encode_utf8(&mut [0; 4]), Does::Types(Key::Char(c)), KEY));
             }
             if n == 2 {
@@ -504,7 +554,7 @@ pub(crate) mod tests {
     /// The middle of the key `label` of `pad`, in the room for the keys.
     fn middle(pad: &Pad, label: &str) -> [f32; 2] {
         let does = match label {
-            "Shift" => Does::Shift,
+            "Shift" | "Caps" => Does::Shift,
             "123" | "abc" => Does::Signs,
             "Delete" => Does::Types(Key::Backspace),
             "Enter" => Does::Types(Key::Enter),
@@ -518,7 +568,7 @@ pub(crate) mod tests {
             "›" => Does::Types(Key::Right),
             _ if label.chars().count() > 1 => {
                 let rests = rests(pad);
-                let rest = rests.iter().find(|rest| [&pad.page.typed, **rest].concat() == label);
+                let rest = rests.iter().find(|rest| [&pad.page.typed, **rest].concat().eq_ignore_ascii_case(label));
                 Does::Completes(rest.unwrap_or_else(|| panic!("no {label} of {rests:?}")))
             }
             _ => Does::Types(Key::Char(label.chars().next().unwrap())),
@@ -547,8 +597,13 @@ pub(crate) mod tests {
 
     /// The keys that a press on `pad` types.
     fn keys(pad: &mut Pad, aim: Aim) -> Vec<Key> {
+        keys_at(pad, aim, Instant::now())
+    }
+
+    /// The same for a press `at` this time.
+    fn keys_at(pad: &mut Pad, aim: Aim, at: Instant) -> Vec<Key> {
         let key = |typed| if let Typed::Key { key, .. } = typed { key } else { panic!("it speaks") };
-        pad.press(aim, &Voice::default()).into_iter().map(key).collect()
+        pad.press(aim, at, &Voice::default()).into_iter().map(key).collect()
     }
 
     /// Has `pad` keep up with a `field` where this is `typed`.
@@ -571,10 +626,13 @@ pub(crate) mod tests {
     fn every_character_has_a_key() {
         for keymap in [Keymap::default(), Keymap::default().other()] {
             let mut typed = Vec::new();
-            for (signs, shift) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (signs, shift) in
+                [(false, Shift::None), (false, Shift::Next), (true, Shift::None), (true, Shift::Next)]
+            {
                 // With the key to speak, in either language, on the shifted pages only, so that both ways
                 // are tried.
-                let language = shift.then_some(if signs { Language::ENGLISH } else { Language::SPANISH });
+                let language = if signs { Language::ENGLISH } else { Language::SPANISH };
+                let language = (shift == Shift::Next).then_some(language);
                 let page = Page { keymap, signs, shift, language, ..Page::default() };
                 let (does, layout) = page.keys();
                 let view = layout.draw(&mut Kept::default());
@@ -696,7 +754,7 @@ pub(crate) mod tests {
                 keep_up(&mut pad, Some(field(100.0)), Some("t"));
             }
             let (page, was) = (pad.page.clone(), at(&pad, label));
-            pad.press(was, &Voice::default());
+            pad.press(was, Instant::now(), &Voice::default());
             keep_up(&mut pad, Some(field(100.0)), Some(typed));
             assert!(pad.page != page);
             let is_down: Vec<_> = pad.view.levels()[0].raised.iter().filter(|key| key.is_down()).collect();
@@ -780,19 +838,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// Two presses of Shift, one soon after the other, are for capitals until the next: of letters, of the words
+    /// offered and of no sign. Two that are further apart take it back.
+    #[test]
+    fn shift_twice_is_for_all_letters() {
+        let mut pad = pad(100.0);
+        let start = Instant::now();
+        let tap = |pad: &mut Pad, label: &str, at: u64| {
+            let aim = self::at(pad, label);
+            keys_at(pad, aim, start + Duration::from_millis(at))
+        };
+        tap(&mut pad, "Shift", 0);
+        tap(&mut pad, "Shift", 700);
+        assert_eq!(tap(&mut pad, "q", 1000), [Key::Char('q')]);
+        tap(&mut pad, "Shift", 2000);
+        tap(&mut pad, "Shift", 2500);
+        assert_eq!(tap(&mut pad, "T", 3000), [Key::Char('T')]);
+        keep_up(&mut pad, Some(field(100.0)), Some("TH"));
+        assert_eq!(tap(&mut pad, "THE", 4000), ['E', ' '].map(Key::Char));
+        keep_up(&mut pad, Some(field(100.0)), Some(""));
+        assert_eq!(tap(&mut pad, "Delete", 5000), [Key::Backspace]);
+        tap(&mut pad, "123", 6000);
+        assert_eq!(tap(&mut pad, "1", 7000), [Key::Char('1')]);
+        tap(&mut pad, "abc", 8000);
+        assert_eq!(tap(&mut pad, "Q", 9000), [Key::Char('Q')]);
+        tap(&mut pad, "Caps", 10_000);
+        assert_eq!(tap(&mut pad, "q", 10_100), [Key::Char('q')]);
+    }
+
     /// A press that misses the outer keys, on any side, is still theirs up to a key's width beyond
     /// their surface, but presses none, and changes nothing.
     #[test]
     fn a_near_miss_presses_nothing() {
         let mut pad = pad(100.0);
-        pad.press(at(&pad, "Shift"), &Voice::default());
+        pad.press(at(&pad, "Shift"), Instant::now(), &Voice::default());
         for (i, out) in [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)] {
             for (far, holds) in [(30.0, true), (77.0, true), (79.0, false)] {
                 let mut point = pad.middle;
                 point[i] += out * (Counter::looked(HALF)[i] + far);
                 let aim = point.into();
                 assert_eq!((pad.holds(aim), keys(&mut pad, aim)), (holds, vec![]), "{point:?}");
-                assert!(pad.page.shift);
+                assert_eq!(pad.page.shift, Shift::Next);
             }
         }
     }
