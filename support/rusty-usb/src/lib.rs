@@ -86,9 +86,10 @@ pub fn write(device: impl AsFd, endpoint: u8, data: &[u8], timeout: Duration) ->
 }
 
 /// Whether `e`, of a call on a device's file, says the device or the interface is
-/// gone: unplugged, or taken back.
+/// gone: unplugged, or taken back. A transfer queued after that has the kernel try to
+/// claim the interface again, which the file may not any more: `EACCES`.
 pub fn gone(e: &io::Error) -> bool {
-    matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT))
+    matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT | Errno::ACCESS))
 }
 
 /// How many transfers in a row of an endpoint may fail before a `Reader` gives up.
