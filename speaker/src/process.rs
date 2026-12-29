@@ -4,6 +4,7 @@
 
 use std::{
     collections::VecDeque,
+    fs::File,
     io::{self, ErrorKind},
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
@@ -16,6 +17,7 @@ use conduits::{Error, TrySend};
 use cores::Work;
 use qdos::{
     Event, System, Update,
+    apps::SOUNDS,
     sound::{self, StreamInfo, Way},
     storage, system,
 };
@@ -75,6 +77,10 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<Exi
     };
     let maker = Maker::new(load, REST)?;
     let mut process = Process::new(maker, open, on_a_device);
+    if on_a_device {
+        let brought = File::open(SOUNDS).inspect_err(|error| eprintln!("the image brings no sounds: {error}"));
+        process.kept = Sounds::new(brought.ok().map(OwnedFd::from));
+    }
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -221,7 +227,7 @@ impl Process {
                 Ok(Some(ToSpeaker::Say { id, what })) => {
                     self.end(Said::Cut)?;
                     let sound = match self.kept.sound(&kept::name(&what)) {
-                        Some(sound) => whole(sound.to_vec()),
+                        Some(sound) => whole(sound),
                         None if self.only_kept => {
                             self.tell(FromSpeaker::Said { id, said: Said::NotKept })?;
                             continue;
@@ -401,7 +407,7 @@ mod tests {
     use qdos::{FromUser, SystemEnd, ToUser, VERSION, apps::Name, sound::StreamId};
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::speaker::{ShellEnd, Voice};
-    use std::{fs::File, thread};
+    use std::thread;
 
     fn what(words: &str) -> Utterance {
         Utterance { app: "notes".into(), voice: Voice::Plain, text: text(words) }

@@ -1,10 +1,11 @@
-//! Says a text through the speakers of the desktop: `just says`.
+//! Says a text through the speakers of the desktop, `just says`, or writes its sound into a folder that an image is
+//! to bring, `just renders`, and plays nothing.
 
-use std::{env, error::Error, path::Path, sync::mpsc, thread, time::Instant};
+use std::{env, error::Error, fs, path::Path, sync::mpsc, thread, time::Instant};
 
 use pulse::Player;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use speaker::{RATE, Speaker, Voice};
+use speaker::{KEEP_SOUND_MAX, RATE, Speaker, Utterance, Voice, name};
 
 const VOICES: [(&str, Voice); 5] = [
     ("plain", Voice::Plain),
@@ -14,14 +15,30 @@ const VOICES: [(&str, Voice); 5] = [
     ("thin", Voice::Thin),
 ];
 
+const USAGE: &str = "Usage: says <the models' folder> <voice> <text> [<app> <folder>]";
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [models, voice, text] = &args[..] else { return Err("Usage: says <the models' folder> <voice> <text>".into()) };
+    let [models, voice, text, to @ ..] = &args[..] else { return Err(USAGE.into()) };
     let names = VOICES.map(|(name, _)| name).join(", ");
     let (_, voice) = VOICES.iter().find(|(name, _)| name == voice).ok_or(format!("the voices are {names}"))?;
     let speaker = Speaker::load(Path::new(models))?;
+    match to {
+        [] => play(&speaker, *voice, text),
+        [app, folder] => {
+            let sound = speaker.say(text, *voice, KEEP_SOUND_MAX)?.collect::<Result<Vec<_>, _>>()?.concat();
+            println!("{:.1} s", sound.len() as f32 / RATE as f32);
+            let what = Utterance { app: app.clone().try_into()?, voice: *voice, text: text.clone().try_into()? };
+            let file = Path::new(folder).join(name(&what));
+            Ok(fs::write(file, sound.iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<_>>())?)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn play(speaker: &Speaker, voice: Voice, text: &str) -> Result<(), Box<dyn Error>> {
     let asked = Instant::now();
-    let sounds = speaker.say(text, *voice, usize::MAX)?;
+    let sounds = speaker.say(text, voice, usize::MAX)?;
     let mut player = Player::start("A text", RATE as u32)?;
     thread::scope(|scope| {
         // The next is made while one plays.

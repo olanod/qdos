@@ -44,6 +44,9 @@ pub const MANIFEST: &str = "/etc/qdos/apps";
 pub const DIR: &str = "/apps";
 /// Where the image has its logo, a PNG, if it has one.
 pub const LOGO: &str = "/usr/share/logo.png";
+/// Where the image has the sounds of what its apps say that were made ahead, if it has some: for the app that speaks,
+/// which knows the name of each (`speaker::name`).
+pub const SOUNDS: &str = "/usr/share/sounds";
 
 /// An app in the manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

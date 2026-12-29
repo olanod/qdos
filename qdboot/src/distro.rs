@@ -53,6 +53,9 @@ pub struct App {
     /// `/usr/share/licenses/<name>/`, each by its file name. `licences::read` finds them.
     #[serde(default)]
     pub licences: Vec<PathBuf>,
+    /// The folder with the sounds of its texts that were made ahead (`just renders`), for the app that speaks:
+    /// relative to the profile's directory as written, joined to it by `load`. Packed at `apps::SOUNDS`.
+    pub sounds: Option<PathBuf>,
     /// The list of the models its program reads (`models::List`), a file of the source tree: an
     /// image with a boot section has them on a partition of their own, which every app can read
     /// at `/models`.
@@ -64,7 +67,8 @@ impl Distro {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
         let mut distro = Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
-        for file in distro.app.values_mut().flat_map(|app| &mut app.program).chain(&mut distro.logo) {
+        let of_apps = distro.app.values_mut().flat_map(|app| app.program.iter_mut().chain(&mut app.sounds));
+        for file in of_apps.chain(&mut distro.logo) {
             *file = profile.with_file_name(&*file);
         }
         Ok(distro)
@@ -85,6 +89,23 @@ impl Distro {
         let size = pictures::size(&file).ok_or_else(|| error(&"not a PNG"))?;
         pictures::read(&file, size).map_err(|e| error(&e))?;
         Ok(Some(file))
+    }
+
+    /// The sounds that its apps bring, by the names of their files. Refused if one can't be a sound's.
+    pub fn sounds(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
+        let mut sounds = BTreeMap::new();
+        for folder in self.app.values().filter_map(|app| app.sounds.as_ref()) {
+            let error = |e: &dyn Display| io::Error::other(format!("sounds {}: {e}", folder.display()));
+            for entry in fs::read_dir(folder).map_err(|e| error(&e))? {
+                let path = entry.map_err(|e| error(&e))?.path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if name.len() != 64 || !name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err(error(&format!("{name} is not the name of a sound")));
+                }
+                sounds.insert(name.into(), fs::read(&path).map_err(|e| error(&e))?);
+            }
+        }
+        Ok(sounds)
     }
 
     /// The manifest the daemon reads: each app, its grants, whether it is optional
@@ -140,6 +161,24 @@ mod tests {
         assert!(logo(&png(png::BitDepth::Sixteen, 4)).unwrap_err().contains("has not 8 bits a channel"));
         assert!(logo(b"<svg/>").unwrap_err().ends_with("logo.png: not a PNG"));
         assert_eq!(Distro::parse("").unwrap().logo().unwrap(), None);
+    }
+
+    /// The sounds that an app brings are in a folder beside the profile. Another file there is refused, by its name.
+    #[test]
+    fn an_app_brings_sounds() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-sounds");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("said")).unwrap();
+        let app = "[app.a]\npackage = \"p\"\ngrants = [\"say\"]\nsounds = \"said\"\n";
+        fs::write(dir.join("distro.toml"), app).unwrap();
+        let name = "0a".repeat(32);
+        fs::write(dir.join("said").join(&name), [1, 0]).unwrap();
+        let sounds = || Distro::load(&dir.join("distro.toml")).unwrap().sounds();
+        assert_eq!(sounds().unwrap(), BTreeMap::from([(name, vec![1, 0])]));
+        fs::write(dir.join("said/README"), "").unwrap();
+        assert!(sounds().unwrap_err().to_string().ends_with("said: README is not the name of a sound"));
+        fs::remove_dir_all(dir.join("said")).unwrap();
+        assert!(sounds().unwrap_err().to_string().contains("said: "));
     }
 
     /// The manifest has the apps in name order, each grant once, optional only if

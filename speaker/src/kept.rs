@@ -1,9 +1,10 @@
 //! The sounds made ahead: in memory, and on a device in a folder that the system has for this app, from one start to
-//! the next. Each is found by the app, the text and the voice it is of, and what it was made by.
+//! the next. Each is found by the app, the text and the voice it is of, and what it was made by. An image can bring
+//! some, in a folder that stays as it is.
 
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     mem,
     os::fd::OwnedFd,
     sync::mpsc::{Sender, channel},
@@ -36,6 +37,8 @@ pub struct Sounds {
     /// What there is to do in the folder, and the thread that does it: a card can take seconds, and meanwhile a text
     /// is to be cut.
     folder: Option<(Sender<Change>, JoinHandle<()>)>,
+    /// The folder of those that the image brings, each read as it is asked for.
+    brought: Option<OwnedFd>,
 }
 
 enum Change {
@@ -52,15 +55,32 @@ pub fn name(Utterance { app, voice, text }: &Utterance) -> String {
 }
 
 impl Sounds {
-    /// The sound of this name, if it is kept: from now on all others go before it.
-    pub fn sound(&mut self, name: &str) -> Option<&[i16]> {
-        let at = self.sounds.iter().position(|(known, _)| known == name)?;
+    /// None yet but those `brought` in this folder.
+    pub fn new(brought: Option<OwnedFd>) -> Self {
+        Self { sounds: Vec::new(), folder: None, brought }
+    }
+
+    /// The sound of this name, if it is kept, from now on all others go before it, or else if it is brought.
+    pub fn sound(&mut self, name: &str) -> Option<Vec<i16>> {
+        let Some(at) = self.sounds.iter().position(|(known, _)| known == name) else { return self.brought(name) };
         if at + 1 < self.sounds.len() {
             let used = self.sounds.remove(at);
             self.sounds.push(used);
             self.change(Change::Used(name.into()));
         }
-        self.sounds.last().map(|(_, sound)| &sound[..])
+        self.sounds.last().map(|(_, sound)| sound.clone())
+    }
+
+    fn brought(&self, name: &str) -> Option<Vec<i16>> {
+        match read_one(self.brought.as_ref()?, name) {
+            Ok((_, sound)) => Some(sound),
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    eprintln!("a file that the image brings is no sound: {error}");
+                }
+                None
+            }
+        }
     }
 
     /// Keeps this one, in place of those not used for the longest if there is no room.
@@ -188,7 +208,7 @@ fn read_one(folder: &OwnedFd, name: &str) -> io::Result<(SystemTime, Vec<i16>)> 
     let meta = file.metadata()?;
     let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
     if name == NEW || !meta.is_file() || len == 0 || len > LONGEST * size_of::<i16>() {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; len];
     file.read_exact(&mut bytes)?;
@@ -232,7 +252,7 @@ mod tests {
         // This can't be removed, and costs no sound.
         fs::create_dir(folder.path().join("folder")).unwrap();
         let mut kept = opened(folder.path());
-        assert_eq!(kept.sound("one"), Some(&[1, -2, 3][..]));
+        assert_eq!(kept.sound("one"), Some(vec![1, -2, 3]));
         assert_eq!(kept.sound("two"), None);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
         kept.open(File::open(folder.path()).unwrap().into()).unwrap();
@@ -246,11 +266,28 @@ mod tests {
         ["one", "two"].into_iter().for_each(|name| opened(folder.path()).add(name.into(), vec![1]));
         let mut kept = Sounds::default();
         ["three", "one"].into_iter().for_each(|name| kept.add(name.into(), vec![4]));
-        assert_eq!(kept.sound("three"), Some(&[4][..]));
+        assert_eq!(kept.sound("three"), Some(vec![4]));
         kept.open(File::open(folder.path()).unwrap().into()).unwrap();
         assert_eq!(names(&kept), ["two", "one", "three"]);
         drop(kept);
         assert_eq!(names(&opened(folder.path())), ["two", "one", "three"]);
+    }
+
+    /// What was made here goes before it. In its folder nothing changes, not even what is no sound.
+    #[test]
+    fn an_image_brings_sounds() {
+        let (brought, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (name, sound) in [("one", &[1, 0][..]), ("two", &[2, 0]), ("none", &[])] {
+            fs::write(brought.path().join(name), sound).unwrap();
+        }
+        let mut kept = Sounds::new(Some(File::open(brought.path()).unwrap().into()));
+        assert_eq!(["one", "none", "three"].map(|name| kept.sound(name)), [Some(vec![1]), None, None]);
+        kept.open(File::open(own.path()).unwrap().into()).unwrap();
+        kept.add("two".into(), vec![4]);
+        assert_eq!(["one", "two"].map(|name| kept.sound(name)), [Some(vec![1]), Some(vec![4])]);
+        drop(kept);
+        assert_eq!(names(&opened(own.path())), ["two"]);
+        assert_eq!(fs::read_dir(brought.path()).unwrap().count(), 3);
     }
 
     /// Also where a clock was far ahead once: from the next start on that is mended.

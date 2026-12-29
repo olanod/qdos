@@ -378,6 +378,7 @@ impl Build {
             licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
         }
         let logo = distro.logo().map_err(|e| eyre!("{distro_profile}: {e}"))?;
+        let sounds = distro.sounds().map_err(|e| eyre!("{distro_profile}: {e}"))?;
         let mut lists = Vec::new();
         for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
             let list = List::load(path)?;
@@ -396,8 +397,10 @@ impl Build {
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
         }
-        for (path, text) in licences {
-            output.bytes(&path, &text)?;
+        let dir = Path::new(apps::SOUNDS.trim_start_matches('/'));
+        let sounds = sounds.into_iter().map(|(name, sound)| (dir.join(name), sound));
+        for (path, bytes) in licences.into_iter().chain(sounds) {
+            output.bytes(&path, &bytes)?;
             report(Update::File(path))?;
         }
         // What the updater checks a bundle against: the board it names and the key
