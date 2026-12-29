@@ -184,6 +184,17 @@ set = { bootdelay = "0", ramdisk_addr_r = "0x50100000" }
 # No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
 remove = ["preboot"]
 
+# Off unless the distro says `memory_gib = 8`. At each start Allwinner's first stage, which is closed, trains
+# the memory four more times to find its size and layout. With one bit of its settings changed it takes these
+# from its settings, which are what the search finds on the one board with 8 GB that this was tested on: 3.8 s
+# in place of 16.8 s. ONLY FOR SUCH A BOARD: one with other memory, or with 8 GB in another layout, starts
+# wrongly from such a card, or not at all.
+# The second byte has that bit. The first is of the first stage's checksum, the sum of its 32-bit words.
+[boot.known_memory]
+gib = 8
+sha256 = "88371fe775449126a2a356870639fc34c45653ab3721c75d2e021c0335201c76"
+bytes = [[0xf, 0x69], [0x44d4b, 0x65]]
+
 # Radxa's repository for the A733, for its U-Boot.
 [debian]
 url = "https://radxa-repo.github.io/a733-trixie"

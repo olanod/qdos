@@ -202,6 +202,7 @@ pub struct Boot {
     pub before_booti: Option<UbootCommand>,
     /// `uboot.env` in the boot partition, made from the default environment in `firmware`.
     pub uboot_env: Option<UbootEnv>,
+    pub known_memory: Option<KnownMemory>,
     /// Copied next to the image and kept out of the initrd: the U-Boot that
     /// `just bootchain` starts the image with.
     pub bootloader: Option<PackageFile>,
@@ -260,6 +261,18 @@ pub struct UbootEnv {
     /// Variables left out.
     #[serde(default)]
     pub remove: Vec<String>,
+}
+
+/// What to change in `firmware` so that its first stage takes the memory's size as given: tested with this
+/// one size and this one firmware. Only a distro with `memory_gib` has it changed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnownMemory {
+    pub gib: u32,
+    /// Of the whole firmware file, before the change.
+    pub sha256: Sha256,
+    /// Offsets in that file, and the new byte at each.
+    pub bytes: Vec<(usize, u8)>,
 }
 
 #[derive(Deserialize)]

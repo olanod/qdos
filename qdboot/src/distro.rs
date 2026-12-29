@@ -18,6 +18,10 @@ pub struct Distro {
     /// The image's logo, which the shell shows before all else (`Distro::logo`): a PNG file, relative to the
     /// profile's directory as written, joined to it by `load`.
     pub logo: Option<PathBuf>,
+    /// How much memory the board has that this image is for, in GiB, so that its first stage doesn't search
+    /// for that (`board::KnownMemory`). A board with other memory then starts wrongly or not at all.
+    /// Without it the first stage is as its maker built it.
+    pub memory_gib: Option<u32>,
     /// Its apps, in name order: `[app.<name>]`.
     #[serde(default)]
     pub app: BTreeMap<apps::Name, App>,

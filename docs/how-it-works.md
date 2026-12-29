@@ -306,7 +306,7 @@ picture stays dark. The parts are rounded.
 
 | Until | Takes |
 |---|---|
-| the first stage, most of it to find and train the memory, hands over to U-Boot | 16.8 s |
+| the first stage, most of it to find and train the memory, hands over to U-Boot | 16.8 s, or 3.8 s with `memory_gib` ([a7z.toml](../boards/a7z.toml)) |
 | U-Boot has read the slot from the card and starts the kernel | 6.6 s |
 | the system has its drivers and starts the apps | 1.0 s |
 | the shell shows its first picture | 1.6 s |
