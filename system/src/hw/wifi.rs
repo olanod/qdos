@@ -242,17 +242,17 @@ impl Next {
 impl Attendant {
     /// Looks for a network that is known, or was chosen, and joins it, again and again: after a look
     /// without one, and after a connection that ended, it waits, up to 32 s. While there is none it
-    /// waits until there is. For one that was chosen the next look follows at once, if the first had nothing to try, or
-    /// some that didn't answer.
+    /// waits until there is. If what is known can't be read, it reads that anew after such a wait. For one that was
+    /// chosen the next look follows at once, if the first had nothing to try, or some that didn't answer.
     async fn attend(mut self) {
         let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
         let mut choice = None;
         let mut failed = Failed::new();
         loop {
-            let known = known().await.unwrap_or_else(|e| {
-                warn!("No Wi-Fi network is known: {e}");
-                Known::default()
-            });
+            let Some(known) = known_or_refused(known().await, &mut choice) else {
+                choice = self.rest(Some(wait_after(Duration::ZERO, &mut backoff))).await;
+                continue;
+            };
             if known.names.is_empty() && choice.is_none() {
                 choice = self.rest(None).await;
                 continue;
@@ -569,6 +569,18 @@ async fn known() -> io::Result<Known> {
         known.names.push(name);
     }
     Ok(known)
+}
+
+/// What is known, as it was `read` before a look. None if it can't be: then we can't tell which networks were joined by
+/// WPA3, so that of the `choice` isn't looked for either, and the user hears why.
+fn known_or_refused(read: io::Result<Known>, choice: &mut Option<Choice>) -> Option<Known> {
+    let refuse = |e: &io::Error| {
+        let why = failure(e);
+        if let Some(choice) = choice.take() {
+            choice.failed(why);
+        }
+    };
+    read.inspect_err(refuse).ok()
 }
 
 /// What to keep of a network that has let us in: the `password` that was given, or the one `kept`; that
@@ -979,6 +991,18 @@ mod tests {
         let (answer, answered) = oneshot::channel();
         let name = Name::try_from(name.as_bytes().to_vec()).unwrap();
         (Choice { name, password: None, hidden: false, answer, missed: None, tried: Vec::new() }, answered)
+    }
+
+    /// If the passwords can't be read, what was joined by WPA3 would be tried by WPA2.
+    #[test]
+    fn a_choice_is_refused_if_what_is_known_cannot_be_read() {
+        let (ours, mut answered) = choice("ours");
+        let mut chosen = Some(ours);
+        assert!(known_or_refused(Ok(Known::default()), &mut chosen).is_some() && chosen.is_some());
+        assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+        assert!(known_or_refused(Err(ErrorKind::InvalidData.into()), &mut chosen).is_none() && chosen.is_none());
+        assert!(matches!(answered.try_recv(), Ok(Reply::Wifi(Failure::Damaged))));
+        assert!(known_or_refused(Err(ErrorKind::TimedOut.into()), &mut chosen).is_none());
     }
 
     /// An access point that is tried again keeps its place, by which the strongest counts.
