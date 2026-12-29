@@ -269,7 +269,7 @@ impl Sound {
         let loudness = set.unwrap_or_else(|| FIRST.try_into().expect("it is at most 100"));
         let was = if set.is_some() { "as it was set last" } else { "as it was never set" };
         let muted = if kept.muted { ", but all is muted" } else { "" };
-        info!("Sound card {card} is at {} of 100, {was}{muted}", u8::from(loudness));
+        info!("Sound card {card} starts at {} of 100, {was}{muted}", u8::from(loudness));
         self.show(card, Some(loudness));
         self.aim(card);
         let players: Vec<_> = self.players.iter().filter(|id| id.card == card).copied().collect();
