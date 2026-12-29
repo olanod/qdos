@@ -186,8 +186,9 @@ remove = ["preboot"]
 
 # Off unless the distro says `memory_gib = 8`. At each start Allwinner's first stage, which is closed, trains
 # the memory four more times to find its size and layout. With one bit of its settings changed it takes these
-# from its settings, which are right for 8 GB: 3.8 s in place of 16.8 s.
-# ONLY FOR AN A7Z WITH 8 GB: one with other memory starts wrongly from such a card, or not at all.
+# from its settings, which are what the search finds on the one board with 8 GB that this was tested on: 3.8 s
+# in place of 16.8 s. ONLY FOR SUCH A BOARD: one with other memory, or with 8 GB in another layout, starts
+# wrongly from such a card, or not at all.
 # The second byte has that bit. The first is of the first stage's checksum, the sum of its 32-bit words.
 [boot.known_memory]
 gib = 8

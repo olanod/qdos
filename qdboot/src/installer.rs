@@ -434,6 +434,7 @@ impl Build {
         output.finish()?;
         if let Some(gib) = distro.memory_gib {
             know_memory(&board, gib, out_dir).map_err(|e| eyre!("{distro_profile}: `memory_gib = {gib}`: {e}"))?;
+            (self.say)(format!("This image is only for a board whose memory is known to be {gib} GiB: another starts wrongly or not at all"));
         }
 
         if let Some(boot) = &board.boot {
