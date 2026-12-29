@@ -60,6 +60,17 @@ pub fn release(device: impl AsFd, interface: u8) -> io::Result<()> {
     unsafe { update::<RELEASEINTERFACE, _>(device.as_fd(), &mut interface) }
 }
 
+/// Whether an open file of usbfs, not another driver nor none, has `interface` of `device`: no more, once the kernel
+/// has reset the device, as at the end of a deep sleep. Waits until such a reset is over.
+pub fn is_claimed(device: impl AsFd, interface: u8) -> io::Result<bool> {
+    let mut has = GetDriver { interface: interface.into(), driver: [0; 256] };
+    // SAFETY: the struct GETDRIVER takes, and writes the driver's name into.
+    match unsafe { update::<GETDRIVER, _>(device.as_fd(), &mut has) } {
+        Err(e) if Errno::from_io_error(&e) == Some(Errno::NODATA) => Ok(false),
+        done => done.map(|()| has.driver.starts_with(b"usbfs\0")),
+    }
+}
+
 /// The device's descriptors: its device descriptor, then each configuration's, as
 /// the device gave them.
 pub fn descriptors(device: impl AsFd) -> io::Result<Vec<u8>> {
@@ -86,10 +97,11 @@ pub fn write(device: impl AsFd, endpoint: u8, data: &[u8], timeout: Duration) ->
 }
 
 /// Whether `e`, of a call on a device's file, says the device or the interface is
-/// gone: unplugged, or taken back. A transfer queued after that has the kernel try to
-/// claim the interface again, which the file may not any more: `EACCES`.
+/// gone: unplugged, taken back, or reset by the kernel, which takes the claims. A transfer queued after
+/// that has the kernel try to claim the interface again, which the file may not any more: `EACCES`; or
+/// another driver has it by then: `EBUSY`.
 pub fn gone(e: &io::Error) -> bool {
-    matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT | Errno::ACCESS))
+    matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT | Errno::ACCESS | Errno::BUSY))
 }
 
 /// How many transfers in a row of an endpoint may fail before a `Reader` gives up.
@@ -250,6 +262,12 @@ struct BulkTransfer {
 }
 
 #[repr(C)]
+struct GetDriver {
+    interface: u32,
+    driver: [u8; 256],
+}
+
+#[repr(C)]
 struct DisconnectClaim {
     interface: u32,
     flags: u32,
@@ -271,6 +289,7 @@ unsafe fn update<const OPCODE: Opcode, T>(device: BorrowedFd, value: &mut T) -> 
 
 const U: u8 = b'U';
 const BULK: Opcode = opcode::read_write::<BulkTransfer>(U, 2);
+const GETDRIVER: Opcode = opcode::write::<GetDriver>(U, 8);
 const SUBMITURB: Opcode = opcode::read::<Urb>(U, 10);
 const REAPURBNDELAY: Opcode = opcode::write::<*mut c_void>(U, 13);
 const RELEASEINTERFACE: Opcode = opcode::read::<u32>(U, 16);
@@ -285,8 +304,8 @@ mod tests {
     #[test]
     fn the_opcodes_are_the_kernels() {
         assert_eq!(
-            [BULK, SUBMITURB, REAPURBNDELAY, RELEASEINTERFACE, DISCONNECT_CLAIM, DROP_PRIVILEGES],
-            [0xC018_5502, 0x8038_550A, 0x4008_550D, 0x8004_5510, 0x8108_551B, 0x4004_551E]
+            [BULK, GETDRIVER, SUBMITURB, REAPURBNDELAY, RELEASEINTERFACE, DISCONNECT_CLAIM, DROP_PRIVILEGES],
+            [0xC018_5502, 0x4104_5508, 0x8038_550A, 0x4008_550D, 0x8004_5510, 0x8108_551B, 0x4004_551E]
         );
     }
 }

@@ -155,6 +155,17 @@ const ICONS: &[(&str, &[Stroke])] = &[
     ),
     ("Folder", &[Line(&[[3.0, 5.0], [9.5, 5.0], [12.0, 8.0], [21.0, 8.0], [21.0, 19.5], [3.0, 19.5], [3.0, 5.0]])]),
     ("Forward", &[Line(&[[4.0, 12.0], [20.0, 12.0]]), Line(&[[13.0, 5.0], [20.0, 12.0], [13.0, 19.0]])]),
+    // The equator, and the meridians 30° to either side: seen from far off, half the radius
+    // from the middle.
+    (
+        "Globe",
+        &[
+            CIRCLE,
+            Line(&[[3.0, 12.0], [21.0, 12.0]]),
+            Arc([5.25, 12.0], 11.25, -53, 53),
+            Arc([18.75, 12.0], 11.25, 127, 233),
+        ],
+    ),
     (
         "Help",
         &[

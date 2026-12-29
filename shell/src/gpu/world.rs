@@ -75,9 +75,10 @@ const FADES: f32 = 0.1;
 /// How large a thing looks at the least to be drawn in high detail, its longest side to its distance: about where
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
-/// The world doesn't leave out high detail if that is no more triangles than this in all: they take the A733's GPU 0.2 to
-/// 0.5 ms a frame, by what `MOST` says. Nor that of what is round the things that keep their own, up to so many in all:
-/// without it the plants round an agent near by would be a few spikes.
+/// The world doesn't leave out high detail if that is no more triangles than this in all, nor its lightest things, up to
+/// so many in all: they take the A733's GPU 0.2 to 0.5 ms a frame, by what `MOST` says. Nor the high detail of what is
+/// round the things that keep their own, up to so many in all: without it the plants round an agent near by would be a
+/// few spikes.
 const LITTLE: usize = 4000;
 /// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
 /// it, and how much it may take up to become so: at 0.23 that takes the A733's GPU 1.5 to 2.3 ms a frame more, of the
@@ -1356,7 +1357,7 @@ impl Weighs {
 /// if that makes room, and by the shades, then by how sharp those are, as one may be reading there, and then thing by
 /// thing: what is in the sky first, and what looks smallest. Never by one that shows something, as that can be pressed
 /// too, nor by what one looks at or is on: the nearest, what is about the viewer, and what looks large, as what a card
-/// that is open came out of.
+/// that is open came out of. Nor by the lightest of the others, which make no room together.
 fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]) -> Gives {
     let far = seen.each_ref().map(|seen| far(things, seen));
     let looks = |n: usize| far.iter().map(|far| things[n].size / far[n]).fold(0.0, f32::max);
@@ -1370,11 +1371,21 @@ fn gives(things: &[Weighs], is_sharp: bool, showing: &[NodeId], seen: &[Pose; 2]
         let Weighs { node, about, in_sky, .. } = things[n];
         about || showing.contains(&node) || looks(n) >= if in_sky { 1.0 } else { 0.5 } || nearest.contains(&Some(n))
     };
-    let (kept, mut others): (Vec<_>, Vec<_>) = (0..things.len()).partition(|&n| is_kept(n));
-    others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
+    let (mut kept, mut others): (Vec<_>, Vec<_>) = (0..things.len()).partition(|&n| is_kept(n));
     let [all, few] = [None, Some(showing)].map(|few| in_high(things, few, seen));
     let goes = (0..things.len()).filter(|&n| all[n] && !few[n]).filter_map(|n| things[n].more());
     let thins = goes.map(|more| more[1]).sum::<usize>() > LITTLE;
+    // In the detail that they have by the time that they would go.
+    let high = if thins { few } else { all };
+    let takes = |n: usize| things[n].least()[1] + things[n].more().filter(|_| high[n]).map_or(0, |more| more[1]);
+    others.sort_by_key(|&n| (takes(n), n));
+    let mut sum = 0;
+    let lightest = others.iter().take_while(|&&n| {
+        sum += takes(n);
+        sum <= LITTLE
+    });
+    kept.extend(others.drain(..lightest.count()));
+    others.sort_by(|&a, &b| things[b].in_sky.cmp(&things[a].in_sky).then(looks(a).total_cmp(&looks(b))));
     let first =
         [(thins, Step::Detail), (things.iter().any(|thing| thing.shaded), Step::Shades), (is_sharp, Step::Sharp)];
     let first = first.into_iter().filter(|(any, _)| *any).map(|(_, step)| step);
@@ -1881,7 +1892,7 @@ pub(crate) mod tests {
         let thing = |nth: usize, at: [f32; 3], size: f32| Weighs {
             node: nth as u64,
             nth,
-            takes: [Some([5000; 2]), Some([90; 2])],
+            takes: [Some([100, 9000]), Some([10, 4001])],
             shaded: nth == 0,
             middle: at,
             in_sky: false,
@@ -1914,6 +1925,24 @@ pub(crate) mod tests {
             gives(&(0..many).map(one).collect::<Vec<_>>(), false, &[], &here).steps[0]
         };
         assert_eq!([first(5, 1000), first(5, 1001), first(2, 4000)], [Step::Shades, Step::Detail, Step::Shades]);
+        // Nor do the lightest things, in the detail that they have once what makes room of that went. The first is the
+        // nearest, and the heaviest of the others looks larger than what stays.
+        let go = |high: [usize; 5], low: [usize; 5]| {
+            let one = |nth: usize| Weighs {
+                takes: [Some([high[nth]; 2]), Some([low[nth]; 2])],
+                ..thing(nth, [0.0, 0.0, -3.0 - 2.0 * nth as f32], 2.0)
+            };
+            let Gives { steps, kept, .. } = gives(&[0, 1, 2, 3, 4].map(one), false, &[], &here);
+            let go: Vec<_> = steps.into_iter().filter(|step| matches!(step, Step::Thing(_))).collect();
+            assert_eq!(go.len() + kept.len(), 5);
+            go
+        };
+        assert_eq!(go([1000; 5], [1000; 5]), []);
+        assert_eq!(go([1001; 5], [1001; 5]), [Step::Thing(4)]);
+        assert_eq!(go([2000; 5], [10; 5]), []);
+        let heavy = [9, 22_678, 10, 50, 720];
+        assert_eq!(go(heavy, heavy), [Step::Thing(1)]);
+        assert_eq!(go([9, 4000, 10, 50, 4000], [9, 4000, 10, 50, 4000]), [Step::Thing(4), Step::Thing(1)]);
         let shows = gives(&things, true, &[5, 4], &here);
         let three = [Step::Detail, Step::Shades, Step::Sharp];
         assert_eq!((shows.steps, shows.kept), (all(&three, &[3, 2]), vec![0, 1, 4, 5, 6]));

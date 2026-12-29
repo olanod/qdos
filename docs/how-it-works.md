@@ -131,10 +131,10 @@ its world ([world.rs](../support/s4-conduit/src/world.rs)).
 
 The panels come first. If frames take the GPU too long, the world gives way: it loses fine detail,
 where that makes room, and the shades, only then the sharpness of pictures and views in it, as the
-user may be reading there, and then thing by thing what is seen least. It gets all back once there
-is room, and what went while a panel was open as soon as that closes. What the user looks at
-stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world has limits too,
-but the most that they let through is more than the A7Z's GPU can draw smoothly.
+user may be reading there, and then thing by thing what is seen least, but not the lightest. It
+gets all back once there is room, and what went while a panel was open as soon as that closes. What
+the user looks at stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world
+has limits too, but the most that they let through is more than the A7Z's GPU can draw smoothly.
 
 On the glasses there is a world only if their display can lay the panels over it by itself, as on
 the A7Z with the driver that we build. Else the log says why there is none.
@@ -227,6 +227,9 @@ the head.
   background shows, take the glasses off and put them on again. Apps go on meanwhile, but none can have anything said.
   A monitor that shows in place of the glasses is drawn on. If the shell starts anew while the glasses are off, it
   doesn't know that: it draws and listens until they say so the next time.
+- **After a deep sleep** the kernel resets the glasses' USB device, as it may when their port fails too. The
+  system then hands them to the shell anew. The view goes on from where the head was, or, if that was more than 3 s
+  ago, ahead is where the head faces then. The shell draws at once, even if the glasses were off before.
 
 How the glasses are read is in [support/glasses](../support/glasses/src/lib.rs), and how a display is
 found and set up in [shell/src/main.rs](../shell/src/main.rs).

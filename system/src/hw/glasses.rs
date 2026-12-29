@@ -23,6 +23,17 @@ pub fn add(bus: &Bus, name: &str) {
     bus.lock().retain(key, api::Event::Added(info));
 }
 
+/// Announces known glasses again whose motion sensor's interface `name` lost its driver. If that was the app that has
+/// them, its connection gives them to it anew (`app::connection`). That can't go round: the kernel tells nothing of the
+/// connection's own claims and releases, but of a driver they push out, and then the connection sees that it has them.
+pub fn unbound(bus: &Bus, name: &str) {
+    let Some((info, _)) = find(Path::new(DEVICES), name) else { return };
+    let mut bus = bus.lock();
+    if bus.retains(&key(&info.name)) {
+        bus.publish(api::Event::Added(info));
+    }
+}
+
 /// Publishes `Removed` for known glasses whose device, or one of its interfaces,
 /// `name` is.
 pub fn remove(bus: &Bus, name: &str) {
