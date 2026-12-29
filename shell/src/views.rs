@@ -99,7 +99,8 @@ const STAYS_ON: f32 = 60.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then.
 const DEAF: Duration = Duration::from_millis(400);
-/// How long a press waits for what the user said before it, and how many inputs wait behind it.
+/// How long a press waits for what the user said before it, or in the menu for a layout, and how many inputs wait
+/// behind it.
 const HOLDS: Duration = Duration::from_secs(3);
 const HOLDS_MOST: usize = 32;
 /// How many pulls at its world wait for an app that is slow: of more, the last counts.
@@ -1392,9 +1393,12 @@ struct Viewer {
     /// What came of that, for the log.
     says_log: Rare,
     keeps: Option<Keeps>,
-    /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
-    /// each with what it is for if it is to do nothing once that is another.
-    holds_until: Option<Instant>,
+    /// Whether what shows is of an older document than the app's last.
+    behind: bool,
+    /// Until when a press waits for all of that to be in the field, or in the menu for a layout, if one does, and the
+    /// drawing it was made on; and it and those behind it, each with what it is for if it is to do nothing once that is
+    /// another.
+    holds_until: Option<(Instant, Drawing)>,
     held: VecDeque<(Input, Option<Aimed>)>,
     /// Whether a press was for nothing since those wait: the keys after them are for none.
     dropped: bool,
@@ -1497,6 +1501,7 @@ impl Viewer {
             says: None,
             says_log: Rare::default(),
             keeps: None,
+            behind: false,
             holds_until: None,
             held: VecDeque::new(),
             dropped: false,
@@ -1724,7 +1729,7 @@ impl Viewer {
                     let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
                     self.has_room(each.len() + files.len(), pixels, 0);
                     self.pictures.retain(|picture| named.contains(&picture.of));
-                    self.changed = true;
+                    (self.changed, self.behind) = (true, true);
                     break;
                 }
                 Some(Received::Poses { volume, poses }) => {
@@ -1943,6 +1948,7 @@ impl Viewer {
             self.places.clear();
         }
         self.shown = Some(Laid { layout, drawing, view });
+        self.behind = false;
         self.draw();
         self.on_screen = OnScreen::of(self.on_screen.take(), client, &self.stands);
         self.shows_on_screen();
@@ -1967,7 +1973,7 @@ impl Viewer {
         for input in inputs {
             let holds = self.holds_until.is_some();
             let ends = matches!(input, Input::Key { key: Key::Escape, faced, .. } if self.is_for_here(faced));
-            if holds && ends {
+            if holds && ends && self.menu.is_none() {
                 // With the words that were still to come.
                 self.drops_held(now);
             } else if holds && input.is_press() || self.is_to_wait(&input) {
@@ -2169,9 +2175,23 @@ impl Viewer {
 
     /// Whether this `input` is to wait: it takes the user out of the field where they speak, or sends that, and
     /// not all that they said is in it yet.
+    ///
+    /// Or in the menu it is Enter where they type, and what shows is not its last page. It would be dropped, as another
+    /// field may be in that place by then; but those of the menu have ids of their own.
     fn is_to_wait(&self, input: &Input) -> bool {
         let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
         let leaves = |key| self.shown.as_ref().is_some_and(|Laid { layout, .. }| layout.leaves(&self.kept, key));
+        if self.menu.is_some() {
+            let sends = |key| key == Key::Enter && self.kept.typing() && leaves(key);
+            return self.behind
+                && match *input {
+                    Input::Key { key, faced, .. } => self.is_for_here(faced) && sends(key),
+                    Input::Select { aim, .. } => {
+                        matches!(self.aimed(aim), Aimed::Pad(Some(Does::Types(key))) if sends(key))
+                    }
+                    _ => false,
+                };
+        }
         unfinished
             && match *input {
                 Input::Key { key, faced, .. } => self.is_for_here(faced) && leaves(key),
@@ -2194,7 +2214,7 @@ impl Viewer {
     /// it does what it was for, if that is still there, and those behind it do so in order. The shell can't tell
     /// whether anything is still to come, so it asks each time what hears, which answers at once if not. One that is
     /// for something else by then, or for which too many wait, is lost as a key is: the next are for no view. Escape
-    /// drops all that waits.
+    /// drops all that waits, but in the menu, where it waits too.
     fn holds(&mut self, input: Input, now: Instant) {
         if self.held.len() >= HOLDS_MOST {
             return self.drops(&input, now);
@@ -2207,26 +2227,35 @@ impl Viewer {
         };
         self.held.push_back((input, aimed));
         if self.holds_until.is_none() {
-            self.holds_until = Some(now + HOLDS);
+            self.holds_until = self.shown.as_ref().map(|shown| (now + HOLDS, shown.drawing));
             self.speaks.iter().for_each(Dictation::finish);
         }
     }
 
-    /// Does what those that wait ask, once all that the user said is in the field; or if it isn't by `now`
-    /// for too long, with the words that show. One that would be for something else now does nothing, and
-    /// so do those behind it, and the keys after them. Whether the view is drawn again.
+    /// Does what those that wait ask, once all that the user said is in the field, or the menu is laid out; or if it
+    /// isn't by `now` for too long, with the words that show. One that would be for something else now does nothing,
+    /// and so do those behind it, and the keys after them; in the menu also one that may be. Whether the view is drawn
+    /// again.
     fn lets_go(&mut self, client: &mut Client, now: Instant) -> Result<bool, &'static str> {
+        let Some((until, drawn_in)) = self.holds_until else { return Ok(false) };
         let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
-        if self.holds_until.is_none_or(|until| unfinished && now < until) {
+        if (unfinished || self.menu.is_some() && self.behind) && now < until {
             return Ok(false);
         }
+        let field = self.kept.focus();
         let mut drawn = false;
         while let Some((input, aimed)) = self.held.pop_front() {
             let now_for = match input {
                 Input::Select { aim, .. } => self.aimed(aim),
                 _ => Aimed::View(self.kept.focus()),
             };
-            if aimed.as_ref().is_some_and(|aimed| *aimed != now_for) {
+            let on = if let Aimed::View(on) = now_for { on } else { self.kept.focus() };
+            let is_another = self.menu.is_some() && on.is_some_and(|on| {
+                // The field has an id of its own, and all else goes by its place.
+                let is_same = Some(on) == field && client.generation(on.node, drawn_in).is_some();
+                !is_same && client.may_be_another(on.node, drawn_in)
+            });
+            if is_another || aimed.as_ref().is_some_and(|aimed| *aimed != now_for) {
                 self.drops(&input, now);
                 self.drops_held(now);
             } else {
