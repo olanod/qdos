@@ -7,7 +7,7 @@ use s4_conduit::s4_protocol::NodeId;
 
 /// How long the GPU may take for a frame that comes in time: a sixtieth of a second, less some 3 ms from a vblank until
 /// the frame after it is submitted.
-pub const BOUND: Duration = Duration::from_micros(13_500);
+const BOUND: Duration = Duration::from_micros(13_500);
 /// The most that nine in ten may take, a step taken back, for it to be taken back: as close to the bound as frames
 /// differ from each other. If that fails, the wait that doubles keeps it seldom.
 const ROOM: Duration = Duration::from_micros(13_200);
@@ -165,9 +165,9 @@ impl Watch {
     }
 
     /// Told, at `now`, as the last frame shows, how long the GPU `took` for it, if that is known, and how the world
-    /// `gives` way now. If it takes a step then, or some back, it says how long they took: for one down the longest `OVER` of
-    /// the last on average, else nine in ten of those of the last `WAIT` at the most.
-    pub fn frame(&mut self, now: Duration, took: Option<Duration>, gives: &Gives) -> Option<Duration> {
+    /// `gives` way now. If it takes a step then, or some back, it says how long they took, and of what bound: for one
+    /// down the longest `OVER` of the last on average, else nine in ten of those of the last `WAIT` at the most.
+    pub fn frame(&mut self, now: Duration, took: Option<Duration>, gives: &Gives) -> Option<[Duration; 2]> {
         let apart = self.shown.replace(now).map(|last| now.saturating_sub(last));
         let taken = self.left.len();
         self.left.retain(|left| !matches!(left.step, Step::Thing(node) if gives.kept.contains(&node)));
@@ -241,7 +241,7 @@ impl Watch {
             // Late frames were too much whatever they took: as if that were the bound, so that it goes up only with
             // more room.
             self.before = Some(mean.max(BOUND));
-            return Some(mean);
+            return Some([mean, bound]);
         }
         let begun = *self.room.since.get_or_insert(now);
         if now.saturating_sub(begun) < WAIT {
@@ -293,7 +293,7 @@ impl Watch {
             self.sharp = Some(now);
         }
         self.takes(now, true);
-        Some(most)
+        Some([most, BOUND])
     }
 
     /// A step is taken, or some `back`.

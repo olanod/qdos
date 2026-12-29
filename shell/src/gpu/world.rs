@@ -41,7 +41,7 @@ use crate::{
     Result,
     rare::{self, Rare},
     scene::{Eye, Leans},
-    watch::{self, Gives, Step, Watch},
+    watch::{Gives, Step, Watch},
 };
 
 /// How far away the floor ends, all but in haze there, and the sky is, in metres. What is further is over the
@@ -76,8 +76,8 @@ const FADES: f32 = 0.1;
 /// the glasses stop showing the difference.
 const SMALL: f32 = 0.17;
 /// The world doesn't leave out high detail if that is no more triangles than this in all: they take the A733's GPU 0.2 to
-/// 0.5 ms a frame, by what `MOST` says. Nor that of a thing with no more of them round one that keeps its own: without it
-/// the plants round an agent near by would be a few spikes.
+/// 0.5 ms a frame, by what `MOST` says. Nor that of what is round the things that keep their own, up to so many in all:
+/// without it the plants round an agent near by would be a few spikes.
 const LITTLE: usize = 4000;
 /// How much of an eye's view the thing with the view takes up at the most to be as sharp as the panels, by a box about
 /// it, and how much it may take up to become so: at 0.23 that takes the A733's GPU 1.5 to 2.3 ms a frame more, of the
@@ -819,8 +819,9 @@ impl World {
 
     /// Leaves this out for the panels' sake from the next frame on, but for things that it doesn't have or that it keeps
     /// as it `gives` way now: what the log is to say of it, if that is another number of steps than before, as frames
-    /// `took` the GPU so long by the watch's count, or without that as other things came, one came near or a panel closed.
-    pub(super) fn leaves(&self, left: Vec<Step>, took: Option<Duration>, gives: &Gives) -> Option<String> {
+    /// `took` the GPU so long by the watch's count, of the bound it held them to, or without that as other things came, one
+    /// came near or a panel closed.
+    pub(super) fn leaves(&self, left: Vec<Step>, took: Option<[Duration; 2]>, gives: &Gives) -> Option<String> {
         let goes = |step: &Step| !matches!(step, Step::Thing(_)) || gives.steps.contains(step);
         let left: Vec<_> = left.into_iter().filter(goes).collect();
         let before = mem::replace(&mut *lock(&self.left), left.clone());
@@ -835,15 +836,14 @@ impl World {
         let more = gives.steps.iter().filter(|step| !left.contains(step)).count();
         let by = format!("by {} of {} steps", left.len(), left.len() + more);
         let ms = |time: Duration| 1000.0 * time.as_secs_f32();
-        let bound = ms(watch::BOUND);
-        Some(match took.map(ms) {
-            Some(took) if left.len() > before.len() => {
+        Some(match took.map(|took| took.map(ms)) {
+            Some([took, bound]) if left.len() > before.len() => {
                 // Under the bound it is these.
                 let late = if took > bound { "" } else { ", and some came late" };
                 let frames = format!("frames take the GPU {took:.1} ms of {bound}{late}");
                 format!("The world gives way {by}, as {frames}. The last: {what}")
             }
-            Some(took) => {
+            Some([took, bound]) => {
                 let frames = format!("nine in ten frames take the GPU at most {took:.1} ms of {bound}");
                 format!("The world has room again, as {frames}: it gives way {by}. Until now: {what}")
             }
@@ -1397,8 +1397,8 @@ fn far(things: &[Weighs], seen: &Pose) -> Vec<f32> {
 /// other, and the nearest first those that look large, as far as there is room for them, also beside what is out of
 /// view, so that none changes as one turns one's head. What will look large does so from twice as far. If only a `few`
 /// are to be, it is the nearest of them, unless that is about the viewer, as a ground is not what one looks at, those of
-/// these nodes, on whose screens something may show that they have in this detail only, and what is round one of these
-/// with only a `LITTLE` more, as the plants round an agent.
+/// these nodes, on whose screens something may show that they have in this detail only, and what is round one of these,
+/// as the plants round an agent, the nearest first, with only a `LITTLE` more in all.
 fn in_high(things: &[Weighs], few: Option<&[NodeId]>, seen: &[Pose; 2]) -> Vec<bool> {
     let [now, then] = seen.each_ref().map(|seen| far(things, seen));
     let mut left = things
@@ -1418,12 +1418,18 @@ fn in_high(things: &[Weighs], few: Option<&[NodeId]>, seen: &[Pose; 2]) -> Vec<b
         let apart = [0, 1, 2].map(|axis| things[n].middle[axis] - things[one].middle[axis]);
         !things[n].about && things[n].in_sky == things[one].in_sky && away(apart) <= things[n].size / 2.0
     };
+    let mut little = LITTLE;
     for n in nearest_first {
         let Some(more) = things[n].more() else { continue };
         if more[0] <= left[0] && more[1] <= left[1] {
             left = [0, 1].map(|n| left[n] - more[n]);
-            let round = |few| more[1] <= LITTLE && (0..things.len()).any(|one| keeps(one, few) && is_round(n, one));
-            high[n] = few.is_none_or(|few| keeps(n, few) || round(few));
+            let is_one = few.is_none_or(|few| keeps(n, few));
+            let mut ones = (0..things.len()).filter(|&one| few.is_some_and(|few| keeps(one, few)));
+            let is_round = !is_one && more[1] <= little && ones.any(|one| is_round(n, one));
+            if is_round {
+                little -= more[1];
+            }
+            high[n] = is_one || is_round;
         }
     }
     high
@@ -1765,6 +1771,10 @@ pub(crate) mod tests {
         };
         assert_eq!(round(4000, 0.5), [true, true, false]);
         assert_eq!([round(4200, 0.5), round(4000, 1.0)], [[true, false, false]; 2]);
+        // Nor more than that in all: of three the two nearest.
+        let plants = |nth: usize| Weighs { middle: [0.1 * nth as f32, -0.5, 0.0], ..weighs(nth, 1600) };
+        let things = [weighs(0, 9000), plants(4), plants(2), plants(3)];
+        assert_eq!(in_high(&things, Some(&[]), &[from(0.0, 2.0, 1.0); 2]), [true, false, true, true]);
         // What is nearer still but looks small doesn't count as the nearest.
         let things = [Weighs { size: 0.1, ..weighs(0, 5000) }, weighs(2, 5000), weighs(3, 5000)];
         assert_eq!(in_high(&things, Some(&[]), &[from(0.0, 2.0, 1.0); 2]), [false, true, false]);
