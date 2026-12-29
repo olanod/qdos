@@ -26,7 +26,7 @@ use rustix::{
 use speech::speaker::{FromSpeaker, Kept, Said, SpeakerEnd, ToSpeaker, Utterance};
 
 use crate::{
-    KEEP_SOUND_MAX, SOUND_MAX, Speaker,
+    KEEP_SOUND_MAX, RATE, SOUND_MAX, Speaker,
     kept::{self, LONGEST, Sounds},
     maker::{Maker, Piece},
     speakers::{self, Speakers},
@@ -118,6 +118,7 @@ struct Keep {
 
 struct Making {
     keep: Keep,
+    since: Instant,
     sound: Receiver<Piece>,
     /// What came of it so far.
     made: Vec<i16>,
@@ -277,7 +278,7 @@ impl Process {
                     continue;
                 }
                 let sound = self.maker.sound(keep.what.text.clone(), keep.what.voice, KEEP_SOUND_MAX);
-                self.making = Some(Making { keep, sound, made: Vec::new() });
+                self.making = Some(Making { keep, since: Instant::now(), sound, made: Vec::new() });
                 continue;
             };
             let refused = match making.sound.try_recv() {
@@ -300,7 +301,9 @@ impl Process {
                     io::Error::new(ErrorKind::InvalidInput, "there is nothing to hear in it")
                 }
                 Err(TryRecvError::Disconnected) => {
-                    let Some(Making { keep, made, .. }) = self.making.take() else { break };
+                    let Some(Making { keep, since, made, .. }) = self.making.take() else { break };
+                    let (long, took) = (made.len() as f32 / RATE as f32, since.elapsed().as_secs_f32());
+                    eprintln!("a sound is made: {long:.1} s, in {took:.1} s");
                     self.kept.add(kept::name(&keep.what), made);
                     self.tell(FromSpeaker::Kept { id: keep.id, kept: Kept::Yes })?;
                     continue;

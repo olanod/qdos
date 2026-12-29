@@ -206,6 +206,8 @@ while it is open every text is refused, and it opens only once all is silent.
 The A7Z makes speech three times slower than it is heard. So on a device a text is said only if the
 app has had its sound made ahead.
 
+The log says as a text begins, or why it isn't said, and how long each sound took to make; never the text.
+
 ### The glasses
 
 The shell knows the XREAL Air 2 Pro. On any other display it shows a picture that doesn't turn with

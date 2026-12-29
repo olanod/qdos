@@ -6983,3 +6983,14 @@ pub(crate) fn at_rest() -> (Shown, panels::Rect) {
     let [(_, rect)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
     (lock(&steps.viewer.shared).shown.clone(), rect)
 }
+
+/// The log says what came of a text, and why it isn't said.
+#[test]
+fn the_log_has_why_a_text_is_not_said() {
+    use speaker::Said::{Begun, NotKept, Refused};
+    assert_eq!(came_of(0, Begun, None), "Speech for panel 1: it begins");
+    let unsaid = |said, why| came_of(1, said, why).split_once(": a text is not said: ").unwrap().1.to_owned();
+    assert_eq!(unsaid(NotKept, None), "its sound isn't made yet");
+    assert_eq!(unsaid(Refused, None), "what speaks can't say it");
+    assert_eq!(unsaid(Refused, Some(Unsaid::Microphone)), "the microphone is open, or about to be");
+}
