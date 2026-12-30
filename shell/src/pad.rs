@@ -23,6 +23,8 @@
 //!   but not in a field for a password or a number. As they speak it shows how loud they are, as a
 //!   `voice::Wave` drawn on it, which takes no layout, and a press on it mutes.
 //! - **To take back** what was said last, or pasted, there is one as long as that is what was typed last.
+//! - **The arrows** take the caret a character on, as a press in the field puts it only about where the user
+//!   looks. They are at both sides of Space, or of the words where the keys to speak take that room.
 //!
 //! # How they are drawn
 //!
@@ -37,7 +39,7 @@ use std::{mem, ops::Range, slice, time::Duration};
 use panels::{Kept, Key, Layout, Rect, Role, Target, View};
 use rustix::time::ClockId;
 use s4_conduit::{
-    s4_protocol::{CrossAlign, Document, Route, Viewport},
+    s4_protocol::{CrossAlign, Document, MainAlign, Route, Viewport},
     s4_rui::{self, Node, view},
 };
 use speech::Language;
@@ -54,13 +56,17 @@ use crate::{
 /// The room for the keys, in pixels.
 const SIZE: [f32; 2] = [PAD.pixel_width as f32, PAD.pixel_height as f32];
 /// How wide a key is that types a character, one that has a name, Space without the keys to speak and
-/// for the language beside it, and a word, and how far they are apart, in `ch`; and how high a row is,
+/// for the language or the arrows beside it, and a word, and how far they are apart, in `ch`; and how high a row is,
 /// and how far they are apart, in lines. `scene::PAD` is as wide as the widest row, and as high as five of them.
 const KEY: f64 = 5.0;
 const NAMED: f64 = 7.75;
 const SPACE: f64 = 29.75;
-const WORD: f64 = 17.75;
+const WORD: f64 = 14.0;
+/// How much room the words have, between the arrows: these are over the first letter's key and the last's.
+const OVER: f64 = 8.0 * KEY + 7.0 * APART;
 const APART: f64 = 0.5;
+/// How far what is on a key is from its sides, in `ch`.
+const PADDING: f64 = 0.5;
 const ROW: f64 = 2.0;
 const ROWS_APART: f64 = 0.25;
 /// How many words there are to choose from.
@@ -118,8 +124,9 @@ pub struct Pad {
     page: Page,
     /// How loud the user was the last times, while they speak.
     wave: Option<Wave>,
-    /// Whether what was typed last is the space after a word that was completed, and it is still
-    /// there.
+    /// Whether a word that is completed is to have a space after it; and whether what was typed last is that space,
+    /// and it is still there.
+    spaces: bool,
     spaced: bool,
     /// The panel's size, and where the room for the keys rests on it, its middle.
     size: Viewport,
@@ -148,8 +155,8 @@ impl Pad {
         kept.leave_out_shades();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
-        let (wave, spaced, aim, places) = (None, false, None, Vec::new());
-        Pad { page, wave, spaced, size, middle, since, aim, does, layout, kept, view, places }
+        let (wave, spaces, spaced, aim, places) = (None, true, false, None, Vec::new());
+        Pad { page, wave, spaces, spaced, size, middle, since, aim, does, layout, kept, view, places }
     }
 
     /// Has them stand on a panel of this `size`, by the `field` typed in, if that shows, once it is another.
@@ -160,14 +167,15 @@ impl Pad {
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
-    /// them complete the word that `typed` ends in, if any. With `undoes`, a key takes back what was put in
+    /// them complete the word that what is `typed` before the caret ends in, if any, with a space after it but where
+    /// more follows on the line. With `undoes`, a key takes back what was put in
     /// last at once. The one to speak shows the `wave` while the user does; without a `language` they can't
     /// now. Whether what is on them changed.
     pub fn keep_up(
         &mut self,
         view: &View,
         field: Option<Rect>,
-        typed: Option<&str>,
+        typed: Option<(&str, &str)>,
         undoes: bool,
         language: Option<Language>,
         wave: Option<Wave>,
@@ -176,7 +184,8 @@ impl Pad {
             self.middle = beside(field, self.size);
         }
         let on = view.levels().last().map_or(0.0, |level| level.height);
-        let typed = typed.unwrap_or_default();
+        let (typed, after) = typed.unwrap_or_default();
+        self.spaces = after.is_empty() || after.starts_with('\n');
         // Some fields take no space, and the caret may be elsewhere by now.
         self.spaced &= typed.ends_with(' ');
         let typed = words::last(typed).into();
@@ -270,8 +279,8 @@ impl Pad {
                 typed.push(types(key));
             }
             Does::Completes(rest) => {
-                typed.extend(rest.chars().chain([' ']).map(Key::Char).map(types));
-                self.spaced = true;
+                typed.extend(rest.chars().chain(self.spaces.then_some(' ')).map(Key::Char).map(types));
+                self.spaced = self.spaces;
             }
             Does::Speaks => typed.extend(self.page.language.map(Typed::Speak)),
             Does::Turns(language) => voice.speak_in(language),
@@ -392,6 +401,12 @@ fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
     [((left + right) / 2.0).clamp(inset, width - inset), y]
 }
 
+/// Whether `word` shows whole on its key: a few of the longest don't.
+fn fits(word: &str) -> bool {
+    let em = SIZE[1] / PAD.rows as f32 / panels::LINE_HEIGHT;
+    panels::measure(word) * em <= (WORD as f32 - 2.0 * PADDING as f32) * SIZE[0] / PAD.columns as f32
+}
+
 impl Page {
     /// What its keys do, and their layout.
     fn keys(&self) -> (Vec<Does>, Layout) {
@@ -399,18 +414,29 @@ impl Page {
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
-            view::button(label, ()).selected(what == Does::Shift && shift).padding_x(0.5).build().width_units(wide)
+            view::button(label, ()).selected(what == Does::Shift && shift).padding_x(PADDING).build().width_units(wide)
         };
         let row = || view::row().gap(APART).align(CrossAlign::Center);
+        // Whether the arrows are there, as the keys to speak are beside Space.
+        let by_words = language.is_some();
         let mut over = row();
         if covered {
             over = over.text("Something came over the field. Done shows it.");
         } else {
-            if undoes {
-                over = over.child(key("Undo", Does::Types(Key::Undo), NAMED));
+            let mut choice = row().justify(MainAlign::Center);
+            if by_words {
+                over = over.child(key("‹", Does::Types(Key::Left), KEY));
             }
-            for rest in words::rests(typed).take(WORDS - usize::from(undoes)) {
-                over = over.child(key(&[typed, rest].concat(), Does::Completes(rest), WORD));
+            if undoes {
+                choice = choice.child(key("Undo", Does::Types(Key::Undo), NAMED));
+            }
+            let words = words::rests(typed).map(|rest| (rest, [typed, rest].concat())).filter(|(_, word)| fits(word));
+            for (rest, word) in words.take(WORDS - usize::from(undoes)) {
+                choice = choice.child(key(&word, Does::Completes(rest), WORD));
+            }
+            over = over.child(choice.build().width_units(OVER));
+            if by_words {
+                over = over.child(key("›", Does::Types(Key::Right), KEY));
             }
         }
         let mut rows = view::column().gap(ROWS_APART).align(CrossAlign::Center).child(over.build().height_units(ROW));
@@ -438,9 +464,15 @@ impl Page {
             last = last.child(key(if speaks { "" } else { speak }, Does::Speaks, NAMED));
             last = last.child(key(&voice::tag(language), if hears { Does::Turns(other) } else { Does::Speaks }, KEY));
             space -= NAMED + KEY + 2.0 * APART;
+        } else {
+            last = last.child(key("‹", Does::Types(Key::Left), KEY));
+            space -= 2.0 * (KEY + APART);
+        }
+        last = last.child(key("Space", Does::Types(Key::Char(' ')), space));
+        if !by_words {
+            last = last.child(key("›", Does::Types(Key::Right), KEY));
         }
         last = last
-            .child(key("Space", Does::Types(Key::Char(' ')), space))
             .child(key("Enter", Does::Types(Key::Enter), NAMED))
             .child(key("Done", Does::Types(Key::Escape), NAMED));
         let root: Node<()> = rows.child(last).into();
@@ -485,6 +517,8 @@ pub(crate) mod tests {
             "EN" => Does::Turns(Language::SPANISH),
             "ES" => Does::Turns(Language::ENGLISH),
             "Undo" => Does::Types(Key::Undo),
+            "‹" => Does::Types(Key::Left),
+            "›" => Does::Types(Key::Right),
             _ if label.chars().count() > 1 => {
                 let rests = rests(pad);
                 let rest = rests.iter().find(|rest| [&pad.page.typed, **rest].concat() == label);
@@ -522,7 +556,7 @@ pub(crate) mod tests {
 
     /// Has `pad` keep up with a `field` where this is `typed`.
     fn keep_up(pad: &mut Pad, field: Option<Rect>, typed: Option<&str>) {
-        pad.keep_up(&View::default(), field, typed, false, None, None);
+        pad.keep_up(&View::default(), field, typed.map(|typed| (typed, "")), false, None, None);
     }
 
     /// A field a line high, its top at `top`.
@@ -575,7 +609,7 @@ pub(crate) mod tests {
         let mut pad = pad(100.0);
         let mut heard = |wave| {
             // With as many keys as there are.
-            pad.keep_up(&View::default(), Some(field(100.0)), Some("g"), true, Some(Language::ENGLISH), wave);
+            pad.keep_up(&View::default(), Some(field(100.0)), Some(("g", "")), true, Some(Language::ENGLISH), wave);
             (pad.drawn(), pad.view.targets().to_vec())
         };
         let wave = |level| Some(voice::tests::wave(level));
@@ -615,6 +649,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// Hardly any word is too long for its key.
+    #[test]
+    fn nearly_all_words_fit() {
+        let begun = |c: char| words::rests(&c.to_string()).map(|rest| format!("{c}{rest}")).collect::<Vec<_>>();
+        let all: Vec<_> = ('a'..='z').flat_map(begun).collect();
+        let long: Vec<_> = all.iter().filter(|word| !fits(word)).collect();
+        assert!(1000 * long.len() < 2 * all.len(), "{} of {}: {long:?}", long.len(), all.len());
+    }
+
     /// The keys stay where they are, whatever is over them: no words, the longest there are, with a key
     /// to undo or not, or that something is over the field.
     #[test]
@@ -634,7 +677,8 @@ pub(crate) mod tests {
             for typed in (1..word.len()).map(|end| word[..end].to_owned()) {
                 for undoes in [false, true] {
                     let (keys, at) = last(&Page { typed: typed.clone(), undoes, ..Page::default() });
-                    assert!(at == none.1 && (none.0 + 1..=none.0 + WORDS).contains(&keys), "{word}");
+                    let shows = keys - none.0;
+                    assert!(at == none.1 && shows <= WORDS && (shows > 0 || !fits(word)), "{word}");
                 }
             }
         }
@@ -684,6 +728,17 @@ pub(crate) mod tests {
             keep_up(&mut pad, Some(field(100.0)), then);
             let done = at(&pad, "Done");
             assert_eq!(keys(&mut pad, done), gives, "{then:?}");
+        }
+    }
+
+    /// A word has a space after it at the end of a line, and none before more on that.
+    #[test]
+    fn a_word_has_a_space_after_it_at_the_end_of_a_line() {
+        for (after, gives) in [("\nhens", &['e', ' '][..]), (" hens", &['e'])] {
+            let mut pad = pad(100.0);
+            pad.keep_up(&View::default(), Some(field(100.0)), Some(("greenhous", after)), false, None, None);
+            let word = at(&pad, "greenhouse");
+            assert_eq!(keys(&mut pad, word), gives.iter().copied().map(Key::Char).collect::<Vec<_>>());
         }
     }
 

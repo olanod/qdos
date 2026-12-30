@@ -150,16 +150,15 @@ impl Kept {
         self.texts.get(&node).map_or(value, |given| &given.value)
     }
 
-    /// What is before the caret of the field of `layout` that the user is typing in, if it ends
-    /// there, or a word may; nothing of a password, nor of what is selected, nor while words heard show
-    /// after it.
-    pub fn before_caret<'a>(&'a self, layout: &'a Layout) -> Option<&'a str> {
+    /// What is before the caret of the field of `layout` that the user is typing in, and what after it, if the text
+    /// ends there, or a word may; nothing of a password, nor of what is selected, nor while words heard show after it.
+    pub fn around_caret<'a>(&'a self, layout: &'a Layout) -> Option<(&'a str, &'a str)> {
         let focus = self.focus().filter(|_| self.typing.heard.as_ref().is_none_or(|heard| heard.value.is_empty()))?;
         let (node, field) = (focus.node, layout.field(focus).filter(|field| field.holds != Holds::Secret)?);
         let text = self.text(node, &field.value);
         let at = self.caret(node).filter(|caret| !caret.selected)?;
         let (before, after) = text.split_at_checked(caret(text, at.after))?;
-        (!after.starts_with(char::is_alphanumeric)).then_some(before)
+        (!after.starts_with(char::is_alphanumeric)).then_some((before, after))
     }
 
     /// The field of `layout` that the user is typing in, and what is in it: a password too.
@@ -174,6 +173,12 @@ impl Kept {
     /// The caret of `node`, if the user is typing there.
     pub(crate) fn caret(&self, node: NodeId) -> Option<Caret> {
         self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret)
+    }
+
+    /// Has the caret go before the byte `to` of the text of `field`, the node `node`, which the user is typing in.
+    pub(crate) fn caret_to(&mut self, node: NodeId, field: &Field, to: usize) {
+        let after = self.text(node, &field.value).len().saturating_sub(to);
+        (self.typing.caret, self.moved) = (Caret { after, ..Caret::default() }, true);
     }
 
     /// Types `key` in `field`, the node `node`, which has the focus, in the document

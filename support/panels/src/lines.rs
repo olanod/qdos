@@ -52,15 +52,21 @@ pub(crate) fn moved(text: &str, width: f32, at: usize, along: Option<f32>, key: 
     };
     let along = along.unwrap_or_else(|| measure(text.get(line.start..at).unwrap_or_default()));
     let Some(to) = to.and_then(|to| lines.get(to)) else { return Some((at, Some(along))) };
+    Some((nearest(text, to, along, |c| glyph(c).advance), Some(along)))
+}
+
+/// The place for the caret on `line` of `text` that is nearest to as far `along` it, in ems, with each character as
+/// `wide` as that says.
+pub(crate) fn nearest(text: &str, line: &Range<usize>, along: f32, wide: impl Fn(char) -> f32) -> usize {
+    let last = end(text, line);
     let mut pen = 0.0;
     let before = |&(_, c): &(usize, char)| {
-        let wide = glyph(c).advance;
+        let wide = wide(c);
         pen += wide;
         pen - wide / 2.0 > along
     };
-    let last = end(text, to);
-    let nearest = text.get(to.start..last)?.char_indices().find(before).map_or(last, |(at, _)| to.start + at);
-    Some((nearest, Some(along)))
+    let mut places = text.get(line.start..last).unwrap_or_default().char_indices();
+    places.find(before).map_or(last, |(at, _)| line.start + at)
 }
 
 /// The last place for the caret on `line` of `text`: its end, or if the text goes on there

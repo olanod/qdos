@@ -154,6 +154,8 @@ presses.
   something or Escape. So the rest of a password can't end up in another app's field.
 - **Without a keyboard** the shell shows keys of its own by the field, with words that complete the
   one typed, but not in a password. It learns nothing from what is typed, and never logs it.
+- **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
+  password too, and a character on by the arrows. The press that opens a field puts it at the end.
 - **A long page** has a pill to press at the edge that has more.
 
 The rules are in [views.rs](../shell/src/views.rs) and [keys.rs](../support/panels/src/keys.rs).

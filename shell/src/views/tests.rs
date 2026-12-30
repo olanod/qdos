@@ -3058,15 +3058,29 @@ fn a_name_and_a_password_are_typed_with_the_glasses() {
     assert_eq!(joins.0.lock().unwrap().name, "Ros 2a");
     assert!(shows(&steps, "Ros 2a") && steps.pad().is_some());
     assert_eq!((steps.viewer.kept.focus(), steps.viewer.kept.typing()), (name, true));
-    steps.tap(&["Done"]);
+    steps.tap(&["‹", "‹", "Done"]);
     assert!(steps.viewer.pad.is_none() && !steps.viewer.kept.typing());
     assert_eq!(steps.viewer.kept.focus(), name);
+    // Pressed again, it has the caret at the end, wherever that was.
+    steps.press(0);
+    steps.tap(&["b", "Done"]);
+    assert_eq!(joins.0.lock().unwrap().name, "Ros 2ab");
 
     steps.press(1);
     steps.tap(&["b", "e", "e"]);
-    assert_eq!(steps.viewer.kept.before_caret(&steps.viewer.shown.as_ref().unwrap().layout), None);
+    assert_eq!(steps.viewer.kept.around_caret(&steps.viewer.shown.as_ref().unwrap().layout), None);
     assert_eq!(joins.0.lock().unwrap().password, "bee");
     assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
+
+    // A letter that was forgotten: a press in the field is about there, and an arrow goes the rest.
+    let caret = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+    let [[left, top], _] = caret(&steps);
+    steps.press_at([left, top + 1.0].into(), steps.past_deaf());
+    steps.settle();
+    steps.tap(&["›", "r"]);
+    assert_eq!(joins.0.lock().unwrap().password, "bree");
+    steps.tap(&["‹", "‹", "a"]);
+    assert_eq!(joins.0.lock().unwrap().password, "abree");
     steps.tap(&["Enter"]);
     assert!(steps.viewer.pad.is_none());
 }
@@ -3187,7 +3201,7 @@ fn the_keys_to_speak_keep_their_place() {
     // Opened without them.
     steps.press(0);
     ear = Ear::new(&steps.viewer.voice, || ());
-    assert_eq!(pressed(&mut steps, speak), typed(" ab ", None));
+    assert_eq!(pressed(&mut steps, space), typed(" ab ", None));
     steps.tap(&["Done"]);
     steps.press(0);
     assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
@@ -3288,10 +3302,27 @@ fn a_word_completes_what_is_typed() {
     assert_eq!(names.got().0.last().unwrap(), "the Group");
     assert_eq!(names.got().1, ["the Group"]);
     // Nothing completes what is in the middle of a word, or selected.
-    for (key, before) in [(Key::Char('s'), Some("the Groups")), (Key::Left, None), (Key::All, None)] {
+    for (key, around) in [(Key::Char('s'), Some(("the Groups", ""))), (Key::Left, None), (Key::All, None)] {
         steps.keys(&[key]);
         let Viewer { kept, shown, .. } = &steps.viewer;
-        assert_eq!(kept.before_caret(&shown.as_ref().unwrap().layout), before, "{key:?}");
+        assert_eq!(kept.around_caret(&shown.as_ref().unwrap().layout), around, "{key:?}");
+    }
+}
+
+/// One that is completed before more of the text has no space after it, which would be one too many.
+#[test]
+fn a_word_completed_in_the_middle_has_no_space_after_it() {
+    for (typed, texts) in [(&[" "][..], ["the h", "the .h"]), (&["123", ",", "abc"], ["the,h", "the,.h"])] {
+        let names = Names::new(|text| text);
+        let mut steps = Steps::new(names.clone());
+        steps.press(0);
+        steps.tap(&["t"]);
+        steps.tap(typed);
+        steps.tap(&["h", "‹", "‹", "the"]);
+        assert_eq!(names.got().0.last().unwrap(), texts[0]);
+        // And the next sign takes no space away.
+        steps.tap(&["›", "123", "."]);
+        assert_eq!(names.got().0.last().unwrap(), texts[1]);
     }
 }
 
@@ -5408,12 +5439,18 @@ fn a_full_field_says_so() {
 /// Whatever the user does, with no wait and the head turning, no key comes to a view that it
 /// is not for, and each comes to the one it is, in order; but one typed elsewhere right after
 /// an Enter that submits, here in capitals, may come to none, as each after it until Escape.
-/// One view has a line, and the other a textarea.
+/// One view has a line, and the other a textarea; a press is at the end of the text in either.
 #[test]
 fn no_key_comes_to_a_view_it_is_not_for() {
+    let kinds: [fn(Field<Got>) -> Field<Got>; 2] = [|field| field, Field::multiline];
+    let ends = kinds.map(|kind| {
+        let steps = Steps::new(Names { kind, ..Names::new(|text| text) });
+        let [_, end] = steps.viewer.shown.as_ref().unwrap().view.targets()[0].1.unwrap();
+        Aim::from(end.map(|end| end - 1.0))
+    });
     let mut random = 7u32;
     for _ in 0..12 {
-        let mut two = Two::of(Views::default(), [|field| field, Field::multiline]);
+        let mut two = Two::of(Views::default(), kinds);
         two.on_fields();
         // Where the user types, and what they typed and submitted in each.
         let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
@@ -5423,7 +5460,7 @@ fn no_key_comes_to_a_view_it_is_not_for() {
             let to = on.unwrap_or(ahead);
             match does {
                 0 => {
-                    two.views.select(ahead, two.field, None);
+                    two.views.select(ahead, ends[ahead], None);
                     on = Some(ahead);
                 }
                 1 => {
