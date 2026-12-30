@@ -2541,7 +2541,7 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let typed = pad.press(aim, &self.voice);
+        let typed = pad.press(aim, at, &self.voice);
         for typed in &typed {
             match *typed {
                 Typed::Speak(language) => self.speak(language, now),
