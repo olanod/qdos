@@ -384,6 +384,19 @@ impl Client {
         Some(Drawing { document: document.document, revision: document.revision })
     }
 
+    /// Whether `node` may be another by now than the one of this id in `drawn`, for a press at it.
+    pub fn may_be_another(&self, node: NodeId, drawn: Drawing) -> bool {
+        self.drawing().is_none_or(|now| now.document != drawn.document)
+            || self.documents().is_stale(node, drawn.revision)
+    }
+
+    /// The generation of `node`, if this id still means what it did in `drawn`, wherever it stands by now. It may be
+    /// another's by then, as of the next of several rows alike once one is gone, unless the app gave it.
+    pub fn generation(&self, node: NodeId, drawn: Drawing) -> Option<u64> {
+        self.drawing().filter(|now| now.document == drawn.document)?;
+        self.documents().generation(node).filter(|&generation| generation <= drawn.revision)
+    }
+
     /// Sends `event` if the socket has room, bound to `drawn`, the drawing it names
     /// a node from, so that the app drops it if a patch since has displaced the
     /// node. Fails with [`Error::Stale`], and sends nothing, if the shell's document
@@ -398,10 +411,7 @@ impl Client {
         if now.document != drawn.document || now.revision < drawn.revision {
             return Err(Error::Stale);
         }
-        let generation = |node| {
-            let generation = self.documents().generation(node);
-            generation.filter(|&generation| generation <= drawn.revision).ok_or(Error::Stale)
-        };
+        let generation = |node| self.generation(node, drawn).ok_or(Error::Stale);
         let target_generation = target(&event).map(generation).transpose()?;
         let context = EventContext { document: drawn.document, revision: drawn.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;

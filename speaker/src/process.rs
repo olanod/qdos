@@ -4,6 +4,7 @@
 
 use std::{
     collections::VecDeque,
+    fs::File,
     io::{self, ErrorKind},
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
@@ -16,6 +17,7 @@ use conduits::{Error, TrySend};
 use cores::Work;
 use qdos::{
     Event, System, Update,
+    apps::SOUNDS,
     sound::{self, StreamInfo, Way},
     storage, system,
 };
@@ -26,7 +28,7 @@ use rustix::{
 use speech::speaker::{FromSpeaker, Kept, Said, SpeakerEnd, ToSpeaker, Utterance};
 
 use crate::{
-    KEEP_SOUND_MAX, SOUND_MAX, Speaker,
+    KEEP_SOUND_MAX, RATE, SOUND_MAX, Speaker,
     kept::{self, LONGEST, Sounds},
     maker::{Maker, Piece},
     speakers::{self, Speakers},
@@ -75,6 +77,15 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<Exi
     };
     let maker = Maker::new(load, REST)?;
     let mut process = Process::new(maker, open, on_a_device);
+    if on_a_device {
+        let brought = File::open(SOUNDS).inspect_err(|error| {
+            // Most images bring none.
+            if error.kind() != ErrorKind::NotFound {
+                eprintln!("the sounds of the image: {error}");
+            }
+        });
+        process.kept = Sounds::new(brought.ok().map(OwnedFd::from));
+    }
     loop {
         process.wait(&system)?;
         while let Some(update) = system.try_next()? {
@@ -118,6 +129,7 @@ struct Keep {
 
 struct Making {
     keep: Keep,
+    since: Instant,
     sound: Receiver<Piece>,
     /// What came of it so far.
     made: Vec<i16>,
@@ -220,7 +232,7 @@ impl Process {
                 Ok(Some(ToSpeaker::Say { id, what })) => {
                     self.end(Said::Cut)?;
                     let sound = match self.kept.sound(&kept::name(&what)) {
-                        Some(sound) => whole(sound.to_vec()),
+                        Some(sound) => whole(sound),
                         None if self.only_kept => {
                             self.tell(FromSpeaker::Said { id, said: Said::NotKept })?;
                             continue;
@@ -277,7 +289,7 @@ impl Process {
                     continue;
                 }
                 let sound = self.maker.sound(keep.what.text.clone(), keep.what.voice, KEEP_SOUND_MAX);
-                self.making = Some(Making { keep, sound, made: Vec::new() });
+                self.making = Some(Making { keep, since: Instant::now(), sound, made: Vec::new() });
                 continue;
             };
             let refused = match making.sound.try_recv() {
@@ -300,7 +312,9 @@ impl Process {
                     io::Error::new(ErrorKind::InvalidInput, "there is nothing to hear in it")
                 }
                 Err(TryRecvError::Disconnected) => {
-                    let Some(Making { keep, made, .. }) = self.making.take() else { break };
+                    let Some(Making { keep, since, made, .. }) = self.making.take() else { break };
+                    let (long, took) = (made.len() as f32 / RATE as f32, since.elapsed().as_secs_f32());
+                    eprintln!("a sound is made: {long:.1} s, in {took:.1} s");
                     self.kept.add(kept::name(&keep.what), made);
                     self.tell(FromSpeaker::Kept { id: keep.id, kept: Kept::Yes })?;
                     continue;
@@ -398,7 +412,7 @@ mod tests {
     use qdos::{FromUser, SystemEnd, ToUser, VERSION, apps::Name, sound::StreamId};
     use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socketpair};
     use speech::speaker::{ShellEnd, Voice};
-    use std::{fs::File, thread};
+    use std::thread;
 
     fn what(words: &str) -> Utterance {
         Utterance { app: "notes".into(), voice: Voice::Plain, text: text(words) }

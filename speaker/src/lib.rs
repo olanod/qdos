@@ -9,7 +9,7 @@
 //!
 //! It is an app of its own (`speaker/bin`), of which this crate is all but the start: the shell gives it
 //! texts, and its `process` plays them ([`run`]), while a thread, the `maker`, makes the sound. That of a text can be
-//! made ahead, and is `kept`; on a device only such a one is said.
+//! made ahead, and is `kept`; on a device only such a one is said. An image can bring some: `just renders` makes them.
 //!
 //! `just says` fetches the files and says something, and tests this on them. `just test` has only the
 //! steps that need none.
@@ -37,8 +37,9 @@ use body::Body;
 use english::English;
 use model::Model;
 use pinned::Pinned;
+pub use kept::name;
 pub use process::{Through, run};
-pub use speech::speaker::{TEXT_MAX, Voice};
+pub use speech::speaker::{TEXT_MAX, Utterance, Voice};
 
 /// Samples a second of the sound, which is in one channel.
 pub const RATE: usize = 24_000;
@@ -46,7 +47,7 @@ pub const RATE: usize = 24_000;
 /// The most phonemes of a text, some three minutes: numbers and signs are far longer said than written.
 const SOUND_MAX: usize = 3000;
 /// And of one to keep, some twelve seconds.
-const KEEP_SOUND_MAX: usize = 200;
+pub const KEEP_SOUND_MAX: usize = 200;
 
 /// The quiet between two pieces, in samples, beside the little that each has.
 const PAUSE: usize = RATE * 3 / 20;
