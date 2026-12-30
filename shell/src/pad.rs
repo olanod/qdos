@@ -140,6 +140,8 @@ pub enum Does {
 struct Page {
     keymap: Keymap,
     signs: bool,
+    /// Whether the digits are over the letters: where there are no words to choose from.
+    digits: bool,
     shift: Shift,
     /// The language that the user speaks in, if there is a key for that, as when they could as the keys
     /// opened; and whether they can now, and do.
@@ -183,11 +185,11 @@ pub struct Pad {
 }
 
 impl Pad {
-    /// The letters of `keymap`, by the `field` in a view on a panel of this `size`; and if the user can
-    /// speak there, in a `language`, the keys for that. No other key ever takes the place of those, or they
-    /// that of another: a press on its way would do something else.
-    pub fn new(keymap: Keymap, field: Rect, size: Viewport, language: Option<Language>) -> Pad {
-        let page = Page { keymap, language, hears: language.is_some(), ..Page::default() };
+    /// The letters of `keymap`, with the `digits` over them or not, by the `field` in a view on a panel of this
+    /// `size`; and if the user can speak there, in a `language`, the keys for that. No other key ever takes the place
+    /// of those, or they that of another: a press on its way would do something else.
+    pub fn new(keymap: Keymap, field: Rect, size: Viewport, language: Option<Language>, digits: bool) -> Pad {
+        let page = Page { keymap, digits, language, hears: language.is_some(), ..Page::default() };
         let (does, layout) = page.keys();
         let mut kept = Kept::default();
         kept.leave_out_shades();
@@ -332,7 +334,8 @@ impl Pad {
             }
             (Does::Shift, Shift::Next) if self.shifts.is_some_and(|last| at < last + TWICE) => Shift::Letters,
             (Does::Shift, _) => Shift::None,
-            (Does::Types(Key::Backspace | Key::Left | Key::Right), shift) | (_, shift @ Shift::Letters) => shift,
+            (Does::Types(Key::Backspace | Key::Left | Key::Right | Key::Char('0'..='9')), shift)
+            | (_, shift @ Shift::Letters) => shift,
             _ => Shift::None,
         };
         let signs = self.page.signs != (does == Does::Signs);
@@ -454,7 +457,7 @@ fn fits(word: &str) -> bool {
 impl Page {
     /// What its keys do, and their layout.
     fn keys(&self) -> (Vec<Does>, Layout) {
-        let &Page { keymap, signs, shift, language, hears, speaks, undoes, ref typed, covered, on } = self;
+        let &Page { keymap, signs, digits, shift, language, hears, speaks, undoes, ref typed, covered, on } = self;
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
@@ -467,6 +470,10 @@ impl Page {
         let mut over = row();
         if covered {
             over = over.text("Something came over the field. Done shows it.");
+        } else if digits && !signs {
+            for c in "1234567890".chars() {
+                over = over.child(key(c.encode_utf8(&mut [0; 4]), Does::Types(Key::Char(c)), KEY));
+            }
         } else {
             let mut choice = row().justify(MainAlign::Center);
             if by_words {
@@ -620,7 +627,7 @@ pub(crate) mod tests {
     }
 
     fn pad(top: f32) -> Pad {
-        Pad::new(Keymap::default(), field(top), VIEWPORT, Some(Language::ENGLISH))
+        Pad::new(Keymap::default(), field(top), VIEWPORT, Some(Language::ENGLISH), false)
     }
 
     /// On either page, of either layout, every key shows whole, none smaller than a button is
@@ -808,7 +815,7 @@ pub(crate) mod tests {
         for size in [VIEWPORT, SIDE] {
             let sides = pixels(size);
             for top in (0..=(sides[1] - 62.0) as usize).map(|top| top as f32) {
-                let pad = Pad::new(Keymap::default(), field(top), size, None);
+                let pad = Pad::new(Keymap::default(), field(top), size, None, false);
                 assert!(!pad.covers(field(top)), "{top}");
                 for point in [[0.0; 2], SIZE] {
                     let gaze = towards(&pad, point).gaze;
@@ -852,9 +859,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shift for the next character stays for it over an arrow and Delete, and changes no word that is offered.
+    /// Shift for the next character stays for it over a digit, an arrow and Delete, and changes no word that is
+    /// offered.
     #[test]
     fn shift_waits_for_the_next_character() {
+        let mut secret = Pad::new(Keymap::default(), field(100.0), VIEWPORT, None, true);
+        let typed = ["Shift", "7", "T", "t"].map(|label| {
+            let aim = at(&secret, label);
+            keys(&mut secret, aim)
+        });
+        assert_eq!(typed.concat(), ['7', 'T', 't'].map(Key::Char));
         let mut pad = pad(100.0);
         let tap = |pad: &mut Pad, label: &str| {
             let aim = self::at(pad, label);
@@ -869,6 +883,22 @@ pub(crate) mod tests {
         tap(&mut pad, "Shift");
         assert!(shows(&pad, "The"));
         assert_eq!(tap(&mut pad, "The"), ['h', 'e', ' '].map(Key::Char));
+    }
+
+    /// No other key is elsewhere for the digits over a password's letters, on either page.
+    #[test]
+    fn digits_over_the_letters_move_no_key() {
+        for (signs, first, other) in [(false, "q", "123"), (true, "1", "abc")] {
+            let labels = [first, other, "Shift", "Delete", "Space", "Done"];
+            let [with, without] = [true, false].map(|digits| {
+                let mut pad = Pad::new(Keymap::default(), field(100.0), VIEWPORT, None, digits);
+                if signs {
+                    pad.press(at(&pad, "123"), Instant::now(), &Voice::default());
+                }
+                (labels.map(|label| middle(&pad, label)), pad.does.len())
+            });
+            assert_eq!((with.0, with.1), (without.0, without.1 + if signs { 0 } else { 10 }));
+        }
     }
 
     /// Two presses of Shift, one soon after the other, are for capitals until the next: of letters, of the words
@@ -920,7 +950,7 @@ pub(crate) mod tests {
     /// 1920 by 1080 pixels that an eye sees.
     #[test]
     fn all_the_keys_are_in_sight() {
-        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]], VIEWPORT, None);
+        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]], VIEWPORT, None, false);
         for x in (64..1228).step_by(20) {
             for y in (131..520).step_by(10) {
                 let point = pad.point([x as f32, y as f32].into());

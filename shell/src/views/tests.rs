@@ -3067,7 +3067,7 @@ fn a_name_and_a_password_are_typed_with_the_glasses() {
     assert_eq!(joins.0.lock().unwrap().name, "Ros 2ab");
 
     steps.press(1);
-    steps.tap(&["b", "e", "e"]);
+    steps.tap(&["b", "3", "Delete", "e", "e"]);
     assert_eq!(steps.viewer.kept.around_caret(&steps.viewer.shown.as_ref().unwrap().layout), None);
     assert_eq!(joins.0.lock().unwrap().password, "bee");
     assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
@@ -3326,8 +3326,9 @@ fn a_word_completed_in_the_middle_has_no_space_after_it() {
     }
 }
 
-/// The shell's own menu is offered no words: with the space after one a hidden network's name is another. And no
-/// keyboard of the system's, which is another program, hears of what is typed there.
+/// The shell's own menu is offered no words, but digits, also for what is no password, as one that shows: with the
+/// space after a word a hidden network's name is another. And no keyboard of the system's, which is another program,
+/// hears of what is typed there.
 #[test]
 fn what_is_typed_in_the_menu_is_for_it_alone() {
     for in_menu in [false, true] {
@@ -3335,7 +3336,8 @@ fn what_is_typed_in_the_menu_is_for_it_alone() {
         steps.viewer.menu = in_menu.then(|| (Menu::begin(Voice::default()).unwrap().0, Spot::of_menu(0, None)));
         steps.press(0);
         steps.tap(&["t"]);
-        assert_eq!(pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), "the"), !in_menu);
+        let has = |label| pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), label);
+        assert_eq!([has("the"), has("7")], [!in_menu, in_menu]);
         assert_eq!(steps.viewer.shared.field().is_some(), !in_menu);
     }
 }
@@ -3537,7 +3539,7 @@ fn the_keys_cover_a_volume() {
     let mut steps = Steps::new(Spinner::default());
     let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
     for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
-        let pad = Pad::new(Keymap::default(), field, VIEWPORT, None);
+        let pad = Pad::new(Keymap::default(), field, VIEWPORT, None, false);
         assert_eq!(pad.covers(volume), boxes == 0);
         steps.viewer.pad = Some(pad);
         assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);

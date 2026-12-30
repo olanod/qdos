@@ -2082,8 +2082,9 @@ impl Viewer {
                 // The keys stay as they are while it is the same field.
                 if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                     let was = self.pad.take();
-                    let opened = keymap.zip(self.typed_on());
-                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in()));
+                    // In the menu for a password that shows too, for the keys to be the same.
+                    let (opened, digits) = (keymap.zip(self.typed_on()), self.menu.is_some() || self.is_secret());
+                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in(), digits));
                     drawn |= was.is_some() || self.pad.is_some();
                     self.draw();
                 }
@@ -2357,9 +2358,7 @@ impl Viewer {
             self.voice.mute(true);
             self.voice.says(Why::Muted, now);
         } else if !self.takes_speech() {
-            let secret = |Laid { layout, .. }: &Laid| self.kept.focus().is_some_and(|on| layout.is_password(on));
-            let secret = self.shown.as_ref().is_some_and(secret);
-            self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
+            self.voice.says(if self.is_secret() { Why::Password } else { Why::NoField }, now);
         } else {
             if !listens {
                 self.voice.speak_in(language);
@@ -2575,6 +2574,11 @@ impl Viewer {
     /// The language that they can do so in now, if something hears.
     fn speaks_in(&self) -> Option<Language> {
         Some(self.voice.language()).filter(|_| self.voice.can_hear() && self.takes_speech())
+    }
+
+    /// Whether what has the focus is a field for a password.
+    fn is_secret(&self) -> bool {
+        self.shown.as_ref().zip(self.kept.focus()).is_some_and(|(Laid { layout, .. }, on)| layout.is_password(on))
     }
 
     /// The field that the user is typing in, if it is still there.
