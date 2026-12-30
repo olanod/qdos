@@ -388,14 +388,20 @@ impl Backdrop {
         lock(&self.world.as_ref()?.opening).as_ref()?.looked_on(look)
     }
 
-    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known, and how many panels are `open`: the
-    /// world gives way to them if it took too long, and comes back as there is room, or as one closes.
-    pub fn took(&mut self, now: Duration, took: Option<Duration>, open: usize) {
+    /// Told, at `now`, how long the GPU `took` for the last frame, if that is known, how many panels are `open`, and whether
+    /// the user `types`: the world gives way to them if it took too long, and comes back as there is room, or as one closes.
+    pub fn took(&mut self, now: Duration, took: Option<Duration>, open: usize, types: bool) {
         self.watch.opens(now, open);
+        let turns = self.watch.types(now, types);
         if let Some(world) = &self.world {
             let gives = world.gives();
             let took = self.watch.frame(now, took, &gives);
             let line = world.leaves(self.watch.left(), took, &gives);
+            let line = line.map(|line| match (turns, types) {
+                (true, true) => "The user types: nothing in the world is sharper than the rest".into(),
+                (true, false) => "The user is done typing: what shows a view or a picture is sharp again".into(),
+                (false, _) => line,
+            });
             line.into_iter().for_each(|line| self.asks(Asked::Says(line)));
         }
     }
