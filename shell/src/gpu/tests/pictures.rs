@@ -199,6 +199,7 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-open", 0, &[][..], &[][..], false, [0.0, 4.0]),
         ("keys-from-the-field", 0, &typed, &[], false, [10.0, 4.0]),
         ("keys-words", 0, &typed, &[], false, [0.0, 1.0]),
+        ("keys-capitals", 0, &["Shift", "Shift", "G", "R"], &[], false, [2.0, -1.0]),
         ("keys-down", 0, &typed, &[], true, [2.0, -1.0]),
         ("keys-left", 0, &typed, &[], false, [4.6, 0.0]),
         ("keys-middle", 0, &typed, &[], false, [0.0, -1.0]),

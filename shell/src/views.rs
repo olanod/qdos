@@ -62,6 +62,7 @@ use crate::{
     on_screen::OnScreen,
     pad::{Does, Pad},
     pills::Pills,
+    rare::Rare,
     scene::{
         self, Aim, CHROME_QUADS, Level, MENU, PANELS, Place, Shown, Sizes, Spot, Stand, VIEWPORT, Went, go, pixels,
         placed,
@@ -98,7 +99,8 @@ const STAYS_ON: f32 = 60.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then.
 const DEAF: Duration = Duration::from_millis(400);
-/// How long a press waits for what the user said before it, and how many inputs wait behind it.
+/// How long a press waits for what the user said before it, or in the menu for a layout, and how many inputs wait
+/// behind it.
 const HOLDS: Duration = Duration::from_secs(3);
 const HOLDS_MOST: usize = 32;
 /// How many pulls at its world wait for an app that is slow: of more, the last counts.
@@ -350,15 +352,40 @@ impl Own {
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// What an app says, or is about to: until when that waits for its panel to be before the user, and for what
-/// speaks.
+/// speaks, and for which of the two it does.
 struct Says {
     what: Utterance,
     until: Instant,
-    speech: Option<Speech>,
+    speech: Result<Speech, Unsaid>,
     /// The app's call that is to be answered, once there is something new to tell.
     call: Option<u64>,
     /// Whether the app knows that the sound has begun.
     begun: bool,
+}
+
+/// Has the `log` say what came first of a text of the app on this `panel`. Never the text.
+fn log_said(log: &mut Rare, panel: usize, said: Result<speaker::Said, Unsaid>) {
+    let of = format!("Speech for panel {}", panel + 1);
+    let unsaid = |why| format!("{of}: a text is not said: {why}");
+    match said {
+        Ok(speaker::Said::Begun | speaker::Said::Spoken) => log.happened(format!("{of}: it begins")),
+        Ok(speaker::Said::NotKept) => log.happened(unsaid("its sound isn't made yet")),
+        Ok(speaker::Said::Cut) => log.happened(unsaid("it was cut, or what speaks went away")),
+        Ok(speaker::Said::Refused) => log.happened(unsaid("what speaks can't say it")),
+        // That may stay so for hours, however often the app tries.
+        Err(why) => log.says(Some(unsaid(why.text()))),
+    }
+}
+
+/// The same of one to be kept, if it isn't.
+fn log_kept(log: &mut Rare, panel: usize, kept: Result<speaker::Kept, Unsaid>) {
+    let unkept = |why| format!("Speech for panel {}: a sound is not made ahead: {why}", panel + 1);
+    match kept {
+        Ok(speaker::Kept::Yes) => {}
+        Ok(speaker::Kept::No) => log.happened(unkept("what speaks can't make it, or went away")),
+        Ok(speaker::Kept::TooLong) => log.happened(unkept("it is too long")),
+        Err(why) => log.says(Some(unkept(why.text()))),
+    }
 }
 
 /// What an app has kept, to be said later: until when that waits for what speaks, and the call to answer.
@@ -1363,10 +1390,15 @@ struct Viewer {
     speaks: Option<Dictation>,
     /// What the app says.
     says: Option<Says>,
+    /// What came of that, for the log.
+    says_log: Rare,
     keeps: Option<Keeps>,
-    /// Until when a press waits for all of that to be in the field, if one does; and it and those behind it,
-    /// each with what it is for if it is to do nothing once that is another.
-    holds_until: Option<Instant>,
+    /// Whether what shows is of an older document than the app's last.
+    behind: bool,
+    /// Until when a press waits for all of that to be in the field, or in the menu for a layout, if one does, and the
+    /// drawing it was made on; and it and those behind it, each with what it is for if it is to do nothing once that is
+    /// another.
+    holds_until: Option<(Instant, Drawing)>,
     held: VecDeque<(Input, Option<Aimed>)>,
     /// Whether a press was for nothing since those wait: the keys after them are for none.
     dropped: bool,
@@ -1467,7 +1499,9 @@ impl Viewer {
             voice: Voice::default(),
             speaks: None,
             says: None,
+            says_log: Rare::default(),
             keeps: None,
+            behind: false,
             holds_until: None,
             held: VecDeque::new(),
             dropped: false,
@@ -1559,8 +1593,9 @@ impl Viewer {
             self.shared.needs_sign.store(needs_sign, Ordering::Relaxed);
             let sign = sign.filter(|_| !needs_sign);
             let behind = self.on_screen.as_ref().and_then(|screen| screen.comes_up);
+            let log = self.says_log.after(Instant::now()).map(|after| Instant::now() + after);
             let (lays, up, pills) = (self.lays_out_at(), self.comes_up, self.pills.goes());
-            let due = [lays, draw, dwells, up, behind, pills, again, speech, sign].into_iter().flatten().min();
+            let due = [lays, draw, dwells, up, behind, pills, again, speech, sign, log].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -1586,6 +1621,9 @@ impl Viewer {
             self.spoke(&mut client)?;
             self.kept(&mut client)?;
             let now = Instant::now();
+            if let Some(line) = self.says_log.due(now) {
+                eprintln!("{line}");
+            }
             self.resize(&mut client, now)?;
             // Before the page that a press brings, for the spring to go on in that.
             self.come_up(now);
@@ -1691,7 +1729,7 @@ impl Viewer {
                     let pixels = each.iter().map(|&(_, width, height)| u64::from(width) * u64::from(height)).sum();
                     self.has_room(each.len() + files.len(), pixels, 0);
                     self.pictures.retain(|picture| named.contains(&picture.of));
-                    self.changed = true;
+                    (self.changed, self.behind) = (true, true);
                     break;
                 }
                 Some(Received::Poses { volume, poses }) => {
@@ -1705,10 +1743,16 @@ impl Viewer {
                 Some(Received::Say { call, voice, text }) => {
                     let until = Instant::now() + SAYS_BY;
                     let what = Utterance { app: (&*self.app).into(), voice, text };
-                    let says = Says { what, until, speech: None, call: Some(call), begun: false };
+                    let says = Says { what, until, speech: Err(Unsaid::NotTried), call: Some(call), begun: false };
                     // The newer cuts the older.
-                    if let Some(call) = self.says.replace(says).and_then(|last| last.call) {
-                        client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
+                    if let Some(last) = self.says.replace(says) {
+                        if !last.begun {
+                            let said = last.speech.map(|speech| speech.said().unwrap_or(speaker::Said::Cut));
+                            log_said(&mut self.says_log, self.panel, said);
+                        }
+                        if let Some(call) = last.call {
+                            client.said(call, speaker::Said::Cut).map_err(|e| ended(&e))?;
+                        }
                     }
                 }
                 Some(Received::Keep { call, voice, text }) => {
@@ -1752,48 +1796,48 @@ impl Viewer {
     }
 
     /// Has the app's text said once its view shows and is before the user. Tells it that the sound of that
-    /// began, and once it is over, if it asked and doesn't know.
+    /// began, and once it is over, if it asked and doesn't know. The log has the first of these.
     fn spoke(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let Some(says) = &mut self.says else { return Ok(()) };
+        let now = Instant::now();
+        if says.speech.is_err() {
+            let may = if self.may.speak { Ok(()) } else { Err(Unsaid::NotAllowed) };
+            let shows = may.and(self.shown.as_ref().ok_or(Unsaid::NotAhead));
+            says.speech = shows.and_then(|_| self.voice.say(self.panel, &says.what, now));
+        }
         let said = match &says.speech {
-            Some(speech) => speech.said(),
-            None if !self.may.speak => Some(speaker::Said::Refused),
-            None => {
-                let now = Instant::now();
-                let shows = self.shown.as_ref().ok_or(Unsaid::NotYet);
-                match shows.and_then(|_| self.voice.say(self.panel, &says.what, now)) {
-                    Ok(speech) => {
-                        says.speech = Some(speech);
-                        None
-                    }
-                    Err(Unsaid::NotYet) if now < says.until => None,
-                    Err(_) => Some(speaker::Said::Refused),
-                }
-            }
+            Ok(speech) => speech.said().map(Ok),
+            Err(Unsaid::NotAhead | Unsaid::NoSpeaker) if now < says.until => None,
+            Err(unsaid) => Some(Err(*unsaid)),
         };
-        let said = said.filter(|&said| said != speaker::Said::Begun || !says.begun);
+        let said = said.filter(|&said| said != Ok(speaker::Said::Begun) || !says.begun);
         let Some((said, call)) = said.and_then(|said| Some((said, says.call.take()?))) else { return Ok(()) };
-        says.begun = true;
-        if said != speaker::Said::Begun {
+        if !mem::replace(&mut says.begun, true) {
+            log_said(&mut self.says_log, self.panel, said);
+        }
+        if said != Ok(speaker::Said::Begun) {
             self.says = None;
         }
-        client.said(call, said).map_err(|e| ended(&e))
+        client.said(call, said.unwrap_or(speaker::Said::Refused)).map_err(|e| ended(&e))
     }
 
-    /// Has the app's text kept, whether or not it is before the user, and tells it once that is so, or can't be.
+    /// Has the app's text kept, whether or not it is before the user, and tells it once that is so, or can't be,
+    /// which the log has, too.
     fn kept(&mut self, client: &mut Client) -> Result<(), &'static str> {
         let Some(keeps) = &mut self.keeps else { return Ok(()) };
         if keeps.keep.is_none() && self.may.speak {
             keeps.keep = self.voice.keep(&keeps.what);
         }
         let kept = match &keeps.keep {
-            Some(keep) => keep.kept(),
-            None => (!self.may.speak || Instant::now() >= keeps.until).then_some(speaker::Kept::No),
+            Some(keep) => keep.kept().map(Ok),
+            None if !self.may.speak => Some(Err(Unsaid::NotAllowed)),
+            None => (Instant::now() >= keeps.until).then_some(Err(Unsaid::NoSpeaker)),
         };
         let Some(kept) = kept else { return Ok(()) };
         let call = keeps.call;
         self.keeps = None;
-        client.kept(call, kept).map_err(|e| ended(&e))
+        log_kept(&mut self.says_log, self.panel, kept);
+        client.kept(call, kept.unwrap_or(speaker::Kept::No)).map_err(|e| ended(&e))
     }
 
     /// Gives the frames what stands in the world, with the view on a screen there as laid out last. What stood there
@@ -1904,6 +1948,7 @@ impl Viewer {
             self.places.clear();
         }
         self.shown = Some(Laid { layout, drawing, view });
+        self.behind = false;
         self.draw();
         self.on_screen = OnScreen::of(self.on_screen.take(), client, &self.stands);
         self.shows_on_screen();
@@ -1928,7 +1973,7 @@ impl Viewer {
         for input in inputs {
             let holds = self.holds_until.is_some();
             let ends = matches!(input, Input::Key { key: Key::Escape, faced, .. } if self.is_for_here(faced));
-            if holds && ends {
+            if holds && ends && self.menu.is_none() {
                 // With the words that were still to come.
                 self.drops_held(now);
             } else if holds && input.is_press() || self.is_to_wait(&input) {
@@ -2016,6 +2061,9 @@ impl Viewer {
                         if pointer && taken.is_some() {
                             kept.points();
                         }
+                        if taken.is_some() && taken == kept.focus() {
+                            layout.caret_to(view, kept, aim.gaze);
+                        }
                         let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
                         layout.select(view, kept, taken).or(beside)
                     })?;
@@ -2034,8 +2082,9 @@ impl Viewer {
                 // The keys stay as they are while it is the same field.
                 if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                     let was = self.pad.take();
-                    let opened = keymap.zip(self.typed_on());
-                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in()));
+                    // In the menu for a password that shows too, for the keys to be the same.
+                    let (opened, digits) = (keymap.zip(self.typed_on()), self.menu.is_some() || self.is_secret());
+                    self.pad = opened.map(|(keymap, line)| Pad::new(keymap, line, self.size, self.speaks_in(), digits));
                     drawn |= was.is_some() || self.pad.is_some();
                     self.draw();
                 }
@@ -2130,9 +2179,23 @@ impl Viewer {
 
     /// Whether this `input` is to wait: it takes the user out of the field where they speak, or sends that, and
     /// not all that they said is in it yet.
+    ///
+    /// Or in the menu it is Enter where they type, and what shows is not its last page. It would be dropped, as another
+    /// field may be in that place by then; but those of the menu have ids of their own.
     fn is_to_wait(&self, input: &Input) -> bool {
         let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
         let leaves = |key| self.shown.as_ref().is_some_and(|Laid { layout, .. }| layout.leaves(&self.kept, key));
+        if self.menu.is_some() {
+            let sends = |key| key == Key::Enter && self.kept.typing() && leaves(key);
+            return self.behind
+                && match *input {
+                    Input::Key { key, faced, .. } => self.is_for_here(faced) && sends(key),
+                    Input::Select { aim, .. } => {
+                        matches!(self.aimed(aim), Aimed::Pad(Some(Does::Types(key))) if sends(key))
+                    }
+                    _ => false,
+                };
+        }
         unfinished
             && match *input {
                 Input::Key { key, faced, .. } => self.is_for_here(faced) && leaves(key),
@@ -2155,7 +2218,7 @@ impl Viewer {
     /// it does what it was for, if that is still there, and those behind it do so in order. The shell can't tell
     /// whether anything is still to come, so it asks each time what hears, which answers at once if not. One that is
     /// for something else by then, or for which too many wait, is lost as a key is: the next are for no view. Escape
-    /// drops all that waits.
+    /// drops all that waits, but in the menu, where it waits too.
     fn holds(&mut self, input: Input, now: Instant) {
         if self.held.len() >= HOLDS_MOST {
             return self.drops(&input, now);
@@ -2168,26 +2231,35 @@ impl Viewer {
         };
         self.held.push_back((input, aimed));
         if self.holds_until.is_none() {
-            self.holds_until = Some(now + HOLDS);
+            self.holds_until = self.shown.as_ref().map(|shown| (now + HOLDS, shown.drawing));
             self.speaks.iter().for_each(Dictation::finish);
         }
     }
 
-    /// Does what those that wait ask, once all that the user said is in the field; or if it isn't by `now`
-    /// for too long, with the words that show. One that would be for something else now does nothing, and
-    /// so do those behind it, and the keys after them. Whether the view is drawn again.
+    /// Does what those that wait ask, once all that the user said is in the field, or the menu is laid out; or if it
+    /// isn't by `now` for too long, with the words that show. One that would be for something else now does nothing,
+    /// and so do those behind it, and the keys after them; in the menu also one that may be. Whether the view is drawn
+    /// again.
     fn lets_go(&mut self, client: &mut Client, now: Instant) -> Result<bool, &'static str> {
+        let Some((until, drawn_in)) = self.holds_until else { return Ok(false) };
         let unfinished = self.kept.listens() && self.speaks.as_ref().is_some_and(Dictation::is_unfinished);
-        if self.holds_until.is_none_or(|until| unfinished && now < until) {
+        if (unfinished || self.menu.is_some() && self.behind) && now < until {
             return Ok(false);
         }
+        let field = self.kept.focus();
         let mut drawn = false;
         while let Some((input, aimed)) = self.held.pop_front() {
             let now_for = match input {
                 Input::Select { aim, .. } => self.aimed(aim),
                 _ => Aimed::View(self.kept.focus()),
             };
-            if aimed.as_ref().is_some_and(|aimed| *aimed != now_for) {
+            let on = if let Aimed::View(on) = now_for { on } else { self.kept.focus() };
+            let is_another = self.menu.is_some() && on.is_some_and(|on| {
+                // The field has an id of its own, and all else goes by its place.
+                let is_same = Some(on) == field && client.generation(on.node, drawn_in).is_some();
+                !is_same && client.may_be_another(on.node, drawn_in)
+            });
+            if is_another || aimed.as_ref().is_some_and(|aimed| *aimed != now_for) {
                 self.drops(&input, now);
                 self.drops_held(now);
             } else {
@@ -2286,9 +2358,7 @@ impl Viewer {
             self.voice.mute(true);
             self.voice.says(Why::Muted, now);
         } else if !self.takes_speech() {
-            let secret = |Laid { layout, .. }: &Laid| self.kept.focus().is_some_and(|on| layout.is_password(on));
-            let secret = self.shown.as_ref().is_some_and(secret);
-            self.voice.says(if secret { Why::Password } else { Why::NoField }, now);
+            self.voice.says(if self.is_secret() { Why::Password } else { Why::NoField }, now);
         } else {
             if !listens {
                 self.voice.speak_in(language);
@@ -2470,7 +2540,7 @@ impl Viewer {
     /// at such keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let typed = pad.press(aim, &self.voice);
+        let typed = pad.press(aim, at, &self.voice);
         for typed in &typed {
             match *typed {
                 Typed::Speak(language) => self.speak(language, now),
@@ -2504,6 +2574,11 @@ impl Viewer {
     /// The language that they can do so in now, if something hears.
     fn speaks_in(&self) -> Option<Language> {
         Some(self.voice.language()).filter(|_| self.voice.can_hear() && self.takes_speech())
+    }
+
+    /// Whether what has the focus is a field for a password.
+    fn is_secret(&self) -> bool {
+        self.shown.as_ref().zip(self.kept.focus()).is_some_and(|(Laid { layout, .. }, on)| layout.is_password(on))
     }
 
     /// The field that the user is typing in, if it is still there.
@@ -2540,7 +2615,7 @@ impl Viewer {
         let language = self.speaks_in();
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
         // The words that the keys complete are no names or passwords.
-        let typed = self.kept.before_caret(&shown.layout).filter(|_| self.menu.is_none());
+        let typed = self.kept.around_caret(&shown.layout).filter(|_| self.menu.is_none());
         let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))

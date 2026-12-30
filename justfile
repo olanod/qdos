@@ -154,6 +154,14 @@ says $text="Hello. The window is open, and it is 5 degrees outside." $voice="pla
     cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
     cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text
 
+# An app whose texts are always the same has them said from the first start on so: its distro names the folder as its
+# `sounds`, and `app` is its name there, that of `[app.<app>]`. The file is named after the app, the voice, the text
+# and the model: with another of these it is not found.
+# Fetch the model that speaks, unless it is there, and write the sound of the `app` saying `text` into `folder`.
+renders $app $voice $text $folder:
+    cargo run -q -p qdboot --release -- fetch speaker/models.toml target/models
+    cargo run -q -p speaker --release --example says -- target/models $env.voice $env.text $env.app $env.folder
+
 # It plays three soft tones, listens by the microphone, and keeps no sound.
 # Measure how long this desktop's speakers sound on after a cut, for which the shell waits before it listens.
 rings:
@@ -238,12 +246,12 @@ install board="qemu-x86" profile="release" $distro="dev": (binaries board profil
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro ({{ distro_file }}) --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, except those with a `program`, and the board's companion process and MCU firmware, each if named, and the process for Wi-Fi if it has that.
+# Build the daemon for `board` and what else the image carries: the board's kernel, module and library files that are missing, the distro's apps, except those with a `program`, and the board's companion process and MCU firmware, each if named, and the process for Wi-Fi if it has that.
 binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
     let apps = ((open ({{ distro_file }})).app? | default {} | values); \
     let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
-    for built in ([$cfg.module_file? $cfg.extra_module? $library_files] | compact | each { values } | flatten) { \
+    for built in ([$cfg.module_file? $cfg.extra_module? $library_files] | compact | each { values } | flatten | append $cfg.boot?.kernel_file? | compact) { \
         if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
     }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \

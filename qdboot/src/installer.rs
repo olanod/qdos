@@ -371,12 +371,7 @@ impl Build {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
         };
-        let mut licences = Vec::new();
-        for (name, app) in &distro.app {
-            let dir = Path::new(LICENCES_DIR).join(name.to_string());
-            let texts = licences::read(&app.licences, distro_path, Path::new(""))?;
-            licences.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
-        }
+        let of_apps = of_apps(distro_path, &distro)?;
         let logo = distro.logo().map_err(|e| eyre!("{distro_profile}: {e}"))?;
         let mut lists = Vec::new();
         for RelativePath(path) in distro.app.values().filter_map(|app| app.models.as_ref()) {
@@ -396,8 +391,8 @@ impl Build {
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
         }
-        for (path, text) in licences {
-            output.bytes(&path, &text)?;
+        for (path, bytes) in of_apps {
+            output.bytes(&path, &bytes)?;
             report(Update::File(path))?;
         }
         // What the updater checks a bundle against: the board it names and the key
@@ -497,6 +492,21 @@ fn board_name(profile: &Path) -> Result<&str> {
     name.ok_or_else(|| eyre!("{}: no name", profile.display()))
 }
 
+/// The files that the apps of the `distro` in the file `profile` bring beside their programs, each by its path in the
+/// image: licences and sounds.
+fn of_apps(profile: &Path, distro: &Distro) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut files = Vec::new();
+    for (name, app) in &distro.app {
+        let dir = Path::new(LICENCES_DIR).join(name.to_string());
+        let texts = licences::read(&app.licences, profile, Path::new(""))?;
+        files.extend(texts.into_iter().map(|(file, text)| (dir.join(file), text)));
+    }
+    let dir = Path::new(apps::SOUNDS.trim_start_matches('/'));
+    let sounds = distro.sounds().map_err(|e| eyre!("{}: {e}", profile.display()))?;
+    files.extend(sounds.into_iter().map(|(name, sound)| (dir.join(name), sound)));
+    Ok(files)
+}
+
 /// Fails unless `dir` is absent, empty or holds what qdboot wrote, which starts with
 /// the initrd or the container's `/init`: what `install` may delete.
 pub fn ours(dir: &Path) -> Result<()> {
@@ -521,9 +531,9 @@ fn empty(dir: &Path) -> Result<()> {
 /// Packs the board's packages: an Alpine package whole, but for the kernel modules
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one or a
 /// tarball only what the image is made of. Two that give the same file of `out_dir`
-/// are an error. A module the board has a file for is packed from that file instead,
-/// and its extra modules are packed with the package's: all must be built for the same
-/// kernel, that is, have the `vermagic` of the package's modules. The postmarketOS packages
+/// are an error. A module the board has a file for is packed from that file instead, as
+/// is its kernel, and its extra modules are packed with the package's: all must be built
+/// for the same kernel, that is, have the `vermagic` of the package's modules. The postmarketOS packages
 /// go to `out_dir` whole. Then the board's files.
 fn pack_packages(
     board: &Board,
@@ -543,6 +553,8 @@ fn pack_packages(
         false => Err(io::Error::other(format!("{}: two packages give it", path.display()))),
     };
     // Each read and checked against its pin before any package is fetched.
+    let kernel = board.boot.as_ref().and_then(|b| Some((Path::new(&*b.kernel), b.kernel_file.as_ref()?)));
+    let kernel = kernel.map(|(name, file)| file.read().map(|built| (name, file, built))).transpose()?;
     let module_files = board.module_files.iter().map(|(name, m)| m.read().map(|ko| (&**name, (m, ko))));
     let mut module_files = module_files.collect::<io::Result<HashMap<_, _>>>()?;
     let extra = board.extra_modules.iter().map(|(name, m)| m.read().map(|ko| (&**name, ko)));
@@ -571,6 +583,9 @@ fn pack_packages(
                     let mut ko = modules::unpack(&path, file)?;
                     // Once: any module of the package has its `vermagic`.
                     if stored.is_empty() {
+                        if let Some((_, file, built)) = &kernel {
+                            modules::loaded_by(built, &ko).map_err(|e| wrong_kernel(file, &e))?;
+                        }
                         for (name, m) in &board.extra_modules {
                             for_this_kernel(m, &extra[&**name], &ko)?;
                         }
@@ -584,7 +599,10 @@ fn pack_packages(
                 }
                 (apk::Entry::File(mut file), _) if let Some(boot_output) = boot_output => {
                     boot_file(&boot_output)?;
-                    copy_into(out_dir, &boot_output, 0o644, &mut file)?;
+                    match &kernel {
+                        Some((name, _, built)) if boot_output == *name => copy_into(out_dir, &boot_output, 0o644, &mut &built[..])?,
+                        _ => copy_into(out_dir, &boot_output, 0o644, &mut file)?,
+                    }
                     report(Update::BootFile(boot_output))
                 }
                 (_, _) if !whole => report(Update::Ignored(path)),
@@ -648,10 +666,12 @@ fn pack_packages(
 
 /// Fails unless `built`, the contents of `file`, is for the kernel that `ko` is a module of.
 fn for_this_kernel(file: &BuiltFile, built: &[u8], ko: &[u8]) -> io::Result<()> {
-    modules::same_vermagic(built, ko).map_err(|e| {
-        let (file, recipe) = (file.file.display(), &file.recipe);
-        io::Error::other(format!("{file}: {e}; rebuild it with `just {recipe}` for the profile's kernel"))
-    })
+    modules::same_vermagic(built, ko).map_err(|e| wrong_kernel(file, &e))
+}
+
+fn wrong_kernel(file: &BuiltFile, why: &str) -> io::Error {
+    let (file, recipe) = (file.file.display(), &file.recipe);
+    io::Error::other(format!("{file}: {why}; rebuild it with `just {recipe}` for the profile's kernel"))
 }
 
 /// Copies the board's `bootloader` file, if it names one, to `out_dir`.
@@ -837,6 +857,20 @@ mod tests {
         let err = empty(&out).unwrap_err().to_string();
         assert!(err.ends_with("out: holds files qdboot did not write; empty it, or pack elsewhere"), "{err}");
         assert_eq!(fs::read(out.join("notes")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn an_app_brings_its_licences_and_sounds() {
+        let dir = scratch("of-apps");
+        let (profile, sound) = (dir.join("distro.toml"), "0a".repeat(32));
+        let text = "[app.a]\npackage = \"p\"\ngrants = []\nlicences = [\"OFL.txt\"]\nsounds = \"said\"\n";
+        fs::write(&profile, text).unwrap();
+        fs::write(dir.join("OFL.txt"), "free").unwrap();
+        fs::create_dir_all(dir.join("said")).unwrap();
+        fs::write(dir.join("said").join(&sound), [1, 0]).unwrap();
+        let files = of_apps(&profile, &Distro::load(&profile).unwrap()).unwrap();
+        let sound = PathBuf::from("usr/share/sounds").join(sound);
+        assert_eq!(files, [("usr/share/licenses/a/OFL.txt".into(), b"free".to_vec()), (sound, vec![1, 0])]);
     }
 
     /// The programs are where `just binaries` builds them, for the board's target and
@@ -1199,6 +1233,32 @@ mod tests {
         assert_eq!(pack("pack", &twice, &served).err().unwrap().to_string(), "Image: two packages give it");
         let order = profile(&format!("[[file]]\n{}path = \"lib/modules/order\"\n", pin("fw.bin", &firmware)));
         assert_eq!(pack("pack", &order, &served).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
+    }
+
+    /// A kernel file goes in place of the package's kernel, if the package's modules load in it.
+    #[test]
+    fn a_kernel_file_takes_the_place_of_the_packages_kernel() {
+        use crate::{
+            lock::testing::{Files, PINNED},
+            modules::testing::module,
+        };
+        let tarball = kernel_tarball(&module(&[(".modinfo", b"\0vermagic=1.0-k SMP\0")]));
+        let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone())]);
+        let file = scratch("kernel-file").join("Image");
+        let pack = |built: &[u8]| {
+            fs::write(&file, built).unwrap();
+            let mut board = board(&format!("[[tarball]]\n{}", pin("k.tar.gz", &tarball)));
+            let sha256 = apk::sha256_hex(built).try_into().unwrap();
+            board.boot.as_mut().unwrap().kernel_file = Some(BuiltFile { file: file.clone(), sha256, recipe: "kernel".into() });
+            pack("pack-kernel", &board, &served)
+        };
+        let ours = b"ours\x001.0-k SMP\0";
+        assert_eq!(pack(ours).unwrap().1, ours);
+        let error = format!(
+            "{}: it hasn't the vermagic of the package's modules, \"1.0-k SMP\"; rebuild it with `just kernel` for the profile's kernel",
+            file.display()
+        );
+        assert_eq!(pack(b"1.0-j SMP\0").err().unwrap().to_string(), error);
     }
 
     /// A module file goes in place of the package's module, and an extra module with them, if

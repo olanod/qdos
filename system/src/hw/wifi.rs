@@ -208,6 +208,8 @@ struct Choice {
     /// It hides its name.
     hidden: bool,
     answer: oneshot::Sender<Reply>,
+    /// Why the first look had nothing to try, if so. A look easily misses an access point that is there.
+    missed: Option<Failure>,
     /// Why each access point that was tried didn't let us in, by its key.
     tried: Vec<((Address, u32), io::Error)>,
 }
@@ -240,16 +242,22 @@ impl Next {
 impl Attendant {
     /// Looks for a network that is known, or was chosen, and joins it, again and again: after a look
     /// without one, and after a connection that ended, it waits, up to 32 s. While there is none it
-    /// waits until there is.
+    /// waits until there is. If what is known can't be read, it reads that anew after such a wait, but if it is
+    /// damaged only once a network is chosen. For one that was chosen the next look follows at once, if the first had
+    /// nothing to try, or some that didn't answer.
     async fn attend(mut self) {
         let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
         let mut choice = None;
         let mut failed = Failed::new();
         loop {
-            let known = known().await.unwrap_or_else(|e| {
-                warn!("No Wi-Fi network is known: {e}");
-                Known::default()
-            });
+            let known = match known_or_refused(known().await, &mut choice) {
+                Ok(known) => known,
+                Err(why) => {
+                    let wait = (why != Failure::Damaged).then(|| wait_after(Duration::ZERO, &mut backoff));
+                    choice = self.rest(wait).await;
+                    continue;
+                }
+            };
             if known.names.is_empty() && choice.is_none() {
                 choice = self.rest(None).await;
                 continue;
@@ -278,10 +286,18 @@ impl Attendant {
                         .into_iter()
                         .filter(|heard| heard.network.name == chosen.name)
                         .partition(|heard| has_password(heard.network.security));
-                    match joinable.is_empty() && chosen.tried.is_empty() {
-                        true if only_wpa2.contains(&chosen.name) => chosen.failed(Failure::OnlyWpa2),
-                        true => chosen.failed(if other.is_empty() { Failure::NotHeard } else { Failure::Unsupported }),
-                        false => (lasted, choice) = self.join_one(joinable, Some(chosen), &mut failed).await,
+                    if !joinable.is_empty() || !chosen.tried.is_empty() {
+                        (lasted, choice) = self.join_one(joinable, Some(chosen), &mut failed).await;
+                    } else {
+                        let why = match only_wpa2.contains(&chosen.name) {
+                            true => Failure::OnlyWpa2,
+                            false if other.is_empty() => Failure::NotHeard,
+                            false => Failure::Unsupported,
+                        };
+                        match chosen.missed {
+                            Some(_) => chosen.failed(why),
+                            None => choice = Some(Choice { missed: Some(why), ..chosen }),
+                        }
                     }
                     backoff = Backoff::default();
                 }
@@ -308,7 +324,7 @@ impl Attendant {
                 (Err(e), chosen) => {
                     warn!("{interface}: no networks heard: {e}");
                     if let Some(chosen) = chosen {
-                        // Those that were tried after the look before tell more.
+                        // The look before tells more.
                         let why = chosen.verdict().unwrap_or(Failure::NoRadio);
                         chosen.failed(why);
                     }
@@ -470,7 +486,7 @@ impl Attendant {
         match request {
             Request::List => _ = tokio::spawn(list(self.info.clone(), self.radio.clone(), answer)),
             Request::Join { name, password, hidden } => {
-                let choice = Choice { name, password, hidden, answer, tried: Vec::new() };
+                let choice = Choice { name, password, hidden, answer, missed: None, tried: Vec::new() };
                 // Before we leave the network that we are in.
                 match known().await {
                     Err(e) => choice.failed(failure(&e)),
@@ -501,9 +517,12 @@ impl Choice {
         }
     }
 
-    /// What to tell the user of those that were tried, if any were.
+    /// What to tell the user of those that were tried, or of a look that had nothing to try.
     fn verdict(&self) -> Option<Failure> {
-        (!self.tried.is_empty()).then(|| likeliest(self.tried.iter().map(|(_, why)| why)))
+        match self.tried.is_empty() {
+            true => self.missed,
+            false => Some(likeliest(self.tried.iter().map(|(_, why)| why))),
+        }
     }
 
     fn was_silent(&self, key: (Address, u32)) -> bool {
@@ -555,6 +574,18 @@ async fn known() -> io::Result<Known> {
         known.names.push(name);
     }
     Ok(known)
+}
+
+/// What is known, as it was `read` before a look, or why it can't be: then we can't tell which networks were joined by
+/// WPA3, so that of the `choice` isn't looked for either, and the user hears why.
+fn known_or_refused(read: io::Result<Known>, choice: &mut Option<Choice>) -> Result<Known, Failure> {
+    read.map_err(|e| {
+        let why = failure(&e);
+        if let Some(choice) = choice.take() {
+            choice.failed(why);
+        }
+        why
+    })
 }
 
 /// What to keep of a network that has let us in: the `password` that was given, or the one `kept`; that
@@ -964,7 +995,24 @@ mod tests {
     fn choice(name: &str) -> (Choice, oneshot::Receiver<Reply>) {
         let (answer, answered) = oneshot::channel();
         let name = Name::try_from(name.as_bytes().to_vec()).unwrap();
-        (Choice { name, password: None, hidden: false, answer, tried: Vec::new() }, answered)
+        (Choice { name, password: None, hidden: false, answer, missed: None, tried: Vec::new() }, answered)
+    }
+
+    /// If the passwords can't be read, what was joined by WPA3 would be tried by WPA2.
+    #[test]
+    fn a_choice_is_refused_if_what_is_known_cannot_be_read() {
+        for (e, why) in [(ErrorKind::InvalidData, Failure::Damaged), (ErrorKind::TimedOut, Failure::Store)] {
+            let (ours, mut answered) = choice("ours");
+            let mut chosen = Some(ours);
+            assert!(known_or_refused(Ok(Known::default()), &mut chosen).is_ok() && chosen.is_some());
+            assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+            // The second time there is none to refuse.
+            for _ in 0..2 {
+                assert_eq!(known_or_refused(Err(e.into()), &mut chosen).err(), Some(why));
+                assert!(chosen.is_none());
+            }
+            assert!(matches!(answered.try_recv(), Ok(Reply::Wifi(told)) if told == why));
+        }
     }
 
     /// An access point that is tried again keeps its place, by which the strongest counts.
@@ -972,6 +1020,8 @@ mod tests {
     fn a_choice_knows_what_each_access_point_did_last() {
         let (mut choice, _) = choice("ours");
         assert_eq!(choice.verdict(), None);
+        choice.missed = Some(Failure::OnlyWpa2);
+        assert_eq!(choice.verdict(), Some(Failure::OnlyWpa2));
         let [strong, weak, far] = [1, 2, 3].map(|n| ([n; 6], 2437));
         let silent = || ErrorKind::TimedOut.into();
         for key in [strong, weak, far] {

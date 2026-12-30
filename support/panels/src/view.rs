@@ -203,6 +203,7 @@ pub struct View {
     /// The targets that pages which peek are (`scroll.rs`).
     pages: Vec<Target>,
     caret: Option<Rect>,
+    lines: Vec<Line>,
     cut: bool,
     /// Whether the button that opens the app's main menu shows, and where the place for the shell's own does
     /// (`kinds/system.rs`).
@@ -292,12 +293,32 @@ impl View {
         self.caret
     }
 
+    /// The byte of `text`, which shows in `field`, that the caret goes before for a press at this point of the panel,
+    /// if the user is typing there.
+    pub(crate) fn place(&self, field: &Field, text: &str, [x, y]: [f32; 2]) -> Option<usize> {
+        let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
+        let line = self.lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        let along = (x - line.rect[0][0] + line.past) / field.size;
+        let wide = |c| if field.holds == Holds::Secret { measure(DOT) } else { glyph(c).advance };
+        Some(lines::nearest(text, &line.text, along, wide))
+    }
+
     /// Whether anything was left out: a text cut, an item starved in the layout, what was past
     /// the bounds of what is drawn, or what has no room where it is and no scroll brings. The
     /// chrome may say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
+}
+
+/// A line drawn of the field that the user is typing in.
+#[derive(Debug)]
+struct Line {
+    rect: Rect,
+    /// How far it is moved left there, in pixels.
+    past: f32,
+    /// Which bytes of what shows in the field are on it.
+    text: Range<usize>,
 }
 
 /// A level as it is drawn, clipped to `clip`, and what is left to draw of its view.
@@ -315,8 +336,9 @@ struct Pen {
     /// Whether it is on a plate, and whether it is on no ground at all.
     plated: bool,
     bare: bool,
-    /// The line drawn that the caret is on.
+    /// The line drawn that the caret is on, and all those of its field.
     caret: Option<Rect>,
+    lines: Vec<Line>,
     /// What stands out of the level and is not all drawn yet, each in those before it.
     rising: Vec<Rising>,
     left: Left,
@@ -404,6 +426,7 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
+        self.lines.extend(at.map(|_| Line { rect, past, text: 0..text.len() }));
         self.line(&shown, (size, role), past, at, marks, rect)
     }
 
@@ -435,8 +458,10 @@ impl Pen {
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| Weight::Regular.cut(rest, width)).map(|kept| [kept, CUT].concat());
-            let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, marks, [[left, y], [right, y + high]])?;
+            let shown = kept.as_deref().or(text.get(line.clone())).unwrap_or_default();
+            let rect = [[left, y], [right, y + high]];
+            self.lines.extend(at.map(|_| Line { rect, past: 0.0, text: line }));
+            self.line(shown, look, 0.0, before, marks, rect)?;
         }
         Some(())
     }
@@ -815,6 +840,7 @@ impl Layout {
                 plated: false,
                 bare: false,
                 caret: None,
+                lines: Vec::new(),
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
@@ -836,7 +862,7 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
-        drawing.view.caret = drawing.pen.caret;
+        (drawing.view.caret, drawing.view.lines) = (drawing.pen.caret, drawing.pen.lines);
         drawing.view
     }
 
