@@ -1437,7 +1437,7 @@ impl Steps {
     /// The view of `app` on `panel`, and its shell's hello sent.
     fn connecting(panel: usize, app: impl App + Send) -> Steps {
         let (shell, view) = pair(SocketType::SEQPACKET);
-        let client = Client::connect(shell, VIEWPORT, Offers { world: true, ..Offers::default() }).unwrap();
+        let client = Client::connect(shell, VIEWPORT, Offers { world: true, speech: true, system: false }).unwrap();
         let viewer = Viewer::new(panel, VIEWPORT, "app");
         Steps { viewer, client, server: Server::new(view, app).unwrap(), typing: inputs().unwrap() }
     }
@@ -1748,6 +1748,129 @@ fn a_stale_press_is_dropped() {
     steps.keys(&[Key::Enter]);
     steps.settle();
     assert_eq!(*presses.0.lock().unwrap(), 2);
+}
+
+impl Steps {
+    /// Takes it for the shell's own menu, open.
+    fn in_menu(&mut self) {
+        let (menu, ..) = Menu::begin(Voice::default()).unwrap();
+        menu.opens(true);
+        self.viewer.menu = Some((menu, Spot::of_menu(0, None)));
+    }
+
+    /// Lets the app answer, lays that out, and does what waited for it.
+    fn catch_up(&mut self) {
+        self.settle();
+        self.lay_out();
+        self.keys(&[]);
+        self.settle();
+    }
+}
+
+/// Enter in a field of the menu waits for the layout as its page has changed since the last, and what comes behind it
+/// too, as Escape. If the field is another then, neither goes anywhere, nor does a press behind it on what may be.
+#[test]
+fn enter_waits_for_the_menu_to_be_laid_out() {
+    let (enter, b) = (Key::Enter, Key::Char('b'));
+    for (changes, behind, typed, submitted) in [
+        (false, &[enter, b][..], "ab", 1),
+        (false, &[enter, Key::Escape], "a", 1),
+        (false, &[enter, Key::Tab, enter], "a", 1),
+        (true, &[enter, b], "a", 0),
+    ] {
+        let names = Names { changes, counts: true, ..Names::new(|text| text) };
+        let mut steps = Steps::new(names.clone());
+        steps.in_menu();
+        steps.keys(&[Key::Tab, Key::Char('a')]);
+        steps.settle();
+        steps.keys(behind);
+        steps.settle();
+        assert_eq!(names.got(), (vec!["a".into()], vec![]), "{behind:?}");
+        steps.catch_up();
+        let (all, sent) = names.got();
+        assert_eq!((all.last().unwrap().as_str(), sent.len()), (typed, submitted), "{changes} {behind:?}");
+    }
+}
+
+/// It waits only in a field: on a button of a page that has changed it is dropped, as ever.
+#[test]
+fn enter_on_a_button_of_the_menu_does_not_wait() {
+    let names = Names { counts: true, ..Names::new(|text| text) };
+    let mut steps = Steps::new(names.clone());
+    steps.in_menu();
+    steps.keys(&[Key::Tab, Key::Char('a'), Key::Tab]);
+    steps.settle();
+    steps.keys(&[Key::Enter]);
+    steps.catch_up();
+    assert_eq!(names.got(), (vec!["a".into()], vec![]));
+}
+
+/// That of the keys on the screen waits too, and goes nowhere if the field is another then.
+#[test]
+fn enter_on_the_screen_waits_for_the_menu() {
+    for changes in [false, true] {
+        let names = Names { changes, counts: true, ..Names::new(|text| text) };
+        let mut steps = Steps::new(names.clone());
+        steps.in_menu();
+        // Its panel is of another size.
+        steps.lay_out();
+        steps.press(0);
+        for label in ["a", "Enter"] {
+            steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), label), steps.past_deaf());
+            steps.settle();
+        }
+        assert_eq!((names.got(), steps.viewer.held.len()), ((vec!["a".into()], vec![]), 1));
+        steps.catch_up();
+        assert_eq!(names.got().1.len(), usize::from(!changes));
+    }
+}
+
+/// Names in rows, each with a field for a message and a button that takes it away, all without ids of their own. The
+/// first goes as the user types anything.
+#[derive(Clone)]
+struct Messages {
+    names: Vec<&'static str>,
+    got: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
+}
+
+impl App for Messages {
+    type Message = (usize, Option<&'static str>);
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<Self::Message> {
+        let row = |(place, &name)| {
+            let field = view::field("", move |_| (place, None)).on_submit((place, Some("sent")));
+            view::row().text(name).child(field).button("Take", (place, Some("taken")))
+        };
+        s4_rui::View::new(self.names.iter().enumerate().map(row).fold(view::column(), NodeBuilder::child))
+    }
+
+    fn update(&mut self, (place, does): Self::Message, _cx: &mut Cx<Self::Message>) {
+        match does {
+            Some(does) => self.got.lock().unwrap().push((self.names[place], does)),
+            None if self.names.len() == 4 => drop(self.names.remove(0)),
+            None => {}
+        }
+    }
+}
+
+/// In an app nothing waits so: the field's id may be that of the next row's by then, and so a press behind Enter would
+/// be for another too.
+#[test]
+fn enter_goes_to_no_other_row() {
+    for (tabs, behind, take) in [(3, &[][..], None), (3, &[Key::Char('b')], None), (1, &[], Some(3))] {
+        let got = Arc::default();
+        let names = vec!["Ada", "Ben", "Cleo", "Dee"];
+        let mut steps = Steps::new(Messages { names, got: Arc::clone(&got) });
+        steps.keys(&[&vec![Key::Tab; tabs][..], &[Key::Char('a')]].concat());
+        steps.settle();
+        assert!(steps.viewer.changed);
+        steps.keys(&[&[Key::Enter], behind].concat());
+        if let Some(take) = take {
+            steps.select(steps.target(take).1);
+        }
+        steps.catch_up();
+        assert_eq!(*got.lock().unwrap(), [], "{tabs} {behind:?} {take:?}");
+    }
 }
 
 /// What a press makes of the button of `Runs`.
@@ -2459,6 +2582,8 @@ struct Names {
     name: String,
     takes: fn(String) -> String,
     changes: bool,
+    /// Whether it says how long the name is, under all else, once it has one.
+    counts: bool,
     ticks: Option<u32>,
     /// Whether it asks for the focus on the name at its start.
     asks: bool,
@@ -2474,7 +2599,7 @@ enum Got {
 impl Names {
     fn new(takes: fn(String) -> String) -> Names {
         let (got, name) = (Arc::default(), String::new());
-        Names { kind: |field| field, got, name, takes, changes: false, ticks: None, asks: false }
+        Names { kind: |field| field, got, name, takes, changes: false, counts: false, ticks: None, asks: false }
     }
 
     /// The texts typed, and those submitted.
@@ -2494,7 +2619,9 @@ impl App for Names {
         let changed = self.changes && !self.got().0.is_empty();
         let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
         let column = self.ticks.iter().fold(view::column(), |column, ticks| column.text(ticks.to_string()));
-        s4_rui::View::new(column.child(name).button("Next", Got::Submitted).child(field("last", "")))
+        let column = column.child(name).button("Next", Got::Submitted).child(field("last", ""));
+        let counts = self.counts && !self.name.is_empty();
+        s4_rui::View::new(if counts { column.text(self.name.len().to_string()) } else { column })
     }
 
     fn update(&mut self, got: Got, _cx: &mut Cx<Got>) {
@@ -3462,10 +3589,12 @@ impl Two {
         }
     }
 
-    /// Waits until the views' threads took all they were given.
+    /// Waits until the views' threads took all they were given, the menu's too.
     fn taken(&mut self) {
         self.until(|two, _| {
-            two.views.views.iter().flatten().all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
+            let menu = two.views.menu.iter().map(|own| &own.view);
+            let mut views = two.views.views.iter().flatten().chain(menu);
+            views.all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
         });
     }
 
@@ -3527,11 +3656,19 @@ fn menu_of(two: &mut Two, open: bool, listens: Option<bool>, keys: &[Key], why: 
 }
 
 /// Waits until nothing new comes of what was pressed, and of what the system replies to that, for its part
-/// ([`replies`]), and what is on the page then can be pressed. What the menu asked for.
+/// ([`replies`]), and what is on the page then can be pressed: the menu takes no press so soon after a page came,
+/// however late that was. What the menu asked for.
 fn settle(two: &mut Two, why: wifi::Failure) -> Vec<wifi::Request> {
     let asked = [(); 2].map(|()| {
-        let since = Instant::now();
-        two.until(|_, _| since.elapsed() > HELD + TWICE);
+        two.taken();
+        let (mut shown, mut since) = (two.views.menu(), Instant::now());
+        two.until(|two, _| {
+            let shows = two.views.menu();
+            if shows.is_some() != shown.is_some() || shows.iter().zip(&shown).any(|(shows, shown)| !shows.is(shown)) {
+                (shown, since) = (shows, Instant::now());
+            }
+            since.elapsed() > HELD + TWICE
+        });
         replies(&mut two.views, why)
     });
     asked.concat()
@@ -7021,4 +7158,86 @@ pub(crate) fn at_rest() -> (Shown, panels::Rect) {
     let steps = Steps::new(Spinner::default());
     let [(_, rect)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
     (lock(&steps.viewer.shared).shown.clone(), rect)
+}
+
+/// Says something as it starts and at each press of its button, whatever comes of it.
+struct Talks;
+
+impl App for Talks {
+    type Message = bool;
+
+    fn view(&self, _: &ViewContext) -> s4_conduit::s4_rui::View<bool> {
+        s4_conduit::s4_rui::View::new(view::column().button("say", true))
+    }
+
+    fn start(&mut self, cx: &mut Cx<bool>) {
+        self.update(true, cx);
+    }
+
+    fn update(&mut self, says: bool, cx: &mut Cx<bool>) {
+        if says {
+            cx.effect(s4_conduit::say("Good morning", speaker::Voice::Calm, |_| false).unwrap());
+        }
+    }
+}
+
+/// The log has why a text is not said, also as a newer one takes its place before that is known.
+#[test]
+fn the_log_has_why_a_text_is_not_said() {
+    use speaker::Said::{Begun, NotKept};
+    let mut steps = Steps::new(Talks);
+    steps.viewer.may.speak = true;
+    let mut now = Instant::now();
+    let mut line = |steps: &mut Steps| {
+        steps.viewer.spoke(&mut steps.client).unwrap();
+        // Long enough for each to be written.
+        now += Duration::from_secs(60);
+        steps.viewer.says_log.due(now)
+    };
+    let unsaid = |why| Some(format!("Speech for panel 1: a text is not said: {why}"));
+    let press = |steps: &mut Steps| {
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+    };
+    press(&mut steps);
+    assert_eq!(line(&mut steps), unsaid("a newer one came at once"));
+    let (mut mouth, socket) = Mouth::new();
+    let voice = steps.viewer.voice.clone();
+    let turns: [(&dyn Fn(), _); 3] = [
+        (&|| (), "its panel didn't show before the user in time"),
+        (&|| voice.faces(0, Instant::now()), "nothing was there to speak in time"),
+        (&|| voice.speak_by(rustix::io::dup(&socket).unwrap()), "it was cut, or what speaks went away"),
+    ];
+    for (turn, why) in turns {
+        turn();
+        assert_eq!(line(&mut steps), None);
+        press(&mut steps);
+        assert_eq!(line(&mut steps), unsaid(why));
+        if why != turns[2].1 {
+            // It stays so, however often the app tries.
+            press(&mut steps);
+            assert_eq!(line(&mut steps), None);
+        }
+    }
+    let begins = Some("Speech for panel 1: it begins".to_owned());
+    for (nth, said, written) in [(2, NotKept, unsaid("its sound isn't made yet")), (3, Begun, begins)] {
+        while mouth.id < nth {
+            mouth.asked();
+        }
+        mouth.tells(nth, said);
+        assert_eq!(line(&mut steps), written);
+        press(&mut steps);
+        assert_eq!(line(&mut steps), None);
+    }
+}
+
+/// It has, too, why the sound of a text isn't kept.
+#[test]
+fn the_log_has_why_a_text_is_not_kept() {
+    let mut steps = Steps::new(Greets::default());
+    steps.viewer.may.speak = true;
+    steps.viewer.keeps.as_mut().unwrap().until = Instant::now();
+    steps.viewer.kept(&mut steps.client).unwrap();
+    let line = steps.viewer.says_log.due(Instant::now()).unwrap();
+    assert_eq!(line, "Speech for panel 1: a sound is not made ahead: nothing was there to speak in time");
 }

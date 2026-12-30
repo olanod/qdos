@@ -297,15 +297,16 @@ fn choose(answered: usize) -> Vec<wifi::Request> {
         5 => vec![join(NETWORK, Some(PASSWORD))],
         7 => vec![wifi::Request::List, forget, join("nowhere", Some(PASSWORD))],
         // A network that hides its name: not said, for as long as the access point takes to open.
-        HIDDEN..26 => vec![join(NETWORK, Some(PASSWORD))],
-        26 => vec![join_one(NETWORK, Some("a wrong one"), true)],
-        27 => vec![join_one(NETWORK, Some(PASSWORD), true)],
-        28 => vec![wifi::Request::List],
-        // For as long as the access point takes to open.
-        ONLY_WPA2..46 => vec![join(NETWORK, None)],
-        46 => vec![join(NETWORK, Some("a wrong one"))],
-        47 => vec![forget],
-        48 => vec![join(NETWORK, Some(PASSWORD))],
+        HIDDEN..24 => vec![join(NETWORK, Some(PASSWORD))],
+        24 => vec![join_one(NETWORK, Some("a wrong one"), true)],
+        25 => vec![join_one(NETWORK, Some(PASSWORD), true)],
+        26 => vec![wifi::Request::List],
+        // For as long as the access point takes to open. Then as one that may hide its name.
+        ONLY_WPA2..43 => vec![join(NETWORK, None)],
+        43 => vec![join_one(NETWORK, None, true)],
+        44 => vec![join(NETWORK, Some("a wrong one"))],
+        45 => vec![forget],
+        46 => vec![join(NETWORK, Some(PASSWORD))],
         // For as long as the access point takes to open.
         SLOW..63 => vec![wifi::Request::List],
         // On a busy machine the access point can be slow again.
@@ -741,7 +742,7 @@ enum Test {
     Hidden,
     /// Joins one that had WPA3 before, and has only WPA2 now.
     OnlyWpa2,
-    /// Joins one whose access point is slow to answer.
+    /// Joins one once its access points had the time to open, until it is in.
     Slow,
     /// Makes a card louder, and one that isn't there, and mutes all.
     Loudness,
@@ -898,12 +899,17 @@ enum AtReady {
 /// and before it an impostor, with its name and another password, then becomes the system: only
 /// what starts before that has the rights for it. The access point has the password `password` on
 /// the kernel command line, or that of the system. They have WPA2, or as `wpa` says there WPA`3`
-/// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`. As `hidden` says there they hide
-/// their name: by `1` an empty one, by `2` zeros. With `high` there are as many more impostors on 5 GHz. Returns why it
-/// failed.
+/// alone or `both`; but the impostor has WPA2 with `impostor=wpa2`, and another name with
+/// `impostor=another`. As `hidden` says there they hide their name: by `1` an empty one, by `2` zeros. With `high` there
+/// are as many more impostors on 5 GHz. With `late` the one there is no impostor, and is where a look comes last.
+/// Returns why it failed.
 fn first() -> std::io::Error {
     // The root is read-only later.
     let mut access_point = include_str!("access-point.conf").to_owned();
+    if let Ok(hidden) = std::env::var("hidden") {
+        access_point += &format!("ignore_broadcast_ssid={hidden}\n");
+    }
+    let by_wpa2 = access_point.clone();
     // It is busy, and so asks for a token.
     let wpa3 = "ieee80211w=2\nsae_pwe=1\nsae_anti_clogging_threshold=0\n";
     match std::env::var("wpa").as_deref() {
@@ -911,17 +917,21 @@ fn first() -> std::io::Error {
         Ok("both") => access_point = access_point.replace("WPA-PSK", "WPA-PSK SAE") + "ieee80211w=1\nsae_pwe=2\n",
         _ => {}
     }
-    if let Ok(hidden) = std::env::var("hidden") {
-        access_point += &format!("ignore_broadcast_ssid={hidden}\n");
-    }
-    let has_wpa2 = std::env::var("impostor").is_ok_and(|impostor| impostor == "wpa2");
-    let impostor = if has_wpa2 { include_str!("access-point.conf") } else { &access_point };
+    let impostor = match std::env::var("impostor").as_deref() {
+        Ok("wpa2") => by_wpa2,
+        Ok("another") => access_point.replace(NETWORK, "another"),
+        _ => access_point.clone(),
+    };
     let impostor = impostor.replace(PASSWORD, "of an impostor").replace("wlan2", "wlan1");
     println!("access points: {}", access_point.lines().find(|line| line.starts_with("wpa_key_mgmt")).unwrap_or_default());
     if let Ok(password) = std::env::var("password") {
         access_point = access_point.replace(PASSWORD, &password);
     }
-    let mut high = impostor.replace("wlan1", "wlan5").replace("hw_mode=g", "hw_mode=a").replace("channel=6", "channel=36");
+    let mut high = match std::env::var_os("late") {
+        Some(_) => access_point.replace("wlan2", "wlan5").replace("channel=6", "channel=165"),
+        None => impostor.replace("wlan1", "wlan5").replace("channel=6", "channel=36"),
+    };
+    high = high.replace("hw_mode=g", "hw_mode=a");
     // What is of the network, not of the radio, which the others need too.
     let own = |line: &&str| ["ctrl", "ssid", "wpa", "rsn", "ieee80211w", "sae", "ignore"].iter().any(|own| line.starts_with(own));
     let own = high.lines().filter(own).collect::<Vec<_>>().join("\n");
@@ -958,11 +968,15 @@ fn first() -> std::io::Error {
 /// goodbye in its name. With `moves` on the kernel command line it sends the system away with the
 /// second lease, and has another network behind it then. Until it does it announces an IPv6 router
 /// with each lease. With `slow` there the access point answers nothing until the system has given it up
-/// once.
+/// once. With `late` there all but the first impostor open once the system has asked for the network by its name, which
+/// it does at the end of a look.
 fn open_access_point() -> std::io::Result<()> {
     let open = |what| Command::new("/usr/sbin/hostapd").arg(what).spawn();
     // As strong as the other, but its interface is older, so it is heard and tried first.
     open("/impostor.conf")?;
+    if std::env::var_os("late").is_some() {
+        wait_for(radio_events()?, &format!("scan finished: 2437, \"{NETWORK}\""))?;
+    }
     if std::env::var_os("high").is_some() {
         open("/high.conf")?;
     }
@@ -1021,21 +1035,30 @@ fn open_access_point() -> std::io::Result<()> {
 
 /// Stops the `access_point` until the system has given it up. The kernel says for it meanwhile that it is there.
 fn answer_late(access_point: &Child) -> std::io::Result<()> {
-    // Of the system, which has its interfaces apart.
-    let args = ["nsenter", "-t", "1", "-n", "/usr/sbin/iw", "event"];
-    let mut events = Command::new("/bin/busybox").args(args).stdout(Stdio::piped()).spawn()?;
+    let events = radio_events()?;
     // Not before it is there. The system hears it after that, and tries it seconds later at the soonest.
     while !String::from_utf8_lossy(&iw(&["dev", "wlan2"], &["info"]).output()?.stdout).contains("ssid") {
         thread::sleep(Duration::from_millis(50));
     }
     kill_process(Pid::from_child(access_point), Signal::STOP)?;
+    // The impostor may be given up as slow before, on a busy machine.
+    wait_for(events, "del station 02:00:00:00:02:00")?;
+    Ok(kill_process(Pid::from_child(access_point), Signal::CONT)?)
+}
+
+/// Has `iw` print what the radios of the system do, which has its interfaces apart.
+fn radio_events() -> std::io::Result<Child> {
+    let args = ["nsenter", "-t", "1", "-n", "/usr/sbin/iw", "event"];
+    Command::new("/bin/busybox").args(args).stdout(Stdio::piped()).spawn()
+}
+
+/// Reads the `events` up to one that contains `what`.
+fn wait_for(mut events: Child, what: &str) -> std::io::Result<()> {
     for line in BufReader::new(events.stdout.take().unwrap()).lines() {
-        // The impostor may be given up as slow before, on a busy machine.
-        if line?.contains("del station 02:00:00:00:02:00") {
+        if line?.contains(what) {
             break;
         }
     }
-    kill_process(Pid::from_child(access_point), Signal::CONT)?;
     events.kill()
 }
 
