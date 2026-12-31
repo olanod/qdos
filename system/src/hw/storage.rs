@@ -86,7 +86,8 @@ pub async fn poll_media(name: &str) {
 }
 
 /// Mounts the btrfs filesystem on `name` at the root mount point: read-write if it
-/// can, read-only otherwise.
+/// can, read-only otherwise. Read-write it takes its whole partition, which is larger on a
+/// card that is larger than the image.
 pub async fn mount_root(name: &str) -> io::Result<MountInfo> {
     let dev = dev_path(name);
     let (fs, writable) = spawn_blocking(move || {
@@ -96,6 +97,17 @@ pub async fn mount_root(name: &str) -> io::Result<MountInfo> {
             warn!("Mounting {dev} read-write failed ({e}), trying read-only");
             btrfs::mount(&dev, ROOT_MOUNT, flags | MountFlags::RDONLY).map(|()| false)
         })?;
+        if writable {
+            let size = || statvfs(ROOT_MOUNT).map(|fs| fs.f_blocks * fs.f_frsize / 1_000_000);
+            let before = size()?;
+            match btrfs::grow(ROOT_MOUNT).and_then(|()| Ok(size()?)) {
+                Ok(now) if now != before => {
+                    info!("The filesystem on {dev} takes its whole partition: {now} MB, not {before}")
+                }
+                Ok(_) => {}
+                Err(e) => warn!("The filesystem on {dev} stays at {before} MB: {e}"),
+            }
+        }
         io::Result::Ok((fs, writable))
     })
     .await
