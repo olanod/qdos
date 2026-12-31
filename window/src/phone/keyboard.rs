@@ -210,8 +210,11 @@ impl Keys {
                 }
             };
             let [one, other] = selected(env, edit)?.map(|at| at.max(0));
+            let (from, to) = (one.min(other), one.max(other));
+            // Else what takes the place of what is selected is so itself, and the next takes its place.
+            edit.set_selection(env, to, to)?;
             let c = JString::new(env, c.to_string())?;
-            edit.get_text(env)?.replace(env, one.min(other), one.max(other), c).map(|_| ())
+            edit.get_text(env)?.replace(env, from, to, c).map(|_| ())
         });
         None
     }
