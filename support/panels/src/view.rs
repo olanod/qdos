@@ -160,9 +160,6 @@ struct Edge {
     strip: Rect,
     /// Where its sign is on that, which nothing else there is over.
     tab: Rect,
-    /// That sign, and what it stands out with, until all else is drawn: it is over what comes after the field too.
-    sign: Vec<Quad>,
-    out: Vec<Raised>,
 }
 
 impl Level {
@@ -408,6 +405,9 @@ struct Pen {
     sight: Option<Rect>,
     /// Whether there is more of that before what shows, and after it.
     more: [bool; 2],
+    /// The sign of each edge of the level, and what it stands out with, until all else is drawn: it is over what comes
+    /// after the field too.
+    signs: Vec<(Vec<Quad>, Vec<Raised>)>,
     /// From where the text of that field shows.
     begins: Begins,
     /// What stands out of the level and is not all drawn yet, each in those before it.
@@ -922,6 +922,7 @@ impl Before {
         pen.rising.truncate(self.rising);
         pen.level.hits.truncate(self.hits);
         pen.level.edges.truncate(self.edges);
+        pen.signs.truncate(self.edges);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
     }
 }
@@ -963,6 +964,7 @@ impl Layout {
                 lines: Vec::new(),
                 sight: None,
                 more: [false; 2],
+                signs: Vec::new(),
                 begins: kept.typing.begins,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
@@ -1043,11 +1045,10 @@ impl Drawing<'_> {
         }
         self.items(stand, 0..self.layout.items.len(), placed);
         let mut level = mem::take(&mut self.pen.level);
-        for Edge { sign, out, .. } in &mut level.edges {
+        for (sign, out) in self.pen.signs.drain(..) {
             let ink = level.ink.len()..level.ink.len() + sign.len();
-            level.ink.append(sign);
-            let with = |raised| Raised { solid: 0..0, ink: ink.clone(), shade: 0, target: None, ..raised };
-            level.raised.extend(out.drain(..).map(with));
+            level.ink.extend(sign);
+            level.raised.extend(out.into_iter().map(|on| Raised { solid: 0..0, ink: ink.clone(), shade: 0, ..on }));
         }
         level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
@@ -1314,8 +1315,10 @@ impl Drawing<'_> {
                 self.pen.clip = clip;
                 self.pen.tab(tab, icon, line, self.kept.looks_past() == Some(way))?;
                 let sign = self.pen.level.ink.split_off(drawn);
-                let out = self.pen.rising.iter().map(|rising| rising.raised.clone()).collect();
-                self.pen.level.edges.push(Edge { way, target, strip, tab: intersect(tab, strip), sign, out });
+                // The innermost first, as all that stands out is.
+                let out = self.pen.rising.iter().rev().map(|rising| rising.raised.clone()).collect();
+                self.pen.level.edges.push(Edge { way, target, strip, tab: intersect(tab, strip) });
+                self.pen.signs.push((sign, out));
             }
         }
         Some(())

@@ -934,10 +934,13 @@ mod tests {
         let (mut layout, mut kept) = typing(view::column().child(field(&seeds)));
         let [from, to] = rects(&layout)[1];
         let at = [from[0], (from[1] + to[1]) / 2.0];
+        // Then it goes on both ways.
+        layout.caret_to(&layout.draw(&mut kept), &mut kept, at);
         let mut has_edge = |quads| {
             layout.max_quads = quads;
             let view = layout.draw(&mut kept);
             assert_eq!(view.edge(at).is_some(), view.shows(kept.focus().unwrap()), "{quads}");
+            assert_eq!(view.edge(at).is_some(), !signs(&view).is_empty(), "{quads}");
             view.edge(at).is_some()
         };
         assert!(!has_edge(0) && (0..300).any(has_edge));
@@ -947,13 +950,14 @@ mod tests {
     #[test]
     fn a_sign_stands_out_with_its_field() {
         let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
-        let (layout, mut kept) = typing(view::column().child(field(&seeds)));
+        let (layout, mut kept) = typing(view::card().body(field(&seeds)).build());
         let view = layout.draw(&mut kept);
         let level = level(&view);
         let sign = level.ink.iter().position(|quad| sign(quad).is_some()).unwrap();
         let field = level.raised.iter().find(|raised| raised.target == kept.focus()).unwrap();
-        let with = level.raised.iter().find(|raised| raised.ink.contains(&sign)).unwrap();
-        assert_eq!((with.rect, with.height, with.middle), (field.rect, field.height, field.middle));
+        let with: Vec<_> = level.raised.iter().filter(|raised| raised.ink.contains(&sign)).collect();
+        assert_eq!(with.len(), 2, "the card, too");
+        assert_eq!((with[0].target, with[0].rect, with[0].height), (field.target, field.rect, field.height));
     }
 
     /// Where a scroll cuts the field, its signs are clear of the pills of that.
