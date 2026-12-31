@@ -50,9 +50,9 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    /// Whether what is typed goes to the phone's field first.
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
+    /// What the field holds that it is open for, if it is: what is typed goes to the phone's first then.
+    pub fn holds(&self) -> Option<Holds> {
+        self.open.as_ref().map(|open| open.holds)
     }
 
     /// Has the view know what the phone `told`, each of the `nth` field, and asks for what the phone's is to be by now.
@@ -357,7 +357,7 @@ mod tests {
                 phone.front.hidden(true);
             }
             phone.until(|phone| phone.its.is_none());
-            assert!(!phone.keyboard.is_open());
+            assert!(phone.keyboard.holds().is_none());
         }
     }
 
