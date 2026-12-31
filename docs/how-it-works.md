@@ -458,7 +458,7 @@ their plug, such as the A7Z's J4.
   apps stand still. If one keeps the display, or the GPU isn't off within a second, or any other step
   fails, all is undone and the board stays awake; the log says why.
 - **It is refused** while an update is written or the companion's firmware flashed, before a trial has
-  committed, and on a board that can't sleep.
+  committed, and on a board that can't sleep. No app starts in a sleep: one that ended does after it.
 - **It wakes as the plug is pulled,** and as it is put in. The glasses have power again then. If no plug
   comes within 10 s, the board goes back to sleep. Glasses that stay plugged in have no power, so
   putting them on does nothing.

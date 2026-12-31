@@ -2,21 +2,18 @@
 //! it begins. If a step on the way there fails, those before it are undone, and the board stays awake. Once it slept it
 //! goes on trying instead: it may lie in a pocket.
 
-use std::{fs, io, sync::Arc, time::Duration};
+use std::{fs, io, time::Duration};
 
 use qdos::{Reply, system::Event};
 use tokio::{
-    sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot},
+    sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, oneshot},
     task::{JoinSet, block_in_place},
     time::{Instant, sleep},
 };
 use tracing::{info, warn};
 
 use super::{cgroup, port::Port, write_at};
-use crate::bus::Bus;
-
-/// Held for reading by whoever writes what a sleep must not cut short, and for writing in one.
-pub type Writing = Arc<RwLock<()>>;
+use crate::{app::Writing, bus::Bus};
 
 const MODE: &str = "/sys/power/mem_sleep";
 const STATE: &str = "/sys/power/state";

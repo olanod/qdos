@@ -19,11 +19,8 @@ use bundle::{Accept, FileSlot, Manifest, VerifyingKey};
 use tokio::{sync::mpsc, task};
 use tracing::{debug, info, warn};
 
-use super::{
-    sleep::Writing,
-    storage::{self, BootState},
-};
-use crate::bus::Bus;
+use super::storage::{self, BootState};
+use crate::{app::Writing, bus::Bus};
 use record::{ATTEMPTS, Boot, Bundle, Now, Offer, Pending, Phase, Record, fell_back_from, offer, reconcile};
 
 const BOARD: &str = "/etc/qdos/board";

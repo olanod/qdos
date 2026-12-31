@@ -27,8 +27,10 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use super::sleep::Writing;
-use crate::child::{Backoff, Child, Failure, KILLED};
+use crate::{
+    app::Writing,
+    child::{Backoff, Child, Failure, KILLED},
+};
 use firmware::{Carried, Firmware, OutOfTurn};
 
 const PROGRAM: &str = "/companion";

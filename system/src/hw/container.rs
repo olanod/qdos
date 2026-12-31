@@ -1,5 +1,5 @@
 use crate::{
-    app::{AboutSleep, AboutSound, AboutWifi, Essential},
+    app::{AboutSleep, AboutSound, AboutWifi, Essential, Writing},
     bus::Bus,
     network::{Iface, read_iface},
     system::Outcome,
@@ -20,6 +20,7 @@ pub async fn start(
     _bus: Bus,
     net: mpsc::Sender<Iface>,
     _stop: mpsc::Sender<Outcome>,
+    _writing: Writing,
 ) -> io::Result<(Devices, Option<companion::Companion>)> {
     Ok((Devices { net }, None))
 }

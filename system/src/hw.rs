@@ -5,7 +5,7 @@ use qdos::{
 };
 
 use crate::{
-    app::{AboutSleep, AboutSound, AboutWifi, Essential, Readiness},
+    app::{AboutSleep, AboutSound, AboutWifi, Essential, Readiness, Writing},
     bus::Bus,
     network::{Iface, RESOLV_CONF, has_link, read_iface},
     system::Outcome,
@@ -89,11 +89,12 @@ const TRIAL: Duration = Duration::from_secs(120);
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
 /// the board's modules, the last that may be loaded. Starts the companion's task if
 /// the image has one: the devices tell it when its tty is there. By `stop` it asks for a stop as
-/// the battery is empty.
+/// the battery is empty. No sleep begins while `writing` is held.
 pub async fn start(
     bus: Bus,
     net: mpsc::Sender<Iface>,
     stop: mpsc::Sender<Outcome>,
+    writing: Writing,
 ) -> io::Result<(Devices, Option<companion::Companion>)> {
     mount_essential().await?;
     let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
@@ -130,7 +131,6 @@ pub async fn start(
     clock::start();
     tokio::spawn(clock::run(bus.clone()));
     battery::start(bus.clone(), stop);
-    let writing = sleep::Writing::default();
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.
@@ -428,7 +428,7 @@ pub struct Devices {
     slot: Option<Slot>,
     /// Booted as a trial or with lost state: not committed, until this boot commits.
     uncommitted: bool,
-    writing: sleep::Writing,
+    writing: Writing,
     sleeps: sleep::Sleeps,
     /// What bundles must match; without it no slot is written.
     trust: Option<update::Trust>,

@@ -51,8 +51,9 @@ pub async fn run() -> Outcome {
     let network = tokio::spawn(network::run(net_rx, bus.clone()));
     // Requests to stop, of the apps and as the battery is empty. One is enough, so the queue holds one.
     let (stop, mut to_stop) = mpsc::channel(1);
+    let writing = app::Writing::default();
     // Mounts /dev, /proc, /sys and /run, and loads the drivers needed first.
-    let (devices, companion) = match hw::start(bus.clone(), net_tx, stop.clone()).await {
+    let (devices, companion) = match hw::start(bus.clone(), net_tx, stop.clone(), writing.clone()).await {
         Ok(devices) => devices,
         Err(e) => {
             error!("Hardware init failed: {e}");
@@ -65,7 +66,7 @@ pub async fn run() -> Outcome {
     let ((wifi, about_wifi), (sound, about_sound), (sleep, about_sleep)) =
         (mpsc::channel(4), mpsc::channel(4), mpsc::channel(1));
     // Before the devices run, which commit a trial once the essential apps are ready.
-    let (apps, essential) = app::start(bus.clone(), Requests { stop, wifi, sound, sleep }, hw::app_cgroup);
+    let (apps, essential) = app::start(bus.clone(), Requests { stop, wifi, sound, sleep }, hw::app_cgroup, writing);
     let devices = tokio::spawn(devices.run(essential, about_wifi, about_sound, about_sleep));
     ready(&bus);
 
