@@ -39,11 +39,13 @@ const START_AGAIN: Duration = Duration::from_millis(100);
 /// The longest a command to the controller may take to go, while frames wait: on
 /// the board, one went and was answered within 3 ms.
 const COMMAND: Duration = Duration::from_millis(20);
-/// How long after the glasses are given their display's mode is asked, and so set, and
-/// asked again until they answer. On the board, a mode set 0.2 s after their USB device came
-/// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always
-/// taken. At 0.6 s they send a last message of their start, and this leaves them 0.4 s more.
+/// How long after the glasses are given their display's mode is asked, and so set, if they don't say before that
+/// their picture is on, and asked again until they answer.
 const READY: Duration = Duration::from_secs(1);
+/// How long after they are given it is asked at the soonest. On the board, a mode set 0.2 s after their USB device came
+/// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always taken. That their
+/// picture is on they say after 0.6 s, if worn.
+const SOONEST: Duration = Duration::from_millis(300);
 /// How long glasses whose file failed count as they were, for the system to give them anew if the kernel reset them.
 /// Given later, as after a deep sleep of longer, they start as new ones do: ahead is where the head faces.
 pub const ANEW: Duration = Duration::from_secs(3);
@@ -61,8 +63,8 @@ pub struct Device {
     steady: Steady,
     /// When it was read last, by the clock that goes on in a deep sleep.
     read_at: Duration,
-    /// When to ask the display's mode, until the glasses said it.
-    ask_at: Option<Instant>,
+    /// When to ask the display's mode.
+    ask: Ask,
     /// The display's mode, once the glasses said it.
     mode: Option<Mode>,
     /// The times it was set back to the mode kept since the shell set it up.
@@ -71,6 +73,46 @@ pub struct Device {
     off: bool,
     /// When the second in which lines were logged started, and how many were.
     noted: (Instant, u32),
+}
+
+/// When to ask the glasses their display's mode.
+struct Ask {
+    /// None once they said it.
+    at: Option<Instant>,
+    /// When they were given, until they first said it.
+    given: Option<Instant>,
+}
+
+impl Ask {
+    /// Of glasses given `now`.
+    fn new(now: Instant) -> Ask {
+        Ask { at: Some(now + READY), given: Some(now) }
+    }
+
+    /// Whether to ask it `now`. If so, it is asked again `READY` after, unless they say it.
+    fn is_due(&mut self, now: Instant) -> bool {
+        let due = self.at.is_some_and(|at| now >= at);
+        if due {
+            self.later(now);
+        }
+        due
+    }
+
+    /// It is asked `READY` after `now`.
+    fn later(&mut self, now: Instant) {
+        self.at = Some(now + READY);
+    }
+
+    /// The glasses say `now` that their picture is on, with which their start ends: they take a mode.
+    fn picture_is_on(&mut self, now: Instant) {
+        if let Some(given) = self.given {
+            self.at = Some(now.max(given + SOONEST));
+        }
+    }
+
+    fn answered(&mut self) {
+        *self = Ask { at: None, given: None };
+    }
 }
 
 /// What the glasses' reports read tell the shell.
@@ -131,7 +173,8 @@ fn start_sensor(mut send: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
-    /// file is `file`, and says so. Their display's mode is asked `READY` after.
+    /// file is `file`, and says so. Their display's mode is asked once they say that
+    /// their picture is on, or `READY` after.
     /// If they `were` read within `ANEW`, the head is where it was then. Whether their picture was off isn't kept: they
     /// may have been put on since, and say it only as it changes.
     /// Fails as [`read`](Device::read) does once the device is gone.
@@ -154,10 +197,10 @@ impl Device {
         let read_at = clock(ClockId::Boottime);
         let fusion = were.map(|were| resumed(&were.fusion, were.read_at, read_at)).unwrap_or_default();
         let (steady, now) = (Steady::default(), Instant::now());
-        let (ask_at, noted) = (Some(now + READY), (now, 0));
+        let (ask, noted) = (Ask::new(now), (now, 0));
         let (mode, set_backs, off) = (None, 0, false);
         let device =
-            Device { model, reader, imu, controller, fusion, steady, read_at, ask_at, mode, set_backs, off, noted };
+            Device { model, reader, imu, controller, fusion, steady, read_at, ask, mode, set_backs, off, noted };
         start_sensor(|| rusty_usb::write(&device.reader, device.imu.output, model.start, START))?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
@@ -172,9 +215,8 @@ impl Device {
     /// Fails once the device is gone, which `rusty_usb::gone` tells, or a transfer
     /// failed too often.
     pub fn read(&mut self, name: &str) -> io::Result<Told> {
-        if self.ask_at.is_some_and(|at| Instant::now() >= at) {
+        if self.ask.is_due(Instant::now()) {
             self.send(self.model.ask_mode);
-            self.ask_at = Some(Instant::now() + READY);
         }
         let (mut events, mut answers) = (Vec::new(), Vec::new());
         let Device { model, reader, imu, controller, fusion, steady, .. } = self;
@@ -213,7 +255,7 @@ impl Device {
                     None => eprintln!("Glasses {name}: not recentred: the head faces straight up or down"),
                 },
                 Event::Mode(said) => {
-                    self.ask_at = None;
+                    self.ask.answered();
                     self.note(name, &format!("the display is in {said}"));
                     let ((kept, set), was) = (kept(self.model), self.mode.replace(said));
                     match step(was, said, kept) {
@@ -224,7 +266,7 @@ impl Device {
                             } else {
                                 // Set back again once said again, which it is asked for.
                                 self.mode = was;
-                                self.ask_at = Some(Instant::now() + READY);
+                                self.ask.later(Instant::now());
                             }
                         }
                         Step::SetBack => self.note(name, &format!("not set back: set back {SET_BACKS} times")),
@@ -235,6 +277,9 @@ impl Device {
                 Event::Picture(on) => {
                     self.note(name, if on { "the picture is on" } else { "the picture is off" });
                     self.off = !on;
+                    if on {
+                        self.ask.picture_is_on(Instant::now());
+                    }
                 }
                 Event::Note(note) => self.note(name, &note),
             }
@@ -249,7 +294,7 @@ impl Device {
         self.fusion.recenter();
         self.set_backs = 0;
         if self.mode.take().is_some() {
-            self.ask_at = Some(Instant::now() + READY);
+            self.ask.later(Instant::now());
         }
     }
 
@@ -328,6 +373,39 @@ mod tests {
         assert_eq!(tries(&[Errno::TIMEDOUT, Errno::PROTO]), (3, true));
         assert_eq!(tries(&[Errno::PIPE; 9]), (3, false));
         assert_eq!(tries(&[Errno::PROTO, Errno::BUSY]), (2, false));
+    }
+
+    /// The mode is asked once the picture is on, but not within 0.3 s; after 1 s if the glasses don't say so, and each
+    /// second until they say their mode. From then on a picture that goes on asks nothing.
+    #[test]
+    fn the_mode_is_asked_as_the_picture_goes_on() {
+        let given = Instant::now();
+        let after = |ms| given + Duration::from_millis(ms);
+        // The first milliseconds at which it is asked, the picture going on at `on`.
+        let asked = |on: Option<u64>| {
+            let mut ask = Ask::new(given);
+            let due = |ms: &u64| {
+                if on == Some(*ms) {
+                    ask.picture_is_on(after(*ms));
+                }
+                ask.is_due(after(*ms))
+            };
+            (0..2_500).filter(due).collect::<Vec<_>>()
+        };
+        assert_eq!(asked(None), [1_000, 2_000]);
+        assert_eq!(asked(Some(600)), [600, 1_600]);
+        assert_eq!(asked(Some(10)), [300, 1_300, 2_300]);
+        assert_eq!(asked(Some(1_200)), [1_000, 1_200, 2_200]);
+
+        let mut ask = Ask::new(given);
+        ask.answered();
+        ask.picture_is_on(after(600));
+        assert!(!ask.is_due(after(9_000)));
+        // Asked anew, as their display was set up afresh.
+        ask.later(after(9_000));
+        ask.picture_is_on(after(9_100));
+        assert!(!ask.is_due(after(9_999)));
+        assert!(ask.is_due(after(10_000)));
     }
 
     /// A mode but the one kept is set back once from each; the one kept after
