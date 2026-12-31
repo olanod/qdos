@@ -40,15 +40,19 @@ impl Device {
     /// Reads a register: all that is written is its number.
     pub fn read(&self, mut register: u8) -> io::Result<u8> {
         let mut value = 0;
-        self.transfer(&mut [
+        let mut messages = [
             Message { address: self.address, flags: 0, len: 1, bytes: &mut register },
             Message { address: self.address, flags: I2C_M_RD, len: 1, bytes: &mut value },
-        ])?;
+        ];
+        // SAFETY: each has the one byte that it says, a local of its own.
+        unsafe { self.transfer(&mut messages) }?;
         Ok(value)
     }
 
-    /// Each message has as many bytes as it says, and nothing else uses them until this returns.
-    fn transfer(&self, messages: &mut [Message]) -> io::Result<()> {
+    /// # Safety
+    ///
+    /// Each message must have as many bytes as it says, which nothing else uses until this returns.
+    unsafe fn transfer(&self, messages: &mut [Message]) -> io::Result<()> {
         let mut all = Messages { messages: messages.as_mut_ptr(), count: messages.len() as u32 };
         // SAFETY: I2C_RDWR takes such a `Messages`, whose messages and their bytes live on until it returns.
         Ok(unsafe { ioctl(&self.bus, Updater::<I2C_RDWR, Messages>::new(&mut all)) }?)
