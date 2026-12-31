@@ -122,10 +122,9 @@ fn replace(
     fits(disk, image.seek(SeekFrom::End(0))?)?;
     let asked_of = front(card)?;
     let size = asked_of.0;
-    let mut image = Fitted::new(image, card, size, for_models(size))?;
-    let fate = if empty { Fate::Lost } else { image.fate };
-    let keep = fate == Fate::Kept;
-    let answer = ask(&told(disk, fate))?;
+    let mut image = Fitted::new(image, card, size, for_models(size), empty)?;
+    let keep = image.fate == Fate::Kept;
+    let answer = ask(&told(disk, image.fate))?;
     if !agreed(&answer, &disk.name, keep) {
         println!("Nothing was written.");
         return Ok(false);
@@ -284,7 +283,8 @@ impl<I: Read + Seek> Fitted<I> {
     ///
     /// The card's `data` can stay if it begins where the image has it and doesn't reach into what
     /// is after it, and if the card has no partition that the image doesn't have, except `models`.
-    fn new(mut image: I, card: &mut (impl Read + Seek), size: u64, for_models: u64) -> Result<Self> {
+    /// If it is to be `empty`, where it ended doesn't matter either.
+    fn new(mut image: I, card: &mut (impl Read + Seek), size: u64, for_models: u64, empty: bool) -> Result<Self> {
         let size = size / SECTOR * SECTOR;
         let sectors = image.seek(SeekFrom::End(0))? / SECTOR;
         let partitions = gpt::partitions(&mut image, &[]).unwrap_or_default();
@@ -300,7 +300,7 @@ impl<I: Read + Seek> Fitted<I> {
         // Half a step is spare, for a reader that later says the card is some sectors smaller.
         let mut at = size.saturating_sub(for_models.max(needed) + ALIGNED / 2) / ALIGNED * ALIGNED;
         // `data` that has grown stays as it is if the models fit after it.
-        let stays = data_to_keep(&partitions, card, size);
+        let stays = if empty { None } else { data_to_keep(&partitions, card, size) };
         if let Some(end) = stays.map(|end| end.next_multiple_of(ALIGNED)).filter(|end| end + needed <= size) {
             at = at.max(end);
         }
@@ -365,9 +365,9 @@ impl<I: Read + Seek> Fitted<I> {
 /// the card has no partition that the image doesn't have, except `models`.
 fn data_to_keep(image: &[Partition], card: &mut (impl Read + Seek), size: u64) -> Option<u64> {
     let mut card = gpt::partitions(card, &backups(size))?;
-    let at = card.iter().position(|partition| partition.name == "data")?;
+    let data = card.iter_mut().find(|partition| partition.name == "data")?;
     let ours = image.iter().find(|partition| partition.name == "data")?;
-    let last = mem::replace(&mut card[at].last, ours.last);
+    let last = mem::replace(&mut data.last, ours.last);
     let is_known = |partition: &Partition| partition.name == "models" || image.contains(partition);
     let is_on_the_card = (ours.first..size / SECTOR).contains(&last);
     (is_on_the_card && card.iter().all(is_known)).then(|| (last + 1) * SECTOR)
@@ -515,7 +515,7 @@ mod tests {
     }
 
     fn fitted<'a>(image: &'a [u8], card: &[u8]) -> Fitted<Cursor<&'a [u8]>> {
-        Fitted::new(Cursor::new(image), &mut Cursor::new(card), card.len() as u64, FOR_MODELS).unwrap()
+        Fitted::new(Cursor::new(image), &mut Cursor::new(card), card.len() as u64, FOR_MODELS, false).unwrap()
     }
 
     fn fate(image: &[u8], card: &[u8]) -> Fate {
@@ -728,13 +728,27 @@ mod tests {
         assert_eq!(sizes.map(for_models), [MODELS_SIZE, 2 << 30, 2 << 30, 2 << 30]);
     }
 
+    /// Another tool can have made `data` so large that `models` have next to no room. It stays so
+    /// while it is kept, but not on a card that is emptied.
+    #[test]
+    fn an_emptied_card_has_room_for_models_again() {
+        let image = image(SIZES[0], 1);
+        let mut card = card(&image);
+        let data = New { name: "data", kind: LINUX, first: DATA.start / SECTOR, last: (CARD - MIB) / SECTOR - 1 };
+        write_table(&mut Cursor::new(&mut card), CARD, &[data]).unwrap();
+        let fitted = |empty| Fitted::new(Cursor::new(&image), &mut Cursor::new(&card), CARD, FOR_MODELS, empty);
+        let [kept, emptied] = [false, true].map(|empty| fitted(empty).unwrap());
+        assert_eq!((kept.fate, kept.data.end), (Fate::Kept, CARD - MIB));
+        assert_eq!((emptied.fate, emptied.data.end), (Fate::Lost, MODELS));
+    }
+
     /// A reader can say that a card is a sector smaller or larger than another one did.
     #[test]
     fn data_that_has_grown_stays_in_another_reader() {
         let image = image(SIZES[1], 1);
         for size in [3_965_190_144, 7_948_206_080, 15_836_643_328, 249_314_672_640] {
             let fitted = |card: &[u8], size| {
-                Fitted::new(Cursor::new(&image), &mut Cursor::new(card), size, for_models(size)).unwrap()
+                Fitted::new(Cursor::new(&image), &mut Cursor::new(card), size, for_models(size), false).unwrap()
             };
             let first = fitted(&[], size);
             assert!((last_usable(size) + 1) * SECTOR - first.data.end >= for_models(size), "{size}");
@@ -806,7 +820,7 @@ mod tests {
             write_table(&mut Cursor::new(&mut partitioned), CARD, &parts).unwrap();
             assert_eq!(fate(&new, &partitioned), expected);
         }
-        let none = Fitted::new(Cursor::new(&[0; 4096]), &mut Cursor::new(&known), CARD, FOR_MODELS);
+        let none = Fitted::new(Cursor::new(&[0; 4096]), &mut Cursor::new(&known), CARD, FOR_MODELS, false);
         assert!(none.is_err(), "no image");
     }
 
