@@ -142,7 +142,7 @@ words:
     let unwanted = [Hitler Nazi]; \
     let wanted = [Tuesday Thursday]; \
     let word = "^ word=(?<word>[A-Za-z][A-Za-z']+),f=(?<often>[0-9]+),flags=(australian|hand-added)?,originalFreq=[0-9]+(,whitelist=.*)?$"; \
-    $list | ^gzip -dc | lines | parse -r $word | update often { into int } | where (often >= 104 or word in $wanted) and word not-in $unwanted \
+    $list | ^gzip -dc | lines | parse -r $word | update often { into int } | where often >= 104 and word not-in $unwanted or word in $wanted \
         | sort-by {|it| 0 - $it.often } | uniq-by --ignore-case word | each {|it| $"($it.word)\n" } | str join | save -f shell/words/en.txt
 
 # Fetch the models that hear, 286 MB, unless they are there, and test that they hear two recorded clips.
