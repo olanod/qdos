@@ -415,12 +415,14 @@ impl Pen {
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
         let at = caret.map(|caret| typing::caret(text, caret.after));
-        let marks = Marks { selected: caret.is_some_and(|caret| caret.selected && !text.is_empty()), heard };
+        let marks = Marks { selected: caret.map_or(0..0, |caret| typing::marked(text, caret)), heard };
         if holds == Holds::Lines {
             return self.field_lines(shown, field.width, (size, role), at, marks, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
+        let shows_at = |at| masked(text.get(..at).unwrap_or(text)).len();
+        let marks = Marks { selected: shows_at(marks.selected.start)..shows_at(marks.selected.end), ..marks };
         let at = at.map(|at| measure(&masked(text.get(..at).unwrap_or_default())) * size);
         let shown = masked(shown);
         let shown = match Weight::Regular.cut(&shown, field.width) {
@@ -475,8 +477,11 @@ impl Pen {
             self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
         }
         for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
-            let [from, to] = [marks.heard.start, marks.heard.end].map(|at| at.saturating_sub(line.start));
-            let marks = Marks { heard: from..to, ..marks };
+            let on_line = |Range { start, end }: &Range<usize>| {
+                let [start, end] = [start, end].map(|at| at.clamp(&line.start, &line.end) - line.start);
+                start..end
+            };
+            let marks = Marks { selected: on_line(&marks.selected), heard: on_line(&marks.heard) };
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
@@ -500,9 +505,10 @@ impl Pen {
         rect: Rect,
     ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
-        if marks.selected {
-            let end = left - past + measure(text) * size;
-            self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
+        if !marks.selected.is_empty() {
+            let along = |at| left - past + measure(text.get(..at).unwrap_or(text)) * size;
+            let [from, to] = [marks.selected.start, marks.selected.end].map(|at| along(at).clamp(left, right));
+            self.solid([[from, top], [to, bottom]], self.color(Role::Chosen))?;
         }
         let (mut pen, mut underlined, before) = (left - past, None, self.level.ink.len());
         let under = top + UNDER * size;
@@ -771,10 +777,10 @@ struct Inside {
     plated: bool,
 }
 
-/// What is drawn on a text that is typed in: brighter behind all of it if it is `selected`, and the
-/// words `heard` so far, by their bytes in it, quieter and underlined.
+/// What is drawn on a text that is typed in, by the bytes in it: brighter behind what is `selected`, and the
+/// words `heard` so far quieter and underlined.
 struct Marks {
-    selected: bool,
+    selected: Range<usize>,
     heard: Range<usize>,
 }
 

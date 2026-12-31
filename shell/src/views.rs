@@ -60,7 +60,7 @@ use crate::{
     keymap::Keymap,
     menu::{INSIDE, Menu, TWICE, Told},
     on_screen::OnScreen,
-    pad::{Does, Pad},
+    pad::{self, Does, Pad},
     pills::Pills,
     rare::Rare,
     scene::{
@@ -94,7 +94,8 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
-/// How far to the side of the last press on a pill one is at the same place, in these too.
+/// How far to the side of the last press on a pill one is at the same place, in these too; and how far from the
+/// first press on a word the second is, whichever way: about a degree.
 const STAYS_ON: f32 = 60.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then.
@@ -1406,6 +1407,9 @@ struct Viewer {
     pad: Option<Pad>,
     /// Until when a select is taken for a press of what is there no more.
     deaf: Option<Instant>,
+    /// The last press in a field, if the user did nothing since, for one soon after it at the same place to select the
+    /// word there.
+    put: Option<Put>,
     /// When what is down comes up: `HELD` after it was pressed.
     comes_up: Option<Instant>,
     /// Until when a press holds the next layout off: until it comes up. One before that holds it
@@ -1425,6 +1429,21 @@ struct Viewer {
     next_layout: Instant,
     posed: bool,
     next_draw: Instant,
+}
+
+/// A press in a field, the one that the user types in from then.
+struct Put {
+    gaze: [f32; 2],
+    at: Instant,
+    /// Whether the caret went there, or to the end, as the press began the typing.
+    has_caret: bool,
+}
+
+impl Put {
+    /// Whether a press `at` some time, where the user looks then, is the second of two on the same word.
+    fn is_first_of(&self, aim: Aim, at: Instant) -> bool {
+        at < self.at + pad::TWICE && self.gaze.iter().zip(aim.gaze).all(|(was, is)| (was - is).abs() <= STAYS_ON)
+    }
 }
 
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
@@ -1507,6 +1526,7 @@ impl Viewer {
             dropped: false,
             pad: None,
             deaf: None,
+            put: None,
             comes_up: None,
             lays_out_from: Instant::now(),
             places: Vec::new(),
@@ -2055,18 +2075,32 @@ impl Viewer {
                 if taken.is_some() && taken == self.kept.focus() {
                     self.pick(now);
                 }
+                let first = self.put.take().filter(|put| put.is_first_of(aim, at) && typed_in == taken);
+                // The word is that of the first press: the head may shake, or the text have gone on past an edge.
+                let caret_to = match &first {
+                    Some(put) if put.has_caret => None,
+                    Some(put) => Some(put.gaze),
+                    None => Some(aim.gaze),
+                };
                 // What is open would close, were it not for a pill of its own that the press is on.
                 if taken.is_some() || !is_over && !on.is_some_and(|on| self.kept.holds(on)) {
                     drawn |= self.does(client, now, false, |Laid { layout, view, .. }, kept| {
                         if pointer && taken.is_some() {
                             kept.points();
                         }
-                        if taken.is_some() && taken == kept.focus() {
-                            layout.caret_to(view, kept, aim.gaze);
+                        if let Some(at) = caret_to.filter(|_| taken.is_some() && taken == kept.focus()) {
+                            layout.caret_to(view, kept, at);
                         }
                         let beside = if on.is_none() { layout.beside(view, kept, aim.gaze) } else { None };
-                        layout.select(view, kept, taken).or(beside)
+                        let asks = layout.select(view, kept, taken).or(beside);
+                        if first.is_some() {
+                            layout.mark(kept);
+                        }
+                        asks
                     })?;
+                    if taken.is_some() && self.typed_in() == taken {
+                        self.put = Some(Put { gaze: aim.gaze, at, has_caret: typed_in == taken });
+                    }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
@@ -2092,7 +2126,7 @@ impl Viewer {
             Input::Scroll(gaze, by) => {
                 drawn |= self.look(Some(gaze.into()), now);
                 // What is under the pointer then takes no focus as it holds still.
-                self.dwell = None;
+                (self.dwell, self.put) = (None, None);
                 if let Some(shown) = &self.shown {
                     shown.view.scroll(&mut self.kept, gaze, by);
                 }
@@ -2101,6 +2135,7 @@ impl Viewer {
             Input::Swipe { gaze, way, pressed } => {
                 // One that waits may be on something to press.
                 let is_pull = !pressed || !self.pressed && self.held.is_empty();
+                self.put = None;
                 if let Some(Laid { layout, view, .. }) = self.shown.as_ref().filter(|_| is_pull) {
                     layout.swipe(view, &mut self.kept, gaze, way);
                 }
@@ -2133,6 +2168,7 @@ impl Viewer {
                 }
             }
             Input::Edit => {
+                self.put = None;
                 let edit = self.shared.edits().pop_front();
                 if let Some((target, written)) = edit
                     && self.typed_in() == Some(target)
@@ -2462,6 +2498,10 @@ impl Viewer {
     fn heard(&mut self, now: Instant) {
         let heard = self.speaks.as_ref().filter(|_| !self.changed).map(Dictation::words);
         for words in heard.unwrap_or_default() {
+            // What was said before the press leaves the caret where that put it.
+            if matches!(words, Words::SoFar(_) | Words::Sentence(Some(_))) && !self.kept.awaits() {
+                self.put = None;
+            }
             match words {
                 Words::SoFar(words) => _ = self.kept.hears(words.as_str()),
                 Words::Sentence(text) => {
@@ -2661,6 +2701,7 @@ impl Viewer {
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         // What was pressed before is let go.
         self.kept.release();
+        self.put = None;
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
         if self.kept.pressed().is_some() {
             let up = now + HELD;

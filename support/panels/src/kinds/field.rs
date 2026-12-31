@@ -786,6 +786,59 @@ mod tests {
         }
     }
 
+    /// A word that is selected shows so, on its line alone, and may be copied; of a password all is, and none copied.
+    /// What was in its place comes back selected as what was said there is undone.
+    #[test]
+    fn a_word_is_selected() {
+        let text = "Beans by the wall\nand dill";
+        for (field, word, before) in [
+            (field("Beans by the wall and dill"), Some("dill"), "Beans by the wall and "),
+            (field(text).multiline(), Some("dill"), "and "),
+            (field("né€ sun").password(), None, ""),
+        ] {
+            let (layout, mut kept) = typing(view::column().child(field));
+            layout.mark(&mut kept);
+            let view = layout.draw(&mut kept);
+            let left = rects(&layout)[0][0][0];
+            let chosen: Vec<_> = level(&view).solid.iter().filter(|quad| quad.color == Role::Chosen.color()).collect();
+            let [[from, _], [to, _]] = chosen[0].rect;
+            assert!(chosen.len() == 1 && near(from, left + crate::measure(before) * EM), "{word:?}");
+            assert!(near(to, left + crate::measure(&(before.to_owned() + word.unwrap_or("•••••••"))) * EM), "{word:?}");
+            assert_eq!(layout.copied(&kept), word);
+        }
+        let (layout, mut kept, node) = speaking(view::column().child(field("Sow peas")));
+        kept.set_typing(true);
+        layout.mark(&mut kept);
+        assert_eq!(layout.copied(&kept), Some("peas"));
+        kept.parted();
+        assert!(kept.hears("beans"));
+        assert_eq!(glyphs(&layout.draw(&mut kept), Role::Muted).len(), 5);
+        layout.said(&mut kept, "beans");
+        assert_eq!((kept.text(node, ""), layout.copied(&kept)), ("Sow beans", None));
+        typed(&layout, &mut kept, &[Key::Undo]);
+        assert_eq!((kept.text(node, ""), layout.copied(&kept)), ("Sow peas", Some("peas")));
+    }
+
+    /// A word that is selected while the rest of its sentence is still to come stays so, unless that has another there.
+    #[test]
+    fn a_word_of_a_sentence_still_to_come_stays_selected() {
+        for (said, left, copied) in [
+            ("sow the peas now", 1, Some("peas")),
+            ("Sow the peas now.", 1, Some("peas")),
+            ("Sow the bees now.", 1, None),
+            ("Now sow the peas", 1, None),
+            ("Sow the peas by now", 0, Some("now")),
+        ] {
+            let (layout, mut kept, _) = speaking(view::column().child(field("")));
+            assert!(kept.hears("sow the peas now"));
+            typed(&layout, &mut kept, &vec![Key::Left; 4 * left]);
+            layout.mark(&mut kept);
+            assert!(layout.copied(&kept).is_some());
+            layout.said(&mut kept, said);
+            assert_eq!(layout.copied(&kept), copied, "{said}");
+        }
+    }
+
     /// In the next field the caret is at the end of its text, wherever it was in the one before.
     #[test]
     fn the_caret_starts_at_the_end_of_each_field() {

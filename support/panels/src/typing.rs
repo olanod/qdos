@@ -35,8 +35,8 @@ pub struct Written {
     pub text: String,
     /// How many of its bytes are before the caret.
     pub caret: usize,
-    /// Whether all of it is selected, with the caret at its end.
-    pub selected: bool,
+    /// How many of those, right before it, are selected.
+    pub selected: usize,
 }
 
 /// Without its text, which is the user's own.
@@ -118,8 +118,8 @@ pub(crate) struct Caret {
     pub after: usize,
     /// How far along the lines ↑ and ↓ keep it, in ems, once one of them moved it.
     pub along: Option<f32>,
-    /// Whether all of the text is selected, for the next that is typed to take its place.
-    pub selected: bool,
+    /// How many bytes right before it are selected, for the next that is typed to take their place.
+    pub selected: usize,
 }
 
 impl Kept {
@@ -137,7 +137,7 @@ impl Kept {
     pub fn set_typing(&mut self, on: bool) {
         self.redraw |= self.typing.on != on;
         self.moved |= on;
-        (self.typing.on, self.typing.caret.selected) = (on, false);
+        (self.typing.on, self.typing.caret.selected) = (on, 0);
         if !on {
             self.unpick();
             self.stop_listening();
@@ -167,7 +167,7 @@ impl Kept {
         let focus = self.focus().filter(|_| self.typing.heard.as_ref().is_none_or(|heard| heard.value.is_empty()))?;
         let (node, field) = (focus.node, layout.field(focus).filter(|field| field.holds != Holds::Secret)?);
         let text = self.text(node, &field.value);
-        let at = self.caret(node).filter(|caret| !caret.selected)?;
+        let at = self.caret(node).filter(|caret| caret.selected == 0)?;
         let (before, after) = text.split_at_checked(caret(text, at.after))?;
         (!after.starts_with(char::is_alphanumeric)).then_some((before, after))
     }
@@ -177,7 +177,8 @@ impl Kept {
         let focus = self.focus()?;
         let (caret, field) = (self.caret(focus.node)?, layout.field(focus)?);
         let text = self.text(focus.node, &field.value);
-        let written = Written { text: text.into(), caret: self::caret(text, caret.after), selected: caret.selected };
+        let marked = marked(text, caret);
+        let written = Written { text: text.into(), caret: marked.end, selected: marked.len() };
         Some((field.holds, written))
     }
 
@@ -190,6 +191,18 @@ impl Kept {
     pub(crate) fn caret_to(&mut self, node: NodeId, field: &Field, to: usize) {
         let after = self.text(node, &field.value).len().saturating_sub(to);
         (self.typing.caret, self.moved) = (Caret { after, ..Caret::default() }, true);
+    }
+
+    /// Selects the word of `field`, the node `node`, that the caret is in or beside, if there is one; or all of a
+    /// password, as one word of it would show where that is.
+    pub(crate) fn mark(&mut self, node: NodeId, field: &Field) {
+        let text = self.text(node, &field.value);
+        let is_secret = field.holds == Holds::Secret;
+        let word = if is_secret { Some(0..text.len()) } else { word(text, caret(text, self.typing.caret.after)) };
+        if let Some(Range { start, end }) = word {
+            let caret = Caret { after: text.len() - end, along: None, selected: end - start };
+            (self.typing.caret, self.moved) = (caret, true);
+        }
     }
 
     /// Types `key` in `field`, the node `node`, which has the focus, in the document
@@ -242,12 +255,14 @@ impl Kept {
         if self.text(node, &field.value) != was {
             return self.paste(node, field, typed_in, new_in(was, &written.text));
         }
-        let at = written.text.floor_char_boundary(written.caret);
-        let (before, rest) = written.text.split_at_checked(at).unwrap_or_default();
-        let [before, rest] = [before, rest].map(|part| plain(part, field.holds));
+        let Range { start, end } = marked_before(&written.text, written.caret, written.selected);
+        let parts = [written.text.get(..start), written.text.get(start..end), written.text.get(end..)];
+        let [before, marked, rest] = parts.map(|part| plain(part.unwrap_or_default(), field.holds));
+        let from = at_most(&before).len();
+        let before = before + &marked;
         let before = at_most(&before);
         let rest = rest.get(..rest.floor_char_boundary(MAX_TYPED.saturating_sub(before.len()))).unwrap_or_default();
-        let caret = Caret { after: rest.len(), along: None, selected: written.selected };
+        let caret = Caret { after: rest.len(), along: None, selected: before.len() - from };
         self.typed(node, field, typed_in, [before, rest].concat(), caret);
     }
 
@@ -278,6 +293,11 @@ impl Kept {
     /// was said until then is all there once [`Kept::parted`] is called.
     pub fn parts(&mut self) -> bool {
         self.typing.late.as_mut().is_some_and(|late| mem::take(&mut late.parts))
+    }
+
+    /// Whether what was said before the last key, or press, is still to come.
+    pub fn awaits(&self) -> bool {
+        self.typing.late.is_some()
     }
 
     pub fn parted(&mut self) {
@@ -321,8 +341,13 @@ impl Kept {
                 let Spoken { text: made, whole, .. } = spoken(&was, from, said, "");
                 late.before = made.strip_suffix(rest).unwrap_or(&made).into();
                 let mut caret = self.typing.caret;
+                let was_marked = text.get(marked(&text, caret));
                 if caret.after > rest.len() {
                     caret.after = (caret.after + made.len()).saturating_sub(text.len());
+                }
+                // A word of it that is another by now is not the one that they selected.
+                if made.get(marked(&made, caret)) != was_marked {
+                    caret.selected = 0;
                 }
                 self.typing.at_once = Some(AtOnce { was, caret: from, made: made.clone() });
                 self.typed(node, field, typed_in, made, caret);
@@ -384,8 +409,9 @@ impl Kept {
 
     /// The text selected in `field`, the node `node`, which may be copied: none of a password.
     pub(crate) fn copied<'a>(&'a self, node: NodeId, field: &'a Field) -> Option<&'a str> {
-        self.caret(node).filter(|caret| caret.selected && field.holds != Holds::Secret)?;
-        Some(self.text(node, &field.value)).filter(|text| !text.is_empty())
+        let caret = self.caret(node).filter(|_| field.holds != Holds::Secret)?;
+        let text = self.text(node, &field.value);
+        text.get(marked(text, caret)).filter(|text| !text.is_empty())
     }
 }
 
@@ -407,10 +433,40 @@ pub(crate) fn caret(text: &str, after: usize) -> usize {
     text.floor_char_boundary(text.len().saturating_sub(after))
 }
 
-/// What stays of `text` before and after what is put in at the caret `from`: nothing, if all of it
-/// is selected.
+/// Which bytes of `text` are selected, up to the caret `from`.
+pub(crate) fn marked(text: &str, from: Caret) -> Range<usize> {
+    marked_before(text, caret(text, from.after), from.selected)
+}
+
+/// The last so many bytes of `text` before `end`, or as near as characters start.
+fn marked_before(text: &str, end: usize, selected: usize) -> Range<usize> {
+    let end = text.floor_char_boundary(end);
+    text.floor_char_boundary(end.saturating_sub(selected))..end
+}
+
+/// The word of `text` that the byte `at` is in or beside, or else beside the marks that it is among: a run of
+/// letters and digits, and of what is written in a word.
+fn word(text: &str, at: usize) -> Option<Range<usize>> {
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '\u{300}'..='\u{36F}');
+    let is_mark = |c: char| !in_word(c) && !c.is_whitespace();
+    let (before, rest) = text.split_at_checked(at)?;
+    let places = [at, before.trim_end_matches(is_mark).len(), text.len() - rest.trim_start_matches(is_mark).len()];
+    places.into_iter().find_map(|at| {
+        let (before, rest) = text.split_at_checked(at)?;
+        let from = before.trim_end_matches(in_word).len();
+        let word = text.get(from..text.len() - rest.trim_start_matches(in_word).len())?;
+        // Around it they are quotes.
+        let bare = word.trim_start_matches(['\'', '’']);
+        let from = from + word.len() - bare.len();
+        let bare = bare.trim_end_matches(['\'', '’']);
+        (!bare.is_empty()).then_some(from..from + bare.len())
+    })
+}
+
+/// What stays of `text` before and after what is put in at the caret `from`, in place of what is selected.
 fn around(text: &str, from: Caret) -> (&str, &str) {
-    text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default()
+    let Range { start, end } = marked(text, from);
+    (text.get(..start).unwrap_or_default(), text.get(end..).unwrap_or_default())
 }
 
 /// As much of `text` as a field could take, for no work on more than that.
@@ -438,8 +494,8 @@ fn plain(text: &str, holds: Holds) -> String {
     kept.collect()
 }
 
-/// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of
-/// all if that is selected; and where the caret is then.
+/// `text` with `what` at the caret `from`, as much of it as there is room for, in place of
+/// what is selected; and where the caret is then.
 fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
     let (before, rest) = around(text, from);
     let room = MAX_TYPED.saturating_sub(before.len() + rest.len());
@@ -459,7 +515,7 @@ struct Spoken {
 }
 
 /// `text` with the words `said` at the caret `from`, as many as there is room for and then `cut`, in
-/// place of all if that is selected, and a space between them and a word next to them.
+/// place of what is selected, and a space between them and a word next to them.
 fn spoken(text: &str, from: Caret, said: &str, cut: &str) -> Spoken {
     let (before, rest) = around(text, from);
     // What the next word belongs to: a bracket, a quote, or as in "and/or" and "well-kept".
@@ -501,16 +557,17 @@ fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(Stri
     let but_first = but_first.as_str();
     let typed = |c: char| Some(put(text, from, c.encode_utf8(&mut [0; 4])));
     let (text, after) = match (key, width) {
-        (Key::All, _) => return Some((text.into(), Caret { selected: true, ..Caret::default() })),
+        (Key::All, _) => return Some((text.into(), Caret { selected: text.len(), ..Caret::default() })),
         (Key::Up | Key::Down | Key::Home | Key::End, Some(width)) => {
             let (at, along) = lines::moved(text, width, at, from.along, key)?;
-            return Some((text.into(), Caret { after: text.len() - at, along, selected: false }));
+            return Some((text.into(), Caret { after: text.len() - at, along, selected: 0 }));
         }
         (Key::Enter, Some(_)) => return typed('\n'),
         (Key::Char(c), _) => return typed(c),
         (Key::Space, _) => return typed(' '),
-        (Key::Backspace | Key::Delete, _) if from.selected => (String::new(), 0),
-        (Key::Left, _) if from.selected => (text.into(), text.len()),
+        (Key::Backspace | Key::Delete, _) if from.selected > 0 => return Some(put(text, from, "")),
+        (Key::Left, _) if from.selected > 0 => (text.into(), text.len() - marked(text, from).start),
+        (Key::Right, _) if from.selected > 0 => (text.into(), rest.len()),
         (Key::Backspace, _) => ([but_last, rest].concat(), rest.len()),
         (Key::Delete, _) => ([before, but_first].concat(), but_first.len()),
         (Key::Left, _) => (text.into(), text.len() - but_last.len()),
@@ -580,6 +637,54 @@ mod tests {
         assert_eq!(typed(&full, &[All, Char('y')]), "y|");
     }
 
+    /// The word that the caret `|` is in or beside, or that a mark is on which it is beside.
+    #[test]
+    fn a_word_is_all_that_is_written_as_one() {
+        for (text, is) in [
+            ("Sow be|ans now", Some("beans")),
+            ("Sow |beans now", Some("beans")),
+            ("Sow beans| now", Some("beans")),
+            ("|a", Some("a")),
+            ("ni|ños de aquí", Some("niños")),
+            ("no e\u{301}l|, ella", Some("e\u{301}l")),
+            ("I don’|t", Some("don’t")),
+            ("a 'be|an' is", Some("bean")),
+            ("by the wall.|", Some("wall")),
+            ("by the wall|…)", Some("wall")),
+            ("no |«sí»", Some("sí")),
+            ("room 1|2b", Some("12b")),
+            ("one  |  two", None),
+            ("one – |", None),
+            ("'|'", None),
+            ("|", None),
+        ] {
+            let (before, rest) = text.split_once('|').unwrap();
+            let text = [before, rest].concat();
+            assert_eq!(word(&text, before.len()).and_then(|word| text.get(word)), is, "{before}|{rest}");
+        }
+    }
+
+    /// What is typed, said or deleted takes the place of a word that is selected, and of no more; the arrows go to its
+    /// ends.
+    #[test]
+    fn a_word_that_is_selected_is_replaced() {
+        use Key::{Backspace, Char, Delete, Left, Right};
+        let (text, from) = ("Sow peas now", Caret { after: 4, along: None, selected: 4 });
+        for (key, has) in [
+            (Char('b'), "Sow b| now"),
+            (Backspace, "Sow | now"),
+            (Delete, "Sow | now"),
+            (Left, "Sow |peas now"),
+            (Right, "Sow peas| now"),
+        ] {
+            let (text, to) = edited(text, from, None, key).unwrap();
+            let (before, rest) = text.split_at(caret(&text, to.after));
+            assert_eq!((format!("{before}|{rest}").as_str(), to.selected), (has, 0), "{key:?}");
+        }
+        let said = spoken(text, from, "broad beans", CUT);
+        assert_eq!((said.text.as_str(), said.words), ("Sow broad beans now", 4..15));
+    }
+
     /// ↑ and ↓ keep to where the caret was along the lines only until another key types or moves
     /// it.
     #[test]
@@ -618,7 +723,7 @@ mod tests {
             assert!(marked == shows && caret(&text, at.after) == words.end, "{said:?} in {before:.9?}");
             assert_eq!(whole, !shows.contains(CUT));
         }
-        let all = Caret { selected: true, ..Caret::default() };
+        let all = Caret { selected: 5, ..Caret::default() };
         let peas = Spoken { text: "Peas".into(), caret: Caret::default(), words: 0..4, whole: true };
         assert!(spoken("Beans", all, "Peas", "") == peas);
         let beans = Spoken { text: "Beans".into(), caret: all, words: 0..0, whole: true };
