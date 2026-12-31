@@ -198,9 +198,10 @@ pub struct Boot {
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
-    /// A U-Boot command `boot.scr` runs once it chose the disk, before it reads from it.
+    /// A line of U-Boot commands for a faster read, which `boot.scr` runs before it reads the slots. If
+    /// the first slot fails, `<devtype> dev` undoes it, and that slot is tried once more.
     pub after_dev: Option<UbootCommand>,
-    /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
+    /// A line of U-Boot commands that `boot.scr` runs just before `booti`, when the slot's device
     /// tree is at `fdt_addr_r`.
     pub before_booti: Option<UbootCommand>,
     /// `uboot.env` in the boot partition, made from the default environment in `firmware`.
@@ -410,8 +411,8 @@ impl Deref for Module {
     }
 }
 
-/// A plain U-Boot command: a name and arguments of letters, digits, `_` and spaces, so
-/// nothing in it is quoted, expanded or splits it into more commands.
+/// A line of U-Boot commands, such as `mmc dev 1` or `if …; then …; fi`, that the boot script holds
+/// between quotes: only letters, digits, spaces and `_.*=;`, so nothing in it is quoted or expanded.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub struct UbootCommand(String);
@@ -420,11 +421,11 @@ impl TryFrom<String> for UbootCommand {
     type Error = String;
 
     fn try_from(command: String) -> Result<Self, String> {
-        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"_ ".contains(&b);
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b" _.*=;".contains(&b);
         if !command.trim().is_empty() && command.bytes().all(allowed) {
             Ok(UbootCommand(command))
         } else {
-            Err(format!("{command:?} is not a plain U-Boot command"))
+            Err(format!("{command:?} is not a plain line of U-Boot commands"))
         }
     }
 }
@@ -751,12 +752,12 @@ mod tests {
             toml::from_str::<Boot>(&profile).map(|b| b.before_booti.map(|c| c.to_string()))
         };
         assert_eq!(boot("").unwrap(), None);
-        for good in ["sunxi_boot_arisc", "mmc dev 1"] {
+        for good in ["sunxi_boot_arisc", "mmc dev 1", "if itest.l *0x10 == 0x1; then mw 0x10 0x2; fi"] {
             assert_eq!(boot(&format!("before_booti = \"{good}\"\n")).unwrap().as_deref(), Some(good));
         }
-        for bad in ["", " ", "echo \\\"x\\\"", "a; reset", "echo ${x}", "a\\nreset", "echo 'x'", "a && b"] {
+        for bad in ["", " ", "echo \\\"x\\\"", "echo ${x}", "a\\nreset", "echo 'x'", "a && b", "a || b", "a | b"] {
             let err = boot(&format!("before_booti = \"{bad}\"\n")).err().unwrap().to_string();
-            assert!(err.contains("is not a plain U-Boot command"), "{bad:?}: {err}");
+            assert!(err.contains("is not a plain line of U-Boot commands"), "{bad:?}: {err}");
         }
     }
 
