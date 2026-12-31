@@ -249,6 +249,9 @@ impl From<Move> for [f32; 3] {
 ///   with no way and no speed, after the press.
 /// - With the glasses, which can't pull, it hears of a press beside the panels by that end alone, with no first before
 ///   it; and of one on a screen by nothing but the press.
+/// - At a side of a phone from where a swipe aside goes back, it doesn't hear of the first finger as that is put down,
+///   as it may be the phone's: only once it goes up or down, and then with that way, or as it presses. Of a swipe aside
+///   it hears nothing. So the world may go on under a finger that rests there.
 /// - It doesn't hear of a pull that began before it asked, and it may hear of none while it names a new place each
 ///   millisecond.
 ///
