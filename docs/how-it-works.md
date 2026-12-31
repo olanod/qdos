@@ -434,7 +434,7 @@ a card, over what was there. The system looks there on every disk but its own, a
   trial is lost then. So its fast cores are held at 1404 MHz (#230). A supply of 5 V and 3 A on J16
   should help too, but wasn't tried.
 - **The fan** of Radxa's heatsink 6530B, on J6, starts at half speed as the CPU reaches 65 °C, and
-  runs until that is some 60 °C again. From 80 °C it runs at full speed, until some 70 °C. The
+  runs until that is some 60 °C again. From 75 °C it runs at full speed, until some 65 °C. The
   magnets of a PiSugar right below it stop it: it isn't broken then, but nothing cools.
 
 ## The battery

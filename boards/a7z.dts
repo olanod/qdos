@@ -65,7 +65,7 @@
 		compatible = "pwm-fan";
 		#cooling-cells = <2>;
 		cooling-levels = <1 128 255>;
-		pwms = <&pwm1 9 25000 0>;
+		pwms = <&pwm1 9 40000 0>;
 	};
 
 	leds {
@@ -165,9 +165,10 @@
 
 /*
  * When the fan turns, for each end of the CPU: at half speed from 65 degrees C on, and
- * at full speed from 80 on, before the clocks are lowered at 90. The sensors'
- * driver tells that it cools only 6 degrees below the highest reading since, so the first
- * step ends somewhere from 63 down to 57, and the second from 75 to 69.
+ * at full speed from 75 on, before the clocks are lowered at 90. Full speed
+ * holds the heat of the 3D picture below 80, half doesn't. The sensors' driver tells
+ * that it cools only 6 degrees below the highest reading since, so the first step ends
+ * somewhere from 63 down to 57, and the second from 70 to 64.
  */
 #define FAN_STEP(zone, level, from, less)					\
 	trips {									\
@@ -186,12 +187,12 @@
 
 &{/thermal-zones/cpub-thermal} {
 	FAN_STEP(cpub, 1, 65000, 2000)
-	FAN_STEP(cpub, 2, 80000, 5000)
+	FAN_STEP(cpub, 2, 75000, 5000)
 };
 
 &{/thermal-zones/cpul-thermal} {
 	FAN_STEP(cpul, 1, 65000, 2000)
-	FAN_STEP(cpul, 2, 80000, 5000)
+	FAN_STEP(cpul, 2, 75000, 5000)
 };
 
 &combophy0 {
