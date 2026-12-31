@@ -1607,7 +1607,7 @@ impl Viewer {
             spent: Duration::ZERO,
         };
         thread::Builder::new().name(format!("view {}", self.app)).spawn(move || {
-            cores::leave();
+            cores::leave_fast();
             self.run(socket, &inputs)
         })?;
         Ok(view)

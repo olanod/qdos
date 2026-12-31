@@ -1,7 +1,9 @@
 //! Which core of a device does which work, where some cores are faster than others: the shell's frames have a fast
 //! one, what hears the user another, and the sound of a text is made on a slow one, so none of them holds up
 //! another. At full speed that sound makes frames late even from another fast core, and with two of those at full
-//! load a board's power may give out. Nothing keeps other programs off these cores.
+//! load a board's power may give out. What draws the panels is on any of the slower ones: as the kernel moved it
+//! there from the other fast core while it drew, the frame of that moment took the GPU 2 ms longer. Nothing keeps
+//! other programs off these cores.
 //!
 //! The kernel tells how fast each core is (`cpu_capacity`). Where they are all alike, or it doesn't tell, as on
 //! most PCs, every thread stays on any.
@@ -20,11 +22,12 @@ pub enum Work {
     Speaking,
 }
 
-/// The cores that the thread which a process keeps to one of them had before, without that one.
-static OTHERS: OnceLock<CpuSet> = OnceLock::new();
+/// The cores that the thread which a process keeps to one of them had before, without that one; and those
+/// that are slower than the fastest.
+static OTHERS: OnceLock<[CpuSet; 2]> = OnceLock::new();
 
 /// Keeps this thread on the core for `work`, and those that it starts from now on, but for one that
-/// [leaves](leave) it. A process does so with one of its threads at most.
+/// [leaves](leave) it, or [the fast ones](leave_fast). A process does so with one of its threads at most.
 pub fn keep_to(work: Work) {
     // Without those that are offline.
     let Ok(all) = sched_getaffinity(None) else { return };
@@ -34,25 +37,32 @@ pub fn keep_to(work: Work) {
     };
     let known: Vec<_> = (0..CpuSet::MAX_CPU).filter(|&core| all.is_set(core)).filter_map(capacity).collect();
     if let Some(core) = core(work, &known) {
-        stay_on(core, all);
+        stay_on(core, all, slower(&known));
     }
 }
 
 /// Has this thread leave the core that the one that started it is [kept to](keep_to), if it is to any.
 pub fn leave() {
-    if let Some(others) = OTHERS.get() {
+    if let Some([others, _]) = OTHERS.get() {
         set(others);
     }
 }
 
-/// Keeps this thread on this one of `all` that it has.
-fn stay_on(core: usize, mut all: CpuSet) {
+/// The same, and all the others that are as fast as any.
+pub fn leave_fast() {
+    if let Some([_, slower]) = OTHERS.get() {
+        set(slower);
+    }
+}
+
+/// Keeps this thread on this one of `all` that it has, of which some are `slower`.
+fn stay_on(core: usize, mut all: CpuSet, slower: CpuSet) {
     let mut one = CpuSet::new();
     one.set(core);
     if set(&one) {
         all.unset(core);
         // Only the first counts.
-        let _ = OTHERS.set(all);
+        let _ = OTHERS.set([all, slower]);
     }
 }
 
@@ -80,6 +90,14 @@ fn core(work: Work, known: &[(usize, u32)]) -> Option<usize> {
     }
 }
 
+/// Those of these cores, with their capacities, that are slower than the fastest.
+fn slower(known: &[(usize, u32)]) -> CpuSet {
+    let fastest = known.iter().map(|&(_, capacity)| capacity).max();
+    let mut slower = CpuSet::new();
+    known.iter().filter(|&&(_, capacity)| Some(capacity) < fastest).for_each(|&(core, _)| slower.set(core));
+    slower
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,22 +118,35 @@ mod tests {
         assert_eq!(known(&[(0, 279), (1, 279), (4, 279), (6, 1024), (7, 1024)]), [Some(6), Some(7), Some(4)]);
     }
 
+    #[test]
+    fn the_slower_cores_are_all_but_the_fastest() {
+        let cores = |capacities: &[u32]| {
+            let slower = slower(&capacities.iter().copied().enumerate().collect::<Vec<_>>());
+            (0..CpuSet::MAX_CPU).filter(|&core| slower.is_set(core)).collect::<Vec<_>>()
+        };
+        assert_eq!(cores(&[279, 279, 279, 279, 279, 279, 1024, 1024]), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(cores(&[279, 500, 500, 1024]), [0, 1, 2]);
+        assert_eq!(cores(&[1024; 4]), []);
+    }
+
     /// Only a core that it was kept to by this: one that the user gave it (`taskset`) stays.
     #[test]
     fn a_thread_leaves_the_core_of_the_one_that_started_it() {
-        let left = || thread::spawn(|| (leave(), sched_getaffinity(None).unwrap()).1).join().unwrap();
+        let on = |go: fn()| thread::spawn(move || (go(), sched_getaffinity(None).unwrap()).1).join().unwrap();
         // On a thread of its own, as this one may do another test next.
         let done = thread::spawn(move || {
             let mut all = sched_getaffinity(None).unwrap();
-            let on = (0..CpuSet::MAX_CPU).find(|&core| all.is_set(core)).unwrap();
-            let mut one = CpuSet::new();
-            one.set(on);
+            let mut cores = (0..CpuSet::MAX_CPU).filter(|&core| all.is_set(core));
+            let first = cores.next().unwrap();
+            let [mut one, mut slower] = [CpuSet::new(); 2];
+            one.set(first);
+            slower.set(cores.next_back().unwrap_or(first));
             assert!(set(&one));
-            assert_eq!(left(), one);
-            stay_on(on, all);
+            assert_eq!([leave, leave_fast].map(on), [one; 2]);
+            stay_on(first, all, slower);
             assert_eq!(sched_getaffinity(None).unwrap(), one);
-            all.unset(on);
-            assert_eq!(left(), if all.count() == 0 { one } else { all });
+            all.unset(first);
+            assert_eq!([leave, leave_fast].map(on), [if all.count() == 0 { one } else { all }, slower]);
         });
         done.join().unwrap();
     }
