@@ -28,7 +28,7 @@
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
 //! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
 //!   their mode changes. The display is kept until then;
-//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, unless a connector changes.
+//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, or once a connector is disconnected.
 //!
 //! While the glasses say that their picture is off, as when nobody wears them, the shell rests: it draws one last
 //! frame, of the background alone, as that is what they show first when they are put on, and no field listens. It
@@ -125,8 +125,10 @@ enum Screen {
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Now,
-    /// None of its connectors is connected, or the device goes to sleep: again in a while.
+    /// None of its connectors is connected: again in a while.
     At(Instant),
+    /// The device goes to sleep: not before, unless a connector is disconnected.
+    Sleeps(Instant),
     /// Its mode cannot be shown: once a connector changes.
     OnChange,
 }
@@ -136,8 +138,17 @@ impl Look {
     fn due(self) -> Option<Instant> {
         match self {
             Look::Now => Some(Instant::now()),
-            Look::At(at) => Some(at),
+            Look::At(at) | Look::Sleeps(at) => Some(at),
             Look::OnChange => None,
+        }
+    }
+
+    /// When, once a connector changed, and is `connected` now or not. As the device goes to sleep one still is for a
+    /// while, and may say so again.
+    fn changed(self, connected: bool) -> Look {
+        match self {
+            Look::Sleeps(_) if connected => self,
+            _ => Look::Now,
         }
     }
 }
@@ -169,10 +180,10 @@ impl Screen {
         Ok(())
     }
 
-    /// Has a display waiting looked at only in `SLEEPS`, or once a connector changes.
+    /// Has a display waiting looked at only in `SLEEPS`, or once a connector is disconnected.
     fn sleeps(&mut self) {
         if let Screen::Waiting { look, .. } = self {
-            *look = Look::At(Instant::now() + SLEEPS);
+            *look = Look::Sleeps(Instant::now() + SLEEPS);
         }
     }
 
@@ -503,7 +514,7 @@ fn run(connection: OwnedFd) -> Result<()> {
                 // The link of a connector still connected may have been trained again, or
                 // be about to be; one connected again needs its mode set again.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
-                    Screen::Waiting { look, .. } => *look = Look::Now,
+                    Screen::Waiting { look, .. } => *look = look.changed(info.connected),
                     // The shell often finds its display before the system tells of it: word
                     // that it prefers a mode of the size shown, or none known yet, is no change.
                     Screen::Shown { display, .. }
@@ -809,6 +820,10 @@ mod tests {
             screen.sleeps();
             assert!(screen.deadline().is_some_and(|at| (from + SLEEPS..=Instant::now() + SLEEPS).contains(&at)));
         }
+        // Its connector may still say that it is connected; but one that went may come back at once.
+        let sleeps = Look::Sleeps(Instant::now() + SLEEPS);
+        assert!(sleeps.changed(true) == sleeps && sleeps.changed(false) == Look::Now);
+        assert!([Look::At(Instant::now()), Look::OnChange].iter().all(|look| look.changed(true) == Look::Now));
         let mut none = Screen::None;
         none.sleeps();
         assert!(none.deadline().is_none());
