@@ -49,9 +49,9 @@ pub fn start() {
     }
 }
 
-/// Keeps the clock right: asks for the time once an interface is connected, then every day,
-/// and tells the apps the first time. After a failure it asks again when another one is
-/// connected, or after a while. Doesn't end.
+/// Keeps the clock right: asks for the time once an interface is connected, whenever one is again, as after a sleep, and
+/// every day, and tells the apps the first time. After a failure it asks again when another one is connected, or after a
+/// while. Doesn't end.
 pub async fn run(bus: Bus) {
     let mut retry = RETRY;
     let mut told = false;
@@ -69,7 +69,8 @@ pub async fn run(bus: Bus) {
                     told = true;
                 }
                 retry = RETRY;
-                sleep(AGAIN).await;
+                sleep(RETRY).await;
+                let _ = timeout(AGAIN, connected(&mut events)).await;
             }
             Err(e) => {
                 warn!("The clock is not set: {e}; tried again in {} s", retry.as_secs());
