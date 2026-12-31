@@ -3038,6 +3038,7 @@ dependencies = [
  "cpio",
  "crc32fast",
  "etherparse",
+ "gpt",
  "link",
  "qdos",
  "qdos-system",

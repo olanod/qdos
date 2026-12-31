@@ -292,10 +292,13 @@ libraries linked against that, such as Mesa's GPU driver.
 
 The device never changes this table, and an update writes a slot and the boot state, never `boot` or
 `models`. Those come new only with `qdboot write`, which writes an image to a card. It keeps `data`
-if the card is laid out as the image is; any other card loses all it holds. A write that is cut
-short leaves a card that doesn't start, but that the next try mends.
+if that begins where the image has it and all else is as in the image; any other card loses all it
+holds. A write that is cut short leaves a card that doesn't start, but that the next try mends.
 
-The image is 1 GiB, or 1.5 GiB with models. Of that `data` has some 430 MiB, also on a larger card.
+The image is 1 GiB, or 1.5 GiB with models, and `data` has some 430 MiB of it. On a larger card
+`qdboot write` gives `data` all but the end, which is for `models`: 2 GiB, or 512 MiB on a card of less
+than 8 GB. So they can grow later. An image that another tool copies to a card stays small. If the
+partition of `data` is larger than its filesystem, that takes all of it at the next start.
 
 A build takes exactly the packages and files that the profile and its lock file pin by size and
 SHA-256. Only `qdboot lock` looks for newer ones, in a list whose signature it checks. The A7Z runs
@@ -315,7 +318,8 @@ From power to the picture there are four steps, here on the A7Z:
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`. On the A7Z it
-   first sets the card's clock to the 25 MHz that U-Boot means it to have.
+   first sets the card's clock to what U-Boot means it to have: 50 MHz if the card has high speed, else 25.
+   Not every card can be read like that, so if the slot fails, it is tried once more at U-Boot's own clock.
    To have less to read from the card, which is slow, the initrd is compressed, its kernel modules
    come without debug information, and on the A7Z the kernel is compressed too. If a slot doesn't
    load, the script tries the other, and if neither does, it resets.

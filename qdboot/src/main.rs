@@ -26,7 +26,7 @@ const USAGE: &str = "usage, from the repository's root:
                           pack what `just binaries <board> <cargo profile> <distro>` built
   qdboot write [--empty] <image> [<disk>]
                           write an image to a card, such as sdb, and read it back: a card
-                          laid out as the image is keeps its `data`, unless told --empty.
+                          of an earlier image keeps its `data`, unless told --empty.
                           It shows what is on the card, and asks first
   qdboot lock --board <profile>
   qdboot sysroot --board <profile>

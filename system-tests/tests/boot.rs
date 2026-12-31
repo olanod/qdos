@@ -928,7 +928,9 @@ fn boot_two_apps_on(test: &str, words: &str, extra: &[&str], disk: PathBuf, snap
 }
 
 /// Each app has a folder of its own, and what it keeps there is there at its next start, after a
-/// boot too. Neither gets out of it, to the other's or to the folder above both.
+/// boot too. Neither gets out of it, to the other's or to the folder above both. The filesystem
+/// they are on is smaller than its partition at first, as on a card larger than the image, and
+/// takes all of it at the first boot.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
@@ -937,6 +939,11 @@ fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
     let dir = tempfile::tempdir_in(common::root().join("target")).unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(common::root().join("out/two-apps").join(var("QDOS_IMAGE")), &disk).unwrap();
+    let file = fs::File::options().read(true).write(true).open(&disk).unwrap();
+    let data = gpt::partitions(&file, &[]).unwrap().into_iter().find(|partition| partition.name == "data").unwrap();
+    btrfs::format(&file, data.first * 512, 300 << 20, "qdos").unwrap();
+    let whole = (data.last + 1 - data.first) * 512 / 4096 * 4096 / 1_000_000;
+    let grown = format!("The filesystem on /dev/vda6 takes its whole partition: {whole} MB, not 314");
     // The first boot has `other` run again and again.
     for (boot, words) in [(0, "qd.user-test=other:exit"), (1, "")] {
         let mut vm = boot_two_apps_on(&format!("{test}_{boot}"), words, &[], disk.clone(), false);
@@ -950,6 +957,7 @@ fn an_app_keeps_its_files_in_a_folder_it_cannot_leave() {
         vm.end("ctrl-alt-delete");
         vm.check(&[], &[UNMOUNT_MARKER, POWER_OFF]);
         let log = vm.log();
+        assert_eq!([log.contains(&grown), log.contains("takes its whole partition")], [boot == 0; 2]);
         assert_eq!(runs(&log, "granted"), [boot as u32]);
         let other = runs(&log, "other");
         assert!(other.len() >= wanted && other.windows(2).all(|two| two[1] == two[0] + 1), "{other:?}");
