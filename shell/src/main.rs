@@ -27,7 +27,8 @@
 //! - as the connector shown changes, unless only to prefer a mode of the size shown;
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
 //! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
-//!   their mode changes. The display is kept until then.
+//!   their mode changes. The display is kept until then;
+//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, unless a connector changes.
 //!
 //! While the glasses say that their picture is off, as when nobody wears them, the shell rests: it draws one last
 //! frame, of the background alone, as that is what they show first when they are put on, and no field listens. It
@@ -84,6 +85,10 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// another connector may be connected, or this one unannounced. After as long with no picture what the user was in the
 /// midst of is forgotten.
 const AWAY: Duration = Duration::from_secs(15);
+/// How long after word of a sleep the shell looks for a display again by itself: the glasses keep their power for
+/// 1.5 s, and their port may take 3 s more, before every app stands still. One that it finds earlier, as its connector
+/// is still connected, keeps the device awake.
+const SLEEPS: Duration = Duration::from_secs(6);
 /// How long the shell draws the background alone, and takes no press, from the first frame of the glasses' stereo mode.
 /// They may show that broken: the display's driver then starts its stream again, and keeps the screen blank meanwhile
 /// (`boards/a7z-dp-glasses-settle.patch`, `a7z-dp-blank.patch`). On the board the picture was right 1.27 s after that
@@ -120,7 +125,7 @@ enum Screen {
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Now,
-    /// None of its connectors is connected: again in a while.
+    /// None of its connectors is connected, or the device goes to sleep: again in a while.
     At(Instant),
     /// Its mode cannot be shown: once a connector changes.
     OnChange,
@@ -162,6 +167,13 @@ impl Screen {
             other => other,
         };
         Ok(())
+    }
+
+    /// Has a display waiting looked at only in `SLEEPS`, or once a connector changes.
+    fn sleeps(&mut self) {
+        if let Screen::Waiting { look, .. } = self {
+            *look = Look::At(Instant::now() + SLEEPS);
+        }
     }
 
     /// When the loop must look again without an event: when the frame committed
@@ -525,6 +537,12 @@ fn run(connection: OwnedFd) -> Result<()> {
                 }
                 Update::Lagged => views.hears(None),
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(()),
+                // Somebody else may wake it.
+                Update::Event(Event::System(SystemEvent::Sleeping)) => {
+                    views.forget();
+                    screen.afresh(&gpu, "the device goes to sleep")?;
+                    screen.sleeps();
+                }
                 _ => {}
             }
         }
@@ -764,7 +782,10 @@ fn facing(orientation: Quat) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::io::Errno;
+    use rustix::{
+        event::{EventfdFlags, eventfd},
+        io::Errno,
+    };
 
     /// Unplugged, taken back or reset, the glasses only stop telling; anything else ends the shell.
     #[test]
@@ -775,6 +796,22 @@ mod tests {
             assert_eq!(there::<()>("1-1", "read", Err(gone.into())).unwrap(), None, "{gone}");
         }
         assert!(there::<()>("1-1", "read", Err(Errno::PROTO.into())).is_err());
+    }
+
+    /// A display that is to be looked at now isn't as the device goes to sleep, but is a while later, though nothing
+    /// says that it woke, or didn't sleep.
+    #[test]
+    fn no_display_is_looked_for_as_a_sleep_begins() {
+        for look in [Look::Now, Look::At(Instant::now()), Look::OnChange] {
+            let lease = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
+            let mut screen = Screen::Waiting { card: "card0".into(), lease, look };
+            let from = Instant::now();
+            screen.sleeps();
+            assert!(screen.deadline().is_some_and(|at| (from + SLEEPS..=Instant::now() + SLEEPS).contains(&at)));
+        }
+        let mut none = Screen::None;
+        none.sleeps();
+        assert!(none.deadline().is_none());
     }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.
