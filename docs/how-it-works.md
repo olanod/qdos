@@ -223,6 +223,17 @@ long as the device runs: 48 kB for each second.
 The log says as a text begins, or why it isn't said or kept, for each app the newest of these at most every 5 s;
 and how long each sound took to make, with what speaks loaded for it if it wasn't in memory. Never the text.
 
+### The sounds for on and off
+
+Two notes say that the device begins or ends, made by `speaker` ([signs.rs](../speaker/src/signs.rs)). They rise as
+the first glasses come after a start or a sleep, and fall before a sleep, and before a restart or a switch-off
+that the menu asks for, which wait for it 1.3 s at most. Nothing sounds as the battery is empty or something fails.
+
+- The rising one waits up to 3 s for the glasses' speakers. Later it is left out, so as not to meet a greeting.
+- One cuts what is said, and no text begins until it is over. The microphone goes first: while it is open none of
+  the two plays, but for the falling one it closes.
+- They are as loud as the user set the sound, and silent if it is muted.
+
 ### The glasses
 
 The shell knows the XREAL Air 2 Pro. On any other display it shows a picture that doesn't turn with

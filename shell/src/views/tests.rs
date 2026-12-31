@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::RefCell, ops::ControlFlow};
+use std::{cell::RefCell, ops::ControlFlow, sync::mpsc::channel};
 
 use glasses::Quat;
 use models::{Detail, Material};
@@ -19,7 +19,10 @@ use s4_conduit::{
     },
     world::{Body, arrives, goes, pulled, thing, without_floor, world},
 };
-use speech::{Heard, Line, ShellEnd, Stopped, ToVoice};
+use speech::{
+    Heard, Line, ShellEnd, Stopped, ToVoice,
+    speaker::{Said, ToSpeaker},
+};
 
 use crate::{
     gpu::{board, cube},
@@ -4350,6 +4353,46 @@ fn a_card_gets_louder_with_each_press() {
         assert_eq!(u8::from(to), percent);
         two.views.hears(output(percent));
         waits(&mut two);
+    }
+}
+
+/// The system is asked to end only once the sound for that is over, or late, and at once if nothing can play it. All
+/// else that the menu asks for doesn't wait.
+#[test]
+fn a_restart_waits_for_its_sound() {
+    let (mut views, (mut mouth, socket)) = (Views::default(), Mouth::new());
+    views.have_menu();
+    let (asks, asked) = channel();
+    views.menu.as_mut().unwrap().asks = asked;
+    let passes = |views: &mut Views| {
+        let mut passed = Vec::new();
+        let gives = |request| {
+            passed.push(request);
+            Ok::<_, ()>(1)
+        };
+        views.asks(gives).unwrap();
+        passed
+    };
+    for power in [Power::Shutdown, Power::Reboot].map(Request::Power) {
+        asks.send(power.clone()).unwrap();
+        assert_eq!(passes(&mut views), [power]);
+    }
+    views.voice.speak_by(socket);
+    for (power, hangs) in [(Power::Shutdown, false), (Power::Reboot, true)] {
+        let others = [Request::Power(Power::Sleep), Request::Sound(sound::Request::Mute(true))];
+        asks.send(Request::Power(power)).unwrap();
+        others.iter().for_each(|other| asks.send(other.clone()).unwrap());
+        assert_eq!(passes(&mut views), others);
+        assert!(matches!(mouth.asked(), ToSpeaker::Sign { sign: speaker::Sign::Off, .. }));
+        mouth.tells(mouth.id, Said::Begun);
+        assert!(passes(&mut views).is_empty() && views.ends_by().is_some());
+        if hangs {
+            views.menu.as_mut().unwrap().ends.as_mut().unwrap().1 = Instant::now();
+        } else {
+            mouth.tells(mouth.id, Said::Spoken);
+        }
+        assert_eq!(passes(&mut views), [Request::Power(power)]);
+        assert!(views.ends_by().is_none());
     }
 }
 

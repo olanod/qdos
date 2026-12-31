@@ -65,6 +65,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     time::ClockId,
 };
+use speech::speaker::Sign;
 
 use device::{ANEW, Device, Told};
 use display::{Display, Found};
@@ -275,6 +276,9 @@ fn run(connection: OwnedFd) -> Result<()> {
     let mut unseen = None::<Instant>;
     // Whether it rests, as nobody wears the glasses.
     let mut rests = false;
+    // Whether no glasses came yet since the shell began, or the device slept. Any others, as those plugged in again,
+    // come without a sound.
+    let mut begins = true;
     // Where the microphone's marker showed last.
     let mut marks = Marks::default();
     let logo = Logo::read();
@@ -386,7 +390,7 @@ fn run(connection: OwnedFd) -> Result<()> {
         let anew_by = glasses.as_ref().and_then(|glasses| glasses.anew_by);
         fds.extend(reading.map(|device| PollFd::new(device, PollFlags::OUT)));
         fds.extend(keyboards.files().map(|file| PollFd::from_borrowed_fd(file, PollFlags::IN)));
-        let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).min();
+        let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).chain(views.ends_by()).min();
         let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
         poll(&mut fds, timeout.transpose()?.as_ref())?;
         // Each polled's, in order; none for one not polled.
@@ -491,6 +495,9 @@ fn run(connection: OwnedFd) -> Result<()> {
                         eprintln!("Display {}: not known as the glasses'", display.card);
                     }
                     glasses = Some(given);
+                    if mem::take(&mut begins) {
+                        views.sounds(Sign::On);
+                    }
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
@@ -557,6 +564,9 @@ fn run(connection: OwnedFd) -> Result<()> {
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(()),
                 // Somebody else may wake it.
                 Update::Event(Event::System(SystemEvent::Sleeping)) => {
+                    // First: the glasses have no power soon, and the display takes a moment to go.
+                    views.sounds(Sign::Off);
+                    begins = true;
                     views.forget();
                     screen.lets_go(&gpu, "let go of, as the device goes to sleep")?;
                     screen.sleeps();
