@@ -66,9 +66,7 @@ pub(crate) struct Menu {
     open: AtomicBool,
     /// Whether it was closed, though it may be open again, which its thread has yet to see.
     closed: AtomicBool,
-    /// Whether it opened over a place in an app's main menu, where the user pressed.
-    over_place: AtomicBool,
-    /// Whether it is inside of that main menu, which has the ground, the edge and the sign then.
+    /// Whether it is inside of an app's main menu, which has the ground, the edge and the sign then.
     inside: AtomicBool,
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
@@ -98,9 +96,9 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, over_place, inside, alone, is_empty] = [false; 6].map(AtomicBool::new);
+        let [open, closed, inside, alone, is_empty] = [false; 5].map(AtomicBool::new);
         let system = Mutex::default();
-        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
+        let menu = Arc::new(Menu { open, closed, inside, alone, is_empty, system, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (same, power) = (menu.clone(), Asks::Nothing);
@@ -158,9 +156,8 @@ impl Menu {
         *self.system.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens it, over a place in an app's main menu or not, and `inside` of that or not.
-    pub(crate) fn opens_over(&self, place: bool, inside: bool) {
-        self.over_place.store(place, Ordering::Relaxed);
+    /// Opens it, `inside` of an app's main menu or not.
+    pub(crate) fn opens_inside(&self, inside: bool) {
         self.inside.store(inside, Ordering::Relaxed);
         self.opens(true);
     }
@@ -191,7 +188,7 @@ struct Page {
     voice: Voice,
     asks: Sender<Request>,
     /// Whether it shows open, and inside of an app's main menu; and since when the page is there that shows, and all on
-    /// it stands where it does, if something else was there to press before.
+    /// it stands where it does.
     open: bool,
     inside: bool,
     turned: Option<Instant>,
@@ -227,9 +224,9 @@ impl Off {
     }
 }
 
-/// What moves something on a page as it changes: whether there is a radio, the network that it is in, the sound's cards
-/// in their order, and whether there is a microphone, and a battery.
-type Stands = (bool, Option<Name>, Option<Vec<(u32, bool)>>, bool, bool);
+/// What moves something on a page as it changes: whether there is a connection, if there is a radio, the network that
+/// it is in, the sound's cards in their order, and whether there is a microphone, and a battery.
+type Stands = (Option<bool>, Option<Name>, Option<Vec<(u32, bool)>>, bool, bool);
 
 /// How far the user is with a sleep, a restart, or switching off.
 enum Asks {
@@ -288,8 +285,8 @@ impl Page {
     }
 
     fn stands(&self) -> Stands {
-        let has_radio = self.wifi.is_connected().is_some();
-        (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some(), self.battery.is_some())
+        let (wifi, listens) = (&self.wifi, self.listens().is_some());
+        (wifi.is_connected(), wifi.joined().cloned(), self.sound.order(), listens, self.battery.is_some())
     }
 
     fn is_low(&self) -> bool {
@@ -491,7 +488,6 @@ impl App for Page {
             (self.open, self.power) = (false, Asks::Nothing);
             self.wifi.closes();
         }
-        let had_others = self.open || self.menu.over_place.load(Ordering::Relaxed);
         let [just_turned, just_came] =
             [self.turned, self.came].map(|since| since.is_some_and(|at| at.elapsed() < TWICE));
         let turns = match message {
@@ -524,10 +520,10 @@ impl App for Page {
                 false
             }
         };
-        // As something moves, something else can come under what the user looks at.
+        // As something moves, or the menu opens over a panel, something else can come under what the user looks at.
         let stands = self.stands();
         if turns || stands != self.stood {
-            self.came = had_others.then(Instant::now);
+            self.came = Some(Instant::now());
         }
         if turns {
             self.turned = self.came;
@@ -572,9 +568,9 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [closed, over_place, inside, alone, is_empty] = [false; 5].map(AtomicBool::new);
+        let [closed, inside, alone, is_empty] = [false; 4].map(AtomicBool::new);
         let (open, system) = (AtomicBool::new(true), Mutex::default());
-        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
+        let menu = Arc::new(Menu { open, closed, inside, alone, is_empty, system, says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
         let (open, inside, turned, came) = (true, false, None, None);
@@ -753,8 +749,8 @@ mod tests {
         page.came = Some(Instant::now());
         told(&mut page, press());
         assert!(asked.try_recv().is_err() && says(&page, wakes));
-        page.came = None;
         for again in [Some(Message::Forget), Some(Message::Opens(false)), None] {
+            page.came = None;
             told(&mut page, press());
             page.menu.says(Told::Reply(Request::Power(Power::Sleep), Reply::Ok));
             told(&mut page, Message::Look);
@@ -775,6 +771,37 @@ mod tests {
         told(&mut page, press());
         assert_eq!(asked.try_iter().count(), 1);
         assert!(says(&page, wakes) && !says(&page, refused));
+    }
+
+    /// Nor does a press right after the menu opened, which was for the panel, or after the network's row changed, which
+    /// is higher without a connection though the network is the same.
+    #[test]
+    fn a_press_as_something_moves_is_not_for_sleep() {
+        let (mut page, asked) = page(Voice::default());
+        let interface = || "wlan0".to_string();
+        let (mac, link_state) = ("02:00:00:00:00:01".into(), LinkState::Up);
+        let radio =
+            InterfaceInfo { name: interface(), mac, kind: InterfaceKind::Wifi, link_state, index: 2, mtu: 1500 };
+        page.menu.opens(false);
+        told(&mut page, Message::Look);
+        page.came = None;
+        for moves in [
+            None,
+            Some(network::Event::InterfaceUp(radio)),
+            Some(network::Event::Connected { interface: interface() }),
+            Some(network::Event::Disconnected { interface: interface() }),
+        ] {
+            match moves {
+                Some(event) => page.menu.says(Told::Event(event.into())),
+                None => page.menu.opens(true),
+            }
+            told(&mut page, Message::Look);
+            told(&mut page, Message::Press(Power::Sleep));
+            assert!(asked.try_recv().is_err());
+            assert!(page.came.take().is_some());
+        }
+        told(&mut page, Message::Press(Power::Sleep));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(Power::Sleep)]);
     }
 
     /// The battery's row is there as long as one tells, and says no number on the charger. The sign has no words for
@@ -834,7 +861,7 @@ mod tests {
             let _ear = hears.then(|| Ear::new(&voice, || ()));
             let (mut page, _asked) = page(voice.clone());
             page.menu.says(Told::Event(battery::Event::Empty.into()));
-            page.menu.opens_over(inside, inside);
+            page.menu.opens_inside(inside);
             told(&mut page, Message::Look);
             page.came = None;
             for listens in [true, false] {

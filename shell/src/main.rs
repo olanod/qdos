@@ -28,7 +28,8 @@
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
 //! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
 //!   their mode changes. The display is kept until then;
-//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, or once a connector is disconnected.
+//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, or once a connector was
+//!   disconnected and one is connected.
 //!
 //! While the glasses say that their picture is off, as when nobody wears them, the shell rests: it draws one last
 //! frame, of the background alone, as that is what they show first when they are put on, and no field listens. It
@@ -127,7 +128,7 @@ enum Look {
     Now,
     /// None of its connectors is connected: again in a while.
     At(Instant),
-    /// The device goes to sleep: not before, unless a connector is disconnected.
+    /// The device goes to sleep: not before, unless a connector was disconnected and one is connected.
     Sleeps(Instant),
     /// Its mode cannot be shown: once a connector changes.
     OnChange,
@@ -144,10 +145,11 @@ impl Look {
     }
 
     /// When, once a connector changed, and is `connected` now or not. As the device goes to sleep one still is for a
-    /// while, and may say so again.
+    /// while, and may say so again; and as the glasses' goes, a monitor's may be connected still.
     fn changed(self, connected: bool) -> Look {
         match self {
             Look::Sleeps(_) if connected => self,
+            Look::Sleeps(at) => Look::At(at),
             _ => Look::Now,
         }
     }
@@ -169,9 +171,14 @@ impl Screen {
 
     /// Closes the display shown or kept, if any, to be looked for afresh on its lease, as `why` says.
     fn afresh(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
+        self.lets_go(gpu, format_args!("{why}: set up afresh"))
+    }
+
+    /// Closes the display shown or kept, if any, which has it looked for on its lease, as `why` says.
+    fn lets_go(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
         *self = match mem::replace(self, Screen::None) {
             Screen::Shown { display, .. } | Screen::Away { display, .. } => {
-                eprintln!("Display {}: {why}: set up afresh", display.card);
+                eprintln!("Display {}: {why}", display.card);
                 let card = display.card.clone();
                 Screen::Waiting { card, lease: display.close(gpu)?, look: Look::Now }
             }
@@ -180,7 +187,7 @@ impl Screen {
         Ok(())
     }
 
-    /// Has a display waiting looked at only in `SLEEPS`, or once a connector is disconnected.
+    /// Has a display waiting looked at only in `SLEEPS`, or as [`Look::Sleeps`] says.
     fn sleeps(&mut self) {
         if let Screen::Waiting { look, .. } = self {
             *look = Look::Sleeps(Instant::now() + SLEEPS);
@@ -551,7 +558,7 @@ fn run(connection: OwnedFd) -> Result<()> {
                 // Somebody else may wake it.
                 Update::Event(Event::System(SystemEvent::Sleeping)) => {
                     views.forget();
-                    screen.afresh(&gpu, "the device goes to sleep")?;
+                    screen.lets_go(&gpu, "let go of, as the device goes to sleep")?;
                     screen.sleeps();
                 }
                 _ => {}
@@ -820,9 +827,11 @@ mod tests {
             screen.sleeps();
             assert!(screen.deadline().is_some_and(|at| (from + SLEEPS..=Instant::now() + SLEEPS).contains(&at)));
         }
-        // Its connector may still say that it is connected; but one that went may come back at once.
-        let sleeps = Look::Sleeps(Instant::now() + SLEEPS);
-        assert!(sleeps.changed(true) == sleeps && sleeps.changed(false) == Look::Now);
+        // Its connector may still say that it is connected; and as one goes another may be connected. But one that went
+        // may come back at once.
+        let at = Instant::now() + SLEEPS;
+        let (sleeps, went) = (Look::Sleeps(at), Look::Sleeps(at).changed(false));
+        assert!(sleeps.changed(true) == sleeps && went.due() == Some(at) && went.changed(true) == Look::Now);
         assert!([Look::At(Instant::now()), Look::OnChange].iter().all(|look| look.changed(true) == Look::Now));
         let mut none = Screen::None;
         none.sleeps();

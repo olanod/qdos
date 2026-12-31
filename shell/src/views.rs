@@ -765,7 +765,7 @@ impl Views {
     /// one's main menu if there is one. The next keys are for it, and none is for the view that the user typed in.
     fn opens_menu(&mut self, over: Option<f32>, inside: Option<Arc<Shared>>) {
         let Some(own) = &mut self.menu else { return };
-        own.menu.opens_over(over.is_some(), inside.is_some());
+        own.menu.opens_inside(inside.is_some());
         (own.over, own.inside) = (over, inside.map(|shared| (shared, Instant::now())));
         self.lost = false;
         self.stop_typing();
@@ -805,7 +805,7 @@ impl Views {
         own.inside.take_if(|_| !own.menu.is_open());
         // It has a place of its own after all if none came soon, or if the room that it is in goes or moves then.
         if own.inside.take_if(|(_, since)| room != Some(own.spot) && since.elapsed() >= TWICE).is_some() {
-            own.menu.opens_over(true, false);
+            own.menu.opens_inside(false);
         }
         let system = own.menu.system();
         for view in self.views.iter_mut().flatten() {

@@ -4333,6 +4333,7 @@ fn a_card_gets_louder_with_each_press() {
     two.views.hears(output(45));
     two.views.typed(0, Typed::Menu);
     shows_menu(&mut two, true);
+    settle(&mut two, wifi::Failure::NoRadio);
     two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
     for percent in [50, 55, 60] {
         two.keys(0, &[Key::Enter]);
@@ -4362,6 +4363,7 @@ fn a_password_that_shows_is_not_spoken() {
         has_radio(&two.views, false);
         two.views.typed(0, Typed::Menu);
         shows_menu(&mut two, true);
+        settle(&mut two, wifi::Failure::NotHeard);
         for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
             two.keys(0, keys);
             settle(&mut two, wifi::Failure::NotHeard);
