@@ -816,6 +816,8 @@ mod tests {
                     let at = on(border, out * lines * LINE);
                     assert_eq!(view.edge(at), is_on.then_some(way), "{n} {lines}");
                     assert_eq!(view.target(at), kept.focus().filter(|_| is_on), "{n} {lines}");
+                    let is_there = |[from, to]: Rect| (0..2).all(|n| from[n] <= at[n] && at[n] < to[n]);
+                    assert_eq!(level(&view).covers().any(is_there), is_on, "{n} {lines}");
                 }
                 assert_eq!(view.edge(on(border, -out * 1.6 * LINE)), None);
             }
@@ -826,7 +828,23 @@ mod tests {
         }
     }
 
-    /// What is beside a field that is typed in is still what a press there is on, in it too, as the × of a search is.
+    /// A line that stands less than a pixel before its end has no sign there: nothing more would show.
+    #[test]
+    fn a_line_all_but_at_its_end_has_no_sign_there() {
+        let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
+        let (layout, mut kept) = typing(view::column().child(field(&seeds).width_units(40.0)));
+        layout.draw(&mut kept);
+        let end = kept.typing.begins.past;
+        for (before, count) in [(0.0, 1), (0.5, 1), (5.0, 2)] {
+            kept.typing.begins.past = end - before;
+            // So that the caret is in sight.
+            typed(&layout, &mut kept, &[Key::Left; 3]);
+            assert_eq!(signs(&layout.draw(&mut kept)).len(), count, "{before}");
+        }
+    }
+
+    /// What is beside a field that is typed in is still what a press there is on, in it too, as the × of a search is;
+    /// but the sign is the field's, also where it stands over what is beside it.
     #[test]
     fn an_edge_leaves_what_is_beside_it() {
         let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
@@ -839,9 +857,9 @@ mod tests {
         let y = (top + bottom) / 2.0;
         assert_eq!((view.edge([left + 1.0, y]), view.target([left + 1.0, y])), (None, Some(clear.0)));
         assert_eq!((view.edge([right + 1.0, y]), view.edge([left - 1.0, y])), (None, Some(Way::Down)));
-        let [(_, [sign, _])] = signs(&view)[..] else { panic!("{:?}", signs(&view)) };
-        let is_clear = |quad: &Quad| quad.rect[1][0] < sign || quad.rect[0][0] > left;
-        assert!(glyphs(&view, Role::Text).iter().all(is_clear) && sign < left);
+        let [(_, [middle, _])] = signs(&view)[..] else { panic!("{:?}", signs(&view)) };
+        let is_clear = |quad: &Quad| quad.rect[1][0] < middle || quad.rect[0][0] > left;
+        assert!(glyphs(&view, Role::Text).iter().all(is_clear) && middle < left);
 
         let page = view::column().gap(0.0).child(field(&seeds).multiline()).child(view::button("Sow", ()));
         let (layout, mut kept) = typing(page);
@@ -850,6 +868,14 @@ mod tests {
         let [[left, top], _] = shown.unwrap();
         assert_eq!((view.edge([left + 9.0, top + 1.0]), view.target([left + 9.0, top + 1.0])), (None, Some(button)));
         assert_eq!(view.edge([left + 9.0, top - 1.0]), Some(Way::Down));
+        let [(_, [middle, border])] = signs(&view)[..] else { panic!("{:?}", signs(&view)) };
+        for (across, down, is_on) in [(0.0, 0.4, true), (1.4, 0.4, true), (1.6, 0.4, false), (0.0, 0.48, false)] {
+            let at = [middle + across * LINE, border + down * LINE];
+            let on = if is_on { (Some(Way::Down), kept.focus()) } else { (None, Some(button)) };
+            assert_eq!((view.edge(at), view.target(at)), on, "{across} {down}");
+        }
+        let place = |is: &dyn Fn(&Quad) -> bool| level(&view).ink.iter().rposition(is).unwrap();
+        assert!(place(&|quad| sign(quad).is_some()) > place(&|quad| quad.rect[0][1] > border), "over it");
     }
 
     /// Each press at an edge of one line has it go on by three quarters of what shows, either way.
@@ -895,8 +921,8 @@ mod tests {
         let y = (from[1] + to[1]) / 2.0;
         layout.caret_to(&layout.draw(&mut kept), &mut kept, [from[0], y]);
         let view = layout.draw(&mut kept);
-        // After them is that of the scroll's pill.
-        assert_eq!(signs(&view)[..2], [(2, [from[0], y]), (3, [to[0], y])]);
+        // Before them is that of the scroll's pill.
+        assert_eq!(signs(&view)[1..], [(2, [from[0], y]), (3, [to[0], y])]);
         let outside = [from[0] - 0.4 * LINE, to[0] + 0.4 * LINE];
         assert_eq!(outside.map(|x| view.edge([x, y])), [Some(Way::Up), Some(Way::Down)]);
     }
@@ -925,7 +951,9 @@ mod tests {
         let view = layout.draw(&mut kept);
         let level = level(&view);
         let sign = level.ink.iter().position(|quad| sign(quad).is_some()).unwrap();
-        assert!(level.raised.iter().any(|raised| raised.target == kept.focus() && raised.ink.contains(&sign)));
+        let field = level.raised.iter().find(|raised| raised.target == kept.focus()).unwrap();
+        let with = level.raised.iter().find(|raised| raised.ink.contains(&sign)).unwrap();
+        assert_eq!((with.rect, with.height, with.middle), (field.rect, field.height, field.middle));
     }
 
     /// Where a scroll cuts the field, its signs are clear of the pills of that.
@@ -944,6 +972,9 @@ mod tests {
         let [up, down] = [Way::Up, Way::Down].map(|way| pill(way).unwrap());
         let lit: Vec<_> = level(&view).ink.iter().filter(|quad| quad.color == Role::Chosen.color()).collect();
         assert!(!lit.is_empty() && lit.iter().all(|quad| up[1][1] <= quad.rect[0][1] && quad.rect[1][1] <= down[0][1]));
+        let [[left, _], [right, under]] = up;
+        let on = [under - 1.0, under + 1.0].map(|y| view.edge([(left + right) / 2.0, y]));
+        assert_eq!(on, [None, Some(Way::Up)]);
     }
 
     /// As a text gets shorter than its field it leaves no room empty: it shows as one does that was never longer.

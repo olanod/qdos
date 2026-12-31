@@ -158,15 +158,21 @@ struct Edge {
     /// Where a press has the text go on: from the text to half a line outside the field's border, or to what is
     /// beside the text in the field.
     strip: Rect,
+    /// Where its sign is on that, which nothing else there is over.
+    tab: Rect,
+    /// That sign, and what it stands out with, until all else is drawn: it is over what comes after the field too.
+    sign: Vec<Quad>,
+    out: Vec<Raised>,
 }
 
 impl Level {
     /// What is at a point, if anything is: a target, or nothing to press; and the edge of a field there, which gives
-    /// way to anything else to press.
+    /// way to anything else to press, but not where its sign is.
     fn on(&self, at: [f32; 2]) -> Option<(Option<Target>, Option<Way>)> {
         let hit = self.hits.iter().rfind(|(rect, _)| contains(rect, at)).map(|&(_, target)| target);
-        let edge = self.edges.iter().find(|edge| contains(&edge.strip, at));
-        match edge.filter(|edge| hit.flatten().is_none_or(|target| target == edge.target)) {
+        let gives_way = |edge: &Edge| hit.flatten().is_some_and(|target| target != edge.target);
+        let is_on = |edge: &&Edge| contains(if gives_way(edge) { &edge.tab } else { &edge.strip }, at);
+        match self.edges.iter().find(is_on) {
             Some(edge) => Some((Some(edge.target), Some(edge.way))),
             None => hit.map(|target| (target, None)),
         }
@@ -1037,6 +1043,12 @@ impl Drawing<'_> {
         }
         self.items(stand, 0..self.layout.items.len(), placed);
         let mut level = mem::take(&mut self.pen.level);
+        for Edge { sign, out, .. } in &mut level.edges {
+            let ink = level.ink.len()..level.ink.len() + sign.len();
+            level.ink.append(sign);
+            let with = |raised| Raised { solid: 0..0, ink: ink.clone(), shade: 0, target: None, ..raised };
+            level.raised.extend(out.drain(..).map(with));
+        }
         level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
         if stand.under {
@@ -1298,9 +1310,12 @@ impl Drawing<'_> {
             let tab = turned([[middle - half, on - TAB_OUT * line], [middle + half, on + TAB_OUT * line]]);
             // None, where the field is cut right at a line.
             if let Some(strip) = visible(intersect(turned([[left, start], [right, end]]), clip)) {
-                self.pen.level.edges.push(Edge { way, target, strip });
+                let drawn = self.pen.level.ink.len();
                 self.pen.clip = clip;
                 self.pen.tab(tab, icon, line, self.kept.looks_past() == Some(way))?;
+                let sign = self.pen.level.ink.split_off(drawn);
+                let out = self.pen.rising.iter().map(|rising| rising.raised.clone()).collect();
+                self.pen.level.edges.push(Edge { way, target, strip, tab: intersect(tab, strip), sign, out });
             }
         }
         Some(())
