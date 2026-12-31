@@ -819,6 +819,26 @@ mod tests {
         assert_eq!((kept.text(node, ""), layout.copied(&kept)), ("Sow peas", Some("peas")));
     }
 
+    /// The rest of a sentence said for a word may come after a key: all of it is in the place of that word then, with
+    /// its capital and its marks; and what they said in one go with that goes after it.
+    #[test]
+    fn what_is_said_for_a_word_fits_after_a_key_too() {
+        let text = "Sow peas now";
+        for heard in ["Broad", ""] {
+            let (layout, mut kept, node) = speaking(view::column().child(field(text)));
+            typed(&layout, &mut kept, &[&[Key::End][..], &[Key::Left; 4]].concat());
+            layout.mark(&mut kept);
+            kept.parted();
+            assert!(kept.hears(heard));
+            typed(&layout, &mut kept, &[Key::End]);
+            assert_eq!(kept.text(node, text), if heard.is_empty() { text } else { "Sow broad now" });
+            layout.said(&mut kept, "Broad beans.");
+            assert_eq!(kept.text(node, text), "Sow broad beans now");
+            layout.said(&mut kept, "Today.");
+            assert_eq!(kept.text(node, text), "Sow broad beans Today. now");
+        }
+    }
+
     /// A word that is selected while the rest of its sentence is still to come stays so, unless that has another there.
     #[test]
     fn a_word_of_a_sentence_still_to_come_stays_selected() {

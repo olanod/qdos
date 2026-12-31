@@ -76,6 +76,8 @@ pub(crate) struct Typing {
     /// Where what was said before the last key goes, while that is still to come.
     pub late: Option<Late>,
     pub at_once: Option<AtOnce>,
+    /// See [`Kept::knows_names`].
+    pub is_name: Option<IsName>,
     /// From where the text shows, as it was drawn last.
     pub begins: Begins,
 }
@@ -91,6 +93,10 @@ pub(crate) struct Begins {
     pub above: usize,
 }
 
+/// Whether a word has a capital wherever it stands, as a name does, in the language that the user speaks; none if that
+/// isn't known.
+type IsName = fn(&str) -> Option<bool>;
+
 /// The last text that went in at once, pasted or said: the field's text and the caret before it,
 /// and the text it made.
 pub(crate) struct AtOnce {
@@ -104,6 +110,8 @@ pub(crate) struct Late {
     /// The text before it, and the words that were put in there by then.
     before: String,
     put: String,
+    /// What they took the place of.
+    replaced: String,
     /// Whether the caller has yet to be told that a sentence ends there.
     parts: bool,
 }
@@ -330,12 +338,14 @@ impl Kept {
         if self.typing.late.is_some() {
             return Said::Whole;
         }
-        let (before, rest) = around(self.text(node, &field.value), self.typing.caret);
+        let text = self.text(node, &field.value);
+        let (before, rest) = around(text, self.typing.caret);
+        let replaced = text.get(marked(text, self.typing.caret)).unwrap_or_default().into();
         let (before, rest) = (before.to_owned(), rest.len());
         let said = self.puts(node, field, typed_in, &words);
         let text = self.text(node, &field.value);
         let put = text.get(before.len()..text.len().saturating_sub(rest)).unwrap_or_default().into();
-        self.typing.late = Some(Late { before, put, parts: true });
+        self.typing.late = Some(Late { before, put, replaced, parts: true });
         said
     }
 
@@ -348,7 +358,7 @@ impl Kept {
         }
         let text = self.text(node, &field.value).to_owned();
         if let Some(late) = &mut self.typing.late {
-            let put = mem::take(&mut late.put);
+            let (put, replaced) = (mem::take(&mut late.put), mem::take(&mut late.replaced));
             let rest = text.strip_prefix(&late.before).and_then(|text| text.strip_prefix(&put));
             if said.is_empty() || rest.is_none() && !put.is_empty() {
                 // What they saw stays.
@@ -356,8 +366,9 @@ impl Kept {
                 return Said::Whole;
             }
             if let Some(rest) = rest {
-                let (was, from) = ([&late.before, rest].concat(), Caret { after: rest.len(), ..Caret::default() });
-                let Spoken { text: made, whole, .. } = spoken(&was, from, said, "");
+                let was = [&late.before, &replaced, rest].concat();
+                let from = Caret { after: rest.len(), along: None, selected: replaced.len() };
+                let Spoken { text: made, whole, .. } = spoken(&was, from, said, "", self.typing.is_name);
                 late.before = made.strip_suffix(rest).unwrap_or(&made).into();
                 let mut caret = self.typing.caret;
                 let was_marked = text.get(marked(&text, caret));
@@ -378,11 +389,18 @@ impl Kept {
 
     /// Puts what was `said` at the caret in `field`, at once.
     fn puts(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
-        let Spoken { text, caret, whole, .. } = spoken(self.text(node, &field.value), self.typing.caret, said, "");
+        let (was, from) = (self.text(node, &field.value), self.typing.caret);
+        let Spoken { text, caret, whole, .. } = spoken(was, from, said, "", self.typing.is_name);
         if !said.is_empty() {
             self.typed_at_once(node, field, typed_in, text, caret);
         }
         if whole { Said::Whole } else { Said::Cut }
+    }
+
+    /// Takes it that `is_name` says which words have a capital wherever they stand, in the language that the user
+    /// speaks; without it that isn't known of any.
+    pub fn knows_names(&mut self, is_name: Option<IsName>) {
+        self.typing.is_name = is_name;
     }
 
     /// The last text that went in `field`, the node `node`, at once, if the field has what it made of
@@ -407,7 +425,7 @@ impl Kept {
         let (text, caret) = (self.text(node, &field.value), self.caret(node));
         match caret.zip(self.typing.heard.as_ref()).filter(|_| field.holds.takes_speech()) {
             Some((from, heard)) => {
-                let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT);
+                let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT, self.typing.is_name);
                 (text.into(), Some(caret), words)
             }
             None => (text.into(), caret, 0..0),
@@ -522,6 +540,54 @@ fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
     ([before, what, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
 }
 
+/// The marks that end a sentence, or a part of one.
+const MARKS: [char; 7] = ['.', ',', ';', ':', '!', '?', '…'];
+
+/// What was `said` in place of the second of these parts of a text, as it reads there: what hears writes each time a
+/// sentence of its own, with a capital and often a full stop. If there is anything else in the text, it has the marks
+/// that begin or end a sentence only if what it replaces had some, and a capital only if that had one. A name keeps its
+/// own; and in place of one, all has a capital that isn't known to be none.
+fn fitted<'a>([before, replaced, rest]: [&str; 3], said: &'a str, is_name: Option<IsName>) -> Cow<'a, str> {
+    if replaced.is_empty() || before.trim().is_empty() && rest.trim().is_empty() {
+        return said.into();
+    }
+    let opens = |c: char| "¿¡ ".contains(c);
+    let bare = if replaced.ends_with(MARKS) { said } else { said.trim_end().trim_end_matches(MARKS) };
+    let bare = if replaced.starts_with(opens) { bare } else { bare.trim_start_matches(opens) };
+    let is_name = is_name.and_then(|is_name| is_name(first_word(bare)));
+    let is_name = if has_own_capital(bare) { Some(true) } else { is_name };
+    let mut rest = bare.chars();
+    let Some(first) = rest.next().filter(|_| is_name != Some(true)) else { return bare.into() };
+    let begins = before.trim_end_matches(|c: char| " \"'“‘«([{¿¡".contains(c));
+    let has_capital = match replaced.chars().find(|c| c.is_alphabetic()) {
+        Some(c) if c.is_lowercase() => false,
+        _ if begins.is_empty() || begins.ends_with(['.', '!', '?', '…', '\n']) => true,
+        // An "I" is no name.
+        capital => capital.is_some() && !is_letter(first_word(replaced)) && is_name != Some(false),
+    };
+    let first = if has_capital { first.to_uppercase().collect() } else { first.to_lowercase().collect::<String>() };
+    [&first, rest.as_str()].concat().into()
+}
+
+/// The first word of `text`, without the marks around it.
+fn first_word(text: &str) -> &str {
+    text.split_whitespace().next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Whether `word` is one letter, or that and what is written after its apostrophe, as in "I'm".
+fn is_letter(word: &str) -> bool {
+    word.split(['\'', '’']).next().is_some_and(|word| word.chars().count() == 1)
+}
+
+/// Whether the first word of `text` shows by itself that it has a capital wherever it stands: it has another, as "U.S.",
+/// or the next has one, as in "New York"; but an "I" always has.
+fn has_own_capital(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let [first, next] = [words.next(), words.next()].map(Option::unwrap_or_default);
+    first.chars().skip(1).any(char::is_uppercase)
+        || next.starts_with(char::is_uppercase) && !is_letter(first_word(next))
+}
+
 /// A text with words said in it.
 #[derive(PartialEq)]
 struct Spoken {
@@ -534,9 +600,10 @@ struct Spoken {
 }
 
 /// `text` with the words `said` at the caret `from`, as many as there is room for and then `cut`, in
-/// place of what is selected, and a space between them and a word next to them.
-fn spoken(text: &str, from: Caret, said: &str, cut: &str) -> Spoken {
+/// place of what is selected, with its capital and its marks, and a space between them and a word next to them.
+fn spoken(text: &str, from: Caret, said: &str, cut: &str, is_name: Option<IsName>) -> Spoken {
     let (before, rest) = around(text, from);
+    let said = fitted([before, text.get(marked(text, from)).unwrap_or_default(), rest], said, is_name);
     // What the next word belongs to: a bracket, a quote, or as in "and/or" and "well-kept".
     let opens = |c: char| c.is_whitespace() || "([{¿¡\"'“‘«/-".contains(c);
     let space = |is: bool| if is { " " } else { "" };
@@ -700,8 +767,67 @@ mod tests {
             let (before, rest) = text.split_at(caret(&text, to.after));
             assert_eq!((format!("{before}|{rest}").as_str(), to.selected), (has, 0), "{key:?}");
         }
-        let said = spoken(text, from, "broad beans", CUT);
+        let said = spoken(text, from, "broad beans", CUT, None);
         assert_eq!((said.text.as_str(), said.words), ("Sow broad beans now", 4..15));
+    }
+
+    /// What hears writes sentences: what it hears for a word has the capital and the marks of that, but a name its own.
+    #[test]
+    fn what_is_said_fits_in_its_sentence() {
+        let is_name = |word: &str| match word {
+            "I" | "I'm" | "Monday" | "Friday" | "Peter's" => Some(true),
+            "Priya" | "priya" | "Lettuce" => None,
+            _ => Some(false),
+        };
+        for (text, said, fits) in [
+            ("Sow <peas> by the wall", "Beans.", "beans"),
+            ("Sow <peas> by the wall", "Broad beans?", "broad beans"),
+            ("Sow <peas> by the wall", "Lettuce.", "lettuce"),
+            ("Sow <peas>.", "Beans.", "beans"),
+            ("Sow <peas.>", "Beans.", "beans."),
+            ("Sow <peas>", "Beans.", "beans"),
+            ("<Peas> by the wall", "beans.", "Beans"),
+            ("<Peas> by the wall", "lettuce.", "Lettuce"),
+            ("<peas> by the wall", "Beans.", "beans"),
+            ("<Phones> are off", "iPhones.", "iPhones"),
+            ("Ask <rose> about it", "Monday.", "Monday"),
+            ("Ask <rose> about it", "Priya.", "priya"),
+            ("Ask <Peter> about it", "Priya.", "Priya"),
+            ("Ask <Peter> about it", "priya.", "Priya"),
+            ("Ask <Peter> about it", "Them.", "them"),
+            ("Take <this> spade", "Peter's.", "Peter's"),
+            ("in the <country> now", "U.S.", "U.S"),
+            ("in the <city> now", "New York.", "New York"),
+            ("First <he> sowed", "Then I.", "then I"),
+            ("First <he> sowed", "And I'm.", "and I'm"),
+            ("On <Monday> we sow", "Friday mornings.", "Friday mornings"),
+            ("Dry. <Monday> we sow", "Today.", "Today"),
+            ("<Monday> we sow", "Today.", "Today"),
+            ("Then <we> sow", "I'm.", "I'm"),
+            ("Then <I> sow", "We.", "we"),
+            ("Then <I> sow", "Lettuce.", "lettuce"),
+            ("Then <I'm> there", "Lettuce.", "lettuce"),
+            ("en la <casa> de Ana", "¿ Éramos?", "éramos"),
+            ("¿<Casa> o piso?", "Éramos.", "Éramos"),
+            ("at <5> now", "6.", "6"),
+            ("at <5> now", "Lettuce.", "lettuce"),
+            ("<peas>", "Beans.", "Beans."),
+            ("Sow | by the wall", "Beans.", "Beans."),
+        ] {
+            let (before, rest) = text.split_once(['<', '|']).unwrap();
+            let (replaced, rest) = rest.split_once('>').unwrap_or(("", rest));
+            assert_eq!(fitted([before, replaced, rest], said, Some(is_name)), fits, "{text} {said}");
+        }
+        // With no list, as in Spanish.
+        for (text, said, fits) in [
+            ("en la <casa> de Ana", "Mesa.", "mesa"),
+            ("en la <casa> de Ana", "Nueva York.", "Nueva York"),
+            ("con <Peter> hoy", "Priya.", "Priya"),
+        ] {
+            let (before, rest) = text.split_once('<').unwrap();
+            let (replaced, rest) = rest.split_once('>').unwrap();
+            assert_eq!(fitted([before, replaced, rest], said, None), fits, "{text} {said}");
+        }
     }
 
     /// ↑ and ↓ keep to where the caret was along the lines only until another key types or moves
@@ -737,18 +863,18 @@ mod tests {
         ] {
             let (before, rest) = text.split_once('|').unwrap();
             let from = Caret { after: rest.len(), ..Caret::default() };
-            let Spoken { text, caret: at, words, whole } = spoken(&[before, rest].concat(), from, said, CUT);
+            let Spoken { text, caret: at, words, whole } = spoken(&[before, rest].concat(), from, said, CUT, None);
             let marked = [&text[..words.start], "[", &text[words.clone()], "]", &text[words.end..]].concat();
             assert!(marked == shows && caret(&text, at.after) == words.end, "{said:?} in {before:.9?}");
             assert_eq!(whole, !shows.contains(CUT));
         }
         let all = Caret { selected: 5, ..Caret::default() };
         let peas = Spoken { text: "Peas".into(), caret: Caret::default(), words: 0..4, whole: true };
-        assert!(spoken("Beans", all, "Peas", "") == peas);
+        assert!(spoken("Beans", all, "Peas", "", None) == peas);
         let beans = Spoken { text: "Beans".into(), caret: all, words: 0..0, whole: true };
-        assert!(spoken("Beans", all, " \n", CUT) == beans);
+        assert!(spoken("Beans", all, " \n", CUT, None) == beans);
         let none = Spoken { text: full(3), caret: Caret::default(), words: 0..0, whole: false };
-        assert!(spoken(&full(3), Caret::default(), "beans", "") == none, "not a part of a word");
+        assert!(spoken(&full(3), Caret::default(), "beans", "", None) == none, "not a part of a word");
     }
 
     /// The caret is at a character, wherever the app's text puts it, and nothing is typed

@@ -20,6 +20,17 @@ pub fn rests(start: &str) -> impl Iterator<Item = &'static str> {
     words.filter_map(|word| word.get(start.len()..)).filter(|rest| !rest.is_empty())
 }
 
+/// Whether an English `word` has a capital in the middle of a sentence too, as a name does; none if the list doesn't
+/// have it. After an apostrophe it may have what the list hasn't.
+pub fn is_name(word: &str) -> Option<bool> {
+    let stem = word.split(['\'', '’']).next().unwrap_or_default();
+    let has = |word: &str| WORDS.lines().any(|known| known == word);
+    if stem == "I" || has(stem) {
+        return Some(stem.starts_with(char::is_uppercase));
+    }
+    (stem.len() == 1 || [word, stem].iter().any(|word| has(&word.to_lowercase()))).then_some(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,6 +46,17 @@ mod tests {
         assert!(["abdom", "ki", "luck", "youth"].iter().all(|start| rests(start).next().is_some()));
         let ends = ["", "the ", "it's", "two-ta", "'ta", "a1", "né"].map(last);
         assert_eq!(ends, ["", "", "it's", "ta", "ta", "a1", "né"]);
+    }
+
+    #[test]
+    fn names_have_a_capital() {
+        for (word, is) in [
+            ("I I'm I’ll Monday Peter Peter's English", Some(true)),
+            ("A Beans The It's Don't He’d Wall's beans", Some(false)),
+            ("Priya Priya's Lettuce lettuce monday", None),
+        ] {
+            assert!(word.split(' ').all(|word| is_name(word) == is), "{word}");
+        }
     }
 
     #[test]
