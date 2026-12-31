@@ -157,7 +157,13 @@ presses.
   one typed. A password, and the system's menu, have digits there instead. It learns nothing from what is typed, and
   never logs it.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
-  password too, and a character on by the arrows. The press that opens a field puts it at the end.
+  password too, and a character on by the arrows. The press that opens a field puts it at the end. A text longer
+  than its field stays where it is meanwhile. A tab on the field's border shows where it goes on, and a press anywhere
+  along that edge goes on to there.
+- **A word** is marked by two quick presses on it, and so is all of a password. What is typed or said next takes its
+  place, and Delete takes it out. A press elsewhere only puts the caret there. What is said for it is written with a
+  capital or a full stop only if it had one, but a name that the shell knows keeps its own. Undo brings
+  the word back.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 
@@ -312,7 +318,8 @@ From power to the picture there are four steps, here on the A7Z:
    partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`. On the A7Z it
-   first sets the card's clock to the 25 MHz that U-Boot means it to have.
+   first sets the card's clock to what U-Boot means it to have: 50 MHz if the card has high speed, else 25.
+   Not every card can be read like that, so if the slot fails, it is tried once more at U-Boot's own clock.
    To have less to read from the card, which is slow, the initrd is compressed, its kernel modules
    come without debug information, and on the A7Z the kernel is compressed too. If a slot doesn't
    load, the script tries the other, and if neither does, it resets.
@@ -453,7 +460,7 @@ library, as that would run `getent`, which no image has.
 
 **The clock** starts at the date of the commit that the image was built from, or at what the board's own
 clock says, if that is later. Once there is a network the system asks `time.cloudflare.com`, and again
-every day. The apps are told the first time, for what needs the right time, such as a certificate's
+whenever a network is joined, as after a sleep, and every day. The apps are told the first time, for what needs the right time, such as a certificate's
 check. That may never come, so no app should wait for it for ever. An answer from before the image's
 date is refused, but any later one is believed: who controls the network can set the clock ahead, and it
 stays so, also through a restart, until an honest answer. The apps aren't told of later corrections,

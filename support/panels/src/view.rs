@@ -33,14 +33,15 @@ use std::{collections::BTreeMap, mem, ops::Range};
 use s4_protocol::{NodeId, PictureRef};
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Swipe, Target, Way, Weight, glyph, height,
+    CUT, Color, Icon, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Swipe, Target, Way, Weight, glyph,
+    height,
     kinds::{IN_HAND, OVER},
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Picture, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads,
     role::dimmed,
-    typing::{self, Caret},
+    typing::{self, Begins, Caret},
 };
 
 pub use raised::Raised;
@@ -77,13 +78,22 @@ const TOO_ROUND: f32 = 16.0;
 /// it, with the focus's ring outside the frame and a gap inside.
 pub(crate) const FRAME: f32 = 3.0 * BORDER;
 pub(crate) const FRAMED: f32 = RING + RING_GAP + FRAME + RING_GAP;
-/// How wide a field's caret is, in pixels, and how far along the field it is, of its width,
-/// while there is more text after it than shows; the role of a placeholder; and what shows for
-/// a character of a password.
+/// How wide a field's caret is, in pixels, and how far along the field it is, of its width, once it went
+/// out of sight and there is more text after it than shows; how far a press at an edge has the field's one line
+/// go on, of that width; the role of a placeholder; and what shows for a character of a password.
 const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
+const GOES_ON: f32 = 0.75;
 const PLACEHOLDER: Role = Role::Muted;
 const DOT: &str = "•";
+/// The tab on an edge that a field's text goes on past, in lines: how long it is where there are many lines and where
+/// there is one, how far it stands out to either side of the border, and how large its icon is; and how far outside the
+/// border a press is on that edge.
+const TAB: f32 = 3.0;
+const TAB_ACROSS: f32 = 1.5;
+const TAB_OUT: f32 = 0.44;
+const TAB_ICON: f32 = 0.75;
+const EDGE_OUT: f32 = 0.5;
 /// The role of the words heard so far, and how far under the top of its line what underlines them
 /// is, in ems, and how high, in pixels.
 const HEARD: Role = Role::Muted;
@@ -135,12 +145,39 @@ pub struct Level {
     scrolls: Vec<(Rect, NodeId, Option<[bool; 2]>)>,
     /// Where nodes show that are told of swipes, and of which, each after those it is in.
     swipes: Vec<(Rect, NodeId, Vec<Swipe>)>,
+    /// The edges that the text goes on past of the field that the user is typing in.
+    edges: Vec<Edge>,
+}
+
+/// An edge of a field that its text goes on past.
+#[derive(Clone, Debug)]
+struct Edge {
+    way: Way,
+    /// The field.
+    target: Target,
+    /// Where a press has the text go on: from the text to half a line outside the field's border, or to what is
+    /// beside the text in the field.
+    strip: Rect,
+    /// Where its sign is on that, which nothing else there is over.
+    tab: Rect,
 }
 
 impl Level {
+    /// What is at a point, if anything is: a target, or nothing to press; and the edge of a field there, which gives
+    /// way to anything else to press, but not where its sign is.
+    fn on(&self, at: [f32; 2]) -> Option<(Option<Target>, Option<Way>)> {
+        let hit = self.hits.iter().rfind(|(rect, _)| contains(rect, at)).map(|&(_, target)| target);
+        let gives_way = |edge: &Edge| hit.flatten().is_some_and(|target| target != edge.target);
+        let is_on = |edge: &&Edge| contains(if gives_way(edge) { &edge.tab } else { &edge.strip }, at);
+        match self.edges.iter().find(is_on) {
+            Some(edge) => Some((Some(edge.target), Some(edge.way))),
+            None => hit.map(|target| (target, None)),
+        }
+    }
+
     /// Where the look comes on something, in no matter which order: on what it could press, or on a surface.
     pub fn covers(&self) -> impl Iterator<Item = Rect> {
-        self.hits.iter().map(|&(rect, _)| rect)
+        self.hits.iter().map(|&(rect, _)| rect).chain(self.edges.iter().map(|edge| edge.strip))
     }
 
     /// Where its scrolls across show, and whether each has more to its left and to its right.
@@ -204,6 +241,7 @@ pub struct View {
     pages: Vec<Target>,
     caret: Option<Rect>,
     lines: Vec<Line>,
+    sight: Option<Rect>,
     cut: bool,
     /// Whether the button that opens the app's main menu shows, and where the place for the shell's own does
     /// (`kinds/system.rs`).
@@ -238,8 +276,19 @@ impl View {
 
     /// The target that shows where the user looks `at` the panel, if any, on whichever level.
     pub fn target(&self, at: [f32; 2]) -> Option<Target> {
-        let hit = self.levels.iter().rev().find_map(|level| level.hits.iter().rfind(|(rect, _)| contains(rect, at)));
-        hit.and_then(|&(_, target)| target)
+        self.levels.iter().rev().find_map(|level| level.on(at))?.0
+    }
+
+    /// Which way a press there has the text go on of the field that the user is typing in, if it does.
+    pub fn edge(&self, at: [f32; 2]) -> Option<Way> {
+        self.levels.iter().rev().find_map(|level| level.on(at))?.1
+    }
+
+    /// How far a press there has the field's one line go on, in pixels, to the left if negative.
+    pub(crate) fn goes_on(&self, at: [f32; 2]) -> Option<f32> {
+        let [[left, _], [right, _]] = self.sight.filter(|[[left, _], _]| left.is_finite())?;
+        let by = GOES_ON * (right - left);
+        self.edge(at).map(|way| if way == Way::Up { -by } else { by })
     }
 
     /// Whether the open `popover`, or what is over that, is `at` this point of the panel.
@@ -298,9 +347,21 @@ impl View {
     pub(crate) fn place(&self, field: &Field, text: &str, [x, y]: [f32; 2]) -> Option<usize> {
         let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
         let line = self.lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
-        let along = (x - line.rect[0][0] + line.past) / field.size;
+        // Past an edge it is one that is out of sight, though part of its character shows.
+        let further = match self.sight {
+            Some([[left, _], _]) if x < left => -field.size / 2.0,
+            Some([_, [right, _]]) if x >= right => field.size / 2.0,
+            _ => 0.0,
+        };
+        let along = (x + further - line.rect[0][0] + line.past) / field.size;
         let wide = |c| if field.holds == Holds::Secret { measure(DOT) } else { glyph(c).advance };
         Some(lines::nearest(text, &line.text, along, wide))
+    }
+
+    /// Whether this point of the panel is past an edge that the text of the field that the user is typing in goes on
+    /// over, if it is longer: above or below its lines, or at an end of its one line.
+    pub fn is_past(&self, at: [f32; 2]) -> bool {
+        self.sight.is_some_and(|sight| !contains(&sight, at))
     }
 
     /// Whether anything was left out: a text cut, an item starved in the layout, what was past
@@ -311,7 +372,8 @@ impl View {
     }
 }
 
-/// A line drawn of the field that the user is typing in.
+/// A line of the field that the user is typing in: one drawn, or the next over those or under them, which a press
+/// past the edge is on.
 #[derive(Debug)]
 struct Line {
     rect: Rect,
@@ -339,6 +401,15 @@ struct Pen {
     /// The line drawn that the caret is on, and all those of its field.
     caret: Option<Rect>,
     lines: Vec<Line>,
+    /// What is not past an edge of that field's text ([`View::is_past`]).
+    sight: Option<Rect>,
+    /// Whether there is more of that before what shows, and after it.
+    more: [bool; 2],
+    /// The sign of each edge of the level, and what it stands out with, until all else is drawn: it is over what comes
+    /// after the field too.
+    signs: Vec<(Vec<Quad>, Vec<Raised>)>,
+    /// From where the text of that field shows.
+    begins: Begins,
     /// What stands out of the level and is not all drawn yet, each in those before it.
     rising: Vec<Rising>,
     left: Left,
@@ -394,8 +465,9 @@ impl Pen {
     }
 
     /// Draws `text`, that of `field`, in `rect`, with the words `heard` in it so far, and the `caret`,
-    /// if it is there. A line is moved left as far as shows the caret, and what is after it; with no
-    /// caret it shows from its start, cut.
+    /// if it is there. A line is moved left as it was before while that has the caret in sight, for a press to have
+    /// it where it was made; and else as far as shows the caret, and what is after it. With no caret it shows from
+    /// its start, cut.
     fn field(
         &mut self,
         field: &Field,
@@ -411,12 +483,14 @@ impl Pen {
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
         let at = caret.map(|caret| typing::caret(text, caret.after));
-        let marks = Marks { selected: caret.is_some_and(|caret| caret.selected && !text.is_empty()), heard };
+        let marks = Marks { selected: caret.map_or(0..0, |caret| typing::marked(text, caret)), heard };
         if holds == Holds::Lines {
             return self.field_lines(shown, field.width, (size, role), at, marks, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
+        let shows_at = |at| masked(text.get(..at).unwrap_or(text)).len();
+        let marks = Marks { selected: shows_at(marks.selected.start)..shows_at(marks.selected.end), ..marks };
         let at = at.map(|at| measure(&masked(text.get(..at).unwrap_or_default())) * size);
         let shown = masked(shown);
         let shown = match Weight::Regular.cut(&shown, field.width) {
@@ -425,15 +499,27 @@ impl Pen {
         };
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
-        let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
+        let past = at.map_or(0.0, |at| {
+            let was = self.begins.past.clamp(0.0, beyond);
+            let is_in_sight = was <= at && at + CARET <= was + width + ROUNDING;
+            if is_in_sight { was } else { (at - CARET_AT * width).clamp(0.0, beyond) }
+        });
+        if at.is_some() {
+            self.begins.past = past;
+        }
         self.lines.extend(at.map(|_| Line { rect, past, text: 0..text.len() }));
+        let is_longer = at.is_some() && beyond > 0.0;
+        self.sight = is_longer.then_some([[rect[0][0], f32::NEG_INFINITY], [rect[1][0], f32::INFINITY]]).or(self.sight);
+        if at.is_some() {
+            self.more = [past > 0.0, past + ROUNDING < beyond];
+        }
         self.line(&shown, (size, role), past, at, marks, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`; with the
-    /// `marks` on them.
+    /// byte `at`, on as many as show whole of `rect`: from the same as before if the one with it is
+    /// among those, or else those around it; with the `marks` on them.
     fn field_lines(
         &mut self,
         text: &str,
@@ -449,19 +535,35 @@ impl Pen {
         let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
         let lines: Vec<_> = lines::of(text, width).collect();
         let caret_on = at.map(|at| lines::on(&lines, at));
-        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
+        let last = lines.len().saturating_sub(fit);
+        let first = caret_on.map_or(0, |on| {
+            let was = lines::on(&lines, self.begins.line).min(last);
+            if (was..was + fit).contains(&on) { was } else { on.saturating_sub(fit / 2).min(last) }
+        });
+        let place = |nth: usize| {
+            let y = top + (above as f32 + nth as f32 - first as f32) * high;
+            [[left, y], [right, y + high]]
+        };
+        if at.is_some() {
+            (self.begins.line, self.begins.above) = (lines.get(first).map_or(0, |line| line.start), above);
+            let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
+            self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
+            let [[_, top], _] = place(first);
+            self.more = [first > 0, first < last];
+            self.sight = (last > 0).then_some([[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]]);
+        }
         for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
-            let y = top + (above + nth - first) as f32 * high;
-            let [from, to] = [marks.heard.start, marks.heard.end].map(|at| at.saturating_sub(line.start));
-            let marks = Marks { heard: from..to, ..marks };
+            let on_line = |Range { start, end }: &Range<usize>| {
+                let [start, end] = [start, end].map(|at| at.clamp(&line.start, &line.end) - line.start);
+                start..end
+            };
+            let marks = Marks { selected: on_line(&marks.selected), heard: on_line(&marks.heard) };
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| Weight::Regular.cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line.clone())).unwrap_or_default();
-            let rect = [[left, y], [right, y + high]];
-            self.lines.extend(at.map(|_| Line { rect, past: 0.0, text: line }));
-            self.line(shown, look, 0.0, before, marks, rect)?;
+            self.line(shown, look, 0.0, before, marks, place(nth))?;
         }
         Some(())
     }
@@ -479,9 +581,10 @@ impl Pen {
         rect: Rect,
     ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
-        if marks.selected {
-            let end = left - past + measure(text) * size;
-            self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
+        if !marks.selected.is_empty() {
+            let along = |at| left - past + measure(text.get(..at).unwrap_or(text)) * size;
+            let [from, to] = [marks.selected.start, marks.selected.end].map(|at| along(at).clamp(left, right));
+            self.solid([[from, top], [to, bottom]], self.color(Role::Chosen))?;
         }
         let (mut pen, mut underlined, before) = (left - past, None, self.level.ink.len());
         let under = top + UNDER * size;
@@ -514,6 +617,20 @@ impl Pen {
         };
         let from = left - past + at - back;
         self.solid([[from, top], [from + CARET, bottom]], self.color(Role::Focus))
+    }
+
+    /// Draws the sign of an edge at `rect`, with its icon, for lines so high: lit while the user looks at that edge, as
+    /// the page is flat under the keys and so nothing in it could come nearer. None once the view is full.
+    fn tab(&mut self, rect: Rect, icon: Icon, line: f32, is_lit: bool) -> Option<()> {
+        let (fill, border) = if is_lit { (Role::Chosen, Role::Focus) } else { (Role::Raised, Role::Muted) };
+        let [[left, top], [right, bottom]] = rect;
+        let surface = Surface { fill: Some(fill), border: Some(border), radius: line, ..Surface::default() };
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        self.all_ink = true;
+        let drawn = self.surface(rect, &surface, fill, false);
+        self.all_ink = false;
+        drawn?;
+        self.mark(Quad::new(inset([middle; 2], -TAB_ICON * line / 2.0), icon.uv(), self.color(Role::Text)))
     }
 
     /// Draws `surface` at `rect`: its coats, each over the last and as far within it
@@ -750,10 +867,10 @@ struct Inside {
     plated: bool,
 }
 
-/// What is drawn on a text that is typed in: brighter behind all of it if it is `selected`, and the
-/// words `heard` so far, by their bytes in it, quieter and underlined.
+/// What is drawn on a text that is typed in, by the bytes in it: brighter behind what is `selected`, and the
+/// words `heard` so far quieter and underlined.
 struct Marks {
-    selected: bool,
+    selected: Range<usize>,
     heard: Range<usize>,
 }
 
@@ -775,12 +892,13 @@ struct Before {
     pictures: usize,
     rising: usize,
     hits: usize,
+    edges: usize,
     targets: usize,
 }
 
 impl Before {
     fn now(pen: &Pen, view: &View) -> Before {
-        let Level { solid, ink, moving, raised, pictures, hits, .. } = &pen.level;
+        let Level { solid, ink, moving, raised, pictures, hits, edges, .. } = &pen.level;
         Before {
             solid: solid.len(),
             ink: ink.len(),
@@ -789,6 +907,7 @@ impl Before {
             pictures: pictures.len(),
             rising: pen.rising.len(),
             hits: hits.len(),
+            edges: edges.len(),
             targets: view.targets.len(),
         }
     }
@@ -802,6 +921,8 @@ impl Before {
         pen.level.pictures.truncate(self.pictures);
         pen.rising.truncate(self.rising);
         pen.level.hits.truncate(self.hits);
+        pen.level.edges.truncate(self.edges);
+        pen.signs.truncate(self.edges);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
     }
 }
@@ -841,6 +962,10 @@ impl Layout {
                 bare: false,
                 caret: None,
                 lines: Vec::new(),
+                sight: None,
+                more: [false; 2],
+                signs: Vec::new(),
+                begins: kept.typing.begins,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
@@ -862,8 +987,9 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
-        (drawing.view.caret, drawing.view.lines) = (drawing.pen.caret, drawing.pen.lines);
-        drawing.view
+        let (Pen { caret, lines, sight, begins, .. }, view) = (drawing.pen, drawing.view);
+        kept.typing.begins = begins;
+        View { caret, lines, sight, ..view }
     }
 
     /// The surface that all is on, and what that is filled with: the ground of what is on it, which one
@@ -919,6 +1045,11 @@ impl Drawing<'_> {
         }
         self.items(stand, 0..self.layout.items.len(), placed);
         let mut level = mem::take(&mut self.pen.level);
+        for (sign, out) in self.pen.signs.drain(..) {
+            let ink = level.ink.len()..level.ink.len() + sign.len();
+            level.ink.extend(sign);
+            level.raised.extend(out.into_iter().map(|on| Raised { solid: 0..0, ink: ink.clone(), shade: 0, ..on }));
+        }
         level.rounds = rounds::rounds(&level);
         self.pen.inked.clear();
         if stand.under {
@@ -1071,7 +1202,7 @@ impl Drawing<'_> {
                 };
                 if self.full {
                     self.view.cut = true;
-                } else if draw().is_some() {
+                } else if draw().is_some() && self.edges(stand, i, item, within).is_some() {
                     shown = visible(intersect(rect, within.seen));
                 } else {
                     (self.full, self.view.cut) = (true, true);
@@ -1139,6 +1270,58 @@ impl Drawing<'_> {
             }
         }
         self.close(stand, &mut open, part.end);
+    }
+
+    /// Adds the edges that the text goes on past in the `item` at `at`, if that is the field that the user is typing
+    /// in, and draws their signs. None once the view is full.
+    fn edges(&mut self, stand: Stand, at: usize, item: &Item, within: Inside) -> Option<()> {
+        let (layout, more) = (self.layout, mem::take(&mut self.pen.more));
+        let over = item.parent.and_then(|parent| layout.items.get(parent));
+        let (What::Field(field), Some(over), Some(target), Some(sight)) =
+            (&item.what, over, within.target, self.pen.sight.filter(|_| stand.answers()))
+        else {
+            return Some(());
+        };
+        let around = self.around(over);
+        // Clear of the pills of the scrolls that it is in, but past the sides of those; and on the panel itself as far
+        // as its own surface goes.
+        let ([[_, top], [_, bottom]], [from, to]) = (around.seen, layout.panel);
+        let out = |at: f32, edge: f32| if at == edge { MARGIN } else { 0.0 };
+        let [[left, _], [right, _]] = inset(around.seen, -MARGIN);
+        let clip = [[left, top - out(top, from[1])], [right, bottom + out(bottom, to[1])]];
+        let is_across = field.holds != Holds::Lines;
+        // Of one line, all is turned over: from the left to the right is down.
+        let turned = |rect: Rect| if is_across { rect.map(|[x, y]| [y, x]) } else { rect };
+        let shows = intersect(shifted(over.rect, around.gone), clip);
+        let ([[left, top], [right, bottom]], [[_, from], [_, to]]) = (turned(shows), turned(sight));
+        // What is beside the text in the field, as a × is, stays free.
+        let beside = layout.items.get(at + 1).filter(|_| at + 1 < over.end);
+        let beside = beside.map(|next| turned(shifted(next.rect, within.gone))[0][1]);
+        let line = LINE_HEIGHT * field.size;
+        let (out, long) = (EDGE_OUT * line, if is_across { TAB_ACROSS } else { TAB });
+        let last = beside.map_or([bottom, bottom + out], |next| [(to + next) / 2.0, next]);
+        let icons = if is_across {
+            [Icon::ChevronLeft, Icon::ChevronRight]
+        } else {
+            [Icon::ChevronUp, Icon::ChevronDown]
+        };
+        let ends = [(Way::Up, top, [top - out, from]), (Way::Down, last[0], [to, last[1]])];
+        let (middle, half) = ((left + right) / 2.0, (long * line).min(right - left) / 2.0);
+        for (((way, on, [start, end]), icon), _) in ends.into_iter().zip(icons).zip(more).filter(|&(_, more)| more) {
+            let tab = turned([[middle - half, on - TAB_OUT * line], [middle + half, on + TAB_OUT * line]]);
+            // None, where the field is cut right at a line.
+            if let Some(strip) = visible(intersect(turned([[left, start], [right, end]]), clip)) {
+                let drawn = self.pen.level.ink.len();
+                self.pen.clip = clip;
+                self.pen.tab(tab, icon, line, self.kept.looks_past() == Some(way))?;
+                let sign = self.pen.level.ink.split_off(drawn);
+                // The innermost first, as all that stands out is.
+                let out = self.pen.rising.iter().rev().map(|rising| rising.raised.clone()).collect();
+                self.pen.level.edges.push(Edge { way, target, strip, tab: intersect(tab, strip) });
+                self.pen.signs.push((sign, out));
+            }
+        }
+        Some(())
     }
 
     /// How `item` is drawn if it is a line that has moved: where it is now.

@@ -96,12 +96,74 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn the_board_command_runs_once() {
     let (mut chain, _) = Chain::boot("the_board_command_runs_once", |disk, parts| {
-        set_board_command(disk, parts, "echo Before the kernel");
+        set_board_command(disk, parts, "qd_before_booti", "echo Before the kernel");
         break_kernel_b(disk, parts);
         arm_b(disk, parts)
     });
     chain.run(&[&[B_REFUSED, SLOT_A].concat()], &["boot", "state1", "state2", "slot-b"]);
     assert_eq!(chain.vm.log().matches("Before the kernel").count(), 1);
+}
+
+/// A slot that can't be read after the board's command for a faster read is tried once more without
+/// it, still as the trial it is, before the other. Here the command names a disk that isn't there.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_slot_that_a_faster_read_fails_is_tried_again() {
+    fails_at_first("a_slot_that_a_faster_read_fails_is_tried_again", "qd_dev", "virtio 9", "virtio 0");
+}
+
+/// So is one of which only the command line can't be read: the kernel isn't started without it. Here
+/// the command names an address outside the memory, which only this file is loaded to.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_slot_without_its_command_line_is_tried_again() {
+    let test = "a_slot_without_its_command_line_is_tried_again";
+    let chain = fails_at_first(test, "qd_buf", "0", "${kernel_addr_r}");
+    let args = chain.booting(1, "B").expect("B wasn't started");
+    assert!(args.iter().any(|arg| arg.starts_with("console=")), "B started without its command line: {args:?}");
+}
+
+/// Boots a trial of B with an `after_dev` that sets the script's `variable` to `wrong`. The script's
+/// `dev` sets it `right` again, as on a card it sets the clock back: `${devtype} dev ${devnum}` is then
+/// `run right dev 0`, and `run` runs the variables it is given, `right` first. Requires that B fails
+/// once, then starts, as the trial.
+fn fails_at_first(test: &str, variable: &str, wrong: &str, right: &str) -> Chain {
+    let (mut chain, _) = Chain::boot(test, |disk, parts| {
+        let command = format!("setenv right setenv {variable} {right}; setenv {variable} {wrong}; setenv devtype run right");
+        set_board_command(disk, parts, "qd_after_dev", &command);
+        arm_b(disk, parts)
+    });
+    chain.run(&[&[&["QD: trial of B consumed", "QD: slot B failed"], SLOT_B].concat()], &["boot", "state1", "state2"]);
+    assert_eq!(chain.vm.log().matches("QD: trying slot").count(), 2);
+    chain.assert_trials(&[(1, "B", Some(true))]);
+    chain
+}
+
+/// The A7Z's `after_dev` gives its card the clock for high speed only if U-Boot left the clock's
+/// register as it does for a card that has it. Here a word of memory is that register, and the
+/// script is only this test of the command.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn the_a7z_card_gets_the_clock_it_can_take() {
+    let board = fs::read_to_string(common::root().join("boards/a7z.toml")).unwrap();
+    let command = board.lines().find_map(|line| line.strip_prefix("after_dev = ")).expect("no `after_dev`");
+    let command = command.replace("0x2002d00", "0x48000000");
+    let script = format!(
+        "setenv qd_after_dev {command}\n\
+         for was in 81000007 8100000f 0; do\n\
+         mw 0x48000000 ${{was}}; run qd_after_dev; echo \"QD: was ${{was}}\"; md.l 0x48000000 1\n\
+         done\n\
+         echo \"QD: tried\"\n#"
+    );
+    let (mut chain, ()) = Chain::boot("the_a7z_card_gets_the_clock_it_can_take", |disk, parts| {
+        change_script(disk, parts, |old| old.copy_from_slice(format!("{script:0$}", old.len()).as_bytes()));
+    });
+    chain.vm.wait_until(BOOT_TIMEOUT, |log| log.contains("QD: tried"));
+    let log = chain.vm.log();
+    for (was, set) in [("81000007", "81000003"), ("8100000f", "81000007"), ("0", "81000007")] {
+        let after = log.lines().skip_while(|line| !line.ends_with(&format!("QD: was {was}"))).nth(1);
+        assert!(after.is_some_and(|line| line.starts_with(&format!("48000000: {set}"))), "{was}: {after:?} in\n{log}");
+    }
 }
 
 /// A bundle of a bootable image is applied to slot B over zeros, as the updater will,
@@ -742,26 +804,36 @@ fn break_kernel_b(disk: &File, parts: &Partitions) {
     disk.write_all_at(b"QDOS", found[0] + 56).unwrap();
 }
 
-/// Makes `command` the script's `before_booti`, which this board has none of. The command
-/// needs the slot's own device tree, which this board has none of either, so U-Boot's own
-/// passes for it. Both lines go over a comment of the script, whose two checksums are then
-/// written anew.
-fn set_board_command(disk: &File, parts: &Partitions, command: &str) {
+/// Has `change` rewrite the script in the partition `boot`, whose two checksums are then made anew.
+fn change_script(disk: &File, parts: &Partitions, change: impl FnOnce(&mut [u8])) {
     let boot = parts.get("boot");
     let mut bytes = read(disk, boot.clone());
     let scr = bytes.chunks(512).position(|sector| sector.starts_with(&[0x27, 0x05, 0x19, 0x56]));
     let scr = &mut bytes[scr.expect("no boot.scr") * 512..];
-    let end = 64 + u32::from_be_bytes(scr[12..16].try_into().unwrap()) as usize;
-    let old = "setenv qd_before_booti\n# qdOS A/B boot (docs/how-it-works.md, \"Boot\"). qdboot wraps it as /boot.scr.";
-    let new = format!("setenv qd_before_booti \"{command}\"\nsetenv fdt_addr_r ${{fdtcontroladdr}}\n#");
-    let at = scr[..end].windows(old.len()).position(|w| w == old.as_bytes()).expect("the script has changed");
-    scr[at..at + old.len()].copy_from_slice(format!("{new:0$}", old.len()).as_bytes());
+    let size = |scr: &[u8], at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap()) as usize;
+    // After the header come the script's length and a zero.
+    let (end, script) = (64 + size(scr, 12), 72 + size(scr, 64));
+    change(&mut scr[72..script]);
     let data = crc32fast::hash(&scr[64..end]);
     scr[24..28].copy_from_slice(&data.to_be_bytes());
     scr[4..8].fill(0);
     let header = crc32fast::hash(&scr[..64]);
     scr[4..8].copy_from_slice(&header.to_be_bytes());
     disk.write_all_at(&bytes, boot.start).unwrap();
+}
+
+/// Makes `command` the script's command `name`, which this board has none of. A `qd_before_booti`
+/// needs the slot's own device tree, which this board has none of either, so U-Boot's own passes
+/// for it. The script's comments go, to make room.
+fn set_board_command(disk: &File, parts: &Partitions, name: &str, command: &str) {
+    change_script(disk, parts, |script| {
+        let old = std::str::from_utf8(script).unwrap();
+        let code: String = old.split_inclusive('\n').filter(|line| !line.trim_start().starts_with('#')).collect();
+        let (unset, set) = (format!("setenv {name}\n"), format!("setenv {name} \"{command}\"\nsetenv fdt_addr_r ${{fdtcontroladdr}}\n"));
+        assert!(code.contains(&unset), "the script has changed");
+        let new = format!("{:1$}", code.replacen(&unset, &set, 1), script.len());
+        script.copy_from_slice(new.as_bytes());
+    });
 }
 
 /// Puts `word` into slot B's command line, over a word at least as long, padded with

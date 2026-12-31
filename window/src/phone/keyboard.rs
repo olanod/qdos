@@ -23,7 +23,12 @@ use jni::{
 };
 use panels::{Holds, Key, Written};
 use qdos_shell::views::Typed;
-use winit::{event_loop::ActiveEventLoop, platform::android::ActiveEventLoopExtAndroid};
+use winit::{
+    event::KeyEvent as Event,
+    event_loop::ActiveEventLoop,
+    keyboard::{Key as Pressed, ModifiersState, NamedKey},
+    platform::android::ActiveEventLoopExtAndroid,
+};
 
 use super::{Activity, AndroidApp, Context, Size, Token, View, call, insets, knows_kinds, measured};
 use crate::{
@@ -48,14 +53,14 @@ jni::bind_java_type! {
         fn set_text(text: JCharSequence),
         fn get_selection_start() -> jint,
         fn get_selection_end() -> jint,
-        fn set_selection(at: jint),
-        fn select_all(),
+        fn set_selection(from: jint, to: jint),
         fn set_input_type(kind: jint),
         fn set_raw_input_type(kind: jint),
         fn set_ime_options(options: jint),
         fn set_important_for_autofill(mode: jint),
         fn request_focus() -> bool,
         fn dispatch_key_event(event: KeyEvent) -> bool,
+        fn dispatch_key_shortcut_event(event: KeyEvent) -> bool,
         fn get_parent() -> Parent,
     }
 }
@@ -66,7 +71,10 @@ jni::bind_java_type! {
         fn replace(from: jint, to: jint, text: JCharSequence) -> Editable,
     }
 }
-jni::bind_java_type! { KeyEvent => "android.view.KeyEvent", constructors { fn new(action: jint, code: jint) } }
+jni::bind_java_type! {
+    KeyEvent => "android.view.KeyEvent",
+    constructors { fn new(down: jlong, at: jlong, action: jint, code: jint, repeat: jint, held: jint) }
+}
 jni::bind_java_type! { Parent => "android.view.ViewParent" }
 jni::bind_java_type! {
     Group => "android.view.ViewGroup",
@@ -105,10 +113,17 @@ const NO_ACTION: i32 = 0x4000_0000;
 const NO_AUTOFILL: i32 = 2;
 /// `WindowInsets.Type.ime()`.
 const KEYBOARD: i32 = 1 << 3;
-/// `KeyEvent.ACTION_DOWN`, `KEYCODE_DEL` and `KEYCODE_FORWARD_DEL`.
+/// `KeyEvent.ACTION_DOWN` and `ACTION_UP`, some of its `KEYCODE_`s, `META_SHIFT_ON` and `META_CTRL_ON`.
 const DOWN: i32 = 0;
+const UP: i32 = 1;
 const BACKSPACE: i32 = 67;
 const DELETE: i32 = 112;
+const A: i32 = 29;
+const LEFT: i32 = 21;
+const RIGHT: i32 = 22;
+const SHIFT_LEFT: i32 = 59;
+const SHIFT: i32 = 0x1;
+const CTRL: i32 = 0x1000;
 
 /// The phone's field, whether it is for many lines, and whether the keyboard came as it was asked for.
 struct Its {
@@ -177,7 +192,7 @@ impl Keys {
             None if self.looks.is_some_and(|at| at <= now) => does(phone, wake, |_, _, _| Ok(())),
             None => {}
         }
-        let goes_on = !front.is_hidden() && (self.keyboard.is_open() || SHOWS.load(Ordering::Relaxed));
+        let goes_on = !front.is_hidden() && (self.keyboard.holds().is_some() || SHOWS.load(Ordering::Relaxed));
         self.looks = self.looks.filter(|&at| at > now).or(Some(now + EVERY)).filter(|_| goes_on);
         self.looks
     }
@@ -187,9 +202,51 @@ impl Keys {
         self.looks = self.looks.map(|_| Instant::now());
     }
 
+    /// Has the phone's field do what it does by itself for a letter with Ctrl, as copy, paste and undo; for ← and →
+    /// with Shift, which select; and for those, Backspace and Delete with Ctrl, by words: whether `key` is one, with
+    /// these `held`. It copies no password.
+    pub fn edits(&self, key: &Event, held: ModifiersState, desktop: &ActiveEventLoop, wake: &Wake) -> bool {
+        let (ctrl, shift) = (held.control_key(), held.shift_key());
+        let code = match &key.logical_key {
+            Pressed::Character(c) if ctrl => match c.to_ascii_lowercase().as_bytes() {
+                // Once a press, as `Key::repeated` has it.
+                b"c" | b"v" | b"x" if key.repeat => return self.keyboard.holds().is_some(),
+                &[letter @ b'a'..=b'z'] => A + i32::from(letter - b'a'),
+                _ => return false,
+            },
+            Pressed::Named(NamedKey::ArrowLeft) if ctrl || shift => LEFT,
+            Pressed::Named(NamedKey::ArrowRight) if ctrl || shift => RIGHT,
+            Pressed::Named(NamedKey::Backspace) if ctrl => BACKSPACE,
+            Pressed::Named(NamedKey::Delete) if ctrl => DELETE,
+            _ => return false,
+        };
+        let Some(holds) = self.keyboard.holds() else { return false };
+        let is_letter = matches!(key.logical_key, Pressed::Character(_));
+        // By words it would show where one of a password begins.
+        let ctrl = ctrl && (is_letter || holds != Holds::Secret);
+        let held = if ctrl { CTRL } else { 0 } | if shift { SHIFT } else { 0 };
+        does(desktop.android_app(), wake, move |env, activity, its| {
+            // What came before it goes first.
+            look(env, activity, its)?;
+            let Some(Its { edit, .. }) = its else { return Ok(()) };
+            if is_letter {
+                let event = KeyEvent::new(env, 0, 0, DOWN, code, 0, held)?;
+                return edit.dispatch_key_shortcut_event(env, event).map(|_| ());
+            }
+            // It selects only while the key Shift is down for it too.
+            let keys = [(DOWN, SHIFT_LEFT), (DOWN, code), (UP, SHIFT_LEFT)];
+            for &(action, code) in if shift { &keys[..] } else { &keys[1..2] } {
+                let event = KeyEvent::new(env, 0, 0, action, code, 0, held)?;
+                edit.dispatch_key_event(env, event)?;
+            }
+            Ok(())
+        });
+        true
+    }
+
     /// What was `typed` with a key: gives it back unless the phone's field takes it first.
     pub fn types(&self, typed: Typed, desktop: &ActiveEventLoop, wake: &Wake) -> Option<Typed> {
-        if !self.keyboard.is_open() {
+        if self.keyboard.holds().is_none() {
             return Some(typed);
         }
         does(desktop.android_app(), wake, move |env, activity, its| {
@@ -202,7 +259,7 @@ impl Keys {
                 Typed::Key { key: Key::Enter, .. } if *lines => '\n',
                 Typed::Key { key: key @ (Key::Backspace | Key::Delete), .. } => {
                     let code = if key == Key::Delete { DELETE } else { BACKSPACE };
-                    let event = KeyEvent::new(env, DOWN, code)?;
+                    let event = KeyEvent::new(env, 0, 0, DOWN, code, 0, 0)?;
                     return edit.dispatch_key_event(env, event).map(|_| ());
                 }
                 _ => {
@@ -211,8 +268,11 @@ impl Keys {
                 }
             };
             let [one, other] = selected(env, edit)?.map(|at| at.max(0));
+            let (from, to) = (one.min(other), one.max(other));
+            // Else what takes the place of what is selected is so itself, and the next takes its place.
+            edit.set_selection(env, to, to)?;
             let c = JString::new(env, c.to_string())?;
-            edit.get_text(env)?.replace(env, one.min(other), one.max(other), c).map(|_| ())
+            edit.get_text(env)?.replace(env, from, to, c).map(|_| ())
         });
         None
     }
@@ -281,7 +341,7 @@ fn open(env: &mut Env, activity: &Activity, nth: u32, holds: Holds, written: &Wr
     }
     edit.set_ime_options(env, OPTIONS | if lines { NO_ACTION } else { GOES_ON })?;
     edit.set_important_for_autofill(env, NO_AUTOFILL)?;
-    let none = Written { text: String::new(), caret: 0, selected: false };
+    let none = Written { text: String::new(), caret: 0, selected: 0 };
     fill(env, &edit, &none, written)?;
     let edit = env.new_global_ref(edit)?;
     let size = Size::new(env, 1, 1)?;
@@ -301,7 +361,8 @@ fn fill(env: &mut Env, edit: &Edit, was: &Written, written: &Written) -> Java<()
         let text = JString::new(env, &written.text)?;
         edit.set_text(env, text)?;
     }
-    if written.selected { edit.select_all(env) } else { edit.set_selection(env, units(written)) }
+    let [from, to] = units(written);
+    edit.set_selection(env, from, to)
 }
 
 fn reads(env: &mut Env, edit: &Edit) -> Java<Written> {

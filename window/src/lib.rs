@@ -276,8 +276,20 @@ impl ApplicationHandler for Shell {
                     phone::leave(desktop);
                 }
             }
+            // Winit tells of none that is held on Android. Alt is not asked for: it types letters of its own.
+            #[cfg(target_os = "android")]
+            WindowEvent::KeyboardInput { event, .. }
+                if let Key::Named(key @ (NamedKey::Control | NamedKey::Shift)) = event.logical_key =>
+            {
+                let held = if key == NamedKey::Shift { ModifiersState::SHIFT } else { ModifiersState::CONTROL };
+                self.held.set(held, event.state.is_pressed());
+            }
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+                #[cfg(target_os = "android")]
+                if self.keys.edits(&event, self.held, desktop, &self.wake) {
+                    return;
+                }
                 let typed = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
                 #[cfg(target_os = "android")]
                 let typed = typed.into_iter().filter_map(|typed| self.keys.types(typed, desktop, &self.wake));
@@ -287,6 +299,11 @@ impl ApplicationHandler for Shell {
                 #[cfg(target_os = "android")]
                 if let WindowEvent::Resized(_) | WindowEvent::Focused(true) = event {
                     phone::measure(desktop, self.wake.clone());
+                }
+                #[cfg(target_os = "android")]
+                if let WindowEvent::Focused(false) = event {
+                    // Another window has it as they come up.
+                    self.held = ModifiersState::empty();
                 }
                 // What it presses, once it is lifted, may take the user out of the field: that is to have all by then.
                 #[cfg(target_os = "android")]
