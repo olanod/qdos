@@ -96,12 +96,28 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn the_board_command_runs_once() {
     let (mut chain, _) = Chain::boot("the_board_command_runs_once", |disk, parts| {
-        set_board_command(disk, parts, "echo Before the kernel");
+        set_board_command(disk, parts, "qd_before_booti", "echo Before the kernel");
         break_kernel_b(disk, parts);
         arm_b(disk, parts)
     });
     chain.run(&[&[B_REFUSED, SLOT_A].concat()], &["boot", "state1", "state2", "slot-b"]);
     assert_eq!(chain.vm.log().matches("Before the kernel").count(), 1);
+}
+
+/// A slot that can't be read after the board's command for a faster read is tried once more without
+/// it, still as the trial it is, before the other. Here the command names a disk that isn't there,
+/// and `dev`, which on a card sets the clock back, names the right one again.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_slot_that_a_faster_read_fails_is_tried_again() {
+    let (mut chain, _) = Chain::boot("a_slot_that_a_faster_read_fails_is_tried_again", |disk, parts| {
+        let faster = "setenv slower setenv qd_dev virtio 0; setenv qd_dev virtio 9; setenv devtype run slower";
+        set_board_command(disk, parts, "qd_after_dev", faster);
+        arm_b(disk, parts)
+    });
+    chain.run(&[&[&["QD: trial of B consumed", "QD: slot B failed"], SLOT_B].concat()], &["boot", "state1", "state2"]);
+    assert_eq!(chain.vm.log().matches("QD: trying slot").count(), 2);
+    chain.assert_trials(&[(1, "B", Some(true))]);
 }
 
 /// The A7Z's `after_dev` gives its card the clock for high speed only if U-Boot left the clock's
@@ -787,15 +803,17 @@ fn change_script(disk: &File, parts: &Partitions, change: impl FnOnce(&mut [u8])
     disk.write_all_at(&bytes, boot.start).unwrap();
 }
 
-/// Makes `command` the script's `before_booti`, which this board has none of. The command
-/// needs the slot's own device tree, which this board has none of either, so U-Boot's own
-/// passes for it. Both lines go over a comment of the script.
-fn set_board_command(disk: &File, parts: &Partitions, command: &str) {
-    let old = "setenv qd_before_booti\n# qdOS A/B boot (docs/how-it-works.md, \"Boot\"). qdboot wraps it as /boot.scr.";
-    let new = format!("setenv qd_before_booti \"{command}\"\nsetenv fdt_addr_r ${{fdtcontroladdr}}\n#");
+/// Makes `command` the script's command `name`, which this board has none of. A `qd_before_booti`
+/// needs the slot's own device tree, which this board has none of either, so U-Boot's own passes
+/// for it. The script's comments go, to make room.
+fn set_board_command(disk: &File, parts: &Partitions, name: &str, command: &str) {
     change_script(disk, parts, |script| {
-        let at = script.windows(old.len()).position(|w| w == old.as_bytes()).expect("the script has changed");
-        script[at..at + old.len()].copy_from_slice(format!("{new:0$}", old.len()).as_bytes());
+        let old = std::str::from_utf8(script).unwrap();
+        let code: String = old.split_inclusive('\n').filter(|line| !line.trim_start().starts_with('#')).collect();
+        let (unset, set) = (format!("setenv {name}\n"), format!("setenv {name} \"{command}\"\nsetenv fdt_addr_r ${{fdtcontroladdr}}\n"));
+        assert!(code.contains(&unset), "the script has changed");
+        let new = format!("{:1$}", code.replacen(&unset, &set, 1), script.len());
+        script.copy_from_slice(new.as_bytes());
     });
 }
 

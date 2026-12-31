@@ -198,9 +198,10 @@ pub struct Boot {
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
-    /// A U-Boot command `boot.scr` runs once it chose the disk, before it reads from it.
+    /// A line of U-Boot commands for a faster read, which `boot.scr` runs before it reads the slots. If
+    /// the first slot fails, `<devtype> dev` undoes it, and that slot is tried once more.
     pub after_dev: Option<UbootCommand>,
-    /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
+    /// A line of U-Boot commands that `boot.scr` runs just before `booti`, when the slot's device
     /// tree is at `fdt_addr_r`.
     pub before_booti: Option<UbootCommand>,
     /// `uboot.env` in the boot partition, made from the default environment in `firmware`.
