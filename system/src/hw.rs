@@ -44,6 +44,7 @@ mod clock;
 pub(crate) mod companion;
 pub(crate) mod display;
 pub(crate) mod glasses;
+mod i2c;
 pub mod input;
 mod link;
 pub mod secrets;
