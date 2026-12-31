@@ -14,7 +14,7 @@
 //! MHz, the shell draws one picture, and the glasses show it side by side.
 
 use std::{
-    io,
+    io, mem,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     thread,
     time::{Duration, Instant},
@@ -46,6 +46,9 @@ const READY: Duration = Duration::from_secs(1);
 /// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always taken. That their
 /// picture is on they say after 0.6 s, if worn.
 const SOONEST: Duration = Duration::from_millis(300);
+/// How long after they said another mode than the one kept it is asked again, unless they say the one kept: they may
+/// have ignored that it was set. By then a display that went away for its new mode is back, and `shows` asks sooner.
+const TAKEN: Duration = Duration::from_secs(3);
 /// How long glasses whose file failed count as they were, for the system to give them anew if the kernel reset them.
 /// Given later, as after a deep sleep of longer, they start as new ones do: ahead is where the head faces.
 pub const ANEW: Duration = Duration::from_secs(3);
@@ -77,23 +80,26 @@ pub struct Device {
 
 /// When to ask the glasses their display's mode.
 struct Ask {
-    /// None once they said it.
+    /// None once they said the one kept.
     at: Option<Instant>,
-    /// When they were given, until they first said it.
+    /// When they were given, until they first said one.
     given: Option<Instant>,
+    /// Whether it was asked and they didn't say it since.
+    asked: bool,
 }
 
 impl Ask {
     /// Of glasses given `now`.
     fn new(now: Instant) -> Ask {
-        Ask { at: Some(now + READY), given: Some(now) }
+        Ask { at: Some(now + READY), given: Some(now), asked: false }
     }
 
     /// Whether to ask it `now`. If so, it is asked again `READY` after, unless they say it.
-    fn is_due(&mut self, now: Instant) -> bool {
+    fn take_due(&mut self, now: Instant) -> bool {
         let due = self.at.is_some_and(|at| now >= at);
         if due {
             self.later(now);
+            self.asked = true;
         }
         due
     }
@@ -103,15 +109,18 @@ impl Ask {
         self.at = Some(now + READY);
     }
 
-    /// The glasses say `now` that their picture is on, with which their start ends: they take a mode.
-    fn picture_is_on(&mut self, now: Instant) {
-        if let Some(given) = self.given {
-            self.at = Some(now.max(given + SOONEST));
+    /// The glasses, kept in the mode `kept`, tell `event` `now`: that their picture is on, with which their start ends
+    /// and they take a mode, or their mode. Returns whether that is what they were asked.
+    fn hears(&mut self, event: &Event, kept: Mode, now: Instant) -> bool {
+        match (event, self.given) {
+            (Event::Picture(true), Some(given)) => self.at = Some(now.max(given + SOONEST)),
+            (Event::Mode(said), _) => {
+                (self.at, self.given) = ((*said != kept).then(|| now + TAKEN), None);
+                return mem::take(&mut self.asked);
+            }
+            _ => {}
         }
-    }
-
-    fn answered(&mut self) {
-        *self = Ask { at: None, given: None };
+        false
     }
 }
 
@@ -141,11 +150,11 @@ fn kept(model: &Model) -> (Mode, &'static [u8]) {
 }
 
 /// What the display's mode `said`, after `was`, asks while it is kept in `kept`: a
-/// mode not said before but the one kept is set back, once from each; the mode
-/// kept come back to after another, a fresh setup.
-fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
+/// mode but the one kept is set back, once from each, and again if they say it as `asked`;
+/// the mode kept come back to after another, a fresh setup.
+fn step(was: Option<Mode>, said: Mode, kept: Mode, asked: bool) -> Step {
     if said != kept {
-        if was == Some(said) { Step::Nothing } else { Step::SetBack }
+        if was == Some(said) && !asked { Step::Nothing } else { Step::SetBack }
     } else if was.is_some_and(|was| was != kept) {
         Step::CameBack
     } else {
@@ -215,7 +224,7 @@ impl Device {
     /// Fails once the device is gone, which `rusty_usb::gone` tells, or a transfer
     /// failed too often.
     pub fn read(&mut self, name: &str) -> io::Result<Told> {
-        if self.ask.is_due(Instant::now()) {
+        if self.ask.take_due(Instant::now()) {
             self.send(self.model.ask_mode);
         }
         let (mut events, mut answers) = (Vec::new(), Vec::new());
@@ -240,8 +249,9 @@ impl Device {
         for answer in answers {
             self.send(answer);
         }
-        let mut told = Told::default();
+        let (mut told, (kept, set)) = (Told::default(), kept(self.model));
         for event in events {
+            let asked = self.ask.hears(&event, kept, Instant::now());
             match event {
                 Event::Select => {
                     self.note(name, "a select");
@@ -255,21 +265,18 @@ impl Device {
                     None => eprintln!("Glasses {name}: not recentred: the head faces straight up or down"),
                 },
                 Event::Mode(said) => {
-                    self.ask.answered();
                     self.note(name, &format!("the display is in {said}"));
-                    let ((kept, set), was) = (kept(self.model), self.mode.replace(said));
-                    match step(was, said, kept) {
+                    let was = self.mode.replace(said);
+                    match step(was, said, kept, asked) {
                         Step::SetBack if self.set_backs < SET_BACKS => {
                             eprintln!("Glasses {name}: setting the display to {kept}");
-                            if self.send(set) {
-                                self.set_backs += 1;
-                            } else {
-                                // Set back again once said again, which it is asked for.
-                                self.mode = was;
-                                self.ask.later(Instant::now());
-                            }
+                            // If it didn't go, it is set back as they are asked again.
+                            self.set_backs += u32::from(self.send(set));
                         }
-                        Step::SetBack => self.note(name, &format!("not set back: set back {SET_BACKS} times")),
+                        Step::SetBack => {
+                            self.note(name, &format!("not set back: set back {SET_BACKS} times"));
+                            self.ask.at = None;
+                        }
                         Step::CameBack => told.came_back = true,
                         Step::Nothing => {}
                     }
@@ -277,9 +284,6 @@ impl Device {
                 Event::Picture(on) => {
                     self.note(name, if on { "the picture is on" } else { "the picture is off" });
                     self.off = !on;
-                    if on {
-                        self.ask.picture_is_on(Instant::now());
-                    }
                 }
                 Event::Note(note) => self.note(name, &note),
             }
@@ -376,36 +380,51 @@ mod tests {
     }
 
     /// The mode is asked once the picture is on, but not within 0.3 s; after 1 s if the glasses don't say so, and each
-    /// second until they say their mode. From then on a picture that goes on asks nothing.
+    /// second until they say their mode. A picture that goes off, or on once the mode is known, asks nothing.
     #[test]
     fn the_mode_is_asked_as_the_picture_goes_on() {
         let given = Instant::now();
         let after = |ms| given + Duration::from_millis(ms);
-        // The first milliseconds at which it is asked, the picture going on at `on`.
-        let asked = |on: Option<u64>| {
+        // The milliseconds at which it is asked, with what the glasses tell when.
+        let asked = |told: &[(u64, Event)]| {
             let mut ask = Ask::new(given);
             let due = |ms: &u64| {
-                if on == Some(*ms) {
-                    ask.picture_is_on(after(*ms));
+                for (_, event) in told.iter().filter(|(at, _)| at == ms) {
+                    ask.hears(event, Mode::Stereo, after(*ms));
                 }
-                ask.is_due(after(*ms))
+                ask.take_due(after(*ms))
             };
             (0..2_500).filter(due).collect::<Vec<_>>()
         };
-        assert_eq!(asked(None), [1_000, 2_000]);
-        assert_eq!(asked(Some(600)), [600, 1_600]);
-        assert_eq!(asked(Some(10)), [300, 1_300, 2_300]);
-        assert_eq!(asked(Some(1_200)), [1_000, 1_200, 2_200]);
+        let (on, off, stereo) = (Event::Picture(true), Event::Picture(false), Event::Mode(Mode::Stereo));
+        assert_eq!(asked(&[]), [1_000, 2_000]);
+        assert_eq!(asked(&[(0, off)]), [1_000, 2_000]);
+        assert_eq!(asked(&[(600, on.clone())]), [600, 1_600]);
+        assert_eq!(asked(&[(10, on.clone())]), [300, 1_300, 2_300]);
+        assert_eq!(asked(&[(1_200, on.clone())]), [1_000, 1_200, 2_200]);
+        assert_eq!(asked(&[(600, on.clone()), (610, stereo), (700, on)]), [600]);
+    }
 
+    /// Glasses that ignore that their mode is set are asked again after 3 s, and it is set again; not as they say it
+    /// unasked, which may be from before they took it.
+    #[test]
+    fn a_mode_ignored_is_set_again() {
+        let given = Instant::now();
+        let after = |ms| given + Duration::from_millis(ms);
+        let (mono, stereo) = (Mode::Mono, Mode::Stereo);
         let mut ask = Ask::new(given);
-        ask.answered();
-        ask.picture_is_on(after(600));
-        assert!(!ask.is_due(after(9_000)));
-        // Asked anew, as their display was set up afresh.
-        ask.later(after(9_000));
-        ask.picture_is_on(after(9_100));
-        assert!(!ask.is_due(after(9_999)));
-        assert!(ask.is_due(after(10_000)));
+        let says = |ask: &mut Ask, was, said, ms| {
+            let asked = ask.hears(&Event::Mode(said), stereo, after(ms));
+            step(was, said, stereo, asked)
+        };
+        assert!(ask.take_due(after(1_000)));
+        assert_eq!(says(&mut ask, None, mono, 1_010), Step::SetBack);
+        assert_eq!(says(&mut ask, Some(mono), mono, 1_050), Step::Nothing);
+        assert!(!ask.take_due(after(4_049)));
+        assert!(ask.take_due(after(4_050)));
+        assert_eq!(says(&mut ask, Some(mono), mono, 4_060), Step::SetBack);
+        assert_eq!(says(&mut ask, Some(mono), stereo, 4_100), Step::CameBack);
+        assert!(!ask.take_due(after(60_000)));
     }
 
     /// A mode but the one kept is set back once from each; the one kept after
@@ -415,16 +434,17 @@ mod tests {
     fn a_mode_said_steps_the_display() {
         let (mono, stereo, eight) = (Mode::Mono, Mode::Stereo, Mode::Other(8));
         for (kept, other) in [(mono, stereo), (stereo, mono)] {
-            assert_eq!(step(None, other, kept), Step::SetBack);
-            assert_eq!(step(Some(kept), other, kept), Step::SetBack);
-            assert_eq!(step(Some(eight), other, kept), Step::SetBack);
-            assert_eq!(step(Some(kept), eight, kept), Step::SetBack);
-            // Refused: said again.
-            assert_eq!(step(Some(other), other, kept), Step::Nothing);
-            assert_eq!(step(Some(other), kept, kept), Step::CameBack);
-            assert_eq!(step(Some(eight), kept, kept), Step::CameBack);
-            assert_eq!(step(Some(kept), kept, kept), Step::Nothing);
-            assert_eq!(step(None, kept, kept), Step::Nothing);
+            assert_eq!(step(None, other, kept, false), Step::SetBack);
+            assert_eq!(step(Some(kept), other, kept, false), Step::SetBack);
+            assert_eq!(step(Some(eight), other, kept, false), Step::SetBack);
+            assert_eq!(step(Some(kept), eight, kept, false), Step::SetBack);
+            // Refused: said again, and once asked.
+            assert_eq!(step(Some(other), other, kept, false), Step::Nothing);
+            assert_eq!(step(Some(other), other, kept, true), Step::SetBack);
+            assert_eq!(step(Some(other), kept, kept, false), Step::CameBack);
+            assert_eq!(step(Some(eight), kept, kept, false), Step::CameBack);
+            assert_eq!(step(Some(kept), kept, kept, false), Step::Nothing);
+            assert_eq!(step(None, kept, kept, false), Step::Nothing);
         }
     }
 
