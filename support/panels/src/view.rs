@@ -455,7 +455,8 @@ impl Pen {
             self.begins.past = past;
         }
         self.lines.extend(at.map(|_| Line { rect, past, text: 0..text.len() }));
-        self.sight = at.map(|_| [[rect[0][0], f32::NEG_INFINITY], [rect[1][0], f32::INFINITY]]).or(self.sight);
+        let is_longer = at.is_some() && beyond > 0.0;
+        self.sight = is_longer.then_some([[rect[0][0], f32::NEG_INFINITY], [rect[1][0], f32::INFINITY]]).or(self.sight);
         self.line(&shown, (size, role), past, at, marks, rect)
     }
 
@@ -492,7 +493,7 @@ impl Pen {
             let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
             self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
             let [[_, top], _] = place(first);
-            self.sight = Some([[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]]);
+            self.sight = (last > 0).then_some([[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]]);
         }
         for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
             let on_line = |Range { start, end }: &Range<usize>| {

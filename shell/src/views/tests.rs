@@ -3300,7 +3300,8 @@ fn a_long_text_that_opens_has_no_word_selected() {
 }
 
 /// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
-/// selects a word, nor there; but two on the first word that shows, or on the last, do.
+/// selects a word, nor there; but two on the first word that shows, or on the last, do. Of a text that shows whole,
+/// two beside a word select it.
 #[test]
 fn presses_past_an_edge_go_on_and_select_nothing() {
     let words = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
@@ -3346,13 +3347,21 @@ fn presses_past_an_edge_go_on_and_select_nothing() {
         steps.press_at(Aim::from(word), now + Duration::from_millis(after));
         assert_eq!((steps.written().selected, steps.written().caret), (2, 2), "{lines} {after}");
     }
-    // Nor are two there as the first opens the field, which shows all of its text.
-    let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("w0 w1".into())), field: |field| field });
-    let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
-    let (edge, now) = (Aim::from([left + 5.0, top + 30.0]), Instant::now());
-    steps.press_at(edge, now);
-    steps.press_at(edge, now + Duration::from_millis(300));
-    assert_eq!(steps.written().selected, 0);
+    let fields: [(fn(_) -> _, _, _); 3] = [
+        (|field| field, [[22.0, 30.0], [2.0, 30.0]], 1),
+        (Field::multiline, [[25.0, 14.0], [25.0, 2.0]], 1),
+        (Field::password, [[22.0, 30.0], [2.0, 30.0]], 5),
+    ];
+    for (nth, (field, beside, selected)) in fields.into_iter().enumerate() {
+        for [x, y] in beside {
+            let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("I sow".into())), field });
+            let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+            let (at, now) = (Aim::from([left + x, top + y]), Instant::now());
+            steps.press_at(at, now);
+            steps.press_at(at, now + Duration::from_millis(300));
+            assert_eq!(steps.written().selected, selected, "{nth} {x} {y}");
+        }
+    }
 }
 
 /// A field that a scroll cuts comes in whole as it is opened, and so has another line there by the second
