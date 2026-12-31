@@ -78,6 +78,7 @@ jni::bind_java_type! { Token => "android.os.IBinder" }
 jni::bind_java_type! { Screen => "android.view.Display", methods { fn get_rotation() -> jint } }
 jni::bind_java_type! {
     Insets => "android.view.WindowInsets",
+    type_map { Sides => "android.graphics.Insets" },
     methods {
         fn get_system_window_inset_left() -> jint,
         fn get_system_window_inset_top() -> jint,
@@ -86,8 +87,11 @@ jni::bind_java_type! {
         fn get_stable_inset_bottom() -> jint,
         #[jni(requires = knows_kinds())]
         fn is_visible(kinds: jint) -> bool,
+        #[jni(requires = goes_back_by_swipe())]
+        fn get_system_gesture_insets() -> Sides,
     }
 }
+jni::bind_java_type! { Sides => "android.graphics.Insets", fields { left: jint, right: jint } }
 jni::bind_java_type! {
     Animator => "android.animation.ValueAnimator",
     methods { static fn are_animators_enabled() -> jboolean }
@@ -121,6 +125,11 @@ jni::bind_java_type! {
 /// Whether the phone tells what it is that covers the window, as from Android 11 on.
 fn knows_kinds() -> bool {
     AndroidApp::sdk_version() >= 30
+}
+
+/// Whether the phone may go back by a swipe from its side, as from Android 10 on.
+fn goes_back_by_swipe() -> bool {
+    AndroidApp::sdk_version() >= 29
 }
 
 /// How long until it looks again at what the phone does.
@@ -165,10 +174,18 @@ pub fn edges() -> [f32; 4] {
     EDGES.lock().map_or([0.0; 4], |edges| *edges)
 }
 
+/// How wide the window's sides are, the left and the right one, from which a swipe aside is the phone's, as one that
+/// goes back: not at all where it has buttons for that.
+static SIDES: Mutex<[f32; 2]> = Mutex::new([0.0; 2]);
+
+pub fn sides() -> [f32; 2] {
+    SIDES.lock().map_or([0.0; 2], |sides| *sides)
+}
+
 /// By how many quarters what the phone shows is turned.
 static QUARTERS: AtomicU32 = AtomicU32::new(0);
 
-/// Has [`edges`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the
+/// Has [`edges`], [`sides`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the
 /// thread that is for what the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
     let phone = desktop.android_app().clone();
@@ -212,7 +229,7 @@ fn insets<'a>(env: &mut Env<'a>, activity: &Activity) -> Java<Option<Insets<'a>>
     Ok(Some(covered).filter(|covered| !covered.is_null()))
 }
 
-/// Has [`edges`] be what is `covered`: whether that is news.
+/// Has [`edges`] and [`sides`] be as what is `covered` says: whether the edges are news.
 fn measured(env: &mut Env, covered: &Insets) -> Java<bool> {
     let now = [
         covered.get_system_window_inset_left(env)?,
@@ -221,7 +238,15 @@ fn measured(env: &mut Env, covered: &Insets) -> Java<bool> {
         covered.get_system_window_inset_bottom(env)?,
     ];
     let now = now.map(|edge| edge as f32);
-    Ok(EDGES.lock().is_ok_and(|mut edges| mem::replace(&mut *edges, now) != now))
+    let is_news = EDGES.lock().is_ok_and(|mut edges| mem::replace(&mut *edges, now) != now);
+    if goes_back_by_swipe() {
+        let sides = covered.get_system_gesture_insets(env)?;
+        let sides = [sides.left(env)?, sides.right(env)?].map(|side| side as f32);
+        if let Ok(mut now) = SIDES.lock() {
+            *now = sides;
+        }
+    }
+    Ok(is_news)
 }
 
 /// Whether it is followed how the phone is tilted, and how far the user leans by that.
