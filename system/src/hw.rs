@@ -48,6 +48,7 @@ pub mod input;
 mod link;
 pub mod secrets;
 pub(crate) mod sound;
+mod speed;
 pub(crate) mod storage;
 mod update;
 pub(crate) mod watchdog;
@@ -120,6 +121,7 @@ pub async fn start(
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
     let links = AsyncFd::with_interest(link::listen(None, link::GROUP)?, Interest::READABLE)?;
     load_modules(cmdline.clone()).await;
+    speed::start();
     // After the drivers: the kernel sets the clock from the board's own as that appears.
     clock::start();
     tokio::spawn(clock::run(bus.clone()));

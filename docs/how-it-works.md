@@ -132,9 +132,10 @@ its world ([world.rs](../support/s4-conduit/src/world.rs)).
 The panels come first. If frames take the GPU too long, the world gives way: it loses fine detail,
 where that makes room, and the shades, only then the sharpness of pictures and views in it, as the
 user may be reading there, and then thing by thing what is seen least, but not the lightest. It
-gets all back once there is room, and what went while a panel was open as soon as that closes. What
-the user looks at stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world
-has limits too, but the most that they let through is more than the A7Z's GPU can draw smoothly.
+gets all back once there is room, and what went while a panel was open as soon as that closes. While
+a field is open to type in, pictures and views in it are not sharp. What the user looks at stays, and so do the
+floor and the sky ([watch.rs](../shell/src/watch.rs)). A world has limits too, but the most that they
+let through is more than the A7Z's GPU can draw smoothly.
 
 On the glasses there is a world only if their display can lay the panels over it by itself, as on
 the A7Z with the driver that we build. Else the log says why there is none.
@@ -191,7 +192,8 @@ the screen can mute, change the language and take a sentence back too.
 - **All is done on the device,** by the app `voice`, which alone has the microphone. Nothing that is
   said is logged, and no app is told that the user speaks: it gets only the text of its own field.
 - **A marker shows over all else** for as long as the microphone may be open, until `voice` says
-  that it is closed. Where the marker can't be seen, nothing listens.
+  that it is closed. Where the marker can't be seen, nothing listens. It is by the shell's own keys, and moves
+  with them, while it is in sight there, or else above or below where the user looks.
 - **If `voice` hangs,** the shell lets go of it, and the system kills it. It does so too if the
   shell ends.
 - **The log** has a line each time the microphone opens and one each time it closes, with why and for how long it

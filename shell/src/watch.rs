@@ -27,6 +27,8 @@ const LATE: (usize, Duration) = (3, Duration::from_secs(1));
 const OFTEN: (usize, Duration) = (6, WAIT);
 /// A frame is late if it shows so long after the last: a sixtieth of a second, and half of one.
 const APART: Duration = Duration::from_millis(25);
+/// How long what one reads in the world stays soft after a field closed: the next may open at once.
+const TYPED: Duration = Duration::from_secs(1);
 /// It isn't the world that made it late if the GPU took no longer than this for it.
 const LIGHT: Duration = Duration::from_millis(10);
 /// How long there must be room; at first, how long after a step one can be taken back; and how long the world may fly
@@ -82,6 +84,10 @@ struct Left {
 /// of the things, unless there is room for sharpness, which they would take. All goes on as the world is another, which it
 /// may be ten times a second: what was left out stays so if the next has it too, and what is new in that is there. As a
 /// panel closes, what went while it was open is back at once: it had room before.
+///
+/// While the user types nothing is sharp from the first frame on: one reads the field then, and by the time that frames
+/// took too long some would have come late. That is no step for want of room: things go as late as if all was still sharp,
+/// so that the world changes no more than without it.
 pub struct Watch {
     /// The steps taken, the last at the end.
     left: Vec<Left>,
@@ -105,6 +111,8 @@ pub struct Watch {
     /// closed that had any go.
     open: Vec<(Vec<Step>, [Duration; 2])>,
     closed: [Option<Duration>; 2],
+    /// When the user typed last, until `TYPED` after that.
+    typed: Option<Duration>,
     /// Since when the world flies.
     flies: Option<Duration>,
 }
@@ -134,13 +142,28 @@ impl Watch {
             room: Room::default(),
             open: Vec::new(),
             closed: [None; 2],
+            typed: None,
             flies: None,
         }
     }
 
-    /// What the next frame leaves out, in the order that the steps were taken. Some may be of the last worlds.
+    /// What the next frame leaves out, in the order that the steps were taken, but sharpness first while the user
+    /// types. Some may be of the last worlds.
     pub fn left(&self) -> Vec<Step> {
-        self.left.iter().map(|left| left.step).collect()
+        let typed = self.typed.map(|_| Step::Sharp);
+        typed.into_iter().chain(self.left.iter().map(|left| left.step).filter(|&step| Some(step) != typed)).collect()
+    }
+
+    /// Told, before each frame at `now`, whether the user `types`, which is as long as a field is open on any panel:
+    /// whether that begins or ends.
+    pub fn types(&mut self, now: Duration, types: bool) -> bool {
+        let typed = self.typed;
+        self.typed = if types { Some(now) } else { typed.filter(|&last| now.saturating_sub(last) < TYPED) };
+        let changes = self.typed.is_some() != typed.is_some();
+        if changes {
+            self.begins();
+        }
+        changes
     }
 
     /// Told, before each frame at `now`, how many panels are `open`. The third that closes within ten
@@ -148,7 +171,8 @@ impl Watch {
     /// forth.
     pub fn opens(&mut self, now: Duration, open: usize) {
         if self.open.len() < open {
-            self.open.resize(open, (self.left(), self.waits));
+            // Without what goes only while the user types.
+            self.open.resize(open, (self.left.iter().map(|left| left.step).collect(), self.waits));
         }
         let Some((left, waits)) = self.open.drain(open..).next() else { return };
         let stays = |now: &Left| left.contains(&now.step);
@@ -202,7 +226,8 @@ impl Watch {
         let mut longest: Vec<_> = self.last.iter().copied().collect();
         longest.sort_by(|a, b| b.cmp(a));
         longest.truncate(OVER);
-        let steps = gives.steps.iter().copied().filter(|step| self.left.iter().all(|left| left.step != *step));
+        let gone = self.left();
+        let steps = gives.steps.iter().copied().filter(|step| !gone.contains(step));
         // Of the things first what came back too soon.
         let next = steps.min_by_key(|step| step.is_thing().then(|| self.back.iter().all(|left| left.step != *step)));
         // One doesn't see detail and shades go, but what one may be reading, and a thing if none is missing yet.
@@ -254,7 +279,11 @@ impl Watch {
         took.sort();
         let most = took[took.len() - 1 - took.len() / 10];
         let mut room = ROOM.checked_sub(most)?;
-        let sharp = self.left.iter().find(|left| left.step == Step::Sharp);
+        // Sharpness is back once the user is done: what comes back until then leaves room for it.
+        if self.typed.is_some() && gives.steps.contains(&Step::Sharp) {
+            room = room.checked_sub(SHARP)?;
+        }
+        let sharp = self.left.iter().find(|left| left.step == Step::Sharp).filter(|_| self.typed.is_none());
         // It is tried once without: a load that ended just as it went looks as if sharpness had saved all of that.
         let fits = |left: &&Left| left.saved.map_or(SHARP, |saved| saved.min(SHARP)) <= room + READS;
         let sharp = sharp.filter(|left| !left.again || fits(left));
@@ -695,6 +724,74 @@ mod tests {
         let often = |nth| usize::from([32, 35, 38, 41].contains(&(nth / 60 % 60)));
         let [_, soft] = reads(&mut card(), 60 * 60 * 60, often, |_| 0.0);
         assert!(soft < 60 * 60 * 25, "{soft}");
+    }
+
+    /// While the user types nothing is sharp from the first frame on, however much room there is, and also between two fields:
+    /// it is again a second after the last closed. What takes too long then goes as if nothing was missing yet.
+    #[test]
+    fn nothing_is_sharp_while_the_user_types() {
+        let Row(mut watch, mut now, gives) = card();
+        let mut goes = |seconds: f32, types, took: f32| {
+            let frames = (0..(60.0 * seconds) as usize).map(|_| {
+                now += FRAME;
+                watch.types(now, types);
+                watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives);
+                watch.left()
+            });
+            let mut steps: Vec<_> = frames.collect();
+            steps.dedup();
+            steps
+        };
+        assert_eq!(goes(10.0, false, 13.3), [[]]);
+        assert_eq!(goes(60.0, true, 9.0), [[Step::Sharp]]);
+        assert_eq!(goes(0.9, false, 9.0), [[Step::Sharp]]);
+        assert_eq!(goes(60.0, true, 13.9), [[Step::Sharp]]);
+        assert_eq!(goes(10.0, false, 13.3), [vec![Step::Sharp], vec![]]);
+    }
+
+    /// A panel that opens just after a field closed leaves nothing soft as it closes, though sharpness went by then.
+    #[test]
+    fn a_panel_after_a_field_leaves_nothing_soft() {
+        let Row(mut watch, mut now, gives) = card();
+        let mut goes = |seconds: f32, types, open, took: f32| {
+            for _ in 0..(60.0 * seconds) as usize {
+                now += FRAME;
+                watch.opens(now, open);
+                watch.types(now, types);
+                watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives);
+            }
+            watch.left()
+        };
+        assert_eq!(goes(10.0, true, 2, 13.0), [Step::Sharp]);
+        assert_eq!(goes(0.5, false, 1, 13.0), [Step::Sharp]);
+        assert_eq!(goes(1.0, false, 2, 13.0), []);
+        assert_eq!(goes(0.1, false, 2, 15.0), [Step::Sharp]);
+        assert_eq!(goes(0.1, false, 1, 13.0), []);
+    }
+
+    /// Detail that went while the user types is back only if there is room for sharpness too, which comes after it: it
+    /// doesn't go again then.
+    #[test]
+    fn what_comes_back_leaves_room_for_sharpness() {
+        let steps = [Step::Detail, Step::Sharp];
+        let Row(mut watch, mut now, gives) = Row::of(steps.to_vec());
+        let mut goes = |seconds: f32, types, takes: f32| {
+            let mut times = 0;
+            for _ in 0..(60.0 * seconds) as usize {
+                now += FRAME;
+                watch.types(now, types);
+                let left = watch.left();
+                let here = [0.8, 2.1].iter().zip(steps).filter(|(_, step)| !left.contains(step));
+                let took = takes + here.map(|(cost, _)| cost).sum::<f32>();
+                watch.frame(now, Some(Duration::from_secs_f32(took / 1000.0)), &gives);
+                times += usize::from(watch.left().contains(&Step::Detail) && !left.contains(&Step::Detail));
+            }
+            (times, watch.left())
+        };
+        // A load, and then room for one of both.
+        assert_eq!(goes(1.0, true, 14.0), (1, vec![Step::Sharp, Step::Detail]));
+        assert_eq!(goes(60.0, true, 11.0), (0, vec![Step::Sharp, Step::Detail]));
+        assert_eq!(goes(4.0, false, 11.0), (0, vec![Step::Detail]));
     }
 
     /// Nor do its menus make it wait longer after a load that has nothing to do with them.
