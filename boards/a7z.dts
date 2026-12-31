@@ -73,7 +73,8 @@
 	 */
 	wakeup {
 		compatible = "allwinner,sun60i-a733-wakeup";
-		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>; /* the clock's alarm */
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>, /* the clock's alarm */
+			     <GIC_SPI 198 IRQ_TYPE_LEVEL_HIGH 0>; /* the pins PL, so the USB-C port's chip on PL3 */
 	};
 
 	/*
@@ -342,24 +343,29 @@
 		vbus-supply = <&reg_usbc_vbus>;
 
 		/*
-		 * Source and host only, as DockSeed's A7S has it; the vendor
-		 * A7Z tree has dual role, trying sink first. But this port's
-		 * VBUS is an output only (an SGM2576 switch from VCC5V0_SYS,
-		 * about 1.45 A limit, enabled by PL2): the board is powered
-		 * through the other USB-C port or the header, so as a sink it
-		 * would draw nothing, and `usb3` is a host only. The source
-		 * offers 5 V at 500 mA fixed and, as in the vendor tree, 5 V at
-		 * up to 1.2 A variable, for bus-powered sinks.
+		 * Host only, and a source by choice; the vendor's A7Z tree tries
+		 * sink first. This port's VBUS is an output only (an SGM2576
+		 * switch from VCC5V0_SYS, about 1.45 A limit, enabled by PL2):
+		 * the board is powered through the other USB-C port or the
+		 * header, so as a sink it draws nothing, and `usb3` is a host
+		 * only. It is dual all the same, as only then `port_type` in
+		 * sysfs can be set: to sink, which cuts the 5 V before a sleep,
+		 * and back to source. The source offers 5 V at 500 mA fixed
+		 * and, as in the vendor tree, 5 V at up to 1.2 A variable, for
+		 * bus-powered sinks. A dual port must have the sink's values too.
 		 */
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			data-role = "host";
-			power-role = "source";
+			power-role = "dual";
+			try-power-role = "source";
 			self-powered;
 			typec-power-opmode = "default";
 			source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)
 				       PDO_VAR(5000, 5000, 1200)>;
+			sink-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)>;
+			op-sink-microwatt = <2500000>;
 
 			/* DisplayPort alternate mode, pin assignments C, D and E */
 			altmodes {
