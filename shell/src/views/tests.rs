@@ -3299,6 +3299,62 @@ fn a_long_text_that_opens_has_no_word_selected() {
     }
 }
 
+/// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
+/// selects a word, nor there; but two on the first word that shows, or on the last, do.
+#[test]
+fn presses_past_an_edge_go_on_and_select_nothing() {
+    let words = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    // At the field's border, or hardly past the text.
+    let ways = [(false, 2.0), (false, 22.0), (true, 2.0), (true, 14.0)];
+    for ((lines, far), after) in ways.into_iter().flat_map(|way| [100, 300, 500].map(|after| (way, after))) {
+        let text = words.join(if lines { "\n" } else { " " });
+        let field = if lines { Field::multiline } else { |field| field };
+        let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new(text.clone())), field });
+        let [[left, top], [right, bottom]] = steps.viewer.stands(steps.target(0).0).unwrap();
+        let (y, mut now) = ((top + bottom) / 2.0, Instant::now());
+        steps.press_at(Aim::from([left + 30.0, y]), now);
+        let edges = if lines { [[left + 30.0, top + far], [left + 30.0, bottom - far]] } else { [[left + far, y], [right - far, y]] };
+        for (edge, last) in edges.into_iter().zip([0, text.len()]) {
+            now += Duration::from_secs(5);
+            let mut at = steps.written().caret;
+            for _ in 0..40 {
+                now += Duration::from_millis(after);
+                steps.press_at(Aim::from(edge), now);
+                let is = steps.written();
+                assert!(is.selected == 0 && (is.caret != at || at.abs_diff(last) <= 3), "{lines} {after} {at}");
+                at = is.caret;
+            }
+            assert!(at.abs_diff(last) <= 3, "{lines} {after} {at}");
+        }
+        // It is not one of two with a press on a word either, neither the first nor the second.
+        let [_, [_, low]] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+        let word = if lines { [left + 30.0, low - 3.0] } else { [right - 40.0, y] };
+        for (first, second, selected) in [(word, edges[1], 0), (edges[1], word, 0), (word, word, 3)] {
+            now += Duration::from_secs(5);
+            steps.press_at(Aim::from(first), now);
+            steps.press_at(Aim::from(second), now + Duration::from_millis(after));
+            assert_eq!(steps.written().selected, selected, "{lines} {after}");
+        }
+        now += Duration::from_secs(5);
+        for nth in 0..40 {
+            steps.press_at(Aim::from(edges[0]), now + nth * Duration::from_millis(after));
+        }
+        now += Duration::from_secs(60);
+        let [[_, high], _] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+        let word = if lines { [left + 30.0, high + 3.0] } else { [left + 30.0, y] };
+        steps.press_at(Aim::from(word), now);
+        steps.press_at(Aim::from(word), now + Duration::from_millis(after));
+        assert_eq!((steps.written().selected, steps.written().caret), (2, 2), "{lines} {after}");
+    }
+    // Nor are two there as the first opens the field, which shows all of its text.
+    let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("w0 w1".into())), field: |field| field });
+    let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+    let (edge, now) = (Aim::from([left + 5.0, top + 30.0]), Instant::now());
+    steps.press_at(edge, now);
+    steps.press_at(edge, now + Duration::from_millis(300));
+    assert_eq!(steps.written().selected, 0);
+}
+
 /// A field that a scroll cuts comes in whole as it is opened, and so has another line there by the second
 /// press.
 #[test]

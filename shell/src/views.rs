@@ -2091,8 +2091,13 @@ impl Viewer {
                 let is_at = taken.and_then(|on| self.stands(on));
                 // One that has moved since the user opened it, or its text in it, has another word there.
                 let stays = |put: &Put| put.opened.is_none_or(|was| is_at == Some(was) && self.kept.shows_at_rest());
-                let first = self.put.take().filter(|put| put.is_first_of(aim, at) && typed_in == taken && stays(put));
-                // The word is that of the first press: the head may shake, or the text have gone on past an edge.
+                // One past an edge has the text go on, and so is alone, however soon the next comes.
+                let is_past = |gaze| self.shown.as_ref().is_some_and(|shown| shown.view.is_past(gaze));
+                let first = self.put.take().filter(|put| {
+                    let is_inside = ![put.gaze, aim.gaze].into_iter().any(is_past);
+                    put.is_first_of(aim, at) && typed_in == taken && stays(put) && is_inside
+                });
+                // The word is that of the first press, as the head may shake.
                 let caret_to = match &first {
                     Some(put) => put.opened.map(|_| put.gaze),
                     None => Some(aim.gaze),
