@@ -3514,10 +3514,27 @@ fn a_word_that_was_said_is_said_anew() {
     assert_eq!(copied(&steps).as_deref(), Some("peas"));
     assert!(matches!(ear.asked(), Ok(ToVoice::Next { .. })));
     hears(&mut steps, &ear, Heard::Next);
-    hears(&mut steps, &ear, Heard::Words(line("beans")));
+    hears(&mut steps, &ear, Heard::Words(line("Beans")));
     assert!(shows(&steps, "Sow beans by the wall."));
-    hears(&mut steps, &ear, Heard::Sentence(Some(line("beans"))));
+    hears(&mut steps, &ear, Heard::Sentence(Some(line("Beans."))));
     assert_eq!(joins.0.lock().unwrap().name, "Sow beans by the wall.");
+    // A name in English is none in Spanish.
+    let mut from = from;
+    for (word, says, text) in [
+        ("Sow be", "", "Sow Monday by the wall."),
+        ("Sow Monday b", "EN", "Sow Monday monday the wall."),
+    ] {
+        from += Duration::from_secs(5);
+        let at = Aim::from([left + panels::measure(word) * scene::BODY, (top + bottom) / 2.0]);
+        steps.press_at(at, from);
+        steps.press_at(at, from + Duration::from_millis(500));
+        if !says.is_empty() {
+            steps.tap(&[says]);
+        }
+        hears(&mut steps, &ear, Heard::Next);
+        hears(&mut steps, &ear, Heard::Sentence(Some(line("Monday."))));
+        assert_eq!(joins.0.lock().unwrap().name, text);
+    }
 
     let from = from + Duration::from_secs(5);
     steps.press_at(peas, from);

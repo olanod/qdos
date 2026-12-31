@@ -69,6 +69,7 @@ use crate::{
     },
     things::Stands,
     voice::{Dictation, Keep, Marker, READS, Speech, Unsaid, Voice, Why, Words},
+    words,
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -2517,6 +2518,7 @@ impl Viewer {
     /// may be another in that.
     fn heard(&mut self, now: Instant) {
         let heard = self.speaks.as_ref().filter(|_| !self.changed).map(Dictation::words);
+        self.kept.knows_names((self.voice.language() == Language::ENGLISH).then_some(words::is_name));
         for words in heard.unwrap_or_default() {
             // What was said before the press leaves the caret where that put it.
             if matches!(words, Words::SoFar(_) | Words::Sentence(Some(_))) && !self.kept.awaits() {
