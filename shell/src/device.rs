@@ -47,7 +47,8 @@ const READY: Duration = Duration::from_secs(1);
 /// picture is on they say after 0.6 s, if worn.
 const SOONEST: Duration = Duration::from_millis(300);
 /// How long after they said another mode than the one kept it is asked again, unless they say the one kept: they may
-/// have ignored that it was set. By then a display that went away for its new mode is back, and `shows` asks sooner.
+/// have ignored that it was set. By then a display that went away for its new mode is mostly back, and `shows`
+/// asked sooner.
 const TAKEN: Duration = Duration::from_secs(3);
 /// How long glasses whose file failed count as they were, for the system to give them anew if the kernel reset them.
 /// Given later, as after a deep sleep of longer, they start as new ones do: ahead is where the head faces.
@@ -80,7 +81,7 @@ pub struct Device {
 
 /// When to ask the glasses their display's mode.
 struct Ask {
-    /// None once they said the one kept.
+    /// None once they said the one kept, or it was set back as often as it may be.
     at: Option<Instant>,
     /// When they were given, until they first said one.
     given: Option<Instant>,
