@@ -99,7 +99,8 @@ const GAZE_MOVES: f32 = 4.0;
 /// first press on a word the second is, whichever way: about a degree.
 const STAYS_ON: f32 = 60.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
-/// nothing: what was under them is under the gaze then.
+/// nothing: what was under them is under the gaze then. So it is where a press past the edge of a long search
+/// brought its end: the × is there then.
 const DEAF: Duration = Duration::from_millis(400);
 /// How long a press waits for what the user said before it, or in the menu for a layout, and how many inputs wait
 /// behind it.
@@ -1380,6 +1381,9 @@ struct Viewer {
     /// If by a pill it brought a scroll to its end, what of that pill was around it, until the user looks elsewhere on
     /// the panel: the next one there was for that pill too, and not for what is in its place now.
     ends: Option<Rect>,
+    /// If one past the edge of a long text brought its end, and with that what is beside it, where that was, and when
+    /// the last one there was.
+    past: Option<([f32; 2], Instant)>,
     may: May,
     app: String,
     /// If it is the shell's own menu, that, and where it is; and where it is to be once it is laid out again, if
@@ -1478,8 +1482,13 @@ struct Put {
 impl Put {
     /// Whether a press `at` some time, where the user looks then, is the second of two on the same word.
     fn is_first_of(&self, aim: Aim, at: Instant) -> bool {
-        at < self.at + pad::TWICE && self.gaze.iter().zip(aim.gaze).all(|(was, is)| (was - is).abs() <= STAYS_ON)
+        at < self.at + pad::TWICE && is_near(self.gaze, aim.gaze)
     }
+}
+
+/// Whether two presses there are on the same thing, as the head may shake.
+fn is_near(one: [f32; 2], other: [f32; 2]) -> bool {
+    one.iter().zip(other).all(|(one, other)| (one - other).abs() <= STAYS_ON)
 }
 
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
@@ -1512,6 +1521,7 @@ impl Viewer {
             slides: Went::default(),
             pressed: false,
             ends: None,
+            past: None,
             may: May::default(),
             app: app.into(),
             menu: None,
@@ -2114,7 +2124,11 @@ impl Viewer {
                 let (on, typed_in, pointer) = (self.gazed(), self.typed_in(), self.pointer);
                 self.pressed = on.is_some();
                 // One too many for a pill that is gone does nothing.
-                let is_over = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
+                let was_last = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
+                // Nor do those right after the one that brought a text's end, however many.
+                let is_late = self.is_late(aim, at);
+                self.past = self.past.filter(|_| is_late).map(|(was, _)| (was, at));
+                let is_over = was_last || is_late;
                 let taken = on.filter(|&on| !is_over && self.takes(on, at));
                 let pill = taken.filter(|&on| !self.is_page(on)).and_then(|on| {
                     let mut targets = self.shown.as_ref()?.view.targets().iter();
@@ -2127,6 +2141,7 @@ impl Viewer {
                 let is_at = taken.and_then(|on| self.stands(on));
                 // One that has moved since the user opened it, or its text in it, has another word there.
                 let stays = |put: &Put| put.opened.is_none_or(|was| is_at == Some(was) && self.kept.shows_at_rest());
+                let edge = self.shown.as_ref().and_then(|shown| shown.view.edge(aim.gaze));
                 // One past an edge has the text go on, and so is alone, however soon the next comes.
                 let is_past = |gaze| self.shown.as_ref().is_some_and(|shown| shown.view.is_past(gaze));
                 let first = self.put.take().filter(|put| {
@@ -2163,6 +2178,10 @@ impl Viewer {
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
+                    if edge == Some(Way::Down) {
+                        drawn |= self.draw();
+                        self.past = self.has_parts().then_some((aim.gaze, at));
+                    }
                     if let Some((Target { node, part: Part::Scroll(way) }, [[left, top], [right, bottom]])) = pill
                         && !self.kept.more(node, way)
                     {
@@ -2299,7 +2318,10 @@ impl Viewer {
                     // Done, which keeps what was said.
                     Aimed::Pad(Some(Does::Types(Key::Escape))) => true,
                     Aimed::Pad(does) => matches!(does, Some(Does::Types(key)) if leaves(key)),
-                    Aimed::View(on) => on.is_some_and(|on| Some(on) != self.kept.focus() && self.takes(on, at)),
+                    Aimed::View(on) => {
+                        let on = on.filter(|_| !self.is_late(aim, at));
+                        on.is_some_and(|on| Some(on) != self.kept.focus() && self.takes(on, at))
+                    }
                 },
                 Input::StopTyping => true,
                 _ => false,
@@ -2898,6 +2920,17 @@ impl Viewer {
             shown.view = shown.layout.draw(&mut self.kept);
             drawn = true;
         }
+    }
+
+    /// Whether a press there at that time is one too many past the edge of a text that has come to its end.
+    fn is_late(&self, aim: Aim, at: Instant) -> bool {
+        self.past.is_some_and(|(was, last)| at < last + DEAF && is_near(was, aim.gaze))
+    }
+
+    /// Whether anything else shows in the field that they type in, as a search's × does at the end of its text.
+    fn has_parts(&self) -> bool {
+        let (Some(field), Some(shown)) = (self.typed_in(), &self.shown) else { return false };
+        shown.view.targets().iter().any(|(on, shows)| on.node == field.node && *on != field && shows.is_some())
     }
 
     /// Where its world is to be in the end, once it is there and until the app is told.
