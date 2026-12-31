@@ -464,7 +464,8 @@ their plug, such as the A7Z's J4.
   putting them on does nothing.
 - **A loose plug** looks like one that was pulled and put back, and wakes the board for good.
 - **Every 15 minutes** it wakes for some 5 s, with the glasses and the apps left as they are. A plug that
-  came just as it fell asleep, which can be missed, is found then at the latest.
+  came just as it fell asleep, which can be missed, is found then at the latest. One that was pulled and
+  put back in that moment isn't: the glasses stay dark until it is pulled once more.
 - **Once it slept, it goes on trying** every 5 s if anything fails, as it may lie in a pocket.
 - **After a sleep** Wi-Fi joins its network anew.
 
