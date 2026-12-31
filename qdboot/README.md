@@ -43,6 +43,8 @@ write.
 `write` shows what is on the card and asks before it writes. On a card larger than the image
 `data` gets all but the end, which is for `models`. A card of an earlier image keeps its
 `data`, so all else can be written anew without losing anything; `--empty` empties it too.
+For the system its files are gone then, but many can still be read from the card with other
+tools: don't rely on it before you give a card away.
 Any other card loses all it holds, and then the disk's name has to be typed. Only what
 differs is written, and all is read back. If it is cut short, the card doesn't start, but it
 keeps its `data`: write it again. UDisks2 opens the disk, so no root is needed; a file takes
