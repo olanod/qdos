@@ -811,6 +811,8 @@ pub enum Motion {
 pub const TURN: Duration = Duration::from_millis(1200);
 pub const SWING: Duration = Duration::from_millis(2400);
 pub const GOES: Duration = Duration::from_millis(130);
+/// And how long the text of a field takes, for the eye to follow what it read.
+pub(crate) const GLIDES: Duration = Duration::from_millis(250);
 /// How far what swings goes at most, in pixels: no faster than 5° a second, to not pull the
 /// eye from what one reads.
 pub const SWAY: f32 = 80.0;

@@ -951,6 +951,135 @@ mod tests {
         assert_eq!(outside.map(|x| view.edge([x, y])), [Some(Way::Up), Some(Way::Down)]);
     }
 
+    /// A long text, of many lines or of one, that they type in at its end, over another field; whether it glides. And
+    /// where a press is at its upper or left edge, and at the other.
+    fn long(lines: bool, glides: bool) -> (Layout, Kept, [[f32; 2]; 2]) {
+        let seeds: String = (0..30).map(|n| format!("{n} beans and peas by the wall. ")).collect();
+        let long = if lines { field(&seeds).multiline() } else { field(&seeds) };
+        let (layout, mut kept) = typing(view::column().child(long.width_units(40.0)).child(field("Dill")));
+        if glides {
+            kept.glides(0.0);
+        }
+        let [[left, top], [right, bottom]] = rects(&layout)[1];
+        let edges =
+            if lines { [[99.0, top + 1.0], [99.0, bottom - 1.0]] } else { [[left - 1.0, 30.0], [right + 1.0, 30.0]] };
+        (layout, kept, edges)
+    }
+
+    /// Whether both are the same glyphs in the same places, but for what rounding leaves.
+    fn same(some: &[Quad], others: &[Quad]) -> bool {
+        let is = |(a, b): (&Quad, &Quad)| (0..2).all(|n| (a.rect[0][n] - b.rect[0][n]).abs() < 0.1);
+        some.len() == others.len() && some.iter().zip(others).all(is)
+    }
+
+    fn press(layout: &Layout, kept: &mut Kept, at: [f32; 2]) -> View {
+        layout.caret_to(&layout.draw(kept), kept, at);
+        layout.draw(kept)
+    }
+
+    /// A press at an edge has the text glide on: it sets out from where it was, and is there where it else is at once.
+    /// Meanwhile no more of it shows than has room, and what isn't typed in stays.
+    #[test]
+    fn a_long_text_glides_on() {
+        for lines in [true, false] {
+            let ((layout, mut kept, edges), (_, mut jumps, _)) = (long(lines, true), long(lines, false));
+            assert!(!kept.is_on_way(), "as it opens");
+            for at in [edges[0], edges[0], edges[1]] {
+                let was = glyphs(&layout.draw(&mut kept), Role::Text);
+                let sets_out = press(&layout, &mut kept, at);
+                assert_eq!(kept.sets_out(), Some(crate::layout::GLIDES));
+                assert!(same(&glyphs(&sets_out, Role::Text), &was));
+                let there = press(&layout, &mut jumps, at);
+                assert!(!jumps.is_on_way() && glyphs(&there, Role::Text) != was);
+                let sight = rects(&layout)[0];
+                let mut last = was;
+                for left in [0.7, 0.45, 0.1] {
+                    kept.glides(left);
+                    let view = layout.draw(&mut kept);
+                    assert_eq!((view.caret(), signs(&view)), (there.caret(), signs(&there)), "the keys stay");
+                    let now = glyphs(&view, Role::Text);
+                    let on_text = |quad: &&Quad| quad.rect[0][1] < rects(&layout)[1][1][1];
+                    let (text, rest): (Vec<&Quad>, Vec<_>) = now.iter().partition(on_text);
+                    assert!(!text.is_empty() && rest.len() == 4 && now != last);
+                    let (n, out) = if lines { (1, 0.01) } else { (0, 0.1 * EM) };
+                    let is_in = |rect: Rect| sight[0][n] - out <= rect[0][n] && rect[1][n] <= sight[1][n] + out;
+                    assert!(text.iter().all(|quad| is_in(quad.rect)));
+                    last = now;
+                }
+                kept.glides(0.0);
+                assert_eq!(glyphs(&layout.draw(&mut kept), Role::Text), glyphs(&there, Role::Text));
+                assert!(!kept.is_on_way());
+            }
+        }
+    }
+
+    /// Presses at an edge while the text glides go on from where it goes, and so do as much as those that wait.
+    #[test]
+    fn a_press_on_the_way_counts_from_where_the_text_goes() {
+        for lines in [true, false] {
+            let ((layout, mut kept, edges), (_, mut jumps, _)) = (long(lines, true), long(lines, false));
+            for at in [0, 0, 0, 0, 1, 1, 1, 0].map(|n| edges[n]) {
+                let (seen, there) = (layout.draw(&mut kept), press(&layout, &mut jumps, at));
+                let on = press(&layout, &mut kept, at);
+                let [seen, on] = [seen, on].map(|view| glyphs(&view, Role::Text));
+                assert!(same(&seen, &on));
+                assert_eq!((kept.typing.caret, there.caret()), (jumps.typing.caret, layout.draw(&mut kept).caret()));
+                kept.glides(0.6);
+            }
+            kept.glides(0.0);
+            let [kept, jumps] = [kept, jumps].map(|mut kept| glyphs(&layout.draw(&mut kept), Role::Text));
+            assert_eq!(kept, jumps);
+        }
+    }
+
+    /// One on a word is on what is seen there, and the text glides on from where it is seen.
+    #[test]
+    fn a_press_on_the_way_is_on_what_is_seen() {
+        for lines in [true, false] {
+            for spot in [[60.0, 25.0], [200.0, 48.0], [400.0, 90.0]].map(|[x, y]| [x, if lines { y } else { 30.0 }]) {
+                let (layout, mut kept, edges) = long(lines, true);
+                press(&layout, &mut kept, edges[0]);
+                kept.glides(0.4);
+                let seen = layout.draw(&mut kept);
+                layout.caret_to(&seen, &mut kept, spot);
+                kept.glides(1.0);
+                let view = layout.draw(&mut kept);
+                let is_caret = |quad: &Quad| {
+                    let [[left, top], [right, bottom]] = quad.rect;
+                    let is_there = (left - spot[0]).abs() < EM && top <= spot[1] && spot[1] <= bottom;
+                    quad.color == Role::Focus.color() && near(right - left, 3.0) && is_there
+                };
+                assert!(level(&view).solid.iter().any(is_caret), "{spot:?}");
+                let [seen, view] = [seen, view].map(|view| glyphs(&view, Role::Text));
+                assert!(same(&seen, &view));
+            }
+        }
+    }
+
+    /// What is typed or heard on the way has the text there at once.
+    #[test]
+    fn typing_ends_a_glide() {
+        for lines in [true, false] {
+            for heard in [true, false] {
+                let [glides, jumps] = [true, false].map(|glides| {
+                    let (layout, mut kept, edges) = long(lines, glides);
+                    let view = press(&layout, &mut kept, edges[0]);
+                    if heard {
+                        assert!(layout.listen(&view, &mut kept) && kept.hears("dill"));
+                    } else {
+                        layout.key(&view, &mut kept, Key::Char('x'));
+                    }
+                    let typed = layout.draw(&mut kept);
+                    assert!(!kept.is_on_way());
+                    // Nor does it go on as the text is again as it was.
+                    layout.key(&typed, &mut kept, Key::Backspace);
+                    [typed, layout.draw(&mut kept)].map(|view| glyphs(&view, Role::Text))
+                });
+                assert_eq!(glides, jumps, "{lines} {heard}");
+            }
+        }
+    }
+
     /// A field that is left out, as the view is full, has no edge to press either.
     #[test]
     fn a_field_left_out_has_no_edges() {

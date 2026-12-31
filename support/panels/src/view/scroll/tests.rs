@@ -441,20 +441,20 @@ fn one_across_glides() {
     };
     let swipe = |kept: &mut Kept, way| layout.swipe(&layout.draw(kept), kept, [x, y], way);
     swipe(&mut kept, Way::Down);
-    assert!(near(seen(&mut kept), end) && !kept.is_on_way() && !kept.sets_out(), "it jumps");
+    assert!(near(seen(&mut kept), end) && !kept.is_on_way() && kept.sets_out().is_none(), "it jumps");
     swipe(&mut kept, Way::Up);
     layout.draw(&mut kept);
 
     kept.glides(0.0);
     swipe(&mut kept, Way::Down);
-    assert!(kept.sets_out() && !kept.sets_out() && kept.is_on_way() && near(seen(&mut kept), 0.0));
+    assert!(kept.sets_out().is_some() && kept.sets_out().is_none() && kept.is_on_way() && near(seen(&mut kept), 0.0));
     kept.glides(0.25);
     assert!(kept.changed() && near(seen(&mut kept), 0.75 * end));
     // Back, and on again at once, from where it is.
     swipe(&mut kept, Way::Up);
     layout.draw(&mut kept);
     swipe(&mut kept, Way::Down);
-    assert!(kept.sets_out() && near(seen(&mut kept), 0.75 * end));
+    assert!(kept.sets_out().is_some() && near(seen(&mut kept), 0.75 * end));
     kept.glides(0.5);
     assert!(near(seen(&mut kept), 0.875 * end));
     kept.glides(0.0);

@@ -247,6 +247,8 @@ pub struct View {
     /// The lines of each field that shows.
     lines: Vec<(NodeId, Vec<Line>)>,
     sight: Option<Rect>,
+    /// How much further on the text of that field shows than where it glides to, in pixels.
+    pub(crate) away: f32,
     cut: bool,
     /// Whether the button that opens the app's main menu shows, and where the place for the shell's own does
     /// (`kinds/system.rs`).
@@ -349,15 +351,20 @@ impl View {
 
     /// The byte of `text`, which shows in `field`, the node `node`, that the caret goes before for a press at this
     /// point of the panel, if the field shows.
-    pub(crate) fn place(&self, node: NodeId, field: &Field, text: &str, [x, y]: [f32; 2]) -> Option<usize> {
+    pub(crate) fn place(&self, node: NodeId, field: &Field, text: &str, at: [f32; 2]) -> Option<usize> {
         let (_, lines) = self.lines.iter().find(|(of, _)| *of == node)?;
+        let ([x, y], is_across) = (at, field.holds != Holds::Lines);
+        let is_past = self.is_past(at) && lines.iter().any(|line| line.goes_on);
+        // Past an edge the text goes on from where it glides to, and all else is where it is seen.
+        let away = if is_past { self.away } else { 0.0 };
+        let y = if is_across { y } else { y - away };
         let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
         let line = lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
         // Past an edge it is one that is out of sight, though part of its character shows.
         let further = match line.rect {
-            [[left, _], _] if line.goes_on && x < left => -field.size / 2.0,
-            [_, [right, _]] if line.goes_on && x >= right => field.size / 2.0,
-            _ => 0.0,
+            _ if !is_past || !is_across => 0.0,
+            [[left, _], _] if x < left => -away - field.size / 2.0,
+            _ => -away + field.size / 2.0,
         };
         let along = (x + further - line.rect[0][0] + line.past) / field.size;
         let wide = |c| if field.holds == Holds::Secret { measure(DOT) } else { glyph(c).advance };
@@ -382,7 +389,7 @@ impl View {
 #[derive(Debug)]
 struct Line {
     rect: Rect,
-    /// How far it is moved left there, in pixels, and whether a press past its ends has it move.
+    /// How far it is moved left there, in pixels, and whether a press past an edge of the field has it move.
     past: f32,
     goes_on: bool,
     /// Which bytes of what shows in the field are on it.
@@ -415,8 +422,11 @@ struct Pen {
     /// The sign of each edge of the level, and what it stands out with, until all else is drawn: it is over what comes
     /// after the field too.
     signs: Vec<(Vec<Quad>, Vec<Raised>)>,
-    /// From where the text of that field shows.
+    /// From where the text of that field shows, or is to; from where it glides there, and how much of the way is left
+    /// ([`Kept::text_glides`]); and so how much further on it is now.
     begins: Begins,
+    glides: [f32; 2],
+    away: f32,
     /// What stands out of the level and is not all drawn yet, each in those before it.
     rising: Vec<Rising>,
     left: Left,
@@ -511,16 +521,30 @@ impl Pen {
             let is_in_sight = was <= at && at + CARET <= was + width + ROUNDING;
             if is_in_sight { was } else { (at - CARET_AT * width).clamp(0.0, beyond) }
         });
+        let mut seen = past;
         if at.is_some() {
-            self.begins.past = past;
+            (self.begins.past, self.caret) = (past, Some(intersect(rect, self.clip)));
+            let [[left, _], [right, _]] = rect;
+            seen += self.glide(past, [[left - CARET - 1.0, f32::NEG_INFINITY], [right + CARET, f32::INFINITY]]);
         }
         let is_longer = at.is_some() && beyond > 0.0;
-        self.lines.push(Line { rect, past, goes_on: is_longer, text: 0..text.len() });
+        self.lines.push(Line { rect, past: seen, goes_on: is_longer, text: 0..text.len() });
         self.sight = is_longer.then_some([[rect[0][0], f32::NEG_INFINITY], [rect[1][0], f32::INFINITY]]).or(self.sight);
         if at.is_some() {
             self.more = [past > 0.0, past + ROUNDING < beyond];
         }
-        self.line(&shown, (size, role), past, at, marks, rect)
+        self.line(&shown, (size, role), seen, at, marks, rect)
+    }
+
+    /// Has the text that goes `to` there show on its way, if it glides, in no more than its `room`: how much further
+    /// on that is.
+    fn glide(&mut self, to: f32, room: Rect) -> f32 {
+        let [from, left] = self.glides;
+        self.away = left * (from - to);
+        if self.away != 0.0 {
+            self.clip = intersect(self.clip, room);
+        }
+        self.away
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
@@ -551,16 +575,26 @@ impl Pen {
             let y = top + (above as f32 + nth as f32 - first as f32) * high;
             [[left, y], [right, y + high]]
         };
-        let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
-        let near = near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, goes_on: false, text: line.clone() });
-        self.lines.extend(near);
-        if at.is_some() {
-            (self.begins.line, self.begins.above) = (lines.get(first).map_or(0, |line| line.start), above);
+        let (mut shows, mut away) = (first..first + fit, 0.0);
+        if let Some(on) = caret_on {
+            let past = first as f32 * high;
+            self.begins = Begins { past, line: lines.get(first).map_or(0, |line| line.start), above };
+            self.caret = Some(intersect(place(on), self.clip));
             let [[_, top], _] = place(first);
-            self.more = [first > 0, first < last];
-            self.sight = (last > 0).then_some([[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]]);
+            let sight = [[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]];
+            (self.more, self.sight) = ([first > 0, first < last], (last > 0).then_some(sight));
+            away = self.glide(past, sight);
+            // No more than rounding leaves of a line is none.
+            let [from, to] = [LAP, fit as f32 * high - LAP].map(|at| (past + away + at) / high);
+            shows = from as usize..to.ceil() as usize;
         }
-        for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
+        let place = |nth: usize| shifted(place(nth), [0.0, away]);
+        // Of where it shows and of where it goes, and the next over those and under them.
+        let near = first.min(shows.start).saturating_sub(1)..shows.end.max(first + fit) + 1;
+        let near = lines.iter().enumerate().take(near.end).skip(near.start);
+        let goes_on = at.is_some() && last > 0;
+        self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, goes_on, text: line.clone() }));
+        for (nth, line) in lines.into_iter().enumerate().take(shows.end).skip(shows.start) {
             let on_line = |Range { start, end }: &Range<usize>| {
                 let [start, end] = [start, end].map(|at| at.clamp(&line.start, &line.end) - line.start);
                 start..end
@@ -616,7 +650,6 @@ impl Pen {
             self.solid([[from, under], [to, under + UNDERLINE]], self.color(HEARD))?;
         }
         let Some(at) = at else { return Some(()) };
-        self.caret = Some(intersect(rect, self.clip));
         // Clear of the first character and of the last, and between two others.
         let back = match at {
             0.0 => CARET + 1.0,
@@ -974,6 +1007,8 @@ impl Layout {
                 more: [false; 2],
                 signs: Vec::new(),
                 begins: kept.typing.begins,
+                glides: [0.0; 2],
+                away: 0.0,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
@@ -996,9 +1031,12 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
-        let (Pen { caret, sight, begins, .. }, view) = (drawing.pen, drawing.view);
+        let (Pen { caret, sight, begins, away, .. }, view) = (drawing.pen, drawing.view);
         kept.typing.begins = begins;
-        View { caret, sight, ..view }
+        if away == 0.0 {
+            kept.text_stays();
+        }
+        View { caret, sight, away, ..view }
     }
 
     /// The surface that all is on, and what that is filled with: the ground of what is on it, which one
@@ -1208,6 +1246,7 @@ impl Drawing<'_> {
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
                         let (text, caret, heard) = self.kept.shown(node, field);
+                        self.pen.glides = self.kept.text_glides(node, &text, caret);
                         let drawn = self.pen.field(field, &text, caret, heard, rect);
                         self.view.lines.push((node, mem::take(&mut self.pen.lines)));
                         drawn
