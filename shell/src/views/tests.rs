@@ -3256,16 +3256,22 @@ impl App for Asked {
     }
 }
 
-/// A textarea under so much else that the scroll it is in cuts it.
-struct Low;
+/// A textarea in a scroll that cuts it, under so many texts; how high the two are, in units.
+struct Cut {
+    under: usize,
+    lines: usize,
+    field: f64,
+    scroll: f64,
+}
 
-impl App for Low {
+impl App for Cut {
     type Message = Option<String>;
 
     fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<String>> {
-        let field = view::field("a1 a2\nb1 b2\nc1 c2\nd1 d2\ne1 e2", Some).multiline().height_units(8.0);
-        let page = (0..12).fold(view::column(), |page, n| page.text(format!("line {n}"))).child(field);
-        s4_rui::View::new(view::column().child(view::scroll().child(page).build().height_units(16.0)))
+        let text = (0..self.lines).map(|n| format!("line{n}")).collect::<Vec<_>>().join("\n");
+        let field = view::field(text, Some).multiline().height_units(self.field);
+        let page = (0..self.under).fold(view::column(), |page, n| page.text(format!("text {n}"))).child(field);
+        s4_rui::View::new(view::column().child(view::scroll().child(page).build().height_units(self.scroll)))
     }
 
     fn update(&mut self, _typed: Option<String>, _cx: &mut Cx<Option<String>>) {}
@@ -3297,7 +3303,7 @@ fn a_long_text_that_opens_has_no_word_selected() {
 /// press.
 #[test]
 fn a_field_that_comes_in_has_no_word_selected() {
-    let mut steps = Steps::new(Low);
+    let mut steps = Steps::new(Cut { under: 12, lines: 5, field: 8.0, scroll: 16.0 });
     let field = steps.target(0).0;
     let was = steps.viewer.stands(field).unwrap();
     let (first, now) = (Aim::from([was[0][0] + 30.0, was[0][1] + 30.0]), Instant::now());
@@ -3305,6 +3311,52 @@ fn a_field_that_comes_in_has_no_word_selected() {
     assert!(steps.viewer.stands(field) != Some(was));
     steps.press_at(first, now + Duration::from_millis(300));
     assert_eq!(steps.written().selected, 0);
+}
+
+/// One that is higher than its scroll stays where it is as it opens, but its lines move to what shows of it.
+#[test]
+fn lines_that_come_in_have_no_word_selected() {
+    let mut steps = Steps::new(Cut { under: 0, lines: 12, field: 22.0, scroll: 18.0 });
+    let field = steps.target(0).0;
+    let [[left, top], _] = steps.viewer.stands(field).unwrap();
+    let (middle, now) = (Aim::from([left + 30.0, top + 200.0]), Instant::now());
+    steps.viewer.input(&mut steps.client, [Input::Scroll(middle.gaze, 40.0)], now).unwrap();
+    let was = steps.viewer.stands(field).unwrap();
+    steps.press_at(middle, now);
+    assert_eq!(steps.viewer.stands(field), Some(was));
+    steps.press_at(middle, now + Duration::from_millis(300));
+    assert_eq!(steps.written().selected, 0);
+    // There they stay, for the next two.
+    steps.press_at(middle, now + Duration::from_secs(5));
+    steps.press_at(middle, now + Duration::from_millis(5300));
+    assert!(steps.written().selected > 0);
+}
+
+/// An app that takes nothing of what is typed answers with the text that it had, and no new document: a word that was
+/// pressed in the text typed isn't selected in that one.
+#[test]
+fn a_text_that_the_app_refuses_has_no_word_selected() {
+    for between in [false, true] {
+        let name = "Sow peas now".to_owned();
+        let mut steps = Steps::new(Names { name, ..Names::new(|_| "Sow peas now".into()) });
+        let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+        let peas = Aim::from([left + 18.0 + panels::measure("Sow pe") * scene::BODY, top + 30.0]);
+        steps.press(0);
+        for key in ["x", "y"] {
+            steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), key), steps.past_deaf());
+        }
+        assert_eq!(steps.written().text, "Sow peas nowxy");
+        let from = Instant::now() + Duration::from_secs(5);
+        steps.press_at(peas, from);
+        if between {
+            steps.settle();
+        }
+        steps.press_at(peas, from + Duration::from_millis(300));
+        assert_eq!(steps.written().selected, if between { 0 } else { 4 });
+        steps.settle();
+        let written = steps.written();
+        assert_eq!((written.text.as_str(), written.selected), ("Sow peas now", 0), "{between}");
+    }
 }
 
 /// What the app puts before the word selected leaves it so, and all else that it changes takes the selection away, or

@@ -80,13 +80,15 @@ pub(crate) struct Typing {
     pub begins: Begins,
 }
 
-/// From where the text of a field shows that the user types in, if that is longer than the field.
+/// From where the text of a field shows that the user types in, if that is longer than what shows of the field.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Begins {
     /// How far a field's one line is moved left, in pixels.
     pub past: f32,
     /// In the first line that shows of many: a byte of the text.
     pub line: usize,
+    /// How many rows are cut off above that line, as the field itself is.
+    pub above: usize,
 }
 
 /// The last text that went in at once, pasted or said: the field's text and the caret before it,
@@ -307,8 +309,8 @@ impl Kept {
         self.typing.caret.selected = 0;
     }
 
-    /// Whether the field that the user types in shows its text from the start, as one does that they aren't typing in.
-    pub fn shows_start(&self) -> bool {
+    /// Whether the field that the user types in shows its text where one does that they aren't typing in.
+    pub fn shows_at_rest(&self) -> bool {
         self.typing.begins == Begins::default()
     }
 

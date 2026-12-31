@@ -1804,7 +1804,7 @@ impl Viewer {
             }
         }
         if !self.changed {
-            self.settle(client);
+            self.settle(client, None);
             if pictured {
                 self.shows_on_screen();
             }
@@ -1893,11 +1893,24 @@ impl Viewer {
         fills.collect()
     }
 
-    /// Drops what is kept that the app of `client` has answered. If the user speaks in a field that asks
-    /// for something else now, or has gone, that ends, and the marker says so.
-    fn settle(&mut self, client: &Client) {
+    /// Drops what is kept that the app of `client` has answered, whose document has this new `layout`, if it isn't the
+    /// one that shows. If the user speaks in a field that asks for something else now, or has gone, that ends, and the
+    /// marker says so.
+    fn settle(&mut self, client: &Client, layout: Option<&Layout>) {
         let listened = self.kept.listens();
+        let shown = self.shown.as_ref().map(|shown| &shown.layout);
+        let written = shown.and_then(|shown| self.kept.written(shown));
         self.kept.settle(client.documents());
+        let is = layout.or(shown).and_then(|layout| self.kept.written(layout));
+        if let Some(((_, was), (_, is))) = written.zip(is)
+            && was.text != is.text
+        {
+            // The app changed it: another word may be where the user pressed.
+            self.put = None;
+            if was.from_selected() != is.from_selected() {
+                self.kept.unmark();
+            }
+        }
         if listened && !self.kept.listens() {
             self.speaks = None;
             let now = Instant::now();
@@ -1961,17 +1974,7 @@ impl Viewer {
         }
         self.goes(place, size);
         let (focus, gazed) = (self.kept.focus(), self.gazed());
-        let written = self.shown.as_ref().and_then(|shown| self.kept.written(&shown.layout));
-        self.settle(client);
-        if let Some(((_, was), (_, is))) = written.zip(self.kept.written(&layout))
-            && was.text != is.text
-        {
-            // The app changed it: another word may be where the user pressed.
-            self.put = None;
-            if was.from_selected() != is.from_selected() {
-                self.kept.unmark();
-            }
-        }
+        self.settle(client, Some(&layout));
         self.kept.look_at(gazed);
         let view = layout.draw(&mut self.kept);
         if self.shown.as_ref().is_some_and(|last| last.drawing.document != drawing.document) {
@@ -2087,7 +2090,7 @@ impl Viewer {
                 }
                 let is_at = taken.and_then(|on| self.stands(on));
                 // One that has moved since the user opened it, or its text in it, has another word there.
-                let stays = |put: &Put| put.opened.is_none_or(|was| is_at == Some(was) && self.kept.shows_start());
+                let stays = |put: &Put| put.opened.is_none_or(|was| is_at == Some(was) && self.kept.shows_at_rest());
                 let first = self.put.take().filter(|put| put.is_first_of(aim, at) && typed_in == taken && stays(put));
                 // The word is that of the first press: the head may shake, or the text have gone on past an edge.
                 let caret_to = match &first {

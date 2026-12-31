@@ -472,7 +472,7 @@ impl Pen {
             [[left, y], [right, y + high]]
         };
         if at.is_some() {
-            self.begins.line = lines.get(first).map_or(0, |line| line.start);
+            (self.begins.line, self.begins.above) = (lines.get(first).map_or(0, |line| line.start), above);
             let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
             self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
         }
