@@ -166,7 +166,7 @@ kernel = "Image"
 # The release leaves the deep sleep out, as the A7S resets in it. Its modules load in this kernel.
 # This goes once a release has the setting and the patches.
 kernel_file = { file = "../target/a7z/Image", sha256 = "83bc695774520ba15ad42ed696db921159f979c6a2440e675870b84d14143700", recipe = "a7z_kernel" }
-# U-Boot reads the card at 11 MB/s, and unpacks the kernel in 0.6 s.
+# U-Boot reads the card at 22 MB/s, or 11 if it has no high speed, and unpacks the kernel in 0.6 s.
 compressed_kernel = true
 # a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. The first
 # lines of a7z.dts say when it can shrink; it needs its empty /dram node for
@@ -188,9 +188,10 @@ cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unu
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
-# Sets the card's clock to 25 MHz, as any card allows. U-Boot means to, but leaves out a divider
-# by 2 that the chip has, and would read at half that speed. Each `mmc dev` sets the clock back.
-after_dev = "mw 0x2002d00 0x81000007"
+# Doubles the card's clock, as U-Boot leaves out a divider by 2 that the chip has, and would read at
+# half the speed it means to: to 50 MHz if it found that the card has high speed, which its own value
+# in the clock's register tells, else to 25 MHz, as any card allows. Each `mmc dev` sets the clock back.
+after_dev = "if itest.l *0x2002d00 == 0x81000007; then mw 0x2002d00 0x81000003; else mw 0x2002d00 0x81000007; fi"
 # Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
 # the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
 # does: the tree needs a /dram node for it. Without it Linux's power-off and restart
