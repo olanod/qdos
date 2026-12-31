@@ -159,6 +159,8 @@ presses.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
   password too, and a character on by the arrows. The press that opens a field puts it at the end. A text longer
   than its field stays where it is meanwhile, and a press at an edge that has more goes on to that.
+- **A word** is marked by two quick presses on it, and so is all of a password. What is typed or said next takes its
+  place, and Delete takes it out. A press elsewhere only puts the caret there.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 

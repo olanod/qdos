@@ -251,6 +251,17 @@ impl Layout {
         kept.caret_to(node, field, to);
     }
 
+    /// Selects the word that the caret is in or beside, in the field that the user is typing in, for what is typed or
+    /// said next to take its place; or all of a password.
+    pub fn mark(&self, kept: &mut Kept) {
+        if let Some(on) = kept.focus().filter(|_| kept.typing())
+            && let Some(field) = self.field(on)
+        {
+            self.keep_heard(kept);
+            kept.mark(on.node, field);
+        }
+    }
+
     /// The field that has the focus, if it shows or the user is typing in it.
     fn typed_in(&self, view: &View, kept: &Kept) -> Option<(NodeId, &Field)> {
         let focus = kept.focus().filter(|&target| kept.typing() || view.shows(target))?;
@@ -649,18 +660,21 @@ mod tests {
             let field = view::field("Beans", |_| ());
             let (layout, mut kept, view) = shown(view::column().child(if lines { field.multiline() } else { field }));
             layout.key(&view, &mut kept, Key::Tab);
-            let written = Written { text: text.into(), caret: at, selected: false };
+            let written = Written { text: text.into(), caret: at, selected: 0 };
             layout.write(&mut kept, "Beans", &written);
             assert_eq!(kept.written(&layout), None, "the user doesn't type there");
             kept.set_typing(true);
             layout.write(&mut kept, "Beans", &written);
             let (_, Written { text, caret, .. }) = kept.written(&layout).unwrap();
             assert!([&text[..caret], "|", &text[caret..]].concat() == has, "{at} in {text:.20}");
-            let all = Written { caret: text.len(), text, selected: true };
+            let all = Written { caret: text.len(), selected: text.len(), text };
             layout.write(&mut kept, &all.text, &all);
             assert!(kept.written(&layout).unwrap().1 == all);
+            let last = Written { selected: all.text.chars().next_back().map_or(0, char::len_utf8), ..all };
+            layout.write(&mut kept, &last.text, &last);
+            assert!(kept.written(&layout).unwrap().1 == last);
         }
-        let secret = Written { text: "beans".into(), caret: 0, selected: false };
+        let secret = Written { text: "beans".into(), caret: 0, selected: 0 };
         assert!(!format!("{secret:?}").contains("beans"));
     }
 
@@ -678,7 +692,7 @@ mod tests {
             let (layout, mut kept, view) = shown(view::column().child(view::field("né", |_| ())));
             layout.key(&view, &mut kept, Key::Tab);
             kept.set_typing(true);
-            layout.write(&mut kept, was, &Written { text: text.into(), caret: text.len(), selected: false });
+            layout.write(&mut kept, was, &Written { text: text.into(), caret: text.len(), selected: 0 });
             let (_, Written { text: now, caret, .. }) = kept.written(&layout).unwrap();
             assert_eq!((now.as_str(), caret), (has, has.len()), "{was} to {text}");
         }
