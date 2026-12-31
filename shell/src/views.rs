@@ -1435,8 +1435,8 @@ struct Viewer {
 struct Put {
     gaze: [f32; 2],
     at: Instant,
-    /// Whether the caret went there, or to the end, as the press began the typing.
-    has_caret: bool,
+    /// Where the field was, if the press began the typing: the caret didn't go there then, but to the end.
+    opened: Option<Rect>,
 }
 
 impl Put {
@@ -1961,7 +1961,17 @@ impl Viewer {
         }
         self.goes(place, size);
         let (focus, gazed) = (self.kept.focus(), self.gazed());
+        let written = self.shown.as_ref().and_then(|shown| self.kept.written(&shown.layout));
         self.settle(client);
+        if let Some(((_, was), (_, is))) = written.zip(self.kept.written(&layout))
+            && was.text != is.text
+        {
+            // The app changed it: another word may be where the user pressed.
+            self.put = None;
+            if was.from_selected() != is.from_selected() {
+                self.kept.unmark();
+            }
+        }
         self.kept.look_at(gazed);
         let view = layout.draw(&mut self.kept);
         if self.shown.as_ref().is_some_and(|last| last.drawing.document != drawing.document) {
@@ -2075,11 +2085,13 @@ impl Viewer {
                 if taken.is_some() && taken == self.kept.focus() {
                     self.pick(now);
                 }
-                let first = self.put.take().filter(|put| put.is_first_of(aim, at) && typed_in == taken);
+                let is_at = taken.and_then(|on| self.stands(on));
+                // One that has moved since the user opened it, or its text in it, has another word there.
+                let stays = |put: &Put| put.opened.is_none_or(|was| is_at == Some(was) && self.kept.shows_start());
+                let first = self.put.take().filter(|put| put.is_first_of(aim, at) && typed_in == taken && stays(put));
                 // The word is that of the first press: the head may shake, or the text have gone on past an edge.
                 let caret_to = match &first {
-                    Some(put) if put.has_caret => None,
-                    Some(put) => Some(put.gaze),
+                    Some(put) => put.opened.map(|_| put.gaze),
                     None => Some(aim.gaze),
                 };
                 // What is open would close, were it not for a pill of its own that the press is on.
@@ -2099,7 +2111,7 @@ impl Viewer {
                         asks
                     })?;
                     if taken.is_some() && self.typed_in() == taken {
-                        self.put = Some(Put { gaze: aim.gaze, at, has_caret: typed_in == taken });
+                        self.put = Some(Put { gaze: aim.gaze, at, opened: is_at.filter(|_| typed_in != taken) });
                     }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
@@ -2626,6 +2638,11 @@ impl Viewer {
         self.kept.focus().filter(|_| self.kept.typing() && self.takes_keys())
     }
 
+    /// Where `target` shows, if it does.
+    fn stands(&self, target: Target) -> Option<Rect> {
+        self.shown.as_ref()?.view.targets().iter().find(|(on, _)| *on == target)?.1
+    }
+
     /// The same, for a keyboard of the system's. The menu has none: nothing that is typed there is for another program.
     fn field(&self) -> Option<Field> {
         let target = self.typed_in().filter(|_| self.menu.is_none())?;
@@ -2636,7 +2653,7 @@ impl Viewer {
     /// Where that shows, if it does: of one of many lines, around the line that the caret is on.
     fn typed_on(&self) -> Option<Rect> {
         let (view, field) = (&self.shown.as_ref()?.view, self.typed_in()?);
-        let [[left, top], [right, bottom]] = view.targets().iter().find(|&&(target, _)| target == field)?.1?;
+        let [[left, top], [right, bottom]] = self.stands(field)?;
         let [[_, from], [_, to]] = view.caret()?;
         Some([[left, top.max(from - FIELD)], [right, bottom.min(to + FIELD)]])
     }

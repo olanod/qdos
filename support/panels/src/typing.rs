@@ -39,6 +39,13 @@ pub struct Written {
     pub selected: usize,
 }
 
+impl Written {
+    /// What is selected, and all after it.
+    pub fn from_selected(&self) -> Option<&str> {
+        self.text.get(self.caret.saturating_sub(self.selected)..)
+    }
+}
+
 /// Without its text, which is the user's own.
 impl fmt::Debug for Written {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -74,7 +81,7 @@ pub(crate) struct Typing {
 }
 
 /// From where the text of a field shows that the user types in, if that is longer than the field.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Begins {
     /// How far a field's one line is moved left, in pixels.
     pub past: f32,
@@ -293,6 +300,16 @@ impl Kept {
     /// was said until then is all there once [`Kept::parted`] is called.
     pub fn parts(&mut self) -> bool {
         self.typing.late.as_mut().is_some_and(|late| mem::take(&mut late.parts))
+    }
+
+    /// Has nothing selected.
+    pub fn unmark(&mut self) {
+        self.typing.caret.selected = 0;
+    }
+
+    /// Whether the field that the user types in shows its text from the start, as one does that they aren't typing in.
+    pub fn shows_start(&self) -> bool {
+        self.typing.begins == Begins::default()
     }
 
     /// Whether what was said before the last key, or press, is still to come.
