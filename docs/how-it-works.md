@@ -287,10 +287,13 @@ libraries linked against that, such as Mesa's GPU driver.
 
 The device never changes this table, and an update writes a slot and the boot state, never `boot` or
 `models`. Those come new only with `qdboot write`, which writes an image to a card. It keeps `data`
-if the card is laid out as the image is; any other card loses all it holds. A write that is cut
-short leaves a card that doesn't start, but that the next try mends.
+if that begins where the image has it and all else is as in the image; any other card loses all it
+holds. A write that is cut short leaves a card that doesn't start, but that the next try mends.
 
-The image is 1 GiB, or 1.5 GiB with models. Of that `data` has some 430 MiB, also on a larger card.
+The image is 1 GiB, or 1.5 GiB with models, and `data` has some 430 MiB of it. On a larger card
+`qdboot write` gives `data` all but the end, which is for `models`: 2 GiB, or 512 MiB on a card of less
+than 8 GB. So they can grow later. An image that another tool copies to a card stays small. If the
+partition of `data` is larger than its filesystem, that takes all of it at the next start.
 
 A build takes exactly the packages and files that the profile and its lock file pin by size and
 SHA-256. Only `qdboot lock` looks for newer ones, in a list whose signature it checks. The A7Z runs

@@ -19,6 +19,7 @@ tempfile = "3"
 [dev-dependencies]
 bootstate = { path = "../support/bootstate" }
 bundle = { path = "../support/bundle" }
+gpt = { path = "../support/gpt" }
 link = { path = "../support/link" }
 # An initrd that carries an MCU firmware: an archive appended to the packed one.
 companion = { path = "../companion" }
