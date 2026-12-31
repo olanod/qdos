@@ -99,7 +99,9 @@ async fn set_again(
     }
     // What a card set itself to as it came is no button's doing.
     mixer.silence()?;
-    let (mut now, mut to) = (0, *target.borrow_and_update());
+    // At once, not step by step: usually nothing plays on it yet, and the first sound would be lost on the way up.
+    let mut to = *target.borrow_and_update();
+    let mut now = mixer.go(to, to)?;
     // What others set comes back as the target.
     let mut told = None;
     loop {
@@ -379,6 +381,17 @@ mod tests {
         assert_eq!(way(0, 5), [0, 2, 4, 5]);
         assert_eq!(way(95, 70), [95, 85, 75, 70]);
         assert_eq!([way(0, 100).len(), way(100, 0).len(), way(7, 7).len()], [51, 11, 1]);
+    }
+
+    /// As one that just came does, unless all is muted.
+    #[test]
+    fn it_is_loud_at_once_from_silence() {
+        let mut mixer = mixer();
+        for (to, values) in [(50, [50, 50, 1]), (0, [0, 0, 0])] {
+            mixer.silence().unwrap();
+            assert_eq!(mixer.go(to, to), Ok(to));
+            assert_eq!(*mixer.controls.values.borrow(), values);
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! `microphone` or `speaker` opens each one for it and sends it the descriptor.
 //!
 //! The daemon sets how loud all is that plays, by each card's own volume. A stream that plays is announced
-//! only once its card is silent, and then the card gets as loud as it was last, or [`FIRST`]. A card that
+//! only once its card is silent, and then the card is at once as loud as it was last, or [`FIRST`]. A card that
 //! can't be set plays nothing.
 
 mod card;
