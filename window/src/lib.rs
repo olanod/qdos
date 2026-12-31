@@ -346,10 +346,15 @@ impl ApplicationHandler for Shell {
             phone::follows_tilt(sways && self.front.is_used(), &self.wake);
             self.front.tilted = phone::leans();
             self.front.sides = phone::sides();
+            self.front.holds_after = phone::holds_after();
+        }
+        if self.front.hold() {
+            #[cfg(target_os = "android")]
+            phone::feels(desktop, phone::LONG_PRESS);
         }
         #[cfg(target_os = "android")]
         if self.front.went_down() {
-            phone::clicks(desktop);
+            phone::feels(desktop, phone::CLICK);
         }
         #[cfg(target_os = "android")]
         let typing = self.keys.go_on(&mut self.front, desktop, &self.wake);
