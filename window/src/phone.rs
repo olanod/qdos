@@ -97,6 +97,10 @@ jni::bind_java_type! {
     methods { static fn are_animators_enabled() -> jboolean }
 }
 jni::bind_java_type! {
+    ViewConfiguration => "android.view.ViewConfiguration",
+    methods { static fn get_long_press_timeout() -> jint }
+}
+jni::bind_java_type! {
     Toast => "android.widget.Toast",
     type_map { Context => "android.content.Context" },
     methods {
@@ -182,11 +186,18 @@ pub fn sides() -> [f32; 2] {
     SIDES.lock().map_or([0.0; 2], |sides| *sides)
 }
 
+/// How long a finger is held for the phone to take it as that, in milliseconds: its own time, which its user may set.
+static HOLDS_AFTER: AtomicU32 = AtomicU32::new(500);
+
+pub fn holds_after() -> Duration {
+    Duration::from_millis(HOLDS_AFTER.load(Ordering::Relaxed).into())
+}
+
 /// By how many quarters what the phone shows is turned.
 static QUARTERS: AtomicU32 = AtomicU32::new(0);
 
-/// Has [`edges`], [`sides`], [`MOVES`] and [`QUARTERS`] be as they are now, soon, and the window look at them. Only the
-/// thread that is for what the phone shows knows them.
+/// Has [`edges`], [`sides`], [`MOVES`], [`holds_after`] and [`QUARTERS`] be as they are now, soon, and the window look
+/// at them. Only the thread that is for what the phone shows knows them.
 pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
@@ -195,6 +206,7 @@ pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
             if let Ok(mut now) = MOVES.lock() {
                 *now = Some(moves);
             }
+            HOLDS_AFTER.store(ViewConfiguration::get_long_press_timeout(env)? as u32, Ordering::Relaxed);
             let Some(covered) = insets(env, activity)? else { return Ok(false) };
             let view = activity.get_window(env)?.get_decor_view(env)?;
             QUARTERS.store(view.get_display(env)?.get_rotation(env)? as u32, Ordering::Relaxed);
@@ -207,15 +219,16 @@ pub fn measure(desktop: &ActiveEventLoop, wake: Wake) {
     }));
 }
 
-/// `HapticFeedbackConstants.CONTEXT_CLICK`, a light one.
-const CLICK: i32 = 6;
+/// `HapticFeedbackConstants`' `CONTEXT_CLICK`, a light one, for what goes down under a finger; and `LONG_PRESS`.
+pub const CLICK: i32 = 6;
+pub const LONG_PRESS: i32 = 0;
 
-/// Has a finger feel that something went down under it, unless the phone's user set that off.
-pub fn clicks(desktop: &ActiveEventLoop) {
+/// Has a finger feel one of these, unless the phone's user set that off.
+pub fn feels(desktop: &ActiveEventLoop, kind: i32) {
     let phone = desktop.android_app().clone();
     desktop.android_app().run_on_java_main_thread(Box::new(move || {
         let clicked = call(&phone, |env, activity| {
-            activity.get_window(env)?.get_decor_view(env)?.perform_haptic_feedback(env, CLICK)
+            activity.get_window(env)?.get_decor_view(env)?.perform_haptic_feedback(env, kind)
         });
         if let Err(error) = clicked {
             eprintln!("the phone: {error}");

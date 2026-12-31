@@ -246,7 +246,8 @@ impl Layout {
     pub fn caret_to(&self, view: &View, kept: &mut Kept, at: [f32; 2]) {
         let Some((node, field)) = self.typed_in(view, kept) else { return };
         let text = &kept.shown(node, field).0;
-        let Some(to) = (if kept.typing() { view.place(field, text, at) } else { Some(text.len()) }) else { return };
+        let to = if kept.typing() { view.place(node, field, text, at) } else { Some(text.len()) };
+        let Some(to) = to else { return };
         self.keep_heard(kept);
         kept.caret_to(node, field, to);
         kept.typing.begins.past += view.goes_on(at).unwrap_or_default();
@@ -261,6 +262,21 @@ impl Layout {
             self.keep_heard(kept);
             kept.mark(on.node, field);
         }
+    }
+
+    /// Presses the field `on`, if it is one, as [`select`](Layout::select) does, and selects the word at this point of
+    /// it, or beside that, as [`mark`](Layout::mark) does: the one that is there in `view`, also if another is once the
+    /// user types there, as the end of a long text.
+    pub fn select_word(&self, view: &View, kept: &mut Kept, on: Target, at: [f32; 2]) -> Option<UiEvent> {
+        let field = self.field(on)?;
+        let text = &kept.shown(on.node, field).0;
+        let to = view.place(on.node, field, text, at)?;
+        let asks = self.select(view, kept, Some(on));
+        if kept.typing() && kept.focus() == Some(on) {
+            kept.caret_to(on.node, field, to);
+            self.mark(kept);
+        }
+        asks
     }
 
     /// The field that has the focus, if it shows or the user is typing in it.

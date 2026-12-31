@@ -5,9 +5,10 @@
 //! from where nothing is to press, has that go on by a page instead, once.
 //!
 //! A finger presses as it is lifted, unless it went on from where it was put down: then what is under it goes
-//! along, as by a swipe. A field that it presses has keys on the screen, but on a phone, which has its own. While it
-//! stays another may press too, each in its turn, as two thumbs type. If the app is told of swipes there, one that goes
-//! that way moves nothing: the app hears of it, once it is far enough.
+//! along, as by a swipe. A field that it presses has keys on the screen, but on a phone, which has its own. Held still
+//! on a word there, it selects that at once, and then does nothing more. While it stays another may press too, each in
+//! its turn, as two thumbs type. If the app is told of swipes there, one that goes that way moves nothing: the app hears
+//! of it, once it is far enough.
 //!
 //! If its app is told of that, the world is pulled instead: along by a finger or the button from where no panel is; and
 //! nearer by two fingers that go apart, or the wheel where no panel is, or farther off the other way. The app hears of
@@ -64,6 +65,8 @@ const NEARER: f32 = 6.0;
 const LINE: f32 = VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32;
 /// The pointer's button as a finger: what pulls the world is one.
 const BUTTON: u64 = u64::MAX;
+/// How long a finger is held until it selects a word, where the system doesn't say.
+const HOLDS: Duration = Duration::from_millis(500);
 /// How long until a view that could not be told where the pointer is, is told again.
 const AGAIN: Duration = Duration::from_millis(50);
 
@@ -94,6 +97,8 @@ pub struct Front {
     /// pull the world; and the first two fingers together, if they may.
     fingers: Vec<Finger>,
     pinch: Option<Pinch>,
+    /// How long one is held until it selects a word.
+    pub holds_after: Duration,
     /// How the world is pulled, if it is.
     pull: Option<Pulling>,
     /// How far the wheel turned since the views were told, in a panel's pixels.
@@ -152,6 +157,7 @@ impl Front {
             pressed: None,
             swiped: None,
             fingers: Vec::new(),
+            holds_after: HOLDS,
             pinch: None,
             pull: None,
             turned: 0.0,
@@ -331,7 +337,7 @@ impl Front {
     pub fn press(&mut self) {
         match self.pointer.filter(|&at| self.may_pull(at)) {
             Some(at) => self.touch(BUTTON, TouchPhase::Started, at, 1.0),
-            None => self.select(None),
+            None => self.select(None, false),
         }
     }
 
@@ -393,7 +399,7 @@ impl Front {
             self.swiped = None;
             self.let_go(false);
         }
-        self.fingers.push(Finger { id, from: at, at, behind: None, does, holds });
+        self.fingers.push(Finger { id, since: Instant::now(), from: at, at, behind: None, does, holds });
         if let [one, other] = &self.fingers[..]
             && self.button().is_none()
             && self.views.is_pulled()
@@ -484,7 +490,7 @@ impl Front {
         let Some(nth) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         if counts && self.fingers[nth].does == Does::Presses {
             // Those before it first, as the letters of a word.
-            (0..=nth).for_each(|nth| self.presses(nth));
+            (0..=nth).for_each(|nth| self.presses(nth, false));
         }
         // It may have gone all its way since the views were last told.
         self.scroll();
@@ -496,8 +502,27 @@ impl Front {
         }
     }
 
-    /// The `nth` finger presses what it was put on, if it is to.
-    fn presses(&mut self, nth: usize) {
+    /// Has a finger that was held long enough on a word in a field select it, instead of a press as it is lifted:
+    /// whether it did.
+    pub fn hold(&mut self) -> bool {
+        let holds = self.holds_from().is_some_and(|from| from <= Instant::now());
+        if holds {
+            self.presses(0, true);
+            self.points(None);
+        }
+        holds
+    }
+
+    /// When the finger there is does so, if it is still where it was put down: only one alone, and on a text.
+    fn holds_from(&self) -> Option<Instant> {
+        let &[Finger { from, since, does: Does::Presses, holds: false, .. }] = &self.fingers[..] else { return None };
+        let (panel, gaze) = self.panel_at(from)?;
+        let is_text = self.open[panel].as_ref()?.is_text(gaze) && self.views.is_there(panel);
+        is_text.then(|| since + self.holds_after)
+    }
+
+    /// The `nth` finger presses what it was put on, if it is to, or `selects` the word there.
+    fn presses(&mut self, nth: usize, selects: bool) {
         let Finger { from, behind, does, holds, .. } = self.fingers[nth];
         if does != Does::Presses {
             return;
@@ -510,7 +535,7 @@ impl Front {
             self.is_behind(behind);
         }
         // A phone has a keyboard of its own.
-        self.select((!cfg!(target_os = "android")).then(Keymap::default));
+        self.select((!cfg!(target_os = "android")).then(Keymap::default), selects);
         (self.pulls, self.pressed) = (false, None);
         self.fingers[nth].does = Does::Nothing;
     }
@@ -548,12 +573,14 @@ impl Front {
         }
     }
 
-    /// Presses what is under the pointer. A field there has keys on the screen, of the layout `keymap`, if any.
-    fn select(&mut self, keymap: Option<Keymap>) {
+    /// Presses what is under the pointer, or selects the `word` there. A field has keys on the screen, of the layout
+    /// `keymap`, if any.
+    fn select(&mut self, keymap: Option<Keymap>, word: bool) {
         match self.pointed() {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
-                self.views.select(panel, gaze.into(), keymap);
+                let press = if word { Views::hold } else { Views::select };
+                press(&mut self.views, panel, gaze.into(), keymap);
                 self.pressed = self.pointer.map(|[from, _]| (panel, gaze, from));
             }
             None if self.views.closes(self.look.panel) => {}
@@ -693,7 +720,7 @@ impl Front {
         let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
         let world = self.drawn.as_ref().zip(world).map(|(drawn, again)| drawn.at + again);
-        [changed, self.turns(now), again, world, holds, self.views.marker_due(now)]
+        [changed, self.turns(now), again, world, holds, self.holds_from(), self.views.marker_due(now)]
             .into_iter()
             .flatten()
             .min()
@@ -762,11 +789,12 @@ impl Front {
     }
 }
 
-/// A finger, with where it was put down, and where that is on what a screen in the world shows, if it is on that; where
-/// it is, what it does, and whether it has hold of the world: it pulls that, or was put down where it can.
+/// A finger, with when and where it was put down, and where that is on what a screen in the world shows, if it is on
+/// that; where it is, what it does, and whether it has hold of the world: it pulls that, or was put down where it can.
 #[derive(Clone, Copy)]
 struct Finger {
     id: u64,
+    since: Instant,
     from: [f32; 2],
     behind: Option<Looked>,
     at: [f32; 2],
@@ -1419,6 +1447,65 @@ pub(crate) mod tests {
         });
         until(&mut front, &woken, |front| ink(front) != starting);
         (front, woken)
+    }
+
+    /// A finger that is held still on a word selects it before it is lifted, once, and then does nothing more. One that
+    /// went on before, or with another beside it, doesn't, nor does the mouse's button; and on a button it presses as
+    /// it is lifted.
+    #[test]
+    fn a_finger_held_on_a_word_selects_it() {
+        use TouchPhase::*;
+        let text = "peas dill ".repeat(9);
+        let (mut front, woken) = with_app(Line(text, channel().0));
+        let at = seen(&front.look, SIZE, 0, VIEWPORT, [200.0, row(0.0)[1]]);
+        let aside = |by| [at[0] + by, at[1]];
+        // How much is selected in the field, if the user is typing there.
+        let selected = |front: &mut Front| {
+            rest(front, &woken);
+            let Poll::Ready(field) = front.field() else { panic!("it was all taken") };
+            field.map(|field| field.written.selected)
+        };
+        front.touch(1, Started, at, 1.0);
+        let due = front.holds_from().unwrap();
+        assert!(due > Instant::now() && due <= Instant::now() + HOLDS && !front.hold());
+        front.touch(1, Cancelled, at, 1.0);
+        assert_eq!(selected(&mut front), None);
+
+        front.holds_after = Duration::ZERO;
+        front.touch(1, Started, at, 1.0);
+        front.touch(1, Moved, aside(3.0), 1.0);
+        assert_eq!([front.hold(), front.hold()], [true, false]);
+        assert_eq!(selected(&mut front), Some(4));
+        for (phase, by) in [(Moved, 90.0), (Ended, 90.0)] {
+            front.touch(1, phase, aside(by), 1.0);
+            assert_eq!(selected(&mut front), Some(4), "{phase:?}");
+        }
+        assert!(front.back());
+
+        front.touch(1, Started, at, 1.0);
+        front.touch(1, Moved, aside(20.0), 1.0);
+        assert!(!front.hold());
+        front.touch(1, Ended, aside(20.0), 1.0);
+        for (id, by) in [(1, 0.0), (2, 90.0)] {
+            front.touch(id, Started, aside(by), 1.0);
+        }
+        assert!(!front.hold());
+        [1, 2].into_iter().for_each(|id| front.touch(id, Cancelled, at, 1.0));
+        assert_eq!(selected(&mut front), None);
+        front.point(Some(at));
+        front.press();
+        assert!(!front.hold());
+        assert_eq!(selected(&mut front), Some(0));
+        front.release();
+        assert_eq!((front.hold(), selected(&mut front)), (false, Some(0)));
+
+        let (mut front, _woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        front.holds_after = Duration::ZERO;
+        let at = seen(&front.look, SIZE, 0, VIEWPORT, row(4.0));
+        front.touch(1, Started, at, 1.0);
+        assert!(!front.hold() && front.holds_from().is_none());
+        front.touch(1, Ended, at, 1.0);
+        assert_eq!(pressed.recv_timeout(SOON), Ok(4));
     }
 
     /// Two thumbs that type are each faster than the other is lifted: no letter is lost, and each is in its place.

@@ -458,8 +458,9 @@ enum Input {
     /// the view is the one ahead.
     Speak { language: Language, faced: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
-    /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
-    Select { aim: Aim, keymap: Option<Keymap>, at: Instant },
+    /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any. One that `holds`
+    /// is a finger's, held on a word ([`Views::hold`]).
+    Select { aim: Aim, keymap: Option<Keymap>, at: Instant, holds: bool },
     /// Where the gaze is on the view's panel; none once it left.
     Gaze(Option<Aim>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
@@ -776,7 +777,7 @@ impl Views {
     pub fn select_menu(&mut self, aim: Option<Aim>, keymap: Option<Keymap>) -> bool {
         match (self.open_menu(), aim) {
             (Some(own), Some(aim)) => {
-                self.lost = !own.view.give(Input::Select { aim, keymap, at: Instant::now() });
+                self.lost = !own.view.give(Input::Select { aim, keymap, at: Instant::now(), holds: false });
             }
             (Some(own), None) => {
                 let is_only_for_it = own.inside.is_none() || own.menu.is_alone();
@@ -1098,6 +1099,16 @@ impl Views {
     /// keyboard of its own for that, as a phone, is told of the field instead ([`Views::field`]), and what it makes of
     /// the text goes in as a whole ([`Views::edit`]).
     pub fn select(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
+        self.press_view(ahead, aim, keymap, false);
+    }
+
+    /// The same with a finger that is held on the text of a field ([`Shown::is_text`]): the word there is selected at
+    /// once, or all of a password, also as that begins the typing.
+    pub fn hold(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
+        self.press_view(ahead, aim, keymap, true);
+    }
+
+    fn press_view(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>, holds: bool) {
         self.voice.hush(Instant::now());
         self.goes_on();
         let last = self.last.take();
@@ -1105,7 +1116,7 @@ impl Views {
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.left = !view.give(Input::Select { aim, keymap, at: Instant::now() });
+                view.left = !view.give(Input::Select { aim, keymap, at: Instant::now(), holds });
                 self.lost = view.left;
                 self.last = Some(view.shared.clone()).filter(|_| !self.lost);
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
@@ -2070,7 +2081,7 @@ impl Viewer {
             }
             Input::Speak { .. } => drawn |= self.loses(false, false),
             Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
-            Input::Select { aim, keymap, at } => {
+            Input::Select { aim, keymap, at, holds } => {
                 drawn |= self.look(Some(aim), now);
                 self.dwell = None;
                 if self.press_pad(client, aim, at, now)? {
@@ -2109,6 +2120,9 @@ impl Viewer {
                         if pointer && taken.is_some() {
                             kept.points();
                         }
+                        if holds {
+                            return layout.select_word(view, kept, taken?, aim.gaze);
+                        }
                         if let Some(at) = caret_to.filter(|_| taken.is_some() && taken == kept.focus()) {
                             layout.caret_to(view, kept, at);
                         }
@@ -2119,7 +2133,7 @@ impl Viewer {
                         }
                         asks
                     })?;
-                    if taken.is_some() && self.typed_in() == taken {
+                    if taken.is_some() && self.typed_in() == taken && !holds {
                         self.put = Some(Put { gaze: aim.gaze, at, opened: is_at.filter(|_| typed_in != taken) });
                     }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
@@ -2977,6 +2991,10 @@ impl Viewer {
                 let app = Some(&*self.app).filter(|_| self.place.is_none() || self.named || ended);
                 let chrome = chrome(app, status, self.place.map(|place| (place, self.size)));
                 let mut levels = levels(place, self.size, view, &chrome);
+                for (level, of) in levels.iter_mut().zip(view.levels()) {
+                    let is_text = |on: Option<Target>| on.is_some_and(|on| layout.is_field(on));
+                    level.presses = of.presses().map(|(rect, on)| (rect, is_text(on))).collect();
+                }
                 for (pill, shows, _) in levels.iter_mut().flat_map(|level| &mut level.pills) {
                     *shows = self.pills.shows(pill.scroll);
                 }

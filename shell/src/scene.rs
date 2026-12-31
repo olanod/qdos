@@ -446,6 +446,9 @@ pub struct Level {
     pub across: Vec<(Rect, [bool; 2])>,
     /// Where the app is told of swipes, and of which.
     pub swipes: Vec<(Rect, Vec<Swipe>)>,
+    /// Where something is that a press is for, or that covers that, in painter's order, and whether that is a field's
+    /// text.
+    pub presses: Vec<(Rect, bool)>,
     /// How it goes counter to the head, if it does.
     pub(crate) counter: Option<Counter>,
 }
@@ -469,6 +472,7 @@ impl Level {
             rounds: Vec::new(),
             across: Vec::new(),
             swipes: Vec::new(),
+            presses: Vec::new(),
             counter: None,
         }
     }
@@ -859,11 +863,21 @@ impl Shown {
     /// what something that goes across is in: it is for that alone, also at its end or as all of it shows, so that it
     /// does the same wherever that is by then.
     pub fn is_swiped(&self, at: [f32; 2], swipe: Swipe) -> bool {
-        let is_on = |level: &&Level| level.surfaces.iter().any(|(rect, _)| within(*rect, at));
-        let Some(level) = self.levels.iter().rev().find(is_on) else { return false };
+        let Some(level) = self.front(at) else { return false };
         let is_sideways = matches!(swipe, Swipe::Left | Swipe::Right);
         let goes_across = is_sideways && level.across.iter().any(|(rect, _)| within(*rect, at));
         !goes_across && level.swipes.iter().any(|(rect, of)| within(*rect, at) && of.contains(&swipe))
+    }
+
+    /// Whether a press `at` this point of its panel is on the text of a field, and not where it has that go on.
+    pub fn is_text(&self, at: [f32; 2]) -> bool {
+        let on = self.front(at).and_then(|level| level.presses.iter().rfind(|(rect, _)| within(*rect, at)));
+        on.is_some_and(|&(_, is_text)| is_text)
+    }
+
+    /// The front one of its levels that are `at` this point of its panel.
+    fn front(&self, at: [f32; 2]) -> Option<&Level> {
+        self.levels.iter().rev().find(|level| level.surfaces.iter().any(|(rect, _)| within(*rect, at)))
     }
 
     /// How far in front of its panel what shows is that the user looks at by `aim`, in pixels

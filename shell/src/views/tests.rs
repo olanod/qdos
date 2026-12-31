@@ -1463,7 +1463,7 @@ impl Steps {
         self.viewer
             .input(
                 &mut self.client,
-                [Input::Select { aim: gaze_at(point), keymap: None, at: Instant::now() }],
+                [Input::Select { aim: gaze_at(point), keymap: None, at: Instant::now(), holds: false }],
                 Instant::now(),
             )
             .unwrap();
@@ -2489,7 +2489,7 @@ fn a_select_presses_what_is_looked_at() {
     let select = |steps: &mut Steps, point: [u16; 2]| {
         steps
             .viewer
-            .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
+            .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now, holds: false }], now)
             .unwrap();
         steps.settle();
         (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
@@ -2520,7 +2520,7 @@ fn a_select_scrolls_by_a_pill() {
     let mut select = |point: [u16; 2]| {
         steps
             .viewer
-            .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
+            .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now, holds: false }], now)
             .unwrap();
         steps.settle();
         shown(&steps)
@@ -2857,7 +2857,11 @@ fn the_gaze_moves_no_focus_while_typing() {
     let select = |steps: &mut Steps, at| {
         steps
             .viewer
-            .input(&mut steps.client, [Input::Select { aim: gaze_at(at), keymap: None, at: start }], start)
+            .input(
+                &mut steps.client,
+                [Input::Select { aim: gaze_at(at), keymap: None, at: start, holds: false }],
+                start,
+            )
             .unwrap();
         steps.settle();
         steps.viewer.kept.focus()
@@ -3024,7 +3028,16 @@ impl Steps {
 
     /// The same, looking there, at this time.
     fn press_at(&mut self, aim: Aim, now: Instant) {
-        let select = Input::Select { aim, keymap: Some(Keymap::default()), at: now };
+        self.presses(aim, now, false);
+    }
+
+    /// Holds a finger there until this time.
+    fn hold_at(&mut self, aim: Aim, now: Instant) {
+        self.presses(aim, now, true);
+    }
+
+    fn presses(&mut self, aim: Aim, now: Instant, holds: bool) {
+        let select = Input::Select { aim, keymap: Some(Keymap::default()), at: now, holds };
         self.viewer.shared.waiting.store(1, Ordering::Relaxed);
         self.viewer.input(&mut self.client, [select], now).unwrap();
         // Those that wait for what is said yet are not taken.
@@ -3312,6 +3325,111 @@ fn a_long_text_that_opens_has_no_word_selected() {
         steps.press_at(first, now + Duration::from_millis(5300));
         assert!(steps.written().selected > 0, "{lines}");
     }
+}
+
+/// A finger held on a word selects it, also as that has a text that is longer than its field open at its end. The next
+/// press only puts the caret there, however soon.
+#[test]
+fn a_word_that_a_finger_is_held_on_is_selected() {
+    let now = Instant::now();
+    let opened = |text: &str, field| Steps::new(Asked { text: Arc::new(Mutex::new(text.into())), field });
+    let line = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    let kinds: [(fn(_) -> _, _, _); 5] = [
+        (|field| field, line.join(" "), Some("w1")),
+        (Field::multiline, line.join(" "), Some("w1")),
+        (Field::multiline, line.join("\n"), Some("w0")),
+        (|field| field, "w0 w".into(), Some("w")),
+        (|field| field, String::new(), None),
+    ];
+    for (nth, (field, text, word)) in kinds.into_iter().enumerate() {
+        // Where the first character goes.
+        let mut empty = opened("", field);
+        empty.press(0);
+        let [[left, top], _] = empty.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+        let aim = Aim::from([left + panels::measure("w0 w") * scene::BODY, top + 10.0]);
+        for typing in [false, true] {
+            let mut steps = opened(&text, field);
+            if typing && word.is_some_and(|word| text.ends_with(word)) {
+                steps.press_at(aim, now);
+            }
+            steps.hold_at(aim, now + Duration::from_millis(400));
+            let Written { text, caret, selected } = steps.written();
+            let end = word.map_or(0, |word| text.find(word).unwrap() + word.len());
+            let end = if nth == 3 { text.len() } else { end };
+            assert_eq!((caret, selected), (end, word.map_or(0, str::len)), "{nth} {typing}");
+            assert!(steps.viewer.pad.is_some());
+            steps.press_at(aim, now + Duration::from_millis(500));
+            assert_eq!(steps.written().selected, 0, "{nth}");
+        }
+    }
+    let mut secret = opened("I sow", Field::password);
+    secret.hold_at(gaze_at(secret.target(0).1), now);
+    assert_eq!(secret.written().selected, 5);
+}
+
+/// It is the word under the finger, though the field comes in whole as it opens, or its lines do; and by where that one
+/// shows, while the user types in another that is longer.
+#[test]
+fn a_word_is_selected_where_it_showed() {
+    let now = Instant::now();
+    for (under, lines, field, scroll, by, down) in [(12, 5, 8.0, 16.0, 0.0, 1), (0, 12, 22.0, 18.0, 40.0, 4)] {
+        let cut = |lines| Steps::new(Cut { under, lines, field, scroll });
+        let mut steps = cut(lines);
+        let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+        // The first line is a border and a gap below the field's top.
+        let line = |n: usize| top + 8.0 - by + (n as f32 + 0.5) * panels::LINE_HEIGHT * scene::BODY;
+        let on = Aim::from([left + 30.0, line(down)]);
+        steps.viewer.input(&mut steps.client, [Input::Scroll(on.gaze, by.into())], now).unwrap();
+        let was = lock(&steps.viewer.shared).shown.levels.clone();
+        steps.hold_at(on, now);
+        assert!(!Arc::ptr_eq(&was, &lock(&steps.viewer.shared).shown.levels));
+        let written = steps.written();
+        let marked = &written.text[written.caret - written.selected..written.caret];
+        assert_eq!(marked, format!("line{down}"));
+    }
+}
+
+/// A long text, a short one beside it and a number under them.
+struct Beds;
+
+impl App for Beds {
+    type Message = String;
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
+        let row = view::row().child(view::field("sow ".repeat(40), |text| text).width_units(12.0));
+        let row = row.child(view::field("peas and dill", |text| text).width_units(40.0));
+        s4_rui::View::new(view::column().gap(1.0).child(row).child(view::field("12", |text| text).number()))
+    }
+
+    fn update(&mut self, _typed: String, _cx: &mut Cx<String>) {}
+}
+
+/// A finger is held on a field's text, not on its buttons or where a press has it go on. The word is found there while
+/// the user types beside it, where the text is longer.
+#[test]
+fn a_finger_is_held_on_a_text_alone() {
+    let (mut steps, now) = (Steps::new(Beds), Instant::now());
+    let is_text = |steps: &Steps, at| lock(&steps.viewer.shared).shown.is_text(at);
+    let targets = steps.viewer.shown.as_ref().unwrap().view.targets().to_vec();
+    assert_eq!(targets.len(), 5);
+    for &(on, shown) in &targets {
+        let [from, to] = shown.unwrap();
+        let middle = [0, 1].map(|n| (from[n] + to[n]) / 2.0);
+        assert_eq!(is_text(&steps, middle), on.part == Part::Whole, "{on:?}");
+        assert!(!is_text(&steps, [middle[0], to[1] + 2.0]), "{on:?}");
+    }
+    let [[left, top], [_, bottom]] = targets[0].1.unwrap();
+    let (edge, y) = ([left + 3.0, (top + bottom) / 2.0], (top + bottom) / 2.0);
+    assert!(is_text(&steps, edge));
+    steps.press(0);
+    assert!(!is_text(&steps, edge) && is_text(&steps, [left + 60.0, y]));
+
+    let mut alone = Steps::new(Beds);
+    alone.press(1);
+    let [[left, _], _] = alone.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+    // On the last of its letters.
+    steps.hold_at(Aim::from([left + panels::measure("peas") * scene::BODY - 3.0, y]), now);
+    assert_eq!((steps.written().caret, steps.written().selected), (4, 4));
 }
 
 /// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
@@ -3774,7 +3892,7 @@ fn a_second_press_of_done_does_nothing() {
     for (after, typing) in [(DEAF / 2, false), (DEAF, true)] {
         // However late its thread takes it.
         let aim = gaze_at(at_field);
-        let select = Input::Select { aim, keymap: Some(Keymap::default()), at: ended + after };
+        let select = Input::Select { aim, keymap: Some(Keymap::default()), at: ended + after, holds: false };
         steps.viewer.input(&mut steps.client, [select], ended + 2 * DEAF).unwrap();
         assert_eq!((steps.viewer.kept.typing(), steps.viewer.kept.focus()), (typing, Some(field)));
     }
@@ -6766,7 +6884,7 @@ fn pills_show_while_the_user_is_at_their_scroll() {
     assert!(steps.viewer.pills.goes().is_some_and(|at| at < after(11)));
     assert_eq!([11, 12].map(|seconds| steps.pill(after(seconds))), [(false, true), (false, false)]);
     for (at, scrolls, comes) in [(13, false, true), (13, false, false), (14, true, false)] {
-        let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(at) };
+        let select = Input::Select { aim: gaze_at(at_pill), keymap: None, at: after(at), holds: false };
         steps.viewer.input(&mut steps.client, [select], after(at)).unwrap();
         assert_eq!((steps.is_scrolled(), steps.pill(after(at))), (scrolls, (true, comes)), "{at}");
     }
@@ -7490,7 +7608,10 @@ fn what_is_pressed_comes_up() {
     };
     let (start, (_, at)) = (Instant::now(), steps.target(0));
     for (n, inputs) in
-        [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select { aim: gaze_at(at), keymap: None, at: start }]]
+        [
+            &[Key::Tab, Key::Enter].map(faced)[..],
+            &[Input::Select { aim: gaze_at(at), keymap: None, at: start, holds: false }],
+        ]
             .iter()
             .enumerate()
     {
