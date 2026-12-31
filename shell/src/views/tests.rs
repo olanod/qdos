@@ -3277,6 +3277,21 @@ impl App for Cut {
     fn update(&mut self, _typed: Option<String>, _cx: &mut Cx<Option<String>>) {}
 }
 
+/// The sign of the edge that they look at is lit until they look elsewhere.
+#[test]
+fn an_edge_is_lit_under_the_look() {
+    let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("sow ".repeat(400))), field: Field::multiline });
+    let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+    let ([inside, edge], now) = ([40.0, -10.0].map(|by| Aim::from([left + 30.0, top + by])), Instant::now());
+    steps.press_at(Aim::from([left + 30.0, top + 30.0]), now);
+    let lit = [inside, edge, inside].map(|aim| {
+        steps.viewer.input(&mut steps.client, [Input::Gaze(Some(aim))], now).unwrap();
+        let mut ink = steps.viewer.shown.as_ref().unwrap().view.levels().iter().flat_map(|level| &level.ink);
+        ink.any(|quad| quad.color == Role::Chosen.color())
+    });
+    assert_eq!(lit, [false, true, false]);
+}
+
 /// The first press opens a text that is longer than its field at its end: another word is there by the second, which
 /// only puts the caret there.
 #[test]
@@ -3305,8 +3320,8 @@ fn a_long_text_that_opens_has_no_word_selected() {
 #[test]
 fn presses_past_an_edge_go_on_and_select_nothing() {
     let words = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
-    // At the field's border, or hardly past the text.
-    let ways = [(false, 2.0), (false, 22.0), (true, 2.0), (true, 14.0)];
+    // Outside the field's border, at it, or hardly past the text.
+    let ways = [(false, -12.0), (false, 2.0), (false, 22.0), (true, -12.0), (true, 2.0), (true, 14.0)];
     for ((lines, far), after) in ways.into_iter().flat_map(|way| [100, 300, 500].map(|after| (way, after))) {
         let text = words.join(if lines { "\n" } else { " " });
         let field = if lines { Field::multiline } else { |field| field };
@@ -3317,15 +3332,18 @@ fn presses_past_an_edge_go_on_and_select_nothing() {
         let edges = if lines { [[left + 30.0, top + far], [left + 30.0, bottom - far]] } else { [[left + far, y], [right - far, y]] };
         for (edge, last) in edges.into_iter().zip([0, text.len()]) {
             now += Duration::from_secs(5);
+            let goes_on = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.edge(edge).is_some();
             let mut at = steps.written().caret;
             for _ in 0..40 {
                 now += Duration::from_millis(after);
+                let went_on = goes_on(&steps);
                 steps.press_at(Aim::from(edge), now);
                 let is = steps.written();
-                assert!(is.selected == 0 && (is.caret != at || at.abs_diff(last) <= 3), "{lines} {after} {at}");
+                assert!(is.selected == 0 && (is.caret != at || !went_on), "{lines} {after} {at}");
                 at = is.caret;
             }
-            assert!(at.abs_diff(last) <= 3, "{lines} {after} {at}");
+            // Outside the border the last one is where the text ends, and the next do nothing.
+            assert!(!goes_on(&steps) && (far < 0.0 || at.abs_diff(last) <= 3), "{lines} {after} {at}");
         }
         // It is not one of two with a press on a word either, neither the first nor the second.
         let [_, [_, low]] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();

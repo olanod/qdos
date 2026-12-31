@@ -52,6 +52,8 @@ pub struct Kept {
     pub(crate) place: Option<Place>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,
+    /// Which edge of the field that they are typing in they look at.
+    past: Option<Way>,
     /// The node beside which the user has something open, as a menu, for the focus to be in.
     open: Option<NodeId>,
     /// What was over all else as last drawn, and where the focus was before.
@@ -356,6 +358,17 @@ impl Kept {
             self.redraw |= self.gazed.is_some_and(|was| self.is_spent(was));
             self.gazed = at;
         }
+    }
+
+    /// Takes it that they look at the edge that has the text go on that `way` of the field that they are typing in, or
+    /// at none ([`View::edge`]).
+    pub fn look_past(&mut self, way: Option<Way>) {
+        self.redraw |= self.past != way;
+        self.past = way;
+    }
+
+    pub(crate) fn looks_past(&self) -> Option<Way> {
+        self.past
     }
 
     /// Whether `target` is a pill that goes no further.
