@@ -1523,6 +1523,11 @@ impl Steps {
         self.viewer.report(&mut self.client).unwrap();
     }
 
+    /// What is in the field that the user is typing in.
+    fn written(&self) -> Written {
+        self.viewer.kept.written(&self.viewer.shown.as_ref().unwrap().layout).unwrap().1
+    }
+
     /// The last event the app acknowledged.
     fn acknowledged(&self) -> u64 {
         self.client.acknowledged()
@@ -3085,6 +3090,72 @@ fn a_name_and_a_password_are_typed_with_the_glasses() {
     assert!(steps.viewer.pad.is_none());
 }
 
+/// Two presses on a word, one soon after the other, select it, for what is typed next to take its place: the word that
+/// the first was on, though the head shook, and also as that began the typing. Else each only puts the caret there.
+#[test]
+fn a_word_pressed_twice_is_replaced() {
+    let joins = Joins::default();
+    let mut steps = Steps::new(joins.clone());
+    steps.press(0);
+    steps.tap(&["b", "y", " ", "a", " ", "s", "e", "a"]);
+    let [[left, top], [_, bottom]] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+    let on = |before: &str| Aim::from([left + panels::measure(before) * scene::BODY, (top + bottom) / 2.0]);
+    let (a, sea, now) = (on("by a"), on("by a se"), Instant::now());
+    let copied = |steps: &Steps| {
+        let layout = &steps.viewer.shown.as_ref().unwrap().layout;
+        layout.copied(&steps.viewer.kept).map(str::to_owned)
+    };
+    let mut from = now;
+    for (presses, word) in [
+        (&[(a, 0), (a, 500)][..], Some("a")),
+        (&[(a, 0), (sea, 500)], Some("a")),
+        (&[(sea, 0), (a, 500), (a, 1000)], Some("sea")),
+        (&[(sea, 0)], None),
+        (&[(a, 0), (a, 700)], None),
+        (&[(a, 0), (on("by a sea by the wall"), 500)], None),
+    ] {
+        from += Duration::from_secs(5);
+        for &(aim, after) in presses {
+            steps.press_at(aim, from + Duration::from_millis(after));
+        }
+        assert_eq!(copied(&steps).as_deref(), word, "{presses:?}");
+    }
+    // Nor with anything else between them: a key, a scroll, a swipe, what a phone's keyboard writes, another field.
+    let field = steps.target(0).0;
+    let other = gaze_at(steps.target(1).1);
+    for nth in 0..5 {
+        from += Duration::from_secs(5);
+        steps.press_at(a, from);
+        let at = from + Duration::from_millis(100);
+        match nth {
+            0 => steps.tap(&["‹"]),
+            1 => steps.viewer.input(&mut steps.client, [Input::Scroll(a.gaze, 1.0)], at).unwrap(),
+            2 => {
+                let swipe = Input::Swipe { gaze: a.gaze, way: Way::Up, pressed: false };
+                steps.viewer.input(&mut steps.client, [swipe], at).unwrap();
+            }
+            3 => {
+                let written = steps.written();
+                steps.viewer.shared.edits().push_back((field, Some((written.text.clone(), written))));
+                steps.viewer.input(&mut steps.client, [Input::Edit], at).unwrap();
+            }
+            _ => steps.press_at(other, at),
+        }
+        steps.press_at(a, from + Duration::from_millis(500));
+        assert_eq!((steps.viewer.typed_in(), copied(&steps)), (Some(field), None), "{nth}");
+    }
+    // The first of two begins the typing.
+    steps.tap(&["Done"]);
+    from += Duration::from_secs(5);
+    steps.press_at(a, from);
+    assert_eq!(copied(&steps), None);
+    steps.press_at(a, from + Duration::from_millis(500));
+    assert_eq!(copied(&steps).as_deref(), Some("a"));
+    steps.settle();
+    steps.tap(&["t", "h", "e"]);
+    assert_eq!(joins.0.lock().unwrap().name, "by the sea");
+}
+
 /// With the glasses alone a field listens as it is pressed, and a key shows how loud the user is. It
 /// mutes that, for the next field too, and Done ends it; either way the words stay. Another takes them
 /// back. A password can't be spoken, nor anything if nothing hears.
@@ -3158,6 +3229,302 @@ fn a_name_is_spoken_with_the_glasses() {
     assert!(has(&steps, "Speak") && steps.viewer.speaks.is_none(), "it is muted");
     steps.tap(&["Speak"]);
     assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+}
+
+/// A field with this text, which it asks for anew all the time.
+struct Asked {
+    text: Arc<Mutex<String>>,
+    field: fn(Field<Option<String>>) -> Field<Option<String>>,
+}
+
+impl App for Asked {
+    type Message = Option<String>;
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<String>> {
+        let field = (self.field)(view::field(self.text.lock().unwrap().clone(), Some));
+        s4_rui::View::new(view::column().child(field))
+    }
+
+    fn update(&mut self, typed: Option<String>, _cx: &mut Cx<Option<String>>) {
+        if let Some(typed) = typed {
+            *self.text.lock().unwrap() = typed;
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<Option<String>> {
+        Subscriptions::new().timer("looks", 5, |_| None)
+    }
+}
+
+/// A textarea in a scroll that cuts it, under so many texts; how high the two are, in units.
+struct Cut {
+    under: usize,
+    lines: usize,
+    field: f64,
+    scroll: f64,
+}
+
+impl App for Cut {
+    type Message = Option<String>;
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<String>> {
+        let text = (0..self.lines).map(|n| format!("line{n}")).collect::<Vec<_>>().join("\n");
+        let field = view::field(text, Some).multiline().height_units(self.field);
+        let page = (0..self.under).fold(view::column(), |page, n| page.text(format!("text {n}"))).child(field);
+        s4_rui::View::new(view::column().child(view::scroll().child(page).build().height_units(self.scroll)))
+    }
+
+    fn update(&mut self, _typed: Option<String>, _cx: &mut Cx<Option<String>>) {}
+}
+
+/// The first press opens a text that is longer than its field at its end: another word is there by the second, which
+/// only puts the caret there.
+#[test]
+fn a_long_text_that_opens_has_no_word_selected() {
+    let line = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    for (text, lines, start) in [(line.join(" "), false, 0), (line.join("\n"), true, 0), ("w0 w1".into(), false, 2)] {
+        let field = if lines { Field::multiline } else { |field| field };
+        let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new(text)), field });
+        let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+        let (first, now) = (Aim::from([left + 30.0, top + 30.0]), Instant::now());
+        steps.press_at(first, now);
+        steps.press_at(first, now + Duration::from_millis(300));
+        let written = steps.written();
+        assert_eq!(written.selected, start, "{lines}");
+        assert!(start > 0 || written.caret > 2 && written.caret < written.text.len(), "{lines} {}", written.caret);
+        // From then on one press after another does.
+        steps.press_at(first, now + Duration::from_secs(5));
+        steps.press_at(first, now + Duration::from_millis(5300));
+        assert!(steps.written().selected > 0, "{lines}");
+    }
+}
+
+/// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
+/// selects a word, nor there; but two on the first word that shows, or on the last, do. Of a text that shows whole,
+/// two beside a word select it.
+#[test]
+fn presses_past_an_edge_go_on_and_select_nothing() {
+    let words = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    // At the field's border, or hardly past the text.
+    let ways = [(false, 2.0), (false, 22.0), (true, 2.0), (true, 14.0)];
+    for ((lines, far), after) in ways.into_iter().flat_map(|way| [100, 300, 500].map(|after| (way, after))) {
+        let text = words.join(if lines { "\n" } else { " " });
+        let field = if lines { Field::multiline } else { |field| field };
+        let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new(text.clone())), field });
+        let [[left, top], [right, bottom]] = steps.viewer.stands(steps.target(0).0).unwrap();
+        let (y, mut now) = ((top + bottom) / 2.0, Instant::now());
+        steps.press_at(Aim::from([left + 30.0, y]), now);
+        let edges = if lines { [[left + 30.0, top + far], [left + 30.0, bottom - far]] } else { [[left + far, y], [right - far, y]] };
+        for (edge, last) in edges.into_iter().zip([0, text.len()]) {
+            now += Duration::from_secs(5);
+            let mut at = steps.written().caret;
+            for _ in 0..40 {
+                now += Duration::from_millis(after);
+                steps.press_at(Aim::from(edge), now);
+                let is = steps.written();
+                assert!(is.selected == 0 && (is.caret != at || at.abs_diff(last) <= 3), "{lines} {after} {at}");
+                at = is.caret;
+            }
+            assert!(at.abs_diff(last) <= 3, "{lines} {after} {at}");
+        }
+        // It is not one of two with a press on a word either, neither the first nor the second.
+        let [_, [_, low]] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+        let word = if lines { [left + 30.0, low - 3.0] } else { [right - 40.0, y] };
+        for (first, second, selected) in [(word, edges[1], 0), (edges[1], word, 0), (word, word, 3)] {
+            now += Duration::from_secs(5);
+            steps.press_at(Aim::from(first), now);
+            steps.press_at(Aim::from(second), now + Duration::from_millis(after));
+            assert_eq!(steps.written().selected, selected, "{lines} {after}");
+        }
+        now += Duration::from_secs(5);
+        for nth in 0..40 {
+            steps.press_at(Aim::from(edges[0]), now + nth * Duration::from_millis(after));
+        }
+        now += Duration::from_secs(60);
+        let [[_, high], _] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+        let word = if lines { [left + 30.0, high + 3.0] } else { [left + 30.0, y] };
+        steps.press_at(Aim::from(word), now);
+        steps.press_at(Aim::from(word), now + Duration::from_millis(after));
+        assert_eq!((steps.written().selected, steps.written().caret), (2, 2), "{lines} {after}");
+    }
+    let fields: [(fn(_) -> _, _, _); 3] = [
+        (|field| field, [[22.0, 30.0], [2.0, 30.0]], 1),
+        (Field::multiline, [[25.0, 14.0], [25.0, 2.0]], 1),
+        (Field::password, [[22.0, 30.0], [2.0, 30.0]], 5),
+    ];
+    for (nth, (field, beside, selected)) in fields.into_iter().enumerate() {
+        for [x, y] in beside {
+            let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("I sow".into())), field });
+            let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+            let (at, now) = (Aim::from([left + x, top + y]), Instant::now());
+            steps.press_at(at, now);
+            steps.press_at(at, now + Duration::from_millis(300));
+            assert_eq!(steps.written().selected, selected, "{nth} {x} {y}");
+        }
+    }
+}
+
+/// A field that a scroll cuts comes in whole as it is opened, and so has another line there by the second
+/// press.
+#[test]
+fn a_field_that_comes_in_has_no_word_selected() {
+    let mut steps = Steps::new(Cut { under: 12, lines: 5, field: 8.0, scroll: 16.0 });
+    let field = steps.target(0).0;
+    let was = steps.viewer.stands(field).unwrap();
+    let (first, now) = (Aim::from([was[0][0] + 30.0, was[0][1] + 30.0]), Instant::now());
+    steps.press_at(first, now);
+    assert!(steps.viewer.stands(field) != Some(was));
+    steps.press_at(first, now + Duration::from_millis(300));
+    assert_eq!(steps.written().selected, 0);
+}
+
+/// One that is higher than its scroll stays where it is as it opens, but its lines move to what shows of it.
+#[test]
+fn lines_that_come_in_have_no_word_selected() {
+    let mut steps = Steps::new(Cut { under: 0, lines: 12, field: 22.0, scroll: 18.0 });
+    let field = steps.target(0).0;
+    let [[left, top], _] = steps.viewer.stands(field).unwrap();
+    let (middle, now) = (Aim::from([left + 30.0, top + 200.0]), Instant::now());
+    steps.viewer.input(&mut steps.client, [Input::Scroll(middle.gaze, 40.0)], now).unwrap();
+    let was = steps.viewer.stands(field).unwrap();
+    steps.press_at(middle, now);
+    assert_eq!(steps.viewer.stands(field), Some(was));
+    steps.press_at(middle, now + Duration::from_millis(300));
+    assert_eq!(steps.written().selected, 0);
+    // There they stay, for the next two.
+    steps.press_at(middle, now + Duration::from_secs(5));
+    steps.press_at(middle, now + Duration::from_millis(5300));
+    assert!(steps.written().selected > 0);
+}
+
+/// An app that takes nothing of what is typed answers with the text that it had, and no new document: a word that was
+/// pressed in the text typed isn't selected in that one.
+#[test]
+fn a_text_that_the_app_refuses_has_no_word_selected() {
+    for between in [false, true] {
+        let name = "Sow peas now".to_owned();
+        let mut steps = Steps::new(Names { name, ..Names::new(|_| "Sow peas now".into()) });
+        let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+        let peas = Aim::from([left + 18.0 + panels::measure("Sow pe") * scene::BODY, top + 30.0]);
+        steps.press(0);
+        for key in ["x", "y"] {
+            steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), key), steps.past_deaf());
+        }
+        assert_eq!(steps.written().text, "Sow peas nowxy");
+        let from = Instant::now() + Duration::from_secs(5);
+        steps.press_at(peas, from);
+        if between {
+            steps.settle();
+        }
+        steps.press_at(peas, from + Duration::from_millis(300));
+        assert_eq!(steps.written().selected, if between { 0 } else { 4 });
+        steps.settle();
+        let written = steps.written();
+        assert_eq!((written.text.as_str(), written.selected), ("Sow peas now", 0), "{between}");
+    }
+}
+
+/// What the app puts before the word selected leaves it so, and all else that it changes takes the selection away, or
+/// parts two presses.
+#[test]
+fn a_text_that_the_app_changes_keeps_the_word_or_none() {
+    for (now_is, stays) in [
+        ("Now sow peas now", true),
+        ("Sow peas now, please", false),
+        ("Sow sweet peas now", true),
+        ("Sow pears now", false),
+        ("Sow peas peas now", true),
+        ("Sow peas now peas now", true),
+    ] {
+        for between in [false, true] {
+            let text = Arc::new(Mutex::new("Sow peas now".to_owned()));
+            let mut steps = Steps::new(Asked { text: Arc::clone(&text), field: |field| field });
+            let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+            let peas = Aim::from([left + 18.0 + panels::measure("Sow pe") * scene::BODY, top + 30.0]);
+            let from = Instant::now();
+            steps.press_at(peas, from);
+            let from = from + Duration::from_secs(5);
+            steps.press_at(peas, from);
+            if !between {
+                steps.press_at(peas, from + Duration::from_millis(100));
+                assert_eq!(steps.written().selected, 4);
+            }
+            now_is.clone_into(&mut text.lock().unwrap());
+            let until = Instant::now() + Duration::from_secs(10);
+            while steps.written().text != now_is {
+                assert!(Instant::now() < until, "the app's text doesn't come");
+                thread::sleep(Duration::from_millis(5));
+                steps.settle();
+                steps.lay_out();
+            }
+            if between {
+                steps.press_at(peas, from + Duration::from_millis(500));
+            }
+            assert_eq!(steps.written().selected, if stays && !between { 4 } else { 0 }, "{now_is} {between}");
+        }
+    }
+}
+
+/// Two fields one under the other, each pressed once near its edge, have nothing selected.
+#[test]
+fn two_presses_are_in_one_field() {
+    let mut steps = Steps::new(Messages { names: vec!["Ada", "Ben"], got: Arc::default() });
+    let [above, under] = [0, 2].map(|nth| steps.viewer.shown.as_ref().unwrap().view.targets()[nth].1.unwrap());
+    let [last, first] = [above[1][1] - 1.0, under[0][1] + 1.0].map(|y| Aim::from([under[0][0] + 20.0, y]));
+    let now = Instant::now();
+    steps.press_at(first, now);
+    steps.keys(&[Key::Char('b'), Key::Char('y')]);
+    let from = now + Duration::from_secs(5);
+    steps.press_at(last, from);
+    steps.press_at(first, from + Duration::from_millis(500));
+    let written = steps.written();
+    assert_eq!((written.text.as_str(), written.selected), ("by", 0));
+}
+
+/// A word is selected by two presses also while the rest of the sentence that it is in comes between them, and what is
+/// said next takes its place; but not once other words came between them.
+#[test]
+fn a_word_that_was_said_is_said_anew() {
+    let joins = Joins::default();
+    let mut steps = Steps::new(joins.clone());
+    let (wakes, woken) = mpsc::channel();
+    let mut ear = Ear::new(&steps.viewer.voice, move || wakes.send(()).unwrap_or_default());
+    let hears = |steps: &mut Steps, ear: &Ear, heard| {
+        ear.hears(heard);
+        woken.recv_timeout(Duration::from_secs(10)).unwrap();
+        steps.viewer.heard(Instant::now());
+        steps.viewer.report(&mut steps.client).unwrap();
+        steps.settle();
+        steps.lay_out();
+    };
+    let line = |text| Line::new(text).unwrap();
+    let copied = |steps: &Steps| {
+        let layout = &steps.viewer.shown.as_ref().unwrap().layout;
+        layout.copied(&steps.viewer.kept).map(str::to_owned)
+    };
+    steps.press(0);
+    let [[left, top], [_, bottom]] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
+    let peas = Aim::from([left + panels::measure("Sow pe") * scene::BODY, (top + bottom) / 2.0]);
+    let from = Instant::now() + Duration::from_secs(5);
+    assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
+    hears(&mut steps, &ear, Heard::Words(line("sow peas by the")));
+    steps.press_at(peas, from);
+    hears(&mut steps, &ear, Heard::Sentence(Some(line("Sow peas by the wall."))));
+    steps.press_at(peas, from + Duration::from_millis(500));
+    assert_eq!(copied(&steps).as_deref(), Some("peas"));
+    assert!(matches!(ear.asked(), Ok(ToVoice::Next { .. })));
+    hears(&mut steps, &ear, Heard::Next);
+    hears(&mut steps, &ear, Heard::Words(line("beans")));
+    assert!(shows(&steps, "Sow beans by the wall."));
+    hears(&mut steps, &ear, Heard::Sentence(Some(line("beans"))));
+    assert_eq!(joins.0.lock().unwrap().name, "Sow beans by the wall.");
+
+    let from = from + Duration::from_secs(5);
+    steps.press_at(peas, from);
+    hears(&mut steps, &ear, Heard::Next);
+    hears(&mut steps, &ear, Heard::Words(line("tall")));
+    steps.press_at(peas, from + Duration::from_millis(500));
+    assert_eq!(copied(&steps), None);
 }
 
 /// While the keys are open none takes the place of another, whether the user can speak by then or not:
@@ -5441,7 +5808,8 @@ fn a_full_field_says_so() {
 /// Whatever the user does, with no wait and the head turning, no key comes to a view that it
 /// is not for, and each comes to the one it is, in order; but one typed elsewhere right after
 /// an Enter that submits, here in capitals, may come to none, as each after it until Escape.
-/// One view has a line, and the other a textarea; a press is at the end of the text in either.
+/// One view has a line, and the other a textarea; a press is at the end of the text in either, and none comes right after
+/// another, as two would select a word.
 #[test]
 fn no_key_comes_to_a_view_it_is_not_for() {
     let kinds: [fn(Field<Got>) -> Field<Got>; 2] = [|field| field, Field::multiline];
@@ -5456,11 +5824,13 @@ fn no_key_comes_to_a_view_it_is_not_for() {
         two.on_fields();
         // Where the user types, and what they typed and submitted in each.
         let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
+        let mut pressed = false;
         for c in ('a'..='z').cycle().take(60) {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let (ahead, does) = ((random >> 16) as usize % 2, (random >> 20) % 10);
             let to = on.unwrap_or(ahead);
             match does {
+                0 if pressed => {}
                 0 => {
                     two.views.select(ahead, ends[ahead], None);
                     on = Some(ahead);
@@ -5486,6 +5856,7 @@ fn no_key_comes_to_a_view_it_is_not_for() {
                     on = Some(to);
                 }
             }
+            pressed = does == 0;
         }
         two.taken();
         two.gets(0, &texts[0], submitted);

@@ -48,8 +48,7 @@ jni::bind_java_type! {
         fn set_text(text: JCharSequence),
         fn get_selection_start() -> jint,
         fn get_selection_end() -> jint,
-        fn set_selection(at: jint),
-        fn select_all(),
+        fn set_selection(from: jint, to: jint),
         fn set_input_type(kind: jint),
         fn set_raw_input_type(kind: jint),
         fn set_ime_options(options: jint),
@@ -281,7 +280,7 @@ fn open(env: &mut Env, activity: &Activity, nth: u32, holds: Holds, written: &Wr
     }
     edit.set_ime_options(env, OPTIONS | if lines { NO_ACTION } else { GOES_ON })?;
     edit.set_important_for_autofill(env, NO_AUTOFILL)?;
-    let none = Written { text: String::new(), caret: 0, selected: false };
+    let none = Written { text: String::new(), caret: 0, selected: 0 };
     fill(env, &edit, &none, written)?;
     let edit = env.new_global_ref(edit)?;
     let size = Size::new(env, 1, 1)?;
@@ -301,7 +300,8 @@ fn fill(env: &mut Env, edit: &Edit, was: &Written, written: &Written) -> Java<()
         let text = JString::new(env, &written.text)?;
         edit.set_text(env, text)?;
     }
-    if written.selected { edit.select_all(env) } else { edit.set_selection(env, units(written)) }
+    let [from, to] = units(written);
+    edit.set_selection(env, from, to)
 }
 
 fn reads(env: &mut Env, edit: &Edit) -> Java<Written> {

@@ -90,8 +90,8 @@ const HALF: [f32; 2] = [SIZE[0] / 2.0 + MARGIN, SIZE[1] / 2.0 + MARGIN];
 /// look: a press shakes the head a little.
 const HOLDS: f32 = 12.0;
 
-/// How soon a second press of Shift comes after the first, for capitals until the next.
-const TWICE: Duration = Duration::from_millis(600);
+/// How soon a second press comes after the first, of Shift for capitals until the next, and of a word to select it.
+pub(crate) const TWICE: Duration = Duration::from_millis(600);
 
 /// Which characters are shifted.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

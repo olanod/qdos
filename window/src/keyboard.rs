@@ -124,7 +124,7 @@ impl There {
 }
 
 /// What is `written` in a field of the phone's, by its `text` and what is selected in that, in UTF-16's units, or none
-/// (-1): of a part of it only the end counts.
+/// (-1).
 pub fn written(text: String, selected: [i32; 2]) -> Written {
     let bytes = |units: i32| {
         let mut left = units;
@@ -135,12 +135,12 @@ pub fn written(text: String, selected: [i32; 2]) -> Written {
         text.char_indices().find(is_before).map_or(text.len(), |(at, _)| at)
     };
     let [from, to] = [selected[0].min(selected[1]), selected[0].max(selected[1])].map(bytes);
-    Written { selected: from == 0 && to == text.len() && to > 0, caret: to, text }
+    Written { selected: to - from, caret: to, text }
 }
 
-/// How many of UTF-16's units are before the caret.
-pub fn units(Written { text, caret, .. }: &Written) -> i32 {
-    text.get(..*caret).unwrap_or(text).encode_utf16().count() as i32
+/// What is selected in what is `written`, up to the caret, in UTF-16's units: from which to which.
+pub fn units(Written { text, caret, selected }: &Written) -> [i32; 2] {
+    [caret - selected, *caret].map(|at| text.get(..at).unwrap_or(text).encode_utf16().count() as i32)
 }
 
 #[cfg(test)]
@@ -224,11 +224,12 @@ mod tests {
             }
         }
 
-        /// The keyboard makes this of the field, with the caret where `|` is, and the phone looks there.
+        /// The keyboard makes this of the field, with nothing selected and the caret where `|` is, and the phone looks
+        /// there.
         fn makes(&mut self, text: &str) {
             let (there, _, has) = self.its.as_mut().unwrap();
             let caret = text.find('|').unwrap();
-            *has = Written { text: text.replace('|', ""), caret, selected: false };
+            *has = Written { text: text.replace('|', ""), caret, selected: 0 };
             self.told.extend(there.news(has.clone(), true));
         }
 
@@ -275,6 +276,8 @@ mod tests {
         phone.makes("The|");
         phone.told.push((1, Told::Typed(Typed::Key { key: Key::Left, repeat: false })));
         phone.until(|phone| phone.has().as_deref() == Some("Th|e"));
+        phone.told.push((1, Told::Typed(Typed::Key { key: Key::All, repeat: false })));
+        phone.until(|phone| phone.its.as_ref().is_some_and(|(.., has)| (has.caret, has.selected) == (3, 3)));
         phone.makes("The!|");
         phone.until(|phone| phone.has().as_deref() == Some("|"));
 
@@ -283,7 +286,7 @@ mod tests {
         phone.key(Key::Char('b'));
         while phone.front.field().is_pending() {}
         // It is in none of what the window knows yet.
-        phone.its.as_mut().unwrap().2 = Written { text: "Ac".into(), caret: 2, selected: false };
+        phone.its.as_mut().unwrap().2 = Written { text: "Ac".into(), caret: 2, selected: 0 };
         let asked = phone.keyboard.goes_on(&mut phone.front, None).unwrap();
         assert!(matches!(&asked, Asks::Has { was, .. } if *was != phone.its.as_ref().unwrap().2));
         phone.makes("Ac|");
@@ -327,7 +330,7 @@ mod tests {
         phone.key(Key::Char('T'));
         phone.until(|phone| phone.its.is_some());
         let Poll::Ready(Some(Field { panel, target, .. })) = phone.front.field() else { panic!() };
-        let peas = Written { text: "Peas".into(), caret: 4, selected: false };
+        let peas = Written { text: "Peas".into(), caret: 4, selected: 0 };
         assert!(phone.front.edit(panel + 1, target, Some((String::new(), peas.clone()))));
         phone.told.push((1, Told::Typed(Typed::Key { key: Key::Tab, repeat: false })));
         phone.until(|phone| matches!(phone.its, Some((_, Holds::Line, _))));
@@ -358,23 +361,24 @@ mod tests {
         }
     }
 
-    /// Android counts in UTF-16's units, and selects a part, of which only the end is told.
+    /// Android counts in UTF-16's units, and what is selected may begin at its end.
     #[test]
     fn a_caret_is_at_a_character() {
-        for (selected, caret, all) in [
-            ([-1, -1], 0, false),
-            ([0, 0], 0, false),
-            ([2, 2], 3, false),
-            ([3, 3], 3, false),
-            ([4, 4], 7, false),
-            ([5, 1], 8, false),
-            ([0, 5], 8, true),
-            ([9, 9], 8, false),
+        for (is, from, caret, has) in [
+            ([-1, -1], 0, 0, [0, 0]),
+            ([0, 0], 0, 0, [0, 0]),
+            ([2, 2], 3, 3, [2, 2]),
+            ([3, 3], 3, 3, [2, 2]),
+            ([4, 4], 7, 7, [4, 4]),
+            ([5, 1], 1, 8, [1, 5]),
+            ([2, 4], 3, 7, [2, 4]),
+            ([0, 5], 0, 8, [0, 5]),
+            ([9, 9], 8, 8, [5, 5]),
         ] {
-            let has = written("aé🫘s".into(), selected);
-            assert_eq!((has.caret, has.selected), (caret, all), "{selected:?}");
-            assert_eq!(units(&has), [0, 0, 0, 2, 0, 0, 0, 4, 5][caret]);
+            let written = written("aé🫘s".into(), is);
+            assert_eq!((written.caret - written.selected, written.caret), (from, caret), "{is:?}");
+            assert_eq!(units(&written), has);
         }
-        assert!(!written(String::new(), [0, 0]).selected);
+        assert_eq!(written(String::new(), [0, 0]).selected, 0);
     }
 }
