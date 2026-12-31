@@ -1,7 +1,13 @@
-//! An image written to a card, which keeps its `data` if it is laid out as the image is.
+//! An image written to a card, which keeps its `data` if that begins where the image has it.
 //! The card is any disk that can be taken out of this PC, or a file in its place.
+//!
+//! On a card that is larger than the image, `models` lies at the card's end, and `data` has all
+//! that is between. The image stays small, and `data` never moves.
 
-use crate::image::{DISK_SIZE, MODELS_SIZE, SECTOR, TABLE_END, gpt::last_usable};
+use crate::image::{
+    DISK_SIZE, MODELS_SIZE, SECTOR, TABLE_END,
+    gpt::{last_usable, refit},
+};
 use color_eyre::eyre::{Report, Result, eyre};
 use gpt::Partition;
 use std::{
@@ -19,6 +25,15 @@ const PIECE: usize = 1 << 20;
 /// How much is written before it has to be on the card: memory takes it many times as fast, and
 /// the progress would seem to hang at the end.
 const UNFLUSHED: u64 = 16 << 20;
+/// What `models` starts at a multiple of.
+const ALIGNED: u64 = 1 << 20;
+
+/// How much of the end of a card of `size` bytes is for `models`, whether the image has some or
+/// not, as `data` can't be made smaller for them later. So on any but a small card (one sold as
+/// 8 GB has a little less) they have room to grow.
+fn for_models(size: u64) -> u64 {
+    if size >= 7 << 30 { 2 << 30 } else { MODELS_SIZE }
+}
 
 /// Writes `image` to the disk named `to`, or to the only one that can be taken out, once
 /// the person has seen what is on it and agreed. With `empty` nothing on it is kept.
@@ -105,9 +120,11 @@ fn replace(
 ) -> Result<bool> {
     fits(disk, image.seek(SeekFrom::End(0))?)?;
     let asked_of = front(card)?;
-    let keep = kept(image, card)?.filter(|_| !empty);
-    let answer = ask(&told(disk, keep.is_some()))?;
-    if !agreed(&answer, &disk.name, keep.is_some()) {
+    let size = asked_of.0;
+    let mut image = Fitted::new(image, size, for_models(size))?;
+    let keep = !empty && image.keeps(card)?;
+    let answer = ask(&told(disk, keep))?;
+    if !agreed(&answer, &disk.name, keep) {
         println!("Nothing was written.");
         return Ok(false);
     }
@@ -128,13 +145,15 @@ fn replace(
             let _ = io::stdout().flush();
         }
     };
-    let written = write(image, card, keep.clone(), &mut progress);
+    let written = write(&mut image, card, keep, &mut progress);
     println!();
     let written = written.map_err(|e| {
-        let data = if keep.is_some() { " Its `data` is as it was." } else { "" };
+        let data = if keep { " Its `data` is as it was." } else { "" };
         eyre!("{e}\n{} is written only in part and doesn't start: write it again.{data}", disk.name)
     })?;
     println!("{} holds the image: {} differed and were written, and all was read back.", disk.name, bytes(written));
+    let data = bytes(image.data.end - image.data.start);
+    println!("Its `data` has {data} of the card, which the system uses from its next start.");
     Ok(true)
 }
 
@@ -228,30 +247,112 @@ fn backups(size: u64) -> [u64; 3] {
     [size, DISK_SIZE, DISK_SIZE + MODELS_SIZE].map(|size| (size / SECTOR).saturating_sub(1))
 }
 
-/// Where the card's `data` lies, if the card is laid out as the image is: it has the same
-/// `data`, and no partition that the image doesn't have, except `models`.
-fn kept(image: &mut (impl Read + Seek), card: &mut (impl Read + Seek)) -> Result<Option<Range<u64>>> {
-    let size = image.seek(SeekFrom::End(0))?;
-    let data = place(image, "data")?;
-    let image = gpt::partitions(image, &[]).unwrap_or_default();
-    let card = gpt::partitions(card, &backups(size)).unwrap_or_default();
-    let known = card.iter().all(|partition| partition.name == "models" || image.contains(partition));
-    Ok((known && card.iter().any(|partition| partition.name == "data")).then_some(data))
+/// An image laid out for a card.
+struct Fitted<I> {
+    image: I,
+    /// The image's partitions, where it has them.
+    partitions: Vec<Partition>,
+    /// The tables that the card starts and ends with.
+    front: Vec<u8>,
+    back: Vec<u8>,
+    /// The card's size, in whole sectors.
+    size: u64,
+    /// Where `data` lies on the card, and to where the image has something for it.
+    data: Range<u64>,
+    fresh: u64,
+    /// Where the image's `models` go on the card, if it has some, and from where in the image.
+    models: Option<(Range<u64>, u64)>,
 }
 
-/// The bytes of the partition `name` of the image.
-fn place(image: &mut (impl Read + Seek), name: &str) -> Result<Range<u64>> {
-    let sectors = image.seek(SeekFrom::End(0))? / SECTOR;
-    let mut partitions = gpt::partitions(image, &[]).unwrap_or_default().into_iter();
-    let found = partitions.find(|partition| partition.name == name);
-    let Partition { first, last, .. } = found
-        .filter(|partition| partition.first <= partition.last && partition.last < sectors)
-        .ok_or_else(|| eyre!("this is no image of qdboot's: it has no `{name}`"))?;
-    Ok(first * SECTOR..(last + 1) * SECTOR)
+impl<I: Read + Seek> Fitted<I> {
+    /// `image` for a card of `size` bytes, the last `for_models` of them for `models`. If that
+    /// leaves less for `data` than the image has, all lies as in the image.
+    fn new(mut image: I, size: u64, for_models: u64) -> Result<Self> {
+        let size = size / SECTOR * SECTOR;
+        let sectors = image.seek(SeekFrom::End(0))? / SECTOR;
+        let partitions = gpt::partitions(&mut image, &[]).unwrap_or_default();
+        let place = |name| {
+            let found = partitions.iter().find(|partition| partition.name == name);
+            let found = found.filter(|partition| partition.first <= partition.last && partition.last < sectors);
+            found.map(|Partition { first, last, .. }| first * SECTOR..(last + 1) * SECTOR)
+        };
+        let mut data = place("data").ok_or_else(|| eyre!("this is no image of qdboot's: it has no `data`"))?;
+        let (fresh, models) = (data.end, place("models"));
+        let table = size - (last_usable(size) + 1) * SECTOR;
+        let needed = models.as_ref().map_or(0, |models| models.end - models.start) + table;
+        let at = size.saturating_sub(for_models.max(needed)) / ALIGNED * ALIGNED;
+        let mut placed = Vec::new();
+        let models = if at < fresh {
+            models.map(|models| (models.clone(), models.start))
+        } else {
+            data.end = at;
+            placed.push(("data", data.start / SECTOR, data.end / SECTOR - 1));
+            placed.push(("models", at / SECTOR, last_usable(size)));
+            models.map(|models| (at..at + models.end - models.start, models.start))
+        };
+        let [front, back] = refit(&read(&mut image, &(0..TABLE_END))?, size, &placed);
+        Ok(Self { image, partitions, front, back, size, data, fresh, models })
+    }
+
+    /// Whether the card's `data` can stay: it begins where the image has it and doesn't reach
+    /// into what is after it, and the card has no partition that the image doesn't have, except
+    /// `models`.
+    fn keeps(&self, card: &mut (impl Read + Seek)) -> Result<bool> {
+        let card = gpt::partitions(card, &backups(self.size)).unwrap_or_default();
+        let data = self.partitions.iter().find(|partition| partition.name == "data");
+        // As the image has it, wherever it ends.
+        let is_data = |partition: &Partition| {
+            data.is_some_and(|data| *data == Partition { last: data.last, ..partition.clone() })
+                && partition.last < self.data.end / SECTOR
+        };
+        let is_known = |partition: &Partition| {
+            partition.name == "models" || self.partitions.contains(partition) || is_data(partition)
+        };
+        Ok(card.iter().all(is_known) && card.iter().any(is_data))
+    }
+
+    /// The first block of `boot`.
+    fn boot(&self) -> Result<Range<u64>> {
+        let boot = self.partitions.iter().find(|partition| partition.name == "boot");
+        let boot = boot.ok_or_else(|| eyre!("this is no image of qdboot's: it has no `boot`"))?.first * SECTOR;
+        Ok(boot..boot + 4096)
+    }
+
+    /// The table at the card's end.
+    fn backup(&self) -> Range<u64> {
+        self.size - self.back.len() as u64..self.size
+    }
+
+    /// All that the card gets, by where it lies there: without what `data` has if that is kept,
+    /// and in no case what lies between the image's part of `data` and the next partition.
+    fn parts(&self, keep: bool) -> Vec<Range<u64>> {
+        let models = self.models.as_ref().map(|(models, _)| models.clone());
+        let front = 0..if keep { self.data.start } else { self.fresh };
+        [Some(front), models, Some(self.backup())].into_iter().flatten().collect()
+    }
+
+    /// What the card gets at `part`, which lies in one of the [`parts`](Self::parts).
+    fn read(&mut self, part: &Range<u64>) -> io::Result<Vec<u8>> {
+        let backup = self.backup();
+        if part.start >= backup.start {
+            return Ok(self.back[(part.start - backup.start) as usize..][..(part.end - part.start) as usize].to_vec());
+        }
+        let from = match &self.models {
+            Some((models, from)) if part.start >= models.start => part.start - models.start + from,
+            _ => part.start,
+        };
+        let mut bytes = read(&mut self.image, &(from..from + part.end - part.start))?;
+        if let Some(front) = self.front.get(part.start as usize..) {
+            let len = front.len().min(bytes.len());
+            bytes[..len].copy_from_slice(&front[..len]);
+        }
+        Ok(bytes)
+    }
 }
 
-/// Writes `image` to the start of `card`, except what `keep` spans, and reads it back.
-/// Gives how many bytes were written: what the card holds already isn't.
+/// Writes `image` to the `card` that it is laid out for, except its `data` if the card is to
+/// `keep` that, and reads it back. Gives how many bytes were written: what the card holds already
+/// isn't.
 ///
 /// Wherever it is cut short, the next run knows what to do with the card, and the card
 /// doesn't start in between: what it can't start without is wiped first, and written last,
@@ -260,20 +361,13 @@ fn place(image: &mut (impl Read + Seek), name: &str) -> Result<Range<u64>> {
 /// before the primary, so one of the two is always whole. For any other it is the table: until
 /// that is there, there is no `data` to keep.
 fn write(
-    image: &mut (impl Read + Seek),
+    image: &mut Fitted<impl Read + Seek>,
     card: &mut (impl Read + Write + Seek),
-    keep: Option<Range<u64>>,
+    keep: bool,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<u64> {
-    let size = image.seek(SeekFrom::End(0))?;
-    let (table, backup) = (0..TABLE_END, (last_usable(size) + 1) * SECTOR..size);
-    let (last, first) = match keep {
-        Some(_) => {
-            let boot = place(image, "boot")?.start;
-            (boot..boot + 4096, vec![backup, table])
-        }
-        None => (table, vec![]),
-    };
+    let table = 0..TABLE_END;
+    let (last, first) = if keep { (image.boot()?, vec![image.backup(), table]) } else { (table, vec![]) };
     card.seek(SeekFrom::Start(last.start))?;
     card.write_all(&vec![0; (last.end - last.start) as usize])?;
     card.flush()?;
@@ -283,7 +377,7 @@ fn write(
         written += copy(image, card, part)?;
         card.flush()?;
     }
-    let rest = pieces(size, [Some(last.clone()), keep]);
+    let rest = pieces(image.parts(keep), &last);
     let of = 2 * rest.len();
     let mut flushed = written;
     for (part, done) in rest.iter().zip(1..) {
@@ -306,29 +400,29 @@ fn write(
 }
 
 /// Refuses a card that doesn't hold `part` of the image.
-fn check(image: &mut (impl Read + Seek), card: &mut (impl Read + Seek), part: &Range<u64>) -> Result<()> {
-    if read(image, part)? != read(card, part)? {
+fn check(image: &mut Fitted<impl Read + Seek>, card: &mut (impl Read + Seek), part: &Range<u64>) -> Result<()> {
+    if image.read(part)? != read(card, part)? {
         return Err(eyre!("what was read back at byte {} isn't what was written: the card may be broken", part.start));
     }
     Ok(())
 }
 
-/// `0..size` without the parts `without`, which don't overlap, in pieces.
-fn pieces(size: u64, without: [Option<Range<u64>>; 2]) -> Vec<Range<u64>> {
-    let mut without: Vec<_> = without.into_iter().flatten().chain(Some(size..size)).collect();
-    without.sort_by_key(|part| part.start);
-    let mut at = 0;
-    let mut pieces = Vec::new();
-    for part in without {
-        pieces.extend((at..part.start).step_by(PIECE).map(|at| at..part.start.min(at + PIECE as u64)));
-        at = part.end;
-    }
-    pieces
+/// `parts` without `last`, which lies in one of them, in pieces.
+fn pieces(parts: Vec<Range<u64>>, last: &Range<u64>) -> Vec<Range<u64>> {
+    let parts = parts.into_iter().flat_map(|part| match part.contains(&last.start) {
+        true => [part.start..last.start, last.end..part.end],
+        false => [part, 0..0],
+    });
+    parts.flat_map(|part| part.clone().step_by(PIECE).map(move |at| at..part.end.min(at + PIECE as u64))).collect()
 }
 
 /// Writes `part` of the image to the card if it differs there, and gives how much it wrote.
-fn copy(image: &mut (impl Read + Seek), card: &mut (impl Read + Write + Seek), part: Range<u64>) -> io::Result<u64> {
-    let new = read(image, &part)?;
+fn copy(
+    image: &mut Fitted<impl Read + Seek>,
+    card: &mut (impl Read + Write + Seek),
+    part: Range<u64>,
+) -> io::Result<u64> {
+    let new = image.read(&part)?;
     if new == read(card, &part)? {
         return Ok(0);
     }
@@ -358,27 +452,51 @@ mod tests {
     /// Of an image without models, and with them.
     const SIZES: [u64; 2] = [6 * MIB, 8 * MIB];
     const DATA: Range<u64> = 3 * MIB..(6 * MIB / SECTOR - 33) * SECTOR;
+    /// A card, how much of its end is for `models`, and where that begins: `data` has all before.
+    const CARD: u64 = 9 * MIB;
+    const FOR_MODELS: u64 = 2 * MIB;
+    const MODELS: u64 = 7 * MIB;
 
     /// An image as qdboot lays one out, only small, every byte outside its tables made of `seed`.
     fn image(size: u64, seed: u64) -> Vec<u8> {
-        let mut bytes: Vec<u8> = (0..size).map(|i| ((i + seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8).collect();
-        let part = |name, kind, bytes: Range<u64>| New { name, kind, first: bytes.start / SECTOR, last: bytes.end / SECTOR - 1 };
+        image_of(DATA.end, size, seed)
+    }
+
+    /// The same with `data` up to `end`, and then `models` if there is room.
+    fn image_of(end: u64, size: u64, seed: u64) -> Vec<u8> {
+        let byte = |i: u64| ((i + seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
+        let mut bytes: Vec<u8> = (0..size).map(byte).collect();
+        let part = |name, kind, bytes: Range<u64>| {
+            let (first, last) = (bytes.start / SECTOR, bytes.end / SECTOR - 1);
+            New { name, kind, first, last }
+        };
         let mut parts = vec![part("boot", BASIC_DATA, MIB..2 * MIB), part("slot-a", BASIC_DATA, 2 * MIB..3 * MIB)];
-        parts.push(part("data", LINUX, DATA));
-        if size == SIZES[1] {
-            parts.push(New { name: "models", kind: BASIC_DATA, first: SIZES[0] / SECTOR, last: last_usable(size) });
+        parts.push(part("data", LINUX, DATA.start..end));
+        if end < (last_usable(size) + 1) * SECTOR {
+            parts.push(part("models", BASIC_DATA, end.next_multiple_of(MIB)..(last_usable(size) + 1) * SECTOR));
         }
         write_table(&mut Cursor::new(&mut bytes), size, &parts).unwrap();
         bytes
     }
 
-    /// `image` on a card that is larger than it.
+    /// A card as an earlier qdboot left it, which wrote `image` as it is, the table too.
     fn card(image: &[u8]) -> Vec<u8> {
-        [image, &[0x11; 3 * MIB as usize]].concat()
+        [image, &vec![0x11; CARD as usize - image.len()]].concat()
     }
 
-    fn find(image: &[u8], card: &[u8]) -> Option<Range<u64>> {
-        kept(&mut Cursor::new(image), &mut Cursor::new(card)).unwrap()
+    /// A card that `image` was written to.
+    fn fitted_card(image: &[u8]) -> Vec<u8> {
+        let mut card = vec![0x11; CARD as usize];
+        write_until(image, &mut card, false, usize::MAX).unwrap();
+        card
+    }
+
+    fn fitted(image: &[u8], size: u64) -> Fitted<Cursor<&[u8]>> {
+        Fitted::new(Cursor::new(image), size, FOR_MODELS).unwrap()
+    }
+
+    fn keeps(image: &[u8], card: &[u8]) -> bool {
+        fitted(image, card.len() as u64).keeps(&mut Cursor::new(card)).unwrap()
     }
 
     fn at(range: Range<u64>) -> Range<usize> {
@@ -386,8 +504,8 @@ mod tests {
     }
 
     /// Writes `image` to `card` until `left` writes are done: half of the next one arrives.
-    fn write_until(image: &[u8], card: &mut Vec<u8>, keep: Option<Range<u64>>, left: usize) -> Result<u64> {
-        write(&mut Cursor::new(image), &mut Pulled { left, ..pulled(card) }, keep, &mut |_, _| ())
+    fn write_until(image: &[u8], card: &mut Vec<u8>, keep: bool, left: usize) -> Result<u64> {
+        write(&mut fitted(image, card.len() as u64), &mut Pulled { left, ..pulled(card) }, keep, &mut |_, _| ())
     }
 
     fn pulled(card: &mut Vec<u8>) -> Pulled<'_> {
@@ -438,46 +556,61 @@ mod tests {
         }
     }
 
-    /// The card is `image` but for its `data`, which is that of `files`; what follows the
-    /// image is as it was.
-    fn is_written(card: &[u8], image: &[u8], files: &[u8], why: &str) {
-        let (before, after) = (0..at(DATA).start, at(DATA).end..image.len());
-        assert!(card[before.clone()] == image[before], "{why}: before `data`");
-        assert!(card[at(DATA)] == files[at(DATA)], "{why}: `data`");
-        assert!(card[after.clone()] == image[after], "{why}: after `data`");
-        assert!(card[image.len()..].iter().all(|&b| b == 0x11), "{why}: past the image");
+    /// The card is `image`, laid out for it: both its tables have `data` up to `models`, which are
+    /// at its end. `data` is still that of the card `was`.
+    fn is_written(card: &[u8], image: &[u8], was: &[u8], why: &str) {
+        let mut parts = gpt::partitions(Cursor::new(image), &[]).unwrap();
+        for part in &mut parts {
+            match &*part.name {
+                "data" => part.last = MODELS / SECTOR - 1,
+                "models" => (part.first, part.last) = (MODELS / SECTOR, last_usable(CARD)),
+                _ => {}
+            }
+        }
+        assert_eq!(gpt::partitions(Cursor::new(card), &[]).as_ref(), Some(&parts), "{why}");
+        let mut second = card.to_vec();
+        second[512..1024].fill(0);
+        assert_eq!(gpt::partitions(Cursor::new(&second), &[CARD / SECTOR - 1]), Some(parts), "{why}: the second table");
+        assert!(card[at(TABLE_END..DATA.start)] == image[at(TABLE_END..DATA.start)], "{why}: before `data`");
+        assert!(card[at(DATA)] == was[at(DATA)], "{why}: `data`");
+        if image.len() as u64 == SIZES[1] {
+            let models = (last_usable(SIZES[1]) + 1) * SECTOR - SIZES[0];
+            assert!(card[at(MODELS..MODELS + models)] == image[at(SIZES[0]..SIZES[0] + models)], "{why}: `models`");
+        }
     }
 
-    /// Cut short at any write and written again, a card laid out without models or with them
-    /// keeps its `data` at every step, whichever image it gets.
+    /// Cut short at any write and written again, a card laid out as the image is, or for its own
+    /// size, without models or with them, keeps its `data` at every step, whichever image it gets.
     #[test]
     fn a_card_keeps_its_data_wherever_a_write_is_cut_short() {
-        for (old, new) in [(0, 1), (1, 1), (1, 0), (0, 0)] {
+        let each = [(0, 1), (1, 1), (1, 0), (0, 0)].into_iter();
+        for ((old, new), is_fitted) in each.flat_map(|sizes| [(sizes, false), (sizes, true)]) {
             let (old, new) = (image(SIZES[old], 1), image(SIZES[new], 2));
+            // All that `data` can have files in.
+            let (was, data) = if is_fitted { (fitted_card(&old), DATA.start..MODELS) } else { (card(&old), DATA) };
             let mut writes = 0;
             loop {
-                let why = format!("{} to {} bytes, cut at write {writes}", old.len(), new.len());
-                let mut card = [&old[..], &vec![0x11; 9 * MIB as usize - old.len()]].concat();
-                let keep = find(&new, &card);
-                assert_eq!(keep, Some(DATA), "{why}");
-                let done = write_until(&new, &mut card, keep, writes);
-                assert!(card[at(DATA)] == old[at(DATA)], "{why}: `data` after the cut");
+                let why = format!("{} to {} bytes, fitted {is_fitted}, cut at write {writes}", old.len(), new.len());
+                let mut card = was.clone();
+                assert!(keeps(&new, &card), "{why}");
+                let done = write_until(&new, &mut card, true, writes);
+                assert!(card[at(data.clone())] == was[at(data.clone())], "{why}: `data` after the cut");
                 if let Err(e) = &done {
                     assert_eq!(e.to_string(), "the card is gone");
                     // With the first sector of `boot` it starts. The old one is there only while
                     // nothing was written, and the new one once all but its block was.
                     let boot = |disk: &[u8]| disk[MIB as usize..][..512].to_vec();
-                    let rest = [0..MIB as usize, MIB as usize + 4096..at(DATA).start, at(DATA).end..new.len()];
-                    let is_whole = rest.into_iter().all(|part| card[part.clone()] == new[part]);
                     assert!(boot(&card) != boot(&old), "{why}: it starts as it did");
-                    assert!(boot(&card) != boot(&new) || is_whole, "{why}: it starts");
+                    if boot(&card) == boot(&new) {
+                        let mut whole = card.clone();
+                        whole[at(MIB..MIB + 4096)].copy_from_slice(&new[at(MIB..MIB + 4096)]);
+                        is_written(&whole, &new, &was, &format!("{why}: it starts"));
+                    }
                 }
-                let keep = find(&new, &card);
-                assert_eq!(keep, Some(DATA), "{why}: after the cut");
-                write_until(&new, &mut card, keep, usize::MAX).unwrap();
-                let written = at(DATA).end..new.len();
-                assert!(card[..at(DATA).start] == new[..at(DATA).start] && card[written.clone()] == new[written], "{why}");
-                assert!(card[at(DATA)] == old[at(DATA)], "{why}: `data` after all");
+                assert!(keeps(&new, &card), "{why}: after the cut");
+                write_until(&new, &mut card, true, usize::MAX).unwrap();
+                is_written(&card, &new, &was, &why);
+                assert!(card[at(data.clone())] == was[at(data.clone())], "{why}: `data` after all");
                 if done.is_ok() {
                     break;
                 }
@@ -487,19 +620,43 @@ mod tests {
         }
     }
 
+    /// `data` that has all of its card is kept whole, whatever image comes next. A filesystem that is larger than its
+    /// partition can't be mounted, so an image that leaves less for it keeps nothing.
+    #[test]
+    fn data_that_has_grown_is_never_made_smaller() {
+        let first = image(7 * MIB, 1);
+        let was = fitted_card(&first);
+        let mut card = was.clone();
+        for (next, why) in [
+            (first, "the same again"),
+            (image(SIZES[0], 2), "without models"),
+            (image(SIZES[1], 3), "with larger models"),
+            (image_of(5 * MIB, SIZES[0], 4), "with less `data`"),
+        ] {
+            assert!(keeps(&next, &card), "{why}");
+            write_until(&next, &mut card, true, usize::MAX).unwrap();
+            is_written(&card, &next, &was, why);
+            assert!(card[at(DATA.start..MODELS)] == was[at(DATA.start..MODELS)], "{why}");
+        }
+        assert!(!keeps(&image(CARD, 5), &card), "models that need more than the space for them");
+    }
+
     /// A card that loses all is not taken for one with `data` to keep until it has the image's
     /// whole, though it was laid out as the image is before (`--empty`).
     #[test]
     fn an_emptied_card_has_no_data_until_it_is_whole() {
         let (old, new) = (image(SIZES[1], 1), image(SIZES[1], 2));
-        for writes in 0.. {
-            let mut card = card(&old);
-            let done = write_until(&new, &mut card, None, writes);
-            if find(&new, &card).is_some() && writes > 0 {
-                assert!(card[at(DATA)] == new[at(DATA)], "cut at write {writes}");
-            }
-            if done.is_ok() {
-                return is_written(&card, &new, &new, "emptied");
+        for was in [card(&old), fitted_card(&old)] {
+            for writes in 0.. {
+                let mut card = was.clone();
+                let done = write_until(&new, &mut card, false, writes);
+                if keeps(&new, &card) && writes > 0 {
+                    assert!(card[at(DATA)] == new[at(DATA)], "cut at write {writes}");
+                }
+                if done.is_ok() {
+                    is_written(&card, &new, &new, "emptied");
+                    break;
+                }
             }
         }
     }
@@ -509,22 +666,45 @@ mod tests {
     fn a_broken_card_does_not_start() {
         let (old, new) = (image(SIZES[0], 1), image(SIZES[1], 2));
         let at = 5 * MIB as usize / 2;
-        for (keep, wiped) in [(Some(DATA), MIB as usize), (None, 0)] {
+        for (keep, wiped) in [(true, MIB as usize), (false, 0)] {
             let mut card = card(&old);
             let mut broken = Pulled { broken: Some((at, !new[at])), ..pulled(&mut card) };
-            let error = write(&mut Cursor::new(&new), &mut broken, keep, &mut |_, _| ()).unwrap_err().to_string();
+            let error = write(&mut fitted(&new, CARD), &mut broken, keep, &mut |_, _| ()).unwrap_err().to_string();
             assert!(error.starts_with("what was read back"), "{error}");
             assert!(card[wiped..][..512].iter().all(|&byte| byte == 0));
         }
     }
 
+    /// `models` lie at the end of a card, and the space for them is left to them if the image has
+    /// none. A card without room for that is laid out as the image.
+    #[test]
+    fn data_has_what_the_models_leave_of_the_card() {
+        for (models, size, data, at) in [
+            (true, CARD, MODELS, MODELS),
+            (false, CARD, MODELS, 0),
+            (true, CARD + 700, MODELS, MODELS),
+            (true, SIZES[1], SIZES[0], SIZES[0]),
+            (false, SIZES[1] - 1, DATA.end, 0),
+            (false, SIZES[0], DATA.end, 0),
+        ] {
+            let image = image(SIZES[usize::from(models)], 1);
+            let fitted = fitted(&image, size);
+            assert_eq!(fitted.data, DATA.start..data, "{size}, models: {models}");
+            assert_eq!(fitted.models.map_or(0, |(models, _)| models.start), at, "{size}, models: {models}");
+        }
+        // As cards sold as 4, 8, 16 and 256 GB are.
+        let sizes = [3_965_190_144, 7_948_206_080, 15_836_643_328, 249_314_672_640];
+        assert_eq!(sizes.map(for_models), [MODELS_SIZE, 2 << 30, 2 << 30, 2 << 30]);
+    }
+
     /// Little waits in memory, so that the progress is the card's.
     #[test]
     fn what_is_written_is_soon_on_the_card() {
-        let new = vec![7; 3 * UNFLUSHED as usize];
+        let size = 3 * UNFLUSHED;
+        let new = image_of((last_usable(size) + 1) * SECTOR, size, 1);
         let mut card = vec![0; new.len()];
         let mut slow = pulled(&mut card);
-        write(&mut Cursor::new(&new), &mut slow, None, &mut |_, _| ()).unwrap();
+        write(&mut fitted(&new, size), &mut slow, false, &mut |_, _| ()).unwrap();
         assert!(slow.most <= UNFLUSHED as usize + PIECE, "{} bytes", slow.most);
         assert!(card == new);
     }
@@ -534,13 +714,13 @@ mod tests {
     #[test]
     fn only_what_differs_is_written() {
         let (old, mut new) = (image(SIZES[1], 1), image(SIZES[1], 2));
-        let models = at(DATA).end..((last_usable(SIZES[1]) + 1) * SECTOR) as usize;
+        let models = at(SIZES[0]..(last_usable(SIZES[1]) + 1) * SECTOR);
         new[models.clone()].copy_from_slice(&old[models]);
-        let mut card = card(&old);
-        let written = write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap();
+        let mut card = fitted_card(&old);
+        let written = write_until(&new, &mut card, true, usize::MAX).unwrap();
         assert!((2 * MIB..3 * MIB + 40_000).contains(&written), "{written} bytes");
         is_written(&card, &new, &old, "written");
-        assert_eq!(write_until(&new, &mut card, Some(DATA), usize::MAX).unwrap(), 4096);
+        assert_eq!(write_until(&new, &mut card, true, usize::MAX).unwrap(), 4096);
         is_written(&card, &new, &old, "written twice");
     }
 
@@ -548,23 +728,32 @@ mod tests {
     fn a_card_that_keeps_nothing_is_told_from_one_that_does() {
         let new = image(SIZES[1], 2);
         let known = card(&image(SIZES[0], 1));
-        assert_eq!(find(&new, &known), Some(DATA));
+        assert!(keeps(&new, &known) && keeps(&new, &fitted_card(&new)));
         let mut later = known.clone();
         later[450] = 0x0C;
-        assert_eq!(find(&new, &later), None, "partitioned for a camera since");
+        assert!(!keeps(&new, &later), "partitioned for a camera since");
         later[512] = 0;
-        assert_eq!(find(&new, &later), None, "and its first table gone");
-        assert_eq!(find(&new, &vec![0; 9 * MIB as usize]), None, "blank");
-        let moved = New { name: "data", kind: LINUX, first: DATA.start / SECTOR + 1, last: DATA.end / SECTOR - 1 };
-        let other = New { name: "data", kind: BASIC_DATA, first: DATA.start / SECTOR, last: DATA.end / SECTOR - 1 };
-        let data = || New { name: "data", kind: LINUX, first: DATA.start / SECTOR, last: DATA.end / SECTOR - 1 };
+        assert!(!keeps(&new, &later), "and its first table gone");
+        assert!(!keeps(&new, &vec![0; CARD as usize]), "blank");
+        let data_of = |kind, first, end| New { name: "data", kind, first, last: end / SECTOR - 1 };
+        let first = DATA.start / SECTOR;
+        let (moved, other) = (data_of(LINUX, first + 1, DATA.end), data_of(BASIC_DATA, first, DATA.end));
+        let (whole, too_large) = (data_of(LINUX, first, MODELS), data_of(LINUX, first, MODELS + SECTOR));
+        let data = || data_of(LINUX, first, DATA.end);
         let photos = New { name: "photos", kind: LINUX, first: 9 * MIB / SECTOR - 99, last: 9 * MIB / SECTOR - 50 };
-        for (parts, keep) in [(vec![data()], Some(DATA)), (vec![moved], None), (vec![other], None), (vec![data(), photos], None)] {
+        for (parts, keep) in [
+            (vec![data()], true),
+            (vec![whole], true),
+            (vec![too_large], false),
+            (vec![moved], false),
+            (vec![other], false),
+            (vec![data(), photos], false),
+        ] {
             let mut partitioned = known.clone();
             write_table(&mut Cursor::new(&mut partitioned), 9 * MIB, &parts).unwrap();
-            assert_eq!(find(&new, &partitioned), keep);
+            assert_eq!(keeps(&new, &partitioned), keep);
         }
-        assert!(kept(&mut Cursor::new(&[0; 4096]), &mut Cursor::new(&known)).is_err(), "no image");
+        assert!(Fitted::new(Cursor::new(&[0; 4096]), CARD, FOR_MODELS).is_err(), "no image");
     }
 
     #[test]
@@ -630,7 +819,7 @@ mod tests {
             assert!(reader.borrow().get_ref() == then, "it was written");
             *reader.borrow_mut() = Cursor::new(first.clone());
             assert!(write(first).unwrap());
-            assert!(reader.borrow().get_ref()[..MIB as usize] == new[..MIB as usize]);
+            assert!(reader.borrow().get_ref()[at(TABLE_END..DATA.start)] == new[at(TABLE_END..DATA.start)]);
         }
     }
 

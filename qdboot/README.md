@@ -40,12 +40,16 @@ bundle of the image's slot next to it (`out/<image name>.bundle`), for board
 them. The output directory is emptied first, unless it holds files qdboot did not
 write.
 
-`write` shows what is on the card and asks before it writes. A card laid out as the image
-is keeps its `data`, so all else can be written anew without losing anything; `--empty`
-empties it too. Any other card loses all it holds, and then the disk's name has to be typed.
-Only what differs is written, and all is read back. If it is cut short, the card doesn't
-start, but it keeps its `data`: write it again. UDisks2 opens the disk, so no root is
-needed; a file takes the place of a disk if one is named.
+`write` shows what is on the card and asks before it writes. On a card larger than the image
+`data` gets all but the end, which is for `models`. A card of an earlier image keeps its
+`data`, so all else can be written anew without losing anything; `--empty` empties it too.
+Any other card loses all it holds, and then the disk's name has to be typed. Only what
+differs is written, and all is read back. If it is cut short, the card doesn't start, but it
+keeps its `data`: write it again. UDisks2 opens the disk, so no root is needed; a file takes
+the place of a disk if one is named.
+
+A `qdboot` from before `data` got the whole card doesn't recognise such a card: it says that
+nothing is kept, and erases it once the disk's name is typed. Write it only with a newer one.
 
 ## Boards
 
@@ -196,7 +200,8 @@ The folder with the sounds of what an app always says is named in `sounds`, rela
 The models an app reads, too large for the initrd, are in a list that it names in
 `models`, such as `voice/models.toml`: files pinned as a board's `[[file]]` are, and the
 texts of their `licences`, found by the same rule, from the list's directory or this tree. The
-image has them on a partition of their own of 512 MiB, which every app can read at `/models`.
+image has them on a partition of their own of 512 MiB (`write` puts it at the card's end, where
+there is more room), which every app can read at `/models`.
 A build downloads what the cache lacks. An update doesn't bring models: `write` does, and
 keeps `data`. The board's kernel needs FAT: `vfat`, `nls_cp437` and `nls_utf8` in `modules`,
 unless it has them built in. A distro that packs `voice` without this line builds, but
