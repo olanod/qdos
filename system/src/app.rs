@@ -758,7 +758,7 @@ mod tests {
     /// root there is no `/apps/vos`. Each is told to every app as `Ended`, under
     /// `apps/<name>`, fails the essential app, and is followed by a start after 1, 2
     /// and 4 s. A stop in the wait returns at once, and nothing is started again. The first waits for the end of
-    /// a sleep.
+    /// a sleep, or for a stop, and between two of them a sleep can begin.
     #[tokio::test(start_paused = true)]
     async fn an_app_is_started_again_after_a_growing_wait_until_the_stop() {
         let bus = Bus::new(16);
@@ -773,11 +773,14 @@ mod tests {
         let cgroup = |_: &str, _| Ok(None);
         let writing = Writing::default();
         let sleeps = writing.clone().write_owned().await;
-        let mailboxes = Mailboxes::new(&[]);
-        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, writing, mailboxes, apps: 1 };
+        let (its, mailboxes) = (writing.clone(), Mailboxes::new(&[]));
+        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, writing: its, mailboxes, apps: 1 };
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(supervise(app("vos", false), shared, stopped));
+        let task = tokio::spawn(supervise(app("vos", false), shared.clone(), stopped));
         assert!(timeout(Duration::from_secs(60), events.recv()).await.is_err(), "it starts in a sleep");
+        let (_, stopped) = oneshot::channel();
+        let stops = supervise(app("vos", false), shared.clone(), stopped);
+        assert!(timeout(Duration::from_secs(1), stops).await.is_ok(), "it doesn't stop in a sleep");
         drop(sleeps);
         let started = Instant::now();
         let mut ended = Vec::new();
@@ -785,6 +788,7 @@ mod tests {
             let (_, event) = events.recv().await.unwrap();
             assert!(matches!(event, Event::Apps(apps::Event::Ended(app)) if app == name("vos")));
             ended.push(started.elapsed().as_secs());
+            assert!(writing.try_write().is_ok());
         }
         assert_eq!(ended, [0, 1, 3, 7]);
         assert!(bus.lock().retains("apps/vos"));

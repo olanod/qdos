@@ -75,7 +75,11 @@ impl Sleeps {
     }
 
     fn may(&self) -> io::Result<OwnedRwLockWriteGuard<()>> {
-        let why = if self.trial.is_some() { "this version is still on trial" } else { "something is being written" };
+        let why = if self.trial.is_some() {
+            "this version is still on trial"
+        } else {
+            "something is being written, an app starts, or a sleep is under way"
+        };
         self.writing.clone().try_write_owned().map_err(|_| io::Error::other(why))
     }
 }

@@ -485,11 +485,11 @@ library, as that would run `getent`, which no image has.
 
 **The clock** starts at the date of the commit that the image was built from, or at what the board's own
 clock says, if that is later. Once there is a network the system asks `time.cloudflare.com`, and again
-whenever a network is joined, as after a sleep, and every day. The apps are told the first time, for what needs the right time, such as a certificate's
-check. That may never come, so no app should wait for it for ever. An answer from before the image's
-date is refused, but any later one is believed: who controls the network can set the clock ahead, and it
-stays so, also through a restart, until an honest answer. The apps aren't told of later corrections,
-which can go backwards.
+whenever a network is joined, as after a sleep, and every day. The apps are told the first time, for what
+needs the right time, such as a certificate's check. That may never come, so no app should wait for it
+for ever. An answer from before the image's date is refused, but any later one is believed: who controls
+the network can set the clock ahead, and it stays so, also through a restart, until an honest answer. The
+apps aren't told of later corrections, which can go backwards.
 
 ### Wi-Fi
 
