@@ -289,7 +289,8 @@ The device never changes this table, and an update writes a slot and the boot st
 if the card is laid out as the image is; any other card loses all it holds. A write that is cut
 short leaves a card that doesn't start, but that the next try mends.
 
-The image is 1 GiB, or 1.5 GiB with models. Of that `data` has some 430 MiB, also on a larger card.
+The image is 1 GiB, or 1.5 GiB with models. Of that `data` has some 430 MiB, also on a larger card. If
+its partition is made larger, the filesystem takes all of it at the next start.
 
 A build takes exactly the packages and files that the profile and its lock file pin by size and
 SHA-256. Only `qdboot lock` looks for newer ones, in a list whose signature it checks. The A7Z runs
