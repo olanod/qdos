@@ -69,6 +69,17 @@ pub(crate) struct Typing {
     /// Where what was said before the last key goes, while that is still to come.
     pub late: Option<Late>,
     pub at_once: Option<AtOnce>,
+    /// From where the text shows, as it was drawn last.
+    pub begins: Begins,
+}
+
+/// From where the text of a field shows that the user types in, if that is longer than the field.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Begins {
+    /// How far a field's one line is moved left, in pixels.
+    pub past: f32,
+    /// In the first line that shows of many: a byte of the text.
+    pub line: usize,
 }
 
 /// The last text that went in at once, pasted or said: the field's text and the caret before it,

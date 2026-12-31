@@ -166,21 +166,26 @@ mod tests {
     }
 
     /// The caret and the text are in the field wherever the caret is in a text longer than
-    /// it; one not typed in shows its start, cut.
+    /// it, which stays until the caret goes past an edge, and then has it further in; one not typed in shows
+    /// its start, cut.
     #[test]
     fn a_long_text_follows_the_caret() {
         let text = "a long list of seeds to sow before the last frost is over, and after it";
         let (layout, mut kept) = typing(view::column().child(field(text)));
         let [[left, _], [right, _]] = rects(&layout)[1];
-        let mut last = f32::MAX;
+        let (mut last, mut moves) = (f32::MAX, 0);
         for key in [Key::End].into_iter().chain([Key::Left; 80]) {
             let view = typed(&layout, &mut kept, &[key]);
             let [[from, _], [to, _]] = caret(&view).unwrap();
-            assert!(left < from && to < right && from <= last, "{from} {to}");
+            assert!(left < from && to < right, "{from} {to}");
+            if from > last {
+                assert!(last < left + 3.0 * EM && from > left + 5.0 * EM, "{last} {from}");
+                moves += 1;
+            }
             assert!(glyphs(&view, Role::Text).iter().all(|quad| left < quad.rect[0][0] && quad.rect[1][0] < right));
             last = from;
         }
-        assert!(last < rects(&layout)[0][0][0], "before the first character");
+        assert!(moves > 0 && last < rects(&layout)[0][0][0], "before the first character");
         let resting = glyphs(&drawn(&layout, None), Role::Text);
         let cut = crate::quads("…", EM, [0.0; 2], Role::Text.color()).next().unwrap();
         assert_eq!(resting.last().unwrap().uv, cut.uv);
@@ -233,8 +238,9 @@ mod tests {
     }
 
     /// The caret and all the lines that show are in a textarea wherever the caret is, in words
-    /// and among spaces wider than it too, and nothing is cut: the caret is on the middle line,
-    /// but for the first and the last of the text. At rest it shows its first lines, the last cut.
+    /// and among spaces wider than it too, and nothing is cut: as it goes past the first line that shows,
+    /// or the last, it is on the middle one, but for the first and the last of the text. At rest
+    /// it shows its first lines, the last cut.
     #[test]
     fn a_long_textarea_follows_the_caret() {
         let long = "Sow after the last frost. ".repeat(20) + &"x".repeat(200) + &" ".repeat(99) + "\n\nWater them.";
@@ -254,9 +260,9 @@ mod tests {
             assert!(glyphs.iter().all(|quad| around[0][1] < quad.rect[0][1] && quad.rect[1][1] < around[1][1]));
             assert!(glyphs.iter().all(|quad| quad.uv != cut.uv));
         }
-        assert_eq!(on[1..9], [1.0; 8]);
         on.dedup();
-        assert_eq!(on, [2.0, 1.0, 0.0, 1.0, 2.0]);
+        assert!(on.windows(2).all(|rows| (rows[0] - rows[1]).abs() == 1.0) && on.contains(&0.0), "{on:?}");
+        assert_eq!([on[0], on[on.len() - 1]], [2.0; 2]);
         let resting = glyphs(&drawn(&layout, None), Role::Text);
         assert_eq!(resting.last().unwrap().uv, cut.uv);
     }
@@ -726,6 +732,58 @@ mod tests {
         kept.set_typing(false);
         layout.caret_to(&view, &mut kept, start);
         assert_eq!((at(&kept), kept.typing()), (0, false));
+    }
+
+    /// A text longer than its field stays where it is as a press puts the caret where it shows, so that the next press
+    /// at the same spot is at the same place; and one past the edge goes on to what is there.
+    #[test]
+    fn a_press_leaves_a_long_text_where_it_is() {
+        let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
+        for (field, edges) in [
+            (field(&seeds), [[0.02, 0.5], [0.98, 0.5]]),
+            (field(&seeds).multiline(), [[0.02, 0.05], [0.98, 0.95]]),
+        ] {
+            let (layout, mut kept) = typing(view::column().child(field.width_units(40.0)));
+            let [from, to] = rects(&layout)[1];
+            let mut press = |[x, y]: [f32; 2]| {
+                let view = layout.draw(&mut kept);
+                layout.caret_to(&view, &mut kept, [from[0] + x * (to[0] - from[0]), from[1] + y * (to[1] - from[1])]);
+                (kept.typing.caret.after, glyphs(&layout.draw(&mut kept), Role::Text))
+            };
+            let [end, middle] = [1.0, 0.5].map(|x| press([x, 0.5]));
+            assert!(end.0 < middle.0);
+            for spot in [[0.1, 0.5], [0.3, 0.3], [0.5, 0.5], [0.8, 0.7]] {
+                let pressed = [press(spot), press(spot), press(spot)];
+                assert!(pressed.iter().all(|now| *now == pressed[0]) && pressed[0].1 == middle.1, "{spot:?}");
+            }
+            // Up to its start, and back.
+            for (edge, further, last) in [(edges[0], 1, seeds.len()), (edges[1], -1, 0)] {
+                let gone: Vec<_> = (0..40).map(|_| further * press(edge).0 as isize).collect();
+                assert!(gone.is_sorted() && gone[0] < gone[1], "{gone:?}");
+                assert_eq!(gone[39].unsigned_abs(), last);
+            }
+        }
+    }
+
+    /// As a text gets shorter than its field it leaves no room empty: it shows as one does that was never longer.
+    #[test]
+    fn a_text_that_gets_shorter_fills_its_field() {
+        let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
+        for lines in [false, true] {
+            let typing = |text: &str| {
+                let field = if lines { field(text).multiline() } else { field(text) };
+                typing(view::column().child(field.width_units(40.0)))
+            };
+            let (layout, mut kept) = typing(&seeds);
+            for left in (0..seeds.len()).rev() {
+                let view = typed(&layout, &mut kept, &[Key::Backspace]);
+                if left % 10 == 0 {
+                    let (layout, mut kept) = typing(&seeds[..left]);
+                    let never = layout.draw(&mut kept);
+                    assert!(glyphs(&view, Role::Text) == glyphs(&never, Role::Text), "{left} of {lines}");
+                }
+            }
+        }
     }
 
     /// In the next field the caret is at the end of its text, wherever it was in the one before.
