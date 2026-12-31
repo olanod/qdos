@@ -1,8 +1,9 @@
-//! Minimal btrfs filesystem support: formatter, probe, mount.
+//! Minimal btrfs filesystem support: formatter, probe, mount, growing.
 //!
 //! - `format` — writes a fresh empty filesystem into a region of a file
 //! - `probe` — reads an existing device's btrfs superblock (UUID, label)
 //! - `mount` — wraps the mount syscall with `fstype=btrfs`
+//! - `grow` — has a mounted filesystem take its whole partition
 //!
 //! All operations are synchronous; async callers should wrap in `spawn_blocking`.
 
@@ -13,6 +14,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use rustix::fs::{self as rfs, Mode, OFlags};
+use rustix::ioctl::{Opcode, Setter, ioctl, opcode};
 
 // ── Constants ───────────────────────────────────────────────────────
 
@@ -636,6 +638,28 @@ pub fn mount(
 ) -> io::Result<()> {
     rustix::mount::mount(dev, mount_point, "btrfs", flags, c"space_cache=v2")
         .map_err(io::Error::from)
+}
+
+/// `struct btrfs_ioctl_vol_args`.
+#[repr(C)]
+struct VolArgs {
+    fd: i64,
+    name: [u8; 4088],
+}
+
+const RESIZE: Opcode = opcode::write::<VolArgs>(0x94, 3);
+
+/// Has the filesystem mounted read-write at `mount_point` take its whole partition, if that is larger. The kernel does
+/// it in one transaction: cut short, the filesystem has its old size or the new one. Gives its bytes before and after.
+pub fn grow(mount_point: &str) -> io::Result<(u64, u64)> {
+    let mut max = VolArgs { fd: 0, name: [0; 4088] };
+    max.name[..3].copy_from_slice(b"max");
+    let root = rfs::open(mount_point, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let size = || rfs::fstatvfs(&root).map(|fs| fs.f_blocks * fs.f_frsize);
+    let before = size()?;
+    // SAFETY: the struct RESIZE takes, its name ended by a zero.
+    unsafe { ioctl(&root, Setter::<RESIZE, _>::new(max)) }?;
+    Ok((before, size()?))
 }
 
 #[cfg(test)]
