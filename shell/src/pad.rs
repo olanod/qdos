@@ -56,7 +56,7 @@ use crate::{
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, Place, Stand, Went, go, pixels},
     views::Typed,
-    voice::{self, Voice, Wave},
+    voice::{self, MARKER_HALF, Voice, Wave},
     words,
 };
 
@@ -171,6 +171,8 @@ pub struct Pad {
     /// The panel's size, and where the room for the keys rests on it, its middle.
     size: Viewport,
     middle: [f32; 2],
+    /// Whether that is under the field, not above it.
+    under: bool,
     /// When they opened.
     since: Duration,
     /// Where the user looked last.
@@ -194,15 +196,16 @@ impl Pad {
         let mut kept = Kept::default();
         kept.leave_out_shades();
         let view = layout.draw(&mut kept);
-        let (middle, since) = (beside(field, size), clock(ClockId::Monotonic));
+        let ((middle, under), since) = (beside(field, size), clock(ClockId::Monotonic));
         let (wave, spaces, spaced, shifts, aim, places) = (None, true, false, None, None, Vec::new());
-        Pad { page, wave, spaces, spaced, shifts, size, middle, since, aim, does, layout, kept, view, places }
+        Pad { page, wave, spaces, spaced, shifts, size, middle, under, since, aim, does, layout, kept, view, places }
     }
 
     /// Has them stand on a panel of this `size`, by the `field` typed in, if that shows, once it is another.
     pub fn fits(&mut self, size: Viewport, field: Option<Rect>) {
         if self.size != size {
-            (self.size, self.middle) = (size, beside(field.unwrap_or([self.middle; 2]), size));
+            self.size = size;
+            (self.middle, self.under) = beside(field.unwrap_or([self.middle; 2]), size);
         }
     }
 
@@ -221,7 +224,7 @@ impl Pad {
         wave: Option<Wave>,
     ) -> bool {
         if let Some(field) = field.filter(|&field| self.covers(field)) {
-            self.middle = beside(field, self.size);
+            (self.middle, self.under) = beside(field, self.size);
         }
         let on = view.levels().last().map_or(0.0, |level| level.height);
         let (typed, after) = typed.unwrap_or_default();
@@ -271,7 +274,10 @@ impl Pad {
     }
 
     fn counter(&self) -> Counter {
-        Counter { middle: self.middle, half: HALF }
+        // Beyond the edge away from the field, where something hears.
+        let far = HALF[1] + CLEAR + MARKER_HALF[1];
+        let marker = self.page.language.map(|_| if self.under { far } else { -far });
+        Counter { middle: self.middle, half: HALF, marker }
     }
 
     /// Puts the ring on the key the user looks at, if any: whether it moved.
@@ -436,8 +442,9 @@ impl Pad {
 
 /// Where the middle of the keys rests by `field`: under it, or above it if there is no room, as
 /// near its middle as the panel, of this `size`, has it, or in the middle of one narrower than they are.
-/// That is so far that they never come over it, and that the look reaches all of them on the panel.
-fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
+/// That is so far that they never come over it, and that the look reaches all of them on the panel. And whether it is
+/// under it.
+fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> ([f32; 2], bool) {
     let [width, height] = pixels(size);
     let inset = HALF[0].min(width / 2.0);
     let reach = Counter::reach(HALF)[1];
@@ -445,7 +452,7 @@ fn beside([[left, top], [right, bottom]]: Rect, size: Viewport) -> [f32; 2] {
     let lowest = height - highest;
     let under = bottom + off <= lowest;
     let y = if under { (bottom + CLEAR + off).min(lowest) } else { (top - CLEAR - off).max(highest) };
-    [((left + right) / 2.0).clamp(inset, width - inset), y]
+    ([((left + right) / 2.0).clamp(inset, width - inset), y], under)
 }
 
 /// Whether `word` shows whole on its key: a few of the longest don't.
@@ -595,7 +602,7 @@ pub(crate) mod tests {
 
     /// Whether `pad` stands by the `field` on a panel of this `size`.
     pub(crate) fn is_by(pad: &Pad, field: Rect, size: Viewport) -> bool {
-        (pad.size, pad.middle) == (size, beside(field, size))
+        (pad.size, pad.middle) == (size, beside(field, size).0)
     }
 
     /// Whether `pad` shows `text`, on a key or over them.

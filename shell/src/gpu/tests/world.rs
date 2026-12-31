@@ -34,7 +34,7 @@ use crate::{
             tests::{RED, cube, instances},
         },
     },
-    scene::{Leans, MARKER_UP},
+    scene::{Leans, MARKER_UP, Marked},
     views::{
         Views,
         tests::{at_rest, stopped},
@@ -840,7 +840,7 @@ fn the_marker_is_drawn_as_pictures() {
         for (form, scene, up, size, world) in
             [("glasses", glasses, MARKER_UP, [1920, 1080], None), ("window", window, window_up, SIZE, Some(&world))]
         {
-            let scene = Scene { marker: Some((marker, [0.0, up])), ..scene };
+            let scene = Scene { marker: Some(Marked::ahead(marker, [0.0, up])), ..scene };
             let (mut target, pixel) = buffer(&card, &gpu, size[0], size[1]);
             drawn(gpu.draw(&mut target, &scene, world).unwrap());
             write(&format!("marker-{form}-{name}"), size, pixel);
