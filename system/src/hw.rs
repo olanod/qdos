@@ -47,6 +47,7 @@ pub(crate) mod glasses;
 mod i2c;
 pub mod input;
 mod link;
+mod port;
 pub mod secrets;
 pub(crate) mod sound;
 mod speed;
@@ -362,6 +363,7 @@ async fn load_modules(cmdline: String) {
             Ok(order) => order,
             Err(e) => return warn!("No modules: /lib/modules/order: {e}"),
         };
+        let mut feeds = false;
         for name in order.lines() {
             let module = File::open(format!("/lib/modules/{name}.ko"));
             let parameters = module_parameters(&cmdline, name);
@@ -371,6 +373,8 @@ async fn load_modules(cmdline: String) {
                 }
                 _ => {}
             }
+            // At once after its driver, whichever that was.
+            feeds = feeds || port::only_feeds();
         }
     });
     if let Err(e) = loaded.await {
