@@ -105,19 +105,38 @@ fn the_board_command_runs_once() {
 }
 
 /// A slot that can't be read after the board's command for a faster read is tried once more without
-/// it, still as the trial it is, before the other. Here the command names a disk that isn't there,
-/// and `dev`, which on a card sets the clock back, names the right one again.
+/// it, still as the trial it is, before the other. Here the command names a disk that isn't there.
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_slot_that_a_faster_read_fails_is_tried_again() {
-    let (mut chain, _) = Chain::boot("a_slot_that_a_faster_read_fails_is_tried_again", |disk, parts| {
-        let faster = "setenv slower setenv qd_dev virtio 0; setenv qd_dev virtio 9; setenv devtype run slower";
-        set_board_command(disk, parts, "qd_after_dev", faster);
+    fails_at_first("a_slot_that_a_faster_read_fails_is_tried_again", "qd_dev", "virtio 9", "virtio 0");
+}
+
+/// So is one of which only the command line can't be read: the kernel isn't started without it. Here
+/// the command names an address outside the memory, which only this file is loaded to.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_slot_without_its_command_line_is_tried_again() {
+    let test = "a_slot_without_its_command_line_is_tried_again";
+    let chain = fails_at_first(test, "qd_buf", "0", "${kernel_addr_r}");
+    let args = chain.booting(1, "B").expect("B wasn't started");
+    assert!(args.iter().any(|arg| arg.starts_with("console=")), "B started without its command line: {args:?}");
+}
+
+/// Boots a trial of B with an `after_dev` that sets the script's `variable` to `wrong`. The script's
+/// `dev` sets it `right` again, as on a card it sets the clock back: `${devtype} dev ${devnum}` is then
+/// `run right dev 0`, and `run` runs the variables it is given, `right` first. Requires that B fails
+/// once, then starts, as the trial.
+fn fails_at_first(test: &str, variable: &str, wrong: &str, right: &str) -> Chain {
+    let (mut chain, _) = Chain::boot(test, |disk, parts| {
+        let command = format!("setenv right setenv {variable} {right}; setenv {variable} {wrong}; setenv devtype run right");
+        set_board_command(disk, parts, "qd_after_dev", &command);
         arm_b(disk, parts)
     });
     chain.run(&[&[&["QD: trial of B consumed", "QD: slot B failed"], SLOT_B].concat()], &["boot", "state1", "state2"]);
     assert_eq!(chain.vm.log().matches("QD: trying slot").count(), 2);
     chain.assert_trials(&[(1, "B", Some(true))]);
+    chain
 }
 
 /// The A7Z's `after_dev` gives its card the clock for high speed only if U-Boot left the clock's

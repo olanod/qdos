@@ -62,18 +62,22 @@ if test ${qd_first} = A; then setenv qd_order "A B"; else setenv qd_order "B A";
 if test -n "${qd_after_dev}"; then setenv qd_order "${qd_first} ${qd_order}"; run qd_after_dev; fi
 for s in ${qd_order}; do
   if test ${s} = A; then setenv qd_p slot-a; else setenv qd_p slot-b; fi
+  # Else a look-up that fails would leave the other slot's.
+  setenv qd_pn
   part number ${qd_dev} ${qd_p} qd_pn
   echo "QD: trying slot ${s} (${qd_p} = ${qd_dev}:${qd_pn})"
-  # The slot's /cmdline is one line, "bootargs=<kernel command line>".
+  setenv qd_ok 1
+  # The slot's /cmdline is one line, "bootargs=<kernel command line>". Every slot has one, so one that
+  # doesn't load is a failed read.
   setenv bootargs
-  if load ${qd_dev}:${qd_pn} ${qd_buf} /cmdline; then env import -t ${qd_buf} ${filesize} bootargs; fi
+  if load ${qd_dev}:${qd_pn} ${qd_buf} /cmdline; then env import -t ${qd_buf} ${filesize} bootargs; else setenv qd_ok 0; fi
   # The slot's own device tree, else U-Boot's. Loaded before the initrd, whose size
   # booti takes from filesize.
   setenv qd_fdt ${fdtcontroladdr}
-  setenv qd_ok 1
-  if test -e ${qd_dev}:${qd_pn} /dtb; then
+  if load ${qd_dev}:${qd_pn} ${fdt_addr_r} /dtb; then
     setenv qd_fdt ${fdt_addr_r}
-    load ${qd_dev}:${qd_pn} ${qd_fdt} /dtb || setenv qd_ok 0
+  elif test -e ${qd_dev}:${qd_pn} /dtb; then
+    setenv qd_ok 0
   fi
   if test ${qd_ok} = 1 && load ${qd_dev}:${qd_pn} ${kernel_addr_r} /Image && load ${qd_dev}:${qd_pn} ${ramdisk_addr_r} /initrd; then
     # Taken now: the board's command below may load something and change filesize.
