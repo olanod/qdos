@@ -48,18 +48,49 @@ pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partitio
         entry[16..32].copy_from_slice(guid);
         put_u64(entry, 32, p.first);
         put_u64(entry, 40, p.last);
-        // UTF-16LE, at most 36 code units.
-        for (i, c) in p.name.encode_utf16().take(36).enumerate() {
-            entry[56 + 2 * i..58 + 2 * i].copy_from_slice(&c.to_le_bytes());
+        entry[56..].copy_from_slice(&name_field(p.name));
+    }
+    let [front, back] = tables(disk_size, &gen_guid(), &entries);
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&front)?;
+    f.seek(SeekFrom::Start(disk_size / SECTOR * SECTOR - back.len() as u64))?;
+    f.write_all(&back)?;
+    Ok(guids)
+}
+
+/// The tables of an image, whose first sectors are `front`, for a disk of `disk_size` bytes, on which the partitions
+/// `placed` lie from one sector to another, inclusive. All else about them stays, their GUIDs too. What the disk starts
+/// with, and what it ends with.
+pub fn refit(front: &[u8], disk_size: u64, placed: &[(&str, u64, u64)]) -> [Vec<u8>; 2] {
+    let (header, entries) = (&front[512..1024], &front[1024..1024 + ENTRIES_BYTES]);
+    let mut entries = entries.to_vec();
+    for &(name, first, last) in placed {
+        for entry in entries.chunks_mut(ENTRY_SIZE).filter(|entry| entry[56..] == name_field(name)) {
+            put_u64(entry, 32, first);
+            put_u64(entry, 40, last);
         }
     }
-    let entries_crc = crc32fast::hash(&entries);
+    tables(disk_size, header[56..72].try_into().expect("16 bytes"), &entries)
+}
+
+/// A partition's name in its entry: UTF-16LE, at most 36 code units.
+fn name_field(name: &str) -> [u8; 72] {
+    let mut field = [0; 72];
+    for (c, at) in name.encode_utf16().zip(field.chunks_mut(2)) {
+        at.copy_from_slice(&c.to_le_bytes());
+    }
+    field
+}
+
+/// What a disk of `disk_size` bytes with these `entries` starts with, the protective MBR, the header and the entries,
+/// and what it ends with, the entries and their header.
+fn tables(disk_size: u64, disk_guid: &[u8; 16], entries: &[u8]) -> [Vec<u8>; 2] {
+    let entries_crc = crc32fast::hash(entries);
 
     let last_lba = disk_size / SECTOR - 1;
     let backup_entries_lba = last_lba - ENTRIES_SECTORS;
-    let disk_guid = gen_guid();
     let header = |my_lba, alternate_lba, entry_lba| {
-        build_header(my_lba, alternate_lba, last_usable(disk_size), &disk_guid, entry_lba, entries_crc)
+        build_header(my_lba, alternate_lba, last_usable(disk_size), disk_guid, entry_lba, entries_crc)
     };
 
     // A protective MBR: one partition of type 0xEE over the whole disk.
@@ -72,14 +103,10 @@ pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partitio
     mbr[510] = 0x55;
     mbr[511] = 0xAA;
 
-    f.seek(SeekFrom::Start(0))?;
-    f.write_all(&mbr)?;
-    f.write_all(&header(1, last_lba, 2))?;
-    f.write_all(&entries)?;
-    f.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
-    f.write_all(&entries)?;
-    f.write_all(&header(last_lba, 1, backup_entries_lba))?;
-    Ok(guids)
+    [
+        [&mbr, &header(1, last_lba, 2), entries].concat(),
+        [entries, &header(last_lba, 1, backup_entries_lba)].concat(),
+    ]
 }
 
 fn build_header(
@@ -176,6 +203,32 @@ mod tests {
         // The primary header lost: the backup at the disk's end.
         buf[512..1024].fill(0);
         assert_eq!(read(&buf, 3), Some(guid_text(&guids[2])));
+    }
+
+    /// On a larger disk a partition placed anew keeps its GUID, and so does the disk; the others stay where they are.
+    #[test]
+    fn a_table_is_made_again_for_a_larger_disk() {
+        let (size, larger) = (64 << 20, 96 << 20);
+        let mut image = io::Cursor::new(vec![0u8; size as usize]);
+        let parts = [
+            Partition { name: "boot", kind: BASIC_DATA, first: 2048, last: 4095 },
+            Partition { name: "data", kind: LINUX, first: 4096, last: last_usable(size) },
+        ];
+        write(&mut image, size, &parts).unwrap();
+        let image = image.into_inner();
+
+        let [front, back] = refit(&image, larger, &[("data", 4096, last_usable(larger))]);
+        let mut disk = vec![0u8; larger as usize];
+        disk[..front.len()].copy_from_slice(&front);
+        disk[larger as usize - back.len()..].copy_from_slice(&back);
+        let read = |disk: &[u8]| ::gpt::partitions(&mut io::Cursor::new(disk), &[larger / SECTOR - 1]).unwrap();
+        let mut expected = ::gpt::partitions(&mut io::Cursor::new(&image), &[]).unwrap();
+        expected[1].last = last_usable(larger);
+        assert_eq!(read(&disk), expected);
+        assert_eq!(front[512 + 56..512 + 72], image[512 + 56..512 + 72]);
+        // The primary header lost.
+        disk[512..1024].fill(0);
+        assert_eq!(read(&disk), expected);
     }
 
     #[test]
