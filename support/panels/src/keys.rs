@@ -829,7 +829,9 @@ mod tests {
         kept.points();
         layout.select(&view, &mut kept, Some(field));
         assert!(ringed(&mut kept));
-        [Key::Left, Key::Home, Key::Escape].map(|key| layout.key(&view, &mut kept, key));
+        for key in [Key::Left, Key::Home, Key::Escape] {
+            layout.key(&view, &mut kept, key);
+        }
         assert_eq!((kept.focus(), ringed(&mut kept)), (Some(field), false), "they moved the caret");
         layout.select(&view, &mut kept, Some(field));
         layout.key(&view, &mut kept, Key::BackTab);
