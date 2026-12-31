@@ -111,7 +111,7 @@ mod tests {
     use s4_rui::{Command, Field, Node, view};
 
     use super::*;
-    use crate::{Color, Kept, Key, Layout, Quad, Rect, Said, Target, View, Way, view::testing::*};
+    use crate::{Color, Kept, Key, Layout, Quad, Rect, Said, Target, View, Way, Written, view::testing::*};
 
     fn field(value: &str) -> Field<()> {
         view::field(value, |_| ())
@@ -817,6 +817,95 @@ mod tests {
         assert_eq!((kept.text(node, ""), layout.copied(&kept)), ("Sow beans", None));
         typed(&layout, &mut kept, &[Key::Undo]);
         assert_eq!((kept.text(node, ""), layout.copied(&kept)), ("Sow peas", Some("peas")));
+    }
+
+    /// A word that is replaced key by key is back with one Undo, and so is one that was taken out: what is typed or
+    /// said next then goes where it was, with the spaces that were around it.
+    #[test]
+    fn a_word_that_was_replaced_is_undone_at_once() {
+        use Key::{Backspace, Char, Delete, Left, Right, Space, Undo};
+        let text = "Sow peas now";
+        let beds = [Char('b'), Char('e'), Char('d'), Char('s')];
+        for (keys, has, undone) in [
+            (&beds[..], "Sow beds now", true),
+            (&[&beds[..], &[Backspace; 2]].concat(), "Sow be now", true),
+            (&[&beds[..], &[Backspace; 4], &beds[..]].concat(), "Sow beds now", true),
+            (&[Delete], "Sow now", true),
+            (&[&[Delete], &beds[..]].concat(), "Sow beds now", true),
+            (&[Delete, Space], "Sow  now", false),
+            (&[Delete, Char(',')], "Sow, now", false),
+            (&[Delete, Backspace], "So now", false),
+            (&[Delete, Left, Right, Char('n')], "Sow n now", true),
+            (&[Delete, Left, Char('n')], "Sonw now", false),
+            (&[&beds[..], &[Space]].concat(), "Sow beds  now", false),
+            (&[&beds[..], &[Left, Char('n')]].concat(), "Sow bedns now", false),
+        ] {
+            let (layout, mut kept, node) = speaking(view::column().child(field(text)));
+            typed(&layout, &mut kept, &[&[Key::End][..], &[Left; 4]].concat());
+            layout.mark(&mut kept);
+            typed(&layout, &mut kept, keys);
+            assert_eq!(kept.text(node, text), has);
+            assert_eq!(layout.undoes(&layout.draw(&mut kept), &kept), undone, "{keys:?}");
+            typed(&layout, &mut kept, &[Undo]);
+            assert_eq!(layout.copied(&kept), undone.then_some("peas"), "{keys:?}");
+        }
+        let (layout, mut kept, node) = speaking(view::column().child(field(text)));
+        typed(&layout, &mut kept, &[&[Key::End][..], &[Left; 4]].concat());
+        layout.mark(&mut kept);
+        typed(&layout, &mut kept, &[Delete]);
+        // No word begins or goes on there for a key to complete, until one is typed.
+        assert_eq!(kept.around_caret(&layout), None);
+        layout.paste(&layout.draw(&mut kept), &mut kept, || Some("beds".into()));
+        assert_eq!(kept.text(node, text), "Sow beds now");
+        typed(&layout, &mut kept, &[Undo]);
+        assert_eq!((kept.text(node, text), layout.copied(&kept)), (text, Some("peas")));
+        typed(&layout, &mut kept, &[Delete]);
+        kept.parted();
+        // Until a word is heard, none shows there.
+        kept.hears("");
+        assert_eq!(glyphs(&layout.draw(&mut kept), Role::Text).len(), "Sownow".len());
+        assert!(kept.hears("Broad"));
+        assert_eq!(glyphs(&layout.draw(&mut kept), Role::Text).len(), "Sownow".len());
+        layout.keep_heard(&mut kept);
+        assert_eq!(kept.text(node, text), "Sow broad now");
+        // The rest of the sentence comes after a key.
+        typed(&layout, &mut kept, &[Key::End]);
+        layout.said(&mut kept, "Broad beans.");
+        assert_eq!(kept.text(node, text), "Sow broad beans now");
+        typed(&layout, &mut kept, &[Undo]);
+        assert_eq!(kept.text(node, text), text);
+        // And so it does if nothing of it was heard before that.
+        kept.parted();
+        layout.keep_heard(&mut kept);
+        layout.said(&mut kept, "Beans.");
+        assert_eq!(kept.text(node, text), "Sow beans now");
+        // What they go on with goes after it, and what it replaced stays away.
+        layout.said(&mut kept, "Today.");
+        assert_eq!(kept.text(node, text), "Sow beans Today. now");
+        // Nor if they took the word out and said the other before any of it was heard.
+        let (layout, mut kept, node) = speaking(view::column().child(field(text)));
+        typed(&layout, &mut kept, &[&[Key::End][..], &[Left; 4]].concat());
+        layout.mark(&mut kept);
+        // Marks alone take no word's place.
+        assert!(kept.hears("…"));
+        layout.keep_heard(&mut kept);
+        assert_eq!((kept.text(node, text), layout.copied(&kept)), (text, Some("peas")));
+        kept.parted();
+        layout.said(&mut kept, "…");
+        assert_eq!((kept.text(node, text), layout.copied(&kept)), (text, Some("peas")));
+        typed(&layout, &mut kept, &[Delete]);
+        kept.parted();
+        typed(&layout, &mut kept, &[Key::End]);
+        layout.said(&mut kept, "Beans.");
+        assert_eq!(kept.text(node, text), "Sow beans now");
+        typed(&layout, &mut kept, &[Undo]);
+        assert_eq!(kept.text(node, text), "Sow now");
+        // A password loses only what was selected.
+        let (layout, mut kept) = typing(view::column().child(field("a b c").password()));
+        let (node, was) = (kept.focus().unwrap().node, "a b c");
+        layout.write(&mut kept, was, &Written { text: was.into(), caret: 3, selected: 1 });
+        typed(&layout, &mut kept, &[Delete]);
+        assert_eq!(kept.text(node, was), "a  c");
     }
 
     /// The rest of a sentence said for a word may come after a key: all of it is in the place of that word then, with

@@ -161,7 +161,8 @@ presses.
   than its field stays where it is meanwhile, and a press at an edge that has more goes on to that.
 - **A word** is marked by two quick presses on it, and so is all of a password. What is typed or said next takes its
   place, and Delete takes it out. A press elsewhere only puts the caret there. What is said for it is written with a
-  capital or a full stop only if it had one, but a name that the shell knows keeps its own.
+  capital or a full stop only if it had one, but a name that the shell knows keeps its own. Undo brings
+  the word back.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 

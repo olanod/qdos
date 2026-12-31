@@ -97,12 +97,22 @@ pub(crate) struct Begins {
 /// isn't known.
 type IsName = fn(&str) -> Option<bool>;
 
-/// The last text that went in at once, pasted or said: the field's text and the caret before it,
-/// and the text it made.
+/// The last text that went in at once, pasted or said, or that took the place of what was selected: the field's text
+/// and the caret before it, and the text it made.
 pub(crate) struct AtOnce {
     was: String,
     caret: Caret,
     made: String,
+    goes_on: Option<GoesOn>,
+}
+
+/// What the user goes on with, for as long as the caret is there.
+#[derive(Clone, Copy, PartialEq)]
+enum GoesOn {
+    /// They took out what was selected: what comes next goes in its place, as if it were still there.
+    Out(Caret),
+    /// They type a word there.
+    In(Caret),
 }
 
 /// The place of what the user said before a key, or anything else that they did.
@@ -110,8 +120,9 @@ pub(crate) struct Late {
     /// The text before it, and the words that were put in there by then.
     before: String,
     put: String,
-    /// What they took the place of.
+    /// What they took the place of, and whether it was taken out before that.
     replaced: String,
+    is_out: bool,
     /// Whether the caller has yet to be told that a sentence ends there.
     parts: bool,
 }
@@ -179,12 +190,13 @@ impl Kept {
     }
 
     /// What is before the caret of the field of `layout` that the user is typing in, and what after it, if the text
-    /// ends there, or a word may; nothing of a password, nor of what is selected, nor while words heard show after it.
+    /// ends there, or a word may; nothing of a password, nor while words heard show after it, nor if what comes next
+    /// takes the place of what is selected, or of what was taken out there.
     pub fn around_caret<'a>(&'a self, layout: &'a Layout) -> Option<(&'a str, &'a str)> {
         let focus = self.focus().filter(|_| self.typing.heard.as_ref().is_none_or(|heard| heard.value.is_empty()))?;
         let (node, field) = (focus.node, layout.field(focus).filter(|field| field.holds != Holds::Secret)?);
         let text = self.text(node, &field.value);
-        let at = self.caret(node).filter(|caret| caret.selected == 0)?;
+        let at = self.caret(node).filter(|_| self.from(node, field).1.selected == 0)?;
         let (before, after) = text.split_at_checked(caret(text, at.after))?;
         (!after.starts_with(char::is_alphanumeric)).then_some((before, after))
     }
@@ -226,7 +238,14 @@ impl Kept {
     /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing, and
     /// take a number up or down; and else go past it.
     pub(crate) fn type_key(&mut self, node: NodeId, field: &Field, typed_in: Version, key: Key) -> bool {
-        let was = self.text(node, &field.value);
+        let types = matches!(key, Key::Char(c) if !c.is_whitespace());
+        let takes_out = matches!(key, Key::Backspace | Key::Delete);
+        let goes_on = Some(GoesOn::In(self.typing.caret));
+        let is_in = self.at_once(node, field).is_some_and(|last| last.goes_on == goes_on);
+        let now = (self.text(node, &field.value), self.typing.caret);
+        // A mark goes where the caret shows, right after the word before.
+        let in_place = matches!(key, Key::Char(c) if types && !MARKS.contains(&c));
+        let (was, from) = if in_place { self.from(node, field) } else { now };
         let width = (field.holds == Holds::Lines).then_some(field.width);
         let after = match key {
             Key::Undo => self.at_once(node, field).map(|last| (last.was.clone(), last.caret)),
@@ -234,9 +253,17 @@ impl Kept {
             Key::Up | Key::Down if field.holds == Holds::Number => {
                 Some((counted(was, key == Key::Up).unwrap_or_else(|| was.into()), Caret::default()))
             }
-            _ => edited(was, self.typing.caret, width, key),
+            // Each space of a password counts.
+            _ if takes_out && from.selected > 0 && field.holds == Holds::Secret => Some(put(was, from, "")),
+            _ => edited(was, from, width, key),
         };
         let Some((text, caret)) = after else { return false };
+        if from.selected > 0 && (types || takes_out) {
+            let goes_on = Some(if types { GoesOn::In(caret) } else { GoesOn::Out(caret) });
+            self.typing.at_once = Some(AtOnce { was: was.into(), caret: from, made: text.clone(), goes_on });
+        } else if let Some(last) = self.typing.at_once.as_mut().filter(|_| is_in && (types || takes_out)) {
+            (last.made, last.goes_on) = (text.clone(), Some(GoesOn::In(caret)));
+        }
         self.typed(node, field, typed_in, text, caret);
         true
     }
@@ -262,7 +289,8 @@ impl Kept {
         if text.is_empty() {
             return;
         }
-        let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
+        let (was, from) = self.from(node, field);
+        let (text, caret) = put(was, from, &text);
         self.typed_at_once(node, field, typed_in, text, caret);
     }
 
@@ -338,14 +366,16 @@ impl Kept {
         if self.typing.late.is_some() {
             return Said::Whole;
         }
-        let text = self.text(node, &field.value);
-        let (before, rest) = around(text, self.typing.caret);
-        let replaced = text.get(marked(text, self.typing.caret)).unwrap_or_default().into();
+        let (was, was_at) = self.from(node, field);
+        let replaced = was.get(marked(was, was_at)).unwrap_or_default().into();
+        let is_out = words.is_empty() && was_at != self.typing.caret;
+        let (text, from) = if is_out { (self.text(node, &field.value), self.typing.caret) } else { (was, was_at) };
+        let (before, rest) = around(text, from);
         let (before, rest) = (before.to_owned(), rest.len());
         let said = self.puts(node, field, typed_in, &words);
         let text = self.text(node, &field.value);
         let put = text.get(before.len()..text.len().saturating_sub(rest)).unwrap_or_default().into();
-        self.typing.late = Some(Late { before, put, replaced, parts: true });
+        self.typing.late = Some(Late { before, put, replaced, is_out, parts: true });
         said
     }
 
@@ -366,9 +396,11 @@ impl Kept {
                 return Said::Whole;
             }
             if let Some(rest) = rest {
-                let was = [&late.before, &replaced, rest].concat();
-                let from = Caret { after: rest.len(), along: None, selected: replaced.len() };
-                let Spoken { text: made, whole, .. } = spoken(&was, from, said, "", self.typing.is_name);
+                let said = fitted([&late.before, &replaced, rest], said, self.typing.is_name);
+                let selected = if mem::take(&mut late.is_out) { "" } else { &replaced };
+                let was = [&late.before, selected, rest].concat();
+                let from = Caret { after: rest.len(), along: None, selected: selected.len() };
+                let Spoken { text: made, whole, .. } = spoken(&was, from, &said, "", self.typing.is_name);
                 late.before = made.strip_suffix(rest).unwrap_or(&made).into();
                 let mut caret = self.typing.caret;
                 let was_marked = text.get(marked(&text, caret));
@@ -379,7 +411,7 @@ impl Kept {
                 if made.get(marked(&made, caret)) != was_marked {
                     caret.selected = 0;
                 }
-                self.typing.at_once = Some(AtOnce { was, caret: from, made: made.clone() });
+                self.typing.at_once = Some(AtOnce { was, caret: from, made: made.clone(), goes_on: None });
                 self.typed(node, field, typed_in, made, caret);
                 return if whole { Said::Whole } else { Said::Cut };
             }
@@ -389,12 +421,21 @@ impl Kept {
 
     /// Puts what was `said` at the caret in `field`, at once.
     fn puts(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
-        let (was, from) = (self.text(node, &field.value), self.typing.caret);
-        let Spoken { text, caret, whole, .. } = spoken(was, from, said, "", self.typing.is_name);
-        if !said.is_empty() {
-            self.typed_at_once(node, field, typed_in, text, caret);
+        if said.is_empty() {
+            return Said::Whole;
         }
+        let (was, from) = self.from(node, field);
+        let Spoken { text, caret, whole, .. } = spoken(was, from, said, "", self.typing.is_name);
+        self.typed_at_once(node, field, typed_in, text, caret);
         if whole { Said::Whole } else { Said::Cut }
+    }
+
+    /// The text of `field`, the node `node`, and the caret in it, for what the user types or says next: once they took
+    /// out what was selected, as they were before that.
+    fn from<'a>(&'a self, node: NodeId, field: &'a Field) -> (&'a str, Caret) {
+        let out = Some(GoesOn::Out(self.typing.caret));
+        let last = self.at_once(node, field).filter(|last| last.goes_on == out);
+        last.map_or((self.text(node, &field.value), self.typing.caret), |last| (&last.was, last.caret))
     }
 
     /// Takes it that `is_name` says which words have a capital wherever they stand, in the language that the user
@@ -411,9 +452,10 @@ impl Kept {
 
     /// The same as [`Kept::typed`], for [`Key::Undo`] to take back.
     fn typed_at_once(&mut self, node: NodeId, field: &Field, typed_in: Version, text: String, caret: Caret) {
-        let was = self.text(node, &field.value);
+        let (was, from) = self.from(node, field);
         if text != was {
-            self.typing.at_once = Some(AtOnce { was: was.into(), caret: self.typing.caret, made: text.clone() });
+            let (was, made) = (was.into(), text.clone());
+            self.typing.at_once = Some(AtOnce { was, caret: from, made, goes_on: None });
         }
         self.typed(node, field, typed_in, text, caret);
     }
@@ -423,8 +465,10 @@ impl Kept {
     /// there is no room for more.
     pub(crate) fn shown<'a>(&'a self, node: NodeId, field: &'a Field) -> (Cow<'a, str>, Option<Caret>, Range<usize>) {
         let (text, caret) = (self.text(node, &field.value), self.caret(node));
-        match caret.zip(self.typing.heard.as_ref()).filter(|_| field.holds.takes_speech()) {
-            Some((from, heard)) => {
+        let heard = self.typing.heard.as_ref().filter(|heard| field.holds.takes_speech() && !heard.value.is_empty());
+        match heard.filter(|_| caret.is_some()) {
+            Some(heard) => {
+                let (text, from) = self.from(node, field);
                 let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT, self.typing.is_name);
                 (text.into(), Some(caret), words)
             }
@@ -538,6 +582,17 @@ fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
     let room = MAX_TYPED.saturating_sub(before.len() + rest.len());
     let what = what.get(..what.floor_char_boundary(room)).unwrap_or_default();
     ([before, what, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
+}
+
+/// `text` without what is selected at the caret `from`, nor one of the spaces around it, if there are two then, or one
+/// before a mark or where a line begins.
+fn taken_out(text: &str, from: Caret) -> (String, Caret) {
+    let (before, rest) = around(text, from);
+    let goes_on = |c: char| c.is_whitespace() || MARKS.contains(&c);
+    let before = before.strip_suffix(' ').filter(|_| rest.starts_with(goes_on)).unwrap_or(before);
+    let begins = before.is_empty() || before.ends_with('\n');
+    let rest = rest.strip_prefix(' ').filter(|_| begins).unwrap_or(rest);
+    ([before, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
 }
 
 /// The marks that end a sentence, or a part of one.
@@ -655,7 +710,7 @@ fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(Stri
         (Key::Enter, Some(_)) => return typed('\n'),
         (Key::Char(c), _) => return typed(c),
         (Key::Space, _) => return typed(' '),
-        (Key::Backspace | Key::Delete, _) if from.selected > 0 => return Some(put(text, from, "")),
+        (Key::Backspace | Key::Delete, _) if from.selected > 0 => return Some(taken_out(text, from)),
         (Key::Left, _) if from.selected > 0 => (text.into(), text.len() - marked(text, from).start),
         (Key::Right, _) if from.selected > 0 => (text.into(), rest.len()),
         (Key::Backspace, _) => ([but_last, rest].concat(), rest.len()),
@@ -762,8 +817,8 @@ mod tests {
         let (text, from) = ("Sow peas now", Caret { after: 4, along: None, selected: 4 });
         for (key, has) in [
             (Char('b'), "Sow b| now"),
-            (Backspace, "Sow | now"),
-            (Delete, "Sow | now"),
+            (Backspace, "Sow| now"),
+            (Delete, "Sow| now"),
             (Left, "Sow |peas now"),
             (Right, "Sow peas| now"),
         ] {
@@ -773,6 +828,30 @@ mod tests {
         }
         let said = spoken(text, from, "broad beans", CUT, None);
         assert_eq!((said.text.as_str(), said.words), ("Sow broad beans now", 4..15));
+    }
+
+    /// A word that is taken out leaves no space too many.
+    #[test]
+    fn a_word_takes_a_space_with_it() {
+        for (text, left) in [
+            ("Sow <peas> now", "Sow| now"),
+            ("Sow <peas>, now", "Sow|, now"),
+            ("Sow <peas>.", "Sow|."),
+            ("Sow <peas>", "Sow |"),
+            ("<Sow> peas", "|peas"),
+            ("Sow\n<peas> now", "Sow\n|now"),
+            ("Sow (<peas>) now", "Sow (|) now"),
+            ("well-<kept> beds", "well-| beds"),
+            ("sw<e>et", "sw|et"),
+            ("<Sow peas>", "|"),
+        ] {
+            let (before, rest) = text.split_once('<').unwrap();
+            let (selected, rest) = rest.split_once('>').unwrap();
+            let from = Caret { after: rest.len(), along: None, selected: selected.len() };
+            let (text, to) = taken_out(&[before, selected, rest].concat(), from);
+            let (before, rest) = text.split_at(caret(&text, to.after));
+            assert_eq!(format!("{before}|{rest}"), left);
+        }
     }
 
     /// What hears writes sentences: what it hears for a word has the capital and the marks of that, but a name its own.
