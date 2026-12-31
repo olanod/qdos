@@ -2,8 +2,8 @@ use crate::{
     app::{AboutSound, AboutWifi, Essential},
     bus::Bus,
     network::{Iface, read_iface},
+    system::Outcome,
 };
-use qdos::Power;
 use std::os::fd::OwnedFd;
 use tokio::{
     fs, io,
@@ -19,7 +19,7 @@ pub struct Devices {
 pub async fn start(
     _bus: Bus,
     net: mpsc::Sender<Iface>,
-    _power: mpsc::Sender<Power>,
+    _stop: mpsc::Sender<Outcome>,
 ) -> io::Result<(Devices, Option<companion::Companion>)> {
     Ok((Devices { net }, None))
 }

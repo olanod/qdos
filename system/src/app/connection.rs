@@ -32,7 +32,7 @@ use conduits::{
     tokio::{recv, send_datagram},
 };
 use qdos::{
-    Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
+    Event, FromUser, Power, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
     display,
     files::NoFile,
@@ -56,7 +56,10 @@ use super::{
     About, Essential, Requests,
     mailboxes::{Mailbox, Mailboxes},
 };
-use crate::bus::{Bus, Sent};
+use crate::{
+    bus::{Bus, Sent},
+    system::Outcome,
+};
 
 /// A device an app can be given, or the app's own folder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -314,8 +317,16 @@ impl Connection {
     fn ask(&mut self, id: u32, request: Request, requests: &Requests) -> Option<Reply> {
         let granted = |grant| self.app.grants.contains(&grant);
         match request {
-            // One is enough: the system stops either way.
-            Request::Power(power) if granted(Grant::Power) && requests.power.try_send(power).is_ok() => Some(Reply::Ok),
+            Request::Power(power) if granted(Grant::Power) => {
+                let end = match power {
+                    Power::Shutdown => Outcome::Stop,
+                    Power::Reboot => Outcome::Reboot,
+                    // Nothing puts a board to sleep yet.
+                    Power::Sleep => return Some(Reply::Refused),
+                };
+                // One is enough: the system stops either way.
+                Some(requests.stop.try_send(end).map_or(Reply::Refused, |()| Reply::Ok))
+            }
             Request::File(_) => Some(Reply::File(Err(NoFile::NoPicker))),
             Request::Wifi(request) if granted(Grant::Wifi) => self.pass_on(id, request, &requests.wifi),
             Request::Sound(request) if granted(Grant::Loudness) => self.pass_on(id, request, &requests.sound),
@@ -576,7 +587,7 @@ mod tests {
     };
 
     use conduits::{DecodeError, Message, encode};
-    use qdos::{AppEnd, Power, apps, battery, sound::Way, wifi};
+    use qdos::{AppEnd, apps, battery, sound::Way, wifi};
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -723,7 +734,7 @@ mod tests {
     /// `pipes(broken)`, and the requests that reach the system.
     struct Test {
         bus: Bus,
-        rx: mpsc::Receiver<Power>,
+        rx: mpsc::Receiver<Outcome>,
         about_wifi: mpsc::Receiver<AboutWifi>,
         opened: Opened,
         peer: Peer,
@@ -742,15 +753,15 @@ mod tests {
     /// `app`, which takes its mailbox among `mailboxes`, served on a bus of its own.
     fn served(app: App, broken: &[Device], mailboxes: &Mailboxes) -> Test {
         let (open, opened) = pipes(broken);
-        let (bus, (power, rx), (wifi, about_wifi)) = (Bus::new(16), mpsc::channel(1), mpsc::channel(ASKED));
+        let (bus, (stop, rx), (wifi, about_wifi)) = (Bus::new(16), mpsc::channel(1), mpsc::channel(ASKED));
         let (connection, peer) = connection(open, app, watch::channel(Essential::of(&[])).0, mailboxes.clone());
-        let served = serve(connection, &bus, &Requests { power, wifi, sound: mpsc::channel(1).0 });
+        let served = serve(connection, &bus, &Requests { stop, wifi, sound: mpsc::channel(1).0 });
         Test { bus, rx, about_wifi, opened, peer, served }
     }
 
     /// Takes no request.
     fn nobody() -> Requests {
-        Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 }
+        Requests { stop: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 }
     }
 
     fn serve(mut connection: Connection, bus: &Bus, requests: &Requests) -> JoinHandle<Result<(), Fault>> {
@@ -1030,7 +1041,7 @@ mod tests {
         assert!(replies.iter().all(|(at, _)| *at > full), "{all:?}");
         // The system takes one request at a time.
         assert_eq!(replies.iter().map(|(_, msg)| msg.as_str()).collect::<Vec<_>>(), ["reply 1 Ok", "reply 2 Refused"]);
-        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
+        assert_eq!(t.rx.try_recv(), Ok(Outcome::Stop));
         t.served.abort();
     }
 
@@ -1275,10 +1286,10 @@ mod tests {
         t.peer.hello();
         t.peer.request(7, Power::Shutdown);
         assert_eq!(t.peer.all().await, ["hello", "reply 7 Ok"]);
-        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
+        assert_eq!(t.rx.try_recv(), Ok(Outcome::Stop));
         t.peer.request(8, Power::Reboot);
         assert_eq!(t.peer.all().await, ["reply 8 Ok"]);
-        assert_eq!(t.rx.try_recv(), Ok(Power::Reboot));
+        assert_eq!(t.rx.try_recv(), Ok(Outcome::Reboot));
         // The system takes one at a time: the next is refused while it waits.
         t.peer.request(9, Power::Reboot);
         t.peer.request(10, Power::Shutdown);
@@ -1391,7 +1402,7 @@ mod tests {
         t.peer.close();
         let fault = t.served.await.unwrap().unwrap_err();
         assert!(matches!(fault, Fault::NotSent(Error::Closed)), "{fault}");
-        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
+        assert_eq!(t.rx.try_recv(), Ok(Outcome::Stop));
     }
 
     /// An app sends no descriptor: one sent with a message ends the connection, and
