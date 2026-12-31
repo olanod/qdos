@@ -650,13 +650,16 @@ struct VolArgs {
 const RESIZE: Opcode = opcode::write::<VolArgs>(0x94, 3);
 
 /// Has the filesystem mounted read-write at `mount_point` take its whole partition, if that is larger. The kernel does
-/// it in one transaction: cut short, the filesystem has its old size or the new one.
-pub fn grow(mount_point: &str) -> io::Result<()> {
-    let mut size = VolArgs { fd: 0, name: [0; 4088] };
-    size.name[..3].copy_from_slice(b"max");
+/// it in one transaction: cut short, the filesystem has its old size or the new one. Gives its bytes before and after.
+pub fn grow(mount_point: &str) -> io::Result<(u64, u64)> {
+    let mut max = VolArgs { fd: 0, name: [0; 4088] };
+    max.name[..3].copy_from_slice(b"max");
     let root = rfs::open(mount_point, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let size = || rfs::fstatvfs(&root).map(|fs| fs.f_blocks * fs.f_frsize);
+    let before = size()?;
     // SAFETY: the struct RESIZE takes, its name ended by a zero.
-    Ok(unsafe { ioctl(root, Setter::<RESIZE, _>::new(size)) }?)
+    unsafe { ioctl(&root, Setter::<RESIZE, _>::new(max)) }?;
+    Ok((before, size()?))
 }
 
 #[cfg(test)]

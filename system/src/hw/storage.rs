@@ -98,14 +98,13 @@ pub async fn mount_root(name: &str) -> io::Result<MountInfo> {
             btrfs::mount(&dev, ROOT_MOUNT, flags | MountFlags::RDONLY).map(|()| false)
         })?;
         if writable {
-            let size = || statvfs(ROOT_MOUNT).map(|fs| fs.f_blocks * fs.f_frsize / 1_000_000);
-            let before = size()?;
-            match btrfs::grow(ROOT_MOUNT).and_then(|()| Ok(size()?)) {
-                Ok(now) if now != before => {
-                    info!("The filesystem on {dev} takes its whole partition: {now} MB, not {before}")
+            match btrfs::grow(ROOT_MOUNT) {
+                Ok((before, now)) if now != before => {
+                    let [before, now] = [before, now].map(|bytes| bytes / 1_000_000);
+                    info!("The filesystem on {dev} takes its whole partition: {now} MB, not {before}");
                 }
                 Ok(_) => {}
-                Err(e) => warn!("The filesystem on {dev} stays at {before} MB: {e}"),
+                Err(e) => warn!("The filesystem on {dev} can't take its whole partition: {e}"),
             }
         }
         io::Result::Ok((fs, writable))
