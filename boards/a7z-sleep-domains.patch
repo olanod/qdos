@@ -1,0 +1,50 @@
+Has the delays of the power domains set again after a deep sleep, which empties them. The domains
+themselves all come back on. The kernel's core switches off again those that have a device which
+doesn't need them; the others, such as GPU_CORE, stay as the firmware leaves them.
+Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/pmdomain/sunxi/sun55i-pck600.c
++++ b/drivers/pmdomain/sunxi/sun55i-pck600.c
+@@ -24,6 +24,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/pm_domain.h>
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+@@ -220,6 +221,26 @@
+ 	return ret;
+ }
+ 
++/*
++ * Deep sleep takes the delays, and on the A733 the firmware wakes with every
++ * domain on. The power domain core then switches off again those whose devices
++ * don't need them. One without a device stays as the firmware leaves it.
++ */
++static int sunxi_pck600_resume_noirq(struct device *dev)
++{
++	const struct sunxi_pck600_desc *desc = of_device_get_match_data(dev);
++	struct sunxi_pck600 *pck = dev_get_drvdata(dev);
++	int i;
++
++	for (i = 0; i < desc->num_domains; i++)
++		sunxi_pck600_pd_setup(&pck->pds[i], desc);
++
++	return 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(sunxi_pck600_pm_ops, NULL,
++			       sunxi_pck600_resume_noirq);
++
+ static const struct sunxi_pck600_pd_desc sun55i_a523_pck600_pds[] = {
+ 	{ "VE", }, { "GPU", }, { "VI", }, { "VO0", }, { "VO1", },
+ 	{ "DE", }, { "NAND", }, { "PCIE", },
+@@ -277,6 +298,7 @@
+ 	.driver = {
+ 		.name   = "sunxi-pck-600",
+ 		.of_match_table = sunxi_pck600_of_match,
++		.pm	= pm_sleep_ptr(&sunxi_pck600_pm_ops),
+ 		/* Power domains cannot be removed if in use. */
+ 		.suppress_bind_attrs = true,
+ 	},

@@ -204,7 +204,7 @@ fn parted(
 ) -> Result<Vec<Change>> {
     // Whoever brings up a board reads this.
     find(at_primary, "SCALING_FILTER")
-        .map_err(|_| "its primary plane does not say that it scales (the A7Z: with `just display_modules`)")?;
+        .map_err(|_| "its primary plane does not say that it scales (the A7Z: with `just a7z_kernel`)")?;
     let half = size.map(|side| u64::from(side / 2) << 16);
     let mut changes = vec![set(primary, at_primary, "SRC_W", half[0])?, set(primary, at_primary, "SRC_H", half[1])?];
     changes.extend(whole(overlay, at_overlay, crtc, size)?);

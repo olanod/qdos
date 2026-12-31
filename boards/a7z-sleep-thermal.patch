@@ -1,0 +1,46 @@
+Has the temperature sensors set up anew after a deep sleep, which empties them: without it
+they read nothing from then on. Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/thermal/sun8i_thermal.c
++++ b/drivers/thermal/sun8i_thermal.c
+@@ -730,6 +730,24 @@
+ 	return 0;
+ }
+ 
++/*
++ * Deep sleep takes the registers, on the A733 at least. The clocks and the reset
++ * come back with their own driver.
++ */
++static int sun8i_ths_resume(struct device *dev)
++{
++	struct ths_device *tmdev = dev_get_drvdata(dev);
++	int ret;
++
++	ret = sun8i_ths_calibrate(tmdev);
++	if (ret)
++		return ret;
++
++	return tmdev->chip->init(tmdev);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sun8i_ths_pm_ops, NULL, sun8i_ths_resume);
++
+ static int sun8i_ths_probe(struct platform_device *pdev)
+ {
+ 	struct ths_device *tmdev;
+@@ -741,6 +759,7 @@
+ 		return -ENOMEM;
+ 
+ 	tmdev->dev = dev;
++	platform_set_drvdata(pdev, tmdev);
+ 	tmdev->chip = of_device_get_match_data(&pdev->dev);
+ 	if (!tmdev->chip)
+ 		return -EINVAL;
+@@ -927,6 +946,7 @@
+ 	.driver = {
+ 		.name = "sun8i-thermal",
+ 		.of_match_table = of_ths_match,
++		.pm = pm_sleep_ptr(&sun8i_ths_pm_ops),
+ 	},
+ };
+ module_platform_driver(ths_driver);

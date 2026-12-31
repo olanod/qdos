@@ -1,0 +1,54 @@
+Has the watchdog stop in a system sleep, and start again after it: it counts on there, and
+would reset the board after 16 s. Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/watchdog/sunxi_wdt.c
++++ b/drivers/watchdog/sunxi_wdt.c
+@@ -300,6 +300,8 @@
+ 	if (!sunxi_wdt)
+ 		return -ENOMEM;
+ 
++	platform_set_drvdata(pdev, sunxi_wdt);
++
+ 	sunxi_wdt->wdt_regs = of_device_get_match_data(dev);
+ 	if (!sunxi_wdt->wdt_regs)
+ 		return -ENODEV;
+@@ -344,11 +346,39 @@
+ 	return 0;
+ }
+ 
++/*
++ * The watchdog counts on in system suspend, where nothing pings it. The noirq
++ * phase leaves it on while the other devices suspend and resume.
++ */
++static int sunxi_wdt_suspend_noirq(struct device *dev)
++{
++	struct sunxi_wdt_dev *sunxi_wdt = dev_get_drvdata(dev);
++
++	if (watchdog_hw_running(&sunxi_wdt->wdt_dev))
++		sunxi_wdt_stop(&sunxi_wdt->wdt_dev);
++
++	return 0;
++}
++
++static int sunxi_wdt_resume_noirq(struct device *dev)
++{
++	struct sunxi_wdt_dev *sunxi_wdt = dev_get_drvdata(dev);
++
++	if (watchdog_hw_running(&sunxi_wdt->wdt_dev))
++		return sunxi_wdt_start(&sunxi_wdt->wdt_dev);
++
++	return 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(sunxi_wdt_pm_ops, sunxi_wdt_suspend_noirq,
++			       sunxi_wdt_resume_noirq);
++
+ static struct platform_driver sunxi_wdt_driver = {
+ 	.probe		= sunxi_wdt_probe,
+ 	.driver		= {
+ 		.name		= DRV_NAME,
+ 		.of_match_table	= sunxi_wdt_dt_ids,
++		.pm		= pm_sleep_ptr(&sunxi_wdt_pm_ops),
+ 	},
+ };
+ 

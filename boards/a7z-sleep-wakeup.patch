@@ -1,0 +1,159 @@
+Has the firmware told, before each sleep, which interrupts may wake the board: those of a node
+in a7z.dts. Without it nothing ends a deep sleep. The vendor's kernel does it in an interrupt
+controller of its own. Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/soc/sunxi/Kconfig
++++ b/drivers/soc/sunxi/Kconfig
+@@ -19,3 +19,11 @@
+ 	  Say y here to enable the SRAM controller support. This
+ 	  device is responsible on mapping the SRAM in the sunXi SoCs
+ 	  whether to the CPU/DMA, or to the devices.
++
++config SUN60I_A733_WAKEUP
++	bool
++	default ARCH_SUNXI
++	depends on ARM64 && SUSPEND
++	help
++	  Say y here to let interrupts wake the A733 from system suspend. Its
++	  firmware listens only to those that it is told before each sleep.
+--- a/drivers/soc/sunxi/Makefile
++++ b/drivers/soc/sunxi/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SUNXI_MBUS) +=	sunxi_mbus.o
+ obj-$(CONFIG_SUNXI_SRAM) +=	sunxi_sram.o
++obj-$(CONFIG_SUN60I_A733_WAKEUP) +=	sun60i_a733_wakeup.o
+--- /dev/null
++++ b/drivers/soc/sunxi/sun60i_a733_wakeup.c
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A733 wake-up sources
++ *
++ * In system suspend a core of the firmware waits for the interrupt that wakes
++ * the chip. It listens only to those that it was told, and to each of them for
++ * one sleep. So tell it the interrupts of the device tree's node as a suspend
++ * begins, and take them back after it, as the vendor's kernel does.
++ *
++ * Whoever starts a sleep sets one of them first, such as the clock's alarm:
++ * nothing here checks that one is to come.
++ */
++#include <linux/arm-smccc.h>
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/of_irq.h>
++#include <linux/platform_device.h>
++#include <linux/suspend.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++#define SUNXI_SIP_CLEAR_WAKEUP_SRC	0xc0000025
++#define SUNXI_SIP_SET_WAKEUP_SRC	0xc0000026
++
++struct sun60i_a733_wakeup {
++	struct device		*dev;
++	struct notifier_block	nb;
++	unsigned int		num;
++	u32			spis[] __counted_by(num);
++};
++
++static long sun60i_a733_wakeup_call(u32 function, u32 spi)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(function, spi, 0, 0, 0, 0, 0, 0, &res);
++
++	return res.a0;
++}
++
++static void sun60i_a733_wakeup_clear(struct sun60i_a733_wakeup *wakeup)
++{
++	unsigned int i;
++
++	for (i = 0; i < wakeup->num; i++)
++		sun60i_a733_wakeup_call(SUNXI_SIP_CLEAR_WAKEUP_SRC,
++					wakeup->spis[i]);
++}
++
++static int sun60i_a733_wakeup_notify(struct notifier_block *nb,
++				     unsigned long event, void *unused)
++{
++	struct sun60i_a733_wakeup *wakeup =
++		container_of(nb, struct sun60i_a733_wakeup, nb);
++	unsigned int i;
++	long ret;
++
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++		for (i = 0; i < wakeup->num; i++) {
++			ret = sun60i_a733_wakeup_call(SUNXI_SIP_SET_WAKEUP_SRC,
++						      wakeup->spis[i]);
++			if (!ret)
++				continue;
++
++			/* Rather no sleep than one that this doesn't end */
++			dev_err(wakeup->dev, "the firmware refuses interrupt %u: %ld\n",
++				wakeup->spis[i], ret);
++			sun60i_a733_wakeup_clear(wakeup);
++			return notifier_from_errno(-EIO);
++		}
++		return NOTIFY_OK;
++	case PM_POST_SUSPEND:
++		sun60i_a733_wakeup_clear(wakeup);
++		return NOTIFY_OK;
++	default:
++		return NOTIFY_DONE;
++	}
++}
++
++static int sun60i_a733_wakeup_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sun60i_a733_wakeup *wakeup;
++	struct of_phandle_args irq;
++	int num = of_irq_count(dev->of_node);
++	int i, ret;
++
++	if (!num)
++		return dev_err_probe(dev, -EINVAL, "no interrupts\n");
++
++	wakeup = devm_kzalloc(dev, struct_size(wakeup, spis, num), GFP_KERNEL);
++	if (!wakeup)
++		return -ENOMEM;
++
++	wakeup->dev = dev;
++	wakeup->num = num;
++
++	/* Their own drivers request them: here only the numbers are needed */
++	for (i = 0; i < num; i++) {
++		ret = of_irq_parse_one(dev->of_node, i, &irq);
++		if (ret)
++			return ret;
++		of_node_put(irq.np);
++
++		if (irq.args[0] != GIC_SPI)
++			return dev_err_probe(dev, -EINVAL,
++					     "interrupt %d is not an SPI\n", i);
++		wakeup->spis[i] = irq.args[1];
++	}
++
++	wakeup->nb.notifier_call = sun60i_a733_wakeup_notify;
++
++	return register_pm_notifier(&wakeup->nb);
++}
++
++static const struct of_device_id sun60i_a733_wakeup_of_match[] = {
++	{ .compatible = "allwinner,sun60i-a733-wakeup" },
++	{ }
++};
++
++static struct platform_driver sun60i_a733_wakeup_driver = {
++	.probe	= sun60i_a733_wakeup_probe,
++	.driver	= {
++		.name			= "sun60i-a733-wakeup",
++		.of_match_table		= sun60i_a733_wakeup_of_match,
++		.suppress_bind_attrs	= true,
++	},
++};
++builtin_platform_driver(sun60i_a733_wakeup_driver);

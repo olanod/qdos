@@ -1,0 +1,196 @@
+Has the two PHYs of the DisplayPort output set up anew after a deep sleep, which empties
+them: without it no display is found again. Ours, not DockSeed's and not upstream's.
+
+--- a/drivers/phy/allwinner/phy-sun60i-a733-combophy.c
++++ b/drivers/phy/allwinner/phy-sun60i-a733-combophy.c
+@@ -28,6 +28,7 @@
+ #include <linux/phy/phy.h>
+ #include <linux/phy/phy-common-props.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+@@ -1192,6 +1193,32 @@
+ }
+ 
+ /*
++ * Set the PHY up for DisplayPort on all lanes, from any state but with its
++ * clocks on. Must be called with cp->lock held.
++ */
++static int a733_combophy_dp_setup(struct a733_combophy *cp)
++{
++	bool pma_ready = cp->inited;
++
++	a733_combophy_hold_reset(cp);
++	cp->inited = false;
++
++	/*
++	 * Leaving DisplayPort puts the PHY in IDDQ; a PMA access in IDDQ
++	 * stalls the bus, so leave it before the PMA is touched.
++	 */
++	a733_rmw(cp->link + LINK_CTRL2,
++		 LINK_CTRL2_IDDQ_EN_SEL | LINK_CTRL2_IDDQ_EN, 0);
++
++	if (!pma_ready)
++		a733_combophy_pma_config(cp);
++
++	a733_combophy_set_lanes(cp, A733_COMBOPHY_DP);
++
++	return a733_combophy_dp_release_reset(cp);
++}
++
++/*
+  * Hand the lanes to DisplayPort. The link is released at once; the
+  * transmitter sets the link rate and lane count through phy_configure().
+  * If USB3 has not set the PMA up, it is set up here, as the vendor code
+@@ -1202,7 +1229,6 @@
+  */
+ static int a733_combophy_dp_enter(struct a733_combophy *cp)
+ {
+-	bool pma_ready = cp->inited;
+ 	int ret;
+ 
+ 	ret = a733_combophy_clk_enable(cp);
+@@ -1215,23 +1241,9 @@
+ 		return ret;
+ 	}
+ 
+-	a733_combophy_hold_reset(cp);
+-	cp->inited = false;
+ 	cp->mode = A733_COMBOPHY_DP;
+ 
+-	/*
+-	 * Leaving DisplayPort puts the PHY in IDDQ; a PMA access in IDDQ
+-	 * stalls the bus, so leave it before the PMA is touched.
+-	 */
+-	a733_rmw(cp->link + LINK_CTRL2,
+-		 LINK_CTRL2_IDDQ_EN_SEL | LINK_CTRL2_IDDQ_EN, 0);
+-
+-	if (!pma_ready)
+-		a733_combophy_pma_config(cp);
+-
+-	a733_combophy_set_lanes(cp, A733_COMBOPHY_DP);
+-
+-	ret = a733_combophy_dp_release_reset(cp);
++	ret = a733_combophy_dp_setup(cp);
+ 	if (ret)
+ 		a733_combophy_dp_leave(cp);
+ 
+@@ -1698,6 +1710,36 @@
+ 	return 0;
+ }
+ 
++/*
++ * Deep sleep takes the registers of the PHY, but not the mode that the Type-C
++ * port has set: it reports that once, at plug-in. The noirq phase runs before
++ * the display and the USB3 controller resume, which need the PHY as it was.
++ */
++static int a733_combophy_resume_noirq(struct device *dev)
++{
++	struct a733_combophy *cp = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&cp->lock);
++
++	cp->dp_rate = NULL;
++
++	switch (cp->mode) {
++	case A733_COMBOPHY_DP:
++		return a733_combophy_dp_setup(cp);
++	case A733_COMBOPHY_DP_USB:
++		ret = a733_combophy_usb_start(cp);
++		if (!ret)
++			a733_combophy_set_lanes(cp, cp->mode);
++		return ret;
++	default:
++		return cp->inited ? a733_combophy_usb_start(cp) : 0;
++	}
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(a733_combophy_pm_ops, NULL,
++			       a733_combophy_resume_noirq);
++
+ static void a733_combophy_assert_reset(void *data)
+ {
+ 	reset_control_assert(data);
+@@ -1839,6 +1881,7 @@
+ 	.driver	= {
+ 		.name		= "sun60i-a733-combophy",
+ 		.of_match_table	= a733_combophy_of_match,
++		.pm		= pm_sleep_ptr(&a733_combophy_pm_ops),
+ 		/*
+ 		 * The Type-C core keeps calling the orientation and mode
+ 		 * switches of a port after they are unregistered, so the
+--- a/drivers/phy/allwinner/phy-sun60i-a733-dp-aux.c
++++ b/drivers/phy/allwinner/phy-sun60i-a733-dp-aux.c
+@@ -16,6 +16,7 @@
+ #include <linux/mod_devicetable.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/reset.h>
+ 
+ #define AUX_CTRL0			0x00
+@@ -56,6 +57,7 @@
+ 	void __iomem		*base;
+ 	struct clk		*clk;
+ 	struct reset_control	*reset;
++	bool			on;
+ };
+ 
+ static void a733_dp_aux_rmw(struct a733_dp_aux_phy *aux, u32 reg, u32 clr,
+@@ -132,6 +134,7 @@
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, 0, AUX_CTRL0_DECAP_EN);
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, 0, AUX_CTRL0_DECAP_EN_DEL);
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, 0, AUX_CTRL0_BG_EN);
++	aux->on = true;
+ 
+ 	return 0;
+ }
+@@ -140,6 +143,7 @@
+ {
+ 	struct a733_dp_aux_phy *aux = phy_get_drvdata(phy);
+ 
++	aux->on = false;
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, AUX_CTRL0_BG_EN, 0);
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, AUX_CTRL0_DECAP_EN_DEL, 0);
+ 	a733_dp_aux_rmw(aux, AUX_CTRL0, AUX_CTRL0_DECAP_EN, 0);
+@@ -156,6 +160,21 @@
+ 	.owner		= THIS_MODULE,
+ };
+ 
++/*
++ * Deep sleep takes the registers, while the front end stays powered on for the
++ * DisplayPort transmitter as long as a display is plugged in.
++ */
++static int a733_dp_aux_resume_noirq(struct device *dev)
++{
++	struct phy *phy = dev_get_drvdata(dev);
++	struct a733_dp_aux_phy *aux = phy_get_drvdata(phy);
++
++	return aux->on ? a733_dp_aux_power_on(phy) : 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(a733_dp_aux_pm_ops, NULL,
++			       a733_dp_aux_resume_noirq);
++
+ static int a733_dp_aux_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -187,6 +206,7 @@
+ 		return PTR_ERR(phy);
+ 
+ 	phy_set_drvdata(phy, aux);
++	platform_set_drvdata(pdev, phy);
+ 
+ 	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
+ 
+@@ -204,6 +224,7 @@
+ 	.driver	= {
+ 		.name		= "sun60i-a733-dp-aux-phy",
+ 		.of_match_table	= a733_dp_aux_of_match,
++		.pm		= pm_sleep_ptr(&a733_dp_aux_pm_ops),
+ 	},
+ };
+ module_platform_driver(a733_dp_aux_driver);

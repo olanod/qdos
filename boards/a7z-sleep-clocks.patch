@@ -1,0 +1,248 @@
+Has the main clock unit and the one of the SERDES come back from a deep sleep as they were:
+it empties them, and the firmware brings back only what the processor and the memory run on.
+As DockSeed's driver of the second video output's clock unit does it. Ours, not theirs and
+not upstream's.
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -598,6 +598,10 @@
+  * gates. Keep every gate in both registers on, so that neither
+  * register is written after registration.
+  */
++#define SUN60I_A733_AHB_GATES_REG	0x5c0
++#define SUN60I_A733_AHB_GATES		0x110103ff
++#define SUN60I_A733_MBUS_GATES_REG	0x5e0
++#define SUN60I_A733_MBUS_GATES		0xf1055803
+ static SUNXI_CCU_GATE_HWS(ahb_ve_dec_clk, "ahb-ve-dec", ahb_hws,
+ 			  0x5c0, BIT(0), CLK_IS_CRITICAL);
+ static SUNXI_CCU_GATE_HWS(ahb_ve_enc_clk, "ahb-ve-enc", ahb_hws,
+@@ -2448,16 +2452,31 @@
+ 	SUN60I_A733_PLL_DE_REG,
+ };
+ 
++#define SUN60I_A733_CCU_SIZE	0x2000
++
++struct sun60i_a733_ccu {
++	void __iomem	*base;
++	u32		saved[SUN60I_A733_CCU_SIZE / sizeof(u32)];
++};
++
+ static int sun60i_a733_ccu_probe(struct platform_device *pdev)
+ {
++	struct sun60i_a733_ccu *ccu;
+ 	void __iomem *reg;
+ 	u32 val;
+ 	int i, ret;
+ 
++	ccu = devm_kzalloc(&pdev->dev, sizeof(*ccu), GFP_KERNEL);
++	if (!ccu)
++		return -ENOMEM;
++
+ 	reg = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(reg))
+ 		return PTR_ERR(reg);
+ 
++	ccu->base = reg;
++	platform_set_drvdata(pdev, ccu);
++
+ 	/*
+ 	 * The CCU framework only models one enable bit per PLL, while the
+ 	 * hardware has separate PLL, LDO, lock, and output gate controls.
+@@ -2500,6 +2519,83 @@
+ 	return ccu_pll_notifier_register(&sun60i_a733_pll_gpu0_nb);
+ }
+ 
++/*
++ * After a deep sleep the firmware brings back the PLLs, but for the fraction of
++ * PLL_AUDIO0, the CPU's and the memory's clocks and those of the buses, which
++ * run by then.
++ */
++static bool sun60i_a733_ccu_is_firmwares(unsigned int reg)
++{
++	switch (reg) {
++	case 0x000 ... 0x264:
++	case 0x270 ... 0x2fc:
++	case 0x500:
++	case 0x510:
++	case 0x518:
++	case 0x538:
++	case 0x540:
++	case 0x560:
++	case 0x580:
++	case 0x588:
++	case 0xc00 ... 0xc0c:
++		return true;
++	default:
++		return false;
++	}
++}
++
++/*
++ * System suspend takes the registers, but the consumers keep their clocks
++ * across it. The noirq phase runs after they have suspended and before they
++ * resume.
++ */
++static int sun60i_a733_ccu_suspend_noirq(struct device *dev)
++{
++	struct sun60i_a733_ccu *ccu = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ccu->saved); i++)
++		ccu->saved[i] = readl(ccu->base + i * sizeof(u32));
++
++	/* Those of a domain that is off read 0, and are on all the same */
++	ccu->saved[SUN60I_A733_AHB_GATES_REG / sizeof(u32)] |=
++		SUN60I_A733_AHB_GATES;
++	ccu->saved[SUN60I_A733_MBUS_GATES_REG / sizeof(u32)] |=
++		SUN60I_A733_MBUS_GATES;
++
++	return 0;
++}
++
++static int sun60i_a733_ccu_resume_noirq(struct device *dev)
++{
++	struct sun60i_a733_ccu *ccu = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ccu->saved); i++) {
++		unsigned int offset = i * sizeof(u32);
++		void __iomem *reg = ccu->base + offset;
++
++		if (sun60i_a733_ccu_is_firmwares(offset) ||
++		    readl(reg) == ccu->saved[i])
++			continue;
++
++		/*
++		 * A module clock's source and divider, then its gate. The bus
++		 * gates are to stay on throughout.
++		 */
++		if (offset != SUN60I_A733_AHB_GATES_REG &&
++		    offset != SUN60I_A733_MBUS_GATES_REG)
++			writel(ccu->saved[i] & ~BIT(31), reg);
++		writel(ccu->saved[i], reg);
++	}
++
++	return 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(sun60i_a733_ccu_pm_ops,
++			       sun60i_a733_ccu_suspend_noirq,
++			       sun60i_a733_ccu_resume_noirq);
++
+ static const struct of_device_id sun60i_a733_ccu_ids[] = {
+ 	{ .compatible = "allwinner,sun60i-a733-ccu" },
+ 	{ /* sentinel */ }
+@@ -2512,6 +2608,7 @@
+ 		.name			= "sun60i-a733-ccu",
+ 		.suppress_bind_attrs	= true,
+ 		.of_match_table		= sun60i_a733_ccu_ids,
++		.pm			= pm_sleep_ptr(&sun60i_a733_ccu_pm_ops),
+ 	},
+ };
+ module_platform_driver(sun60i_a733_ccu_driver);
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733-serdes.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733-serdes.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
++#include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/reset.h>
+@@ -21,6 +22,17 @@
+ #define SUBSYS_USB3P1_BGR_REG	0x008
+ #define SUBSYS_DBG_CTRL_REG	0x0f0
+ 
++static const u16 sun60i_a733_serdes_ccu_regs[] = {
++	SUBSYS_PCIE_BGR_REG,
++	SUBSYS_USB3P1_BGR_REG,
++	SUBSYS_DBG_CTRL_REG,
++};
++
++struct sun60i_a733_serdes_ccu {
++	void __iomem	*base;
++	u32		saved[ARRAY_SIZE(sun60i_a733_serdes_ccu_regs)];
++};
++
+ static const struct clk_parent_data ahb_parent[] = {
+ 	{ .fw_name = "ahb" },
+ };
+@@ -116,14 +128,20 @@
+ static int sun60i_a733_serdes_ccu_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct sun60i_a733_serdes_ccu *serdes;
+ 	struct reset_control *rstc;
+-	void __iomem *reg;
+ 	struct clk *clk;
+ 	int ret;
+ 
+-	reg = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(reg))
+-		return PTR_ERR(reg);
++	serdes = devm_kzalloc(dev, sizeof(*serdes), GFP_KERNEL);
++	if (!serdes)
++		return -ENOMEM;
++
++	serdes->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(serdes->base))
++		return PTR_ERR(serdes->base);
++
++	platform_set_drvdata(pdev, serdes);
+ 
+ 	/*
+ 	 * The clock core reads the gate register of this unit, which sits
+@@ -151,9 +169,43 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	return devm_sunxi_ccu_probe(dev, reg, &sun60i_a733_serdes_ccu_desc);
++	return devm_sunxi_ccu_probe(dev, serdes->base,
++				    &sun60i_a733_serdes_ccu_desc);
++}
++
++/*
++ * System suspend takes the registers, but the consumers keep their clocks
++ * across it. The noirq phase runs after they have suspended and before they
++ * resume.
++ */
++static int sun60i_a733_serdes_ccu_suspend_noirq(struct device *dev)
++{
++	struct sun60i_a733_serdes_ccu *serdes = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sun60i_a733_serdes_ccu_regs); i++)
++		serdes->saved[i] = readl(serdes->base +
++					 sun60i_a733_serdes_ccu_regs[i]);
++
++	return 0;
+ }
+ 
++static int sun60i_a733_serdes_ccu_resume_noirq(struct device *dev)
++{
++	struct sun60i_a733_serdes_ccu *serdes = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sun60i_a733_serdes_ccu_regs); i++)
++		writel(serdes->saved[i],
++		       serdes->base + sun60i_a733_serdes_ccu_regs[i]);
++
++	return 0;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(sun60i_a733_serdes_ccu_pm_ops,
++			       sun60i_a733_serdes_ccu_suspend_noirq,
++			       sun60i_a733_serdes_ccu_resume_noirq);
++
+ static const struct of_device_id sun60i_a733_serdes_ccu_ids[] = {
+ 	{ .compatible = "allwinner,sun60i-a733-serdes-ccu" },
+ 	{ /* sentinel */ }
+@@ -166,6 +218,7 @@
+ 		.name			= "sun60i-a733-serdes-ccu",
+ 		.suppress_bind_attrs	= true,
+ 		.of_match_table		= sun60i_a733_serdes_ccu_ids,
++		.pm			= pm_sleep_ptr(&sun60i_a733_serdes_ccu_pm_ops),
+ 	},
+ };
+ module_platform_driver(sun60i_a733_serdes_ccu_driver);

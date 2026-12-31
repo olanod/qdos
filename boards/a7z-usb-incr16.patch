@@ -1,0 +1,68 @@
+Has the hosts of both USB 2 ports, the Wi-Fi chip's (USB 1) and that of J16 (USB 0), read and
+write memory in bursts of 16 in place of 8, as the vendor's kernel does. With 8, DockSeed's A7S
+lost the same Wi-Fi chip within 40 s once the GPU or another part loaded the memory; they
+measured USB 1 only. The patch is DockSeed's own, for their Linux 6.18, put by hand into this
+release's source, which has the A733's configuration already:
+github.com/DockSeed/a7s-linux-lts at 10a98f688f2d30723f40ce758c8195fd957e65af,
+kernel/6.18/patches/soc/usb/phy-sun4i-usb-use-incr16-bursts-on-the-a733.patch,
+GPL-2.0-only by that repository's REUSE.toml. It goes once a release has it.
+
+--- a/drivers/phy/allwinner/phy-sun4i-usb.c
++++ b/drivers/phy/allwinner/phy-sun4i-usb.c
+@@ -46,6 +46,7 @@
+ 
+ #define OTGCTL_ROUTE_MUSB		BIT(0)
+ 
++#define SUNXI_AHB_INCR16_EN		BIT(11)
+ #define SUNXI_AHB_ICHR8_EN		BIT(10)
+ #define SUNXI_AHB_INCR4_BURST_EN	BIT(9)
+ #define SUNXI_AHB_INCRX_ALIGN_EN	BIT(8)
+@@ -107,6 +108,7 @@
+ 	bool siddq_in_base;
+ 	bool phyctl_in_reset;
+ 	bool poll_vbusen;
++	bool ahb_incr16;
+ 	int missing_phys;
+ };
+ 
+@@ -230,13 +232,20 @@
+ static void sun4i_usb_phy_passby(struct sun4i_usb_phy *phy, int enable)
+ {
+ 	struct sun4i_usb_phy_data *phy_data = to_sun4i_usb_phy_data(phy);
+-	u32 bits, reg_value;
++	u32 bits, stale = 0, reg_value;
+ 
+ 	if (!phy->pmu)
+ 		return;
+ 
+-	bits = SUNXI_AHB_ICHR8_EN | SUNXI_AHB_INCR4_BURST_EN |
+-		SUNXI_AHB_INCRX_ALIGN_EN | SUNXI_ULPI_BYPASS_EN;
++	bits = SUNXI_AHB_INCR4_BURST_EN | SUNXI_AHB_INCRX_ALIGN_EN |
++		SUNXI_ULPI_BYPASS_EN;
++	if (phy_data->cfg->ahb_incr16) {
++		bits |= SUNXI_AHB_INCR16_EN;
++		/* INCR8 left set by an earlier stage would break the host */
++		stale = SUNXI_AHB_ICHR8_EN;
++	} else {
++		bits |= SUNXI_AHB_ICHR8_EN;
++	}
+ 
+ 	/* A83T USB2 is HSIC */
+ 	if (phy_data->cfg->hsic_index &&
+@@ -247,7 +256,7 @@
+ 	reg_value = readl(phy->pmu);
+ 
+ 	if (enable)
+-		reg_value |= bits;
++		reg_value = (reg_value & ~stale) | bits;
+ 	else
+ 		reg_value &= ~bits;
+ 
+@@ -1015,6 +1024,7 @@
+ 	.phy0_dual_route = true,
+ 	.siddq_in_base = true,
+ 	.phyctl_in_reset = true,
++	.ahb_incr16 = true,
+ };
+ 
+ static const struct sun4i_usb_phy_cfg sun50i_a64_cfg = {
