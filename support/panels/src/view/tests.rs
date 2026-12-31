@@ -139,6 +139,7 @@ fn a_surface_s_quads_are_its_shape() {
             caret: None,
             lines: Vec::new(),
             sight: None,
+            more: [false; 2],
             begins: Begins::default(),
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },

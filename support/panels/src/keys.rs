@@ -249,6 +249,7 @@ impl Layout {
         let Some(to) = (if kept.typing() { view.place(field, text, at) } else { Some(text.len()) }) else { return };
         self.keep_heard(kept);
         kept.caret_to(node, field, to);
+        kept.typing.begins.past += view.goes_on(at).unwrap_or_default();
     }
 
     /// Selects the word that the caret is in or beside, in the field that the user is typing in, for what is typed or

@@ -158,7 +158,8 @@ presses.
   never logs it.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
   password too, and a character on by the arrows. The press that opens a field puts it at the end. A text longer
-  than its field stays where it is meanwhile, and a press at an edge that has more goes on to that.
+  than its field stays where it is meanwhile. A tab on the field's border shows where it goes on, and a press anywhere
+  along that edge goes on to there.
 - **A word** is marked by two quick presses on it, and so is all of a password. What is typed or said next takes its
   place, and Delete takes it out. A press elsewhere only puts the caret there. What is said for it is written with a
   capital or a full stop only if it had one, but a name that the shell knows keeps its own. Undo brings

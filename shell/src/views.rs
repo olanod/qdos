@@ -2850,6 +2850,8 @@ impl Viewer {
         loop {
             drawn |= self.keep_pad();
             self.kept.look_at(self.gazed());
+            let edge = self.looks_at().and_then(|at| self.shown.as_ref()?.view.edge(at));
+            self.kept.look_past(edge);
             self.kept.flatten(self.pad.is_some());
             let Some(shown) = &mut self.shown else { return drawn };
             if !self.kept.changed() {
