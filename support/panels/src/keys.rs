@@ -120,8 +120,8 @@ pub enum Key {
     Copy,
     Cut,
     Paste,
-    /// Its Ctrl+Z: takes back the last text that was pasted or said, while the field has just what
-    /// that made of it, or has it again: [`Layout::undoes`].
+    /// Its Ctrl+Z: takes back the last text that was pasted or said, or that a selected one was taken out or replaced,
+    /// while the field has just what that made of it, or has it again: [`Layout::undoes`].
     Undo,
 }
 
