@@ -366,14 +366,17 @@ impl Kept {
         if self.typing.late.is_some() {
             return Said::Whole;
         }
-        let (was, was_at) = self.from(node, field);
-        let replaced = was.get(marked(was, was_at)).unwrap_or_default().into();
-        let is_out = words.is_empty() && was_at != self.typing.caret;
-        let (text, from) = if is_out { (self.text(node, &field.value), self.typing.caret) } else { (was, was_at) };
-        let (before, rest) = around(text, from);
-        let (before, rest) = (before.to_owned(), rest.len());
+        let split = |(text, from): (&str, Caret)| {
+            let (before, rest) = around(text, from);
+            (before.to_owned(), rest.len())
+        };
+        let (was, from) = self.from(node, field);
+        let (replaced, place) = (was.get(marked(was, from)).unwrap_or_default().into(), split((was, from)));
         let said = self.puts(node, field, typed_in, &words);
         let text = self.text(node, &field.value);
+        // Nothing came in the place of what was taken out.
+        let is_out = self.from(node, field).1 != self.typing.caret;
+        let (before, rest) = if is_out { split((text, self.typing.caret)) } else { place };
         let put = text.get(before.len()..text.len().saturating_sub(rest)).unwrap_or_default().into();
         self.typing.late = Some(Late { before, put, replaced, is_out, parts: true });
         said
@@ -396,11 +399,16 @@ impl Kept {
                 return Said::Whole;
             }
             if let Some(rest) = rest {
-                let said = fitted([&late.before, &replaced, rest], said, self.typing.is_name);
-                let selected = if mem::take(&mut late.is_out) { "" } else { &replaced };
-                let was = [&late.before, selected, rest].concat();
-                let from = Caret { after: rest.len(), along: None, selected: selected.len() };
-                let Spoken { text: made, whole, .. } = spoken(&was, from, &said, "", self.typing.is_name);
+                let was = [&late.before, &replaced, rest].concat();
+                let from = Caret { after: rest.len(), along: None, selected: replaced.len() };
+                let Spoken { text: made, words, whole, .. } = spoken(&was, from, said, "", self.typing.is_name);
+                if words.is_empty() {
+                    late.before += &put;
+                    return if whole { Said::Whole } else { Said::Cut };
+                }
+                // Undo brings back what was there: of what was taken out, nothing.
+                let is_out = mem::take(&mut late.is_out);
+                let (was, from) = if is_out { (text.clone(), Caret { selected: 0, ..from }) } else { (was, from) };
                 late.before = made.strip_suffix(rest).unwrap_or(&made).into();
                 let mut caret = self.typing.caret;
                 let was_marked = text.get(marked(&text, caret));
@@ -421,12 +429,12 @@ impl Kept {
 
     /// Puts what was `said` at the caret in `field`, at once.
     fn puts(&mut self, node: NodeId, field: &Field, typed_in: Version, said: &str) -> Said {
-        if said.is_empty() {
-            return Said::Whole;
-        }
         let (was, from) = self.from(node, field);
-        let Spoken { text, caret, whole, .. } = spoken(was, from, said, "", self.typing.is_name);
-        self.typed_at_once(node, field, typed_in, text, caret);
+        let Spoken { text, caret, words, whole } = spoken(was, from, said, "", self.typing.is_name);
+        // With no words, as of a mark alone, what was taken out stays so.
+        if !words.is_empty() {
+            self.typed_at_once(node, field, typed_in, text, caret);
+        }
         if whole { Said::Whole } else { Said::Cut }
     }
 
@@ -465,13 +473,13 @@ impl Kept {
     /// there is no room for more.
     pub(crate) fn shown<'a>(&'a self, node: NodeId, field: &'a Field) -> (Cow<'a, str>, Option<Caret>, Range<usize>) {
         let (text, caret) = (self.text(node, &field.value), self.caret(node));
-        let heard = self.typing.heard.as_ref().filter(|heard| field.holds.takes_speech() && !heard.value.is_empty());
-        match heard.filter(|_| caret.is_some()) {
-            Some(heard) => {
-                let (text, from) = self.from(node, field);
-                let Spoken { text, caret, words, .. } = spoken(text, from, &heard.value, CUT, self.typing.is_name);
-                (text.into(), Some(caret), words)
-            }
+        let heard = self.typing.heard.as_ref().filter(|_| caret.is_some() && field.holds.takes_speech());
+        let heard = heard.map(|heard| {
+            let (was, from) = self.from(node, field);
+            spoken(was, from, &heard.value, CUT, self.typing.is_name)
+        });
+        match heard.filter(|heard| !heard.words.is_empty()) {
+            Some(Spoken { text, caret, words, .. }) => (text.into(), Some(caret), words),
             None => (text.into(), caret, 0..0),
         }
     }

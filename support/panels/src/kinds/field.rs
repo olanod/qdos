@@ -900,6 +900,31 @@ mod tests {
         assert_eq!(kept.text(node, text), "Sow beans now");
         typed(&layout, &mut kept, &[Undo]);
         assert_eq!(kept.text(node, text), "Sow now");
+        // Marks alone don't bring back what was taken out, by whichever way they come.
+        for (marks, key) in ["…", ".", "¿?"].into_iter().flat_map(|marks| [false, true].map(|key| (marks, key))) {
+            let (layout, mut kept, node) = speaking(view::column().child(field(text)));
+            typed(&layout, &mut kept, &[&[Key::End][..], &[Left; 4]].concat());
+            layout.mark(&mut kept);
+            typed(&layout, &mut kept, &[Delete]);
+            kept.parted();
+            assert!(kept.hears(marks));
+            assert_eq!(glyphs(&layout.draw(&mut kept), Role::Text).len(), "Sownow".len(), "{marks}");
+            layout.said(&mut kept, marks);
+            assert_eq!(kept.text(node, text), "Sow now", "{marks}");
+            // Nor as a key comes before the end of the sentence.
+            kept.hears(marks);
+            if key {
+                typed(&layout, &mut kept, &[Key::End]);
+                layout.said(&mut kept, marks);
+                assert_eq!(kept.text(node, text), "Sow now", "{marks}");
+            } else {
+                layout.keep_heard(&mut kept);
+                layout.said(&mut kept, "Beans.");
+                assert_eq!(kept.text(node, text), "Sow beans now", "{marks}");
+                typed(&layout, &mut kept, &[Undo]);
+                assert_eq!(kept.text(node, text), "Sow now", "{marks}");
+            }
+        }
         // A password loses only what was selected.
         let (layout, mut kept) = typing(view::column().child(field("a b c").password()));
         let (node, was) = (kept.focus().unwrap().node, "a b c");
