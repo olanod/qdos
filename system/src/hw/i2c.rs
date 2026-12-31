@@ -1,4 +1,4 @@
-//! A device on an I2C bus, whose registers of a byte are read beside the kernel's driver, if it has one.
+//! A device on an I2C bus, whose registers of a byte are read and written beside the kernel's driver, if it has one.
 
 use std::{fs, fs::File, io, path::Path};
 
@@ -47,6 +47,13 @@ impl Device {
         // SAFETY: each has the one byte that it says, a local of its own.
         unsafe { self.transfer(&mut messages) }?;
         Ok(value)
+    }
+
+    pub fn write(&self, register: u8, value: u8) -> io::Result<()> {
+        let mut bytes = [register, value];
+        let mut messages = [Message { address: self.address, flags: 0, len: 2, bytes: bytes.as_mut_ptr() }];
+        // SAFETY: it has the two bytes that it says, a local.
+        unsafe { self.transfer(&mut messages) }
     }
 
     /// # Safety

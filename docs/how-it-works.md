@@ -46,7 +46,7 @@ network's and the apps' events.
 | `world` | to fill all that the user sees around the panels ("The shell") |
 | `say` | to have the shell say texts aloud; it does so only while no microphone is open |
 | `network` | the system's network. The app can also ask the kernel which Wi-Fi networks are near, and so learn where the device is |
-| `power` | to shut down and restart, and to know how the battery is |
+| `power` | to shut down, restart and sleep, and to know how the battery is |
 | `keep` | a folder of its own, for its files |
 
 Each grant has one holder at most, but for `say`, `network`, `power` and `keep` (#13). An app can pass
@@ -446,6 +446,30 @@ each error of the bus to the console.
 
 The rules are in [pisugar](../support/pisugar/src/lib.rs) and
 [battery.rs](../system/src/hw/battery.rs).
+
+## Sleep
+
+An app with the grant `power` can put the board to sleep; plugging the glasses in wakes it. The board
+needs a kernel with a deep sleep, and a USB-C port that can stop feeding the glasses and still notice
+their plug, such as the A7Z's J4.
+
+- **On the way down** the apps are told, and let go of the display. After 1.5 s, in which the glasses can
+  still play a sound, their 5 V are cut, which takes them from the apps as if unplugged, and then the
+  apps stand still. If one keeps the display, or the GPU isn't off within a second, or any other step
+  fails, all is undone and the board stays awake; the log says why.
+- **It is refused** while an update is written or the companion's firmware flashed, before a trial has
+  committed, and on a board that can't sleep.
+- **It wakes as the plug is pulled,** and as it is put in. The glasses have power again then. If no plug
+  comes within 10 s, the board goes back to sleep. Glasses that stay plugged in have no power, so
+  putting them on does nothing.
+- **A loose plug** looks like one that was pulled and put back, and wakes the board for good.
+- **Every 15 minutes** it wakes for some 5 s, with the glasses and the apps left as they are. A plug that
+  came just as it fell asleep, which can be missed, is found then at the latest.
+- **Once it slept, it goes on trying** every 5 s if anything fails, as it may lie in a pocket.
+- **After a sleep** Wi-Fi joins its network anew.
+
+The rules are in [sleep.rs](../system/src/hw/sleep.rs), and the port's in
+[port.rs](../system/src/hw/port.rs).
 
 ## The network
 

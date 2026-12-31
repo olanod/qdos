@@ -5,7 +5,7 @@ use qdos::{
 };
 
 use crate::{
-    app::{AboutSound, AboutWifi, Essential, Readiness},
+    app::{AboutSleep, AboutSound, AboutWifi, Essential, Readiness},
     bus::Bus,
     network::{Iface, RESOLV_CONF, has_link, read_iface},
     system::Outcome,
@@ -50,6 +50,7 @@ pub mod input;
 mod link;
 mod port;
 pub mod secrets;
+mod sleep;
 pub(crate) mod sound;
 mod speed;
 pub(crate) mod storage;
@@ -129,6 +130,7 @@ pub async fn start(
     clock::start();
     tokio::spawn(clock::run(bus.clone()));
     battery::start(bus.clone(), stop);
+    let writing = sleep::Writing::default();
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.
@@ -139,21 +141,26 @@ pub async fn start(
         .map(|device| {
             let (tty, present) = watch::channel(None);
             let (committed, committed_rx) = watch::channel(false);
-            (Mcu { device, tty, committed }, companion::Companion::start(present, committed_rx, confined_cgroup("companion")))
+            let cgroup = confined_cgroup("companion");
+            let companion = companion::Companion::start(present, committed_rx, writing.clone(), cgroup);
+            (Mcu { device, tty, committed }, companion)
         })
         .unzip();
+    let uncommitted = args.trial || args.state_lost;
     let devices = Devices {
         mcu,
         displays: display::Displays::new(bus.clone(), "/sys/class/drm", display::modesets),
         sound: sound::Sound::new(bus.clone()),
         wifi: wifi::Wifi::new(bus.clone()),
-        bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
         retries: Retries::default(),
         root: None,
         slot,
-        uncommitted: args.trial || args.state_lost,
+        uncommitted,
+        sleeps: sleep::Sleeps::new(bus.clone(), writing.clone(), uncommitted),
+        writing,
+        bus,
         trust,
         updater: None,
         healthy_at: None,
@@ -421,6 +428,8 @@ pub struct Devices {
     slot: Option<Slot>,
     /// Booted as a trial or with lost state: not committed, until this boot commits.
     uncommitted: bool,
+    writing: sleep::Writing,
+    sleeps: sleep::Sleeps,
     /// What bundles must match; without it no slot is written.
     trust: Option<update::Trust>,
     /// Started once the root is mounted.
@@ -452,6 +461,7 @@ impl Devices {
         mut essential: watch::Receiver<Essential>,
         mut about_wifi: mpsc::Receiver<AboutWifi>,
         mut about_sound: mpsc::Receiver<AboutSound>,
+        mut about_sleep: mpsc::Receiver<AboutSleep>,
     ) -> io::Result<()> {
         self.scan().await;
         // Each future of the loop has one of its own.
@@ -518,6 +528,7 @@ impl Devices {
                     None => _ = asked.answer.send(Reply::Wifi(Failure::NoRadio)),
                 },
                 Some(asked) = about_sound.recv() => self.sound.ask(asked),
+                Some(asked) = about_sleep.recv() => self.sleeps.ask(asked.answer),
                 Some(news) = self.sound.news() => self.sound.handle(news),
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
                 () = sleep_until(self.retries.next()) => {
@@ -535,6 +546,7 @@ impl Devices {
                         && storage::commit(root, slot).await
                     {
                         self.commit_by = None;
+                        self.sleeps.committed();
                         if let Some(updater) = &self.updater {
                             updater.committed();
                         }
@@ -952,7 +964,8 @@ impl Devices {
                 if let Some(slot) = self.slot {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
                     if let Some(trust) = self.trust.take() {
-                        let updater = update::Updater::start(trust, name.to_owned(), slot, self.uncommitted, self.bus.clone());
+                        let (writing, bus) = (self.writing.clone(), self.bus.clone());
+                        let updater = update::Updater::start(trust, name.to_owned(), slot, self.uncommitted, writing, bus);
                         // Those seen before the root, in the order of their names: with two
                         // bundles in, which one ends up armed must not be chance.
                         let mut seen: Vec<_> = self.disks.iter().collect();

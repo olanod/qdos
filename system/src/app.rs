@@ -171,6 +171,7 @@ pub struct Requests {
     pub stop: mpsc::Sender<Outcome>,
     pub wifi: mpsc::Sender<AboutWifi>,
     pub sound: mpsc::Sender<AboutSound>,
+    pub sleep: mpsc::Sender<AboutSleep>,
 }
 
 /// A request, and where its answer goes: dropped, it is `Refused`.
@@ -181,6 +182,7 @@ pub struct About<R> {
 
 pub type AboutWifi = About<wifi::Request>;
 pub type AboutSound = About<sound::Request>;
+pub type AboutSleep = About<()>;
 
 /// Starts the apps of the image's manifest, each in a cgroup that `cgroup` makes
 /// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
@@ -747,7 +749,12 @@ mod tests {
         let bus = Bus::new(16);
         let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
         let mut events = bus.subscribe();
-        let requests = Requests { stop: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 };
+        let requests = Requests {
+            stop: mpsc::channel(1).0,
+            wifi: mpsc::channel(1).0,
+            sound: mpsc::channel(1).0,
+            sleep: mpsc::channel(1).0,
+        };
         let cgroup = |_: &str, _| Ok(None);
         let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
         let (stop, stopped) = oneshot::channel();

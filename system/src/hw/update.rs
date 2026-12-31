@@ -19,7 +19,10 @@ use bundle::{Accept, FileSlot, Manifest, VerifyingKey};
 use tokio::{sync::mpsc, task};
 use tracing::{debug, info, warn};
 
-use super::storage::{self, BootState};
+use super::{
+    sleep::Writing,
+    storage::{self, BootState},
+};
 use crate::bus::Bus;
 use record::{ATTEMPTS, Boot, Bundle, Now, Offer, Pending, Phase, Record, fell_back_from, offer, reconcile};
 
@@ -78,23 +81,20 @@ impl Updater {
     /// compares the record with the boot state first. It stops once this is dropped;
     /// a bundle it is reading fails at its next read once the system is stopping, as
     /// `bus` tells.
-    pub fn start(trust: Trust, root: String, running: Slot, uncommitted: bool, bus: Bus) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+    pub fn start(trust: Trust, root: String, running: Slot, uncommitted: bool, writing: Writing, bus: Bus) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
         let _ = tx.send(Message::Boot { committed: false });
         let mut updater = Task { trust, root, running, uncommitted, fell_back: false, bus };
-        task::spawn_blocking(move || {
-            while let Some(message) = rx.blocking_recv() {
-                match message {
-                    Message::Boot { committed } => {
-                        // A commit is written only in a trial: one not booted as such fell back.
-                        updater.fell_back |= committed && !updater.uncommitted;
-                        updater.uncommitted &= !committed;
-                        updater.reconcile();
-                    }
-                    Message::Disk(name) => updater.offer(&name),
-                }
+        let act = move |message| match message {
+            Message::Boot { committed } => {
+                // A commit is written only in a trial: one not booted as such fell back.
+                updater.fell_back |= committed && !updater.uncommitted;
+                updater.uncommitted &= !committed;
+                updater.reconcile();
             }
-        });
+            Message::Disk(name) => updater.offer(&name),
+        };
+        task::spawn_blocking(move || take(rx, &writing, act));
         Self(tx)
     }
 
@@ -106,6 +106,14 @@ impl Updater {
     /// This boot committed its slot.
     pub fn committed(&self) {
         let _ = self.0.send(Message::Boot { committed: true });
+    }
+}
+
+/// Has `act` act on each message, during which no sleep begins, by `writing`.
+fn take<M>(mut messages: mpsc::UnboundedReceiver<M>, writing: &Writing, mut act: impl FnMut(M)) {
+    while let Some(message) = messages.blocking_recv() {
+        let _writing = writing.blocking_read();
+        act(message);
     }
 }
 
@@ -410,6 +418,16 @@ mod tests {
         assert_eq!(load(&dir), Record::default(), "a record that does not decode");
         save(&dir, &record).unwrap();
         assert_eq!(load(&dir), record);
+    }
+
+    #[test]
+    fn no_sleep_begins_while_it_acts() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(()).unwrap();
+        drop(tx);
+        let (writing, mut acted) = (Writing::default(), false);
+        take(rx, &writing, |()| acted = writing.try_write().is_err());
+        assert!(acted && writing.try_write().is_ok());
     }
 
     #[test]

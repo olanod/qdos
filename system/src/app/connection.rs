@@ -321,8 +321,7 @@ impl Connection {
                 let end = match power {
                     Power::Shutdown => Outcome::Stop,
                     Power::Reboot => Outcome::Reboot,
-                    // Nothing puts a board to sleep yet.
-                    Power::Sleep => return Some(Reply::Refused),
+                    Power::Sleep => return self.pass_on(id, (), &requests.sleep),
                 };
                 // One is enough: the system stops either way.
                 Some(requests.stop.try_send(end).map_or(Reply::Refused, |()| Reply::Ok))
@@ -594,7 +593,7 @@ mod tests {
     use tokio::{task::JoinHandle, time::timeout};
 
     use super::super::{
-        AboutWifi,
+        AboutSleep, AboutWifi,
         mailboxes::tests::{AppToApp, app, closed, conduit, joined, name},
     };
     use crate::system::stopping;
@@ -736,6 +735,7 @@ mod tests {
         bus: Bus,
         rx: mpsc::Receiver<Outcome>,
         about_wifi: mpsc::Receiver<AboutWifi>,
+        about_sleep: mpsc::Receiver<AboutSleep>,
         opened: Opened,
         peer: Peer,
         served: JoinHandle<Result<(), Fault>>,
@@ -754,14 +754,20 @@ mod tests {
     fn served(app: App, broken: &[Device], mailboxes: &Mailboxes) -> Test {
         let (open, opened) = pipes(broken);
         let (bus, (stop, rx), (wifi, about_wifi)) = (Bus::new(16), mpsc::channel(1), mpsc::channel(ASKED));
+        let (sleep, about_sleep) = mpsc::channel(1);
         let (connection, peer) = connection(open, app, watch::channel(Essential::of(&[])).0, mailboxes.clone());
-        let served = serve(connection, &bus, &Requests { stop, wifi, sound: mpsc::channel(1).0 });
-        Test { bus, rx, about_wifi, opened, peer, served }
+        let served = serve(connection, &bus, &Requests { stop, wifi, sleep, ..nobody() });
+        Test { bus, rx, about_wifi, about_sleep, opened, peer, served }
     }
 
     /// Takes no request.
     fn nobody() -> Requests {
-        Requests { stop: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 }
+        Requests {
+            stop: mpsc::channel(1).0,
+            wifi: mpsc::channel(1).0,
+            sound: mpsc::channel(1).0,
+            sleep: mpsc::channel(1).0,
+        }
     }
 
     fn serve(mut connection: Connection, bus: &Bus, requests: &Requests) -> JoinHandle<Result<(), Fault>> {
@@ -1265,8 +1271,25 @@ mod tests {
         t.peer.hello();
         t.peer.request(1, Power::Shutdown);
         t.peer.request(2, Power::Reboot);
-        assert_eq!(t.peer.all().await, ["hello", "reply 1 Refused", "reply 2 Refused"]);
-        assert!(t.rx.try_recv().is_err());
+        t.peer.request(3, Power::Sleep);
+        assert_eq!(t.peer.all().await, ["hello", "reply 1 Refused", "reply 2 Refused", "reply 3 Refused"]);
+        assert!(t.rx.try_recv().is_err() && t.about_sleep.try_recv().is_err());
+        t.served.abort();
+    }
+
+    /// A sleep is asked for apart, and answered once it is known whether it begins.
+    #[tokio::test]
+    async fn a_sleep_is_answered_later() {
+        let mut t = granted(&[Grant::Power], &[]);
+        t.peer.hello();
+        t.peer.request(1, Power::Sleep);
+        assert_eq!(t.peer.all().await, ["hello"]);
+        let _ = t.about_sleep.try_recv().unwrap().answer.send(Reply::Ok);
+        assert_eq!(t.peer.all().await, ["reply 1 Ok"]);
+        t.peer.request(2, Power::Sleep);
+        assert_eq!(t.peer.all().await.len(), 0);
+        drop(t.about_sleep.try_recv());
+        assert_eq!(t.peer.all().await, ["reply 2 Refused"]);
         t.served.abort();
     }
 

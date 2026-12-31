@@ -62,10 +62,11 @@ pub async fn run() -> Outcome {
     // Once its driver is loaded, before the services start.
     let watchdog = hw::watchdog::open();
     // Requests of the apps.
-    let ((wifi, about_wifi), (sound, about_sound)) = (mpsc::channel(4), mpsc::channel(4));
+    let ((wifi, about_wifi), (sound, about_sound), (sleep, about_sleep)) =
+        (mpsc::channel(4), mpsc::channel(4), mpsc::channel(1));
     // Before the devices run, which commit a trial once the essential apps are ready.
-    let (apps, essential) = app::start(bus.clone(), Requests { stop, wifi, sound }, hw::app_cgroup);
-    let devices = tokio::spawn(devices.run(essential, about_wifi, about_sound));
+    let (apps, essential) = app::start(bus.clone(), Requests { stop, wifi, sound, sleep }, hw::app_cgroup);
+    let devices = tokio::spawn(devices.run(essential, about_wifi, about_sound, about_sleep));
     ready(&bus);
 
     let stop_signal = async {

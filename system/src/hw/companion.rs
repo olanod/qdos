@@ -27,6 +27,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
+use super::sleep::Writing;
 use crate::child::{Backoff, Child, Failure, KILLED};
 use firmware::{Carried, Firmware, OutOfTurn};
 
@@ -66,11 +67,16 @@ pub struct Companion {
 impl Companion {
     /// Starts the companion on the tty `device` names whenever it names one, in the
     /// cgroup whose directory is `cgroup`, if any. The MCU is flashed only once
-    /// `committed` holds: the slot committed, and its root is mounted.
-    pub fn start(device: watch::Receiver<Option<String>>, committed: watch::Receiver<bool>, cgroup: Option<OwnedFd>) -> Self {
+    /// `committed` holds: the slot committed, and its root is mounted. No sleep cuts a flash short, by `writing`.
+    pub fn start(
+        device: watch::Receiver<Option<String>>,
+        committed: watch::Receiver<bool>,
+        writing: Writing,
+        cgroup: Option<OwnedFd>,
+    ) -> Self {
         let (stop, stopped) = oneshot::channel();
         let firmware = Firmware::new(Carried::load(), firmware::DIR);
-        Self { stop, task: tokio::spawn(supervise(device, committed, firmware, cgroup, stopped)) }
+        Self { stop, task: tokio::spawn(supervise(device, committed, firmware, writing, cgroup, stopped)) }
     }
 
     /// Stops its task: the running companion is killed and given `KILLED` to end,
@@ -87,6 +93,7 @@ async fn supervise(
     mut device: watch::Receiver<Option<String>>,
     mut committed: watch::Receiver<bool>,
     mut firmware: Firmware,
+    writing: Writing,
     cgroup: Option<OwnedFd>,
     mut stop: oneshot::Receiver<()>,
 ) {
@@ -104,7 +111,7 @@ async fn supervise(
         match spawn(&name, cgroup.as_ref()) {
             Err(e) => warn!("Companion did not start on {name}: {e}"),
             Ok(running) => {
-                let ran = running.run(&mut firmware, &mut committed, &mut stop).await;
+                let ran = running.run(&mut firmware, &mut committed, &writing, &mut stop).await;
                 firmware.ended();
                 let Err(why) = ran else { return };
                 warn!("Companion {why}");
@@ -165,6 +172,7 @@ impl Running {
         &self,
         firmware: &mut Firmware,
         committed: &mut watch::Receiver<bool>,
+        writing: &Writing,
         stop: &mut oneshot::Receiver<()>,
     ) -> Result<(), Failure<Fault>> {
         let fault = tokio::select! {
@@ -174,7 +182,7 @@ impl Running {
                 return Ok(());
             }
             ended = self.child.exited() => return Err(Failure::Exited(ended)),
-            fault = serve(&self.socket, firmware, committed) => fault,
+            fault = serve(&self.socket, firmware, committed, writing) => fault,
         };
         // It closes its descriptors as it ends: what ended it follows.
         if let Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed) = fault
@@ -199,9 +207,16 @@ impl Running {
 /// flash when `firmware` decides so, on a report, on the MCU's silence or on the
 /// commit, until the first fault. Its decisions read and write `/qdos`, briefly,
 /// in the runtime's thread.
-async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>) -> Fault {
+async fn serve(
+    socket: &AsyncFd<SystemEnd>,
+    firmware: &mut Firmware,
+    committed: &mut watch::Receiver<bool>,
+    writing: &Writing,
+) -> Fault {
     firmware.started(std::time::Instant::now());
+    let mut flashing = None;
     loop {
+        flashing.take_if(|_| !firmware.is_flashing());
         let silence = firmware.deadline().map(Instant::from_std);
         let command = tokio::select! {
             received = recv(socket) => {
@@ -227,6 +242,7 @@ async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: 
         // Never waits: the companion reads its commands, and one fits a socket's
         // buffer many times, so a full socket is its fault.
         if let Some(command) = command {
+            flashing = Some(writing.read().await);
             match socket.get_ref().try_send(&command) {
                 Ok(TrySend::Sent) => {}
                 Ok(TrySend::Full) => return Fault::Unread,
@@ -289,10 +305,37 @@ mod tests {
         let mut firmware = Firmware::new(None, PathBuf::new());
         let (_commit, mut committed) = watch::channel(false);
         send(&theirs, &[9], SendFlags::empty()).unwrap();
-        let fault = serve(&ours, &mut firmware, &mut committed).await;
+        let fault = serve(&ours, &mut firmware, &mut committed, &Writing::default()).await;
         assert!(fault.to_string().starts_with("sent "), "{fault}");
         drop(theirs);
-        let fault = serve(&ours, &mut firmware, &mut committed).await;
+        let fault = serve(&ours, &mut firmware, &mut committed, &Writing::default()).await;
         assert_eq!(fault.to_string(), "closed its connection");
+    }
+
+    /// From before the firmware is handed over until its flash ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_sleep_begins_while_the_mcu_is_flashed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-flash-or-sleep");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ours, theirs) = SystemEnd::pair().unwrap();
+        let ours = AsyncFd::with_interest(ours, Interest::READABLE).unwrap();
+        let theirs = AsyncFd::with_interest(theirs, Interest::READABLE).unwrap();
+        let carried = Carried::new(std::fs::File::open("/dev/null").unwrap(), [2; 32], 1 << 24);
+        let mut firmware = Firmware::new(Some(carried), dir);
+        let (_commit, mut committed) = watch::channel(true);
+        let writing = Writing::default();
+        let companion = async {
+            theirs.get_ref().send(&Report::Hello { version: 1, identity: [1; 32] }).unwrap();
+            let _flash: companion::Command = recv(&theirs).await.unwrap();
+            theirs.get_ref().send(&Report::Flashing).unwrap();
+            sleep(2 * GAP).await;
+            assert!(writing.try_write().is_err());
+            theirs.get_ref().send(&Report::Flashed).unwrap();
+            let _sleep = timeout(Duration::from_secs(5), writing.write()).await.unwrap();
+        };
+        tokio::select! {
+            fault = serve(&ours, &mut firmware, &mut committed, &writing) => panic!("{fault}"),
+            () = companion => {}
+        }
     }
 }
