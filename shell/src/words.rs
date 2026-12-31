@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn names_have_a_capital() {
         for (word, is) in [
-            ("I I'm I’ll Monday Peter Peter's English", Some(true)),
+            ("I I'm I’ll Monday Tuesday Peter Peter's English", Some(true)),
             ("A Beans The It's Don't He’d Wall's beans", Some(false)),
             ("Priya Priya's Lettuce lettuce monday", None),
         ] {

@@ -546,7 +546,8 @@ const MARKS: [char; 7] = ['.', ',', ';', ':', '!', '?', '…'];
 /// What was `said` in place of the second of these parts of a text, as it reads there: what hears writes each time a
 /// sentence of its own, with a capital and often a full stop. If there is anything else in the text, it has the marks
 /// that begin or end a sentence only if what it replaces had some, and a capital only if that had one. A name keeps its
-/// own; and in place of one, all has a capital that isn't known to be none.
+/// own; and in place of one, all has a capital that isn't known to be none. So has all in place of an ordinary word
+/// that had one.
 fn fitted<'a>([before, replaced, rest]: [&str; 3], said: &'a str, is_name: Option<IsName>) -> Cow<'a, str> {
     if replaced.is_empty() || before.trim().is_empty() && rest.trim().is_empty() {
         return said.into();
@@ -554,16 +555,19 @@ fn fitted<'a>([before, replaced, rest]: [&str; 3], said: &'a str, is_name: Optio
     let opens = |c: char| "¿¡ ".contains(c);
     let bare = if replaced.ends_with(MARKS) { said } else { said.trim_end().trim_end_matches(MARKS) };
     let bare = if replaced.starts_with(opens) { bare } else { bare.trim_start_matches(opens) };
-    let is_name = is_name.and_then(|is_name| is_name(first_word(bare)));
-    let is_name = if has_own_capital(bare) { Some(true) } else { is_name };
+    let known = |text: &str| is_name.and_then(|is_name| is_name(first_word(text)));
+    let is_name = if has_own_capital(bare) { Some(true) } else { known(bare) };
     let mut rest = bare.chars();
     let Some(first) = rest.next().filter(|_| is_name != Some(true)) else { return bare.into() };
-    let begins = before.trim_end_matches(|c: char| " \"'“‘«([{¿¡".contains(c));
+    let begins = before.trim_end_matches(|c: char| " \"'“‘«([{¿¡-–—•*".contains(c));
     let has_capital = match replaced.chars().find(|c| c.is_alphabetic()) {
         Some(c) if c.is_lowercase() => false,
         _ if begins.is_empty() || begins.ends_with(['.', '!', '?', '…', '\n']) => true,
-        // An "I" is no name.
-        capital => capital.is_some() && !is_letter(first_word(replaced)) && is_name != Some(false),
+        // An ordinary word was given its capital, as in a title. An "I" is no name.
+        capital => {
+            let is_meant = known(replaced) == Some(false);
+            capital.is_some() && (is_meant || !is_letter(first_word(replaced)) && is_name != Some(false))
+        }
     };
     let first = if has_capital { first.to_uppercase().collect() } else { first.to_lowercase().collect::<String>() };
     [&first, rest.as_str()].concat().into()
@@ -775,7 +779,7 @@ mod tests {
     #[test]
     fn what_is_said_fits_in_its_sentence() {
         let is_name = |word: &str| match word {
-            "I" | "I'm" | "Monday" | "Friday" | "Peter's" => Some(true),
+            "I" | "I'm" | "Monday" | "Friday" | "Peter" | "Peter's" => Some(true),
             "Priya" | "priya" | "Lettuce" => None,
             _ => Some(false),
         };
@@ -803,6 +807,11 @@ mod tests {
             ("On <Monday> we sow", "Friday mornings.", "Friday mornings"),
             ("Dry. <Monday> we sow", "Today.", "Today"),
             ("<Monday> we sow", "Today.", "Today"),
+            ("- <Garden>", "House.", "House"),
+            ("Beds.\n• <Monday> now", "Today.", "Today"),
+            ("- <garden>", "House.", "house"),
+            ("My <Garden> Plan", "House.", "House"),
+            ("They said: \"<Go> now\"", "Stop.", "Stop"),
             ("Then <we> sow", "I'm.", "I'm"),
             ("Then <I> sow", "We.", "we"),
             ("Then <I> sow", "Lettuce.", "lettuce"),
