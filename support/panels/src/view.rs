@@ -175,9 +175,14 @@ impl Level {
         }
     }
 
+    /// What is under a point, as [`Level::hits`], and where a press has a field's text go on, as nothing to press.
+    pub fn presses(&self) -> impl Iterator<Item = (Rect, Option<Target>)> {
+        self.hits.iter().copied().chain(self.edges.iter().map(|edge| (edge.strip, None)))
+    }
+
     /// Where the look comes on something, in no matter which order: on what it could press, or on a surface.
     pub fn covers(&self) -> impl Iterator<Item = Rect> {
-        self.hits.iter().map(|&(rect, _)| rect).chain(self.edges.iter().map(|edge| edge.strip))
+        self.presses().map(|(rect, _)| rect)
     }
 
     /// Where its scrolls across show, and whether each has more to its left and to its right.
@@ -240,7 +245,8 @@ pub struct View {
     /// The targets that pages which peek are (`scroll.rs`).
     pages: Vec<Target>,
     caret: Option<Rect>,
-    lines: Vec<Line>,
+    /// The lines of each field that shows.
+    lines: Vec<(NodeId, Vec<Line>)>,
     sight: Option<Rect>,
     cut: bool,
     /// Whether the button that opens the app's main menu shows, and where the place for the shell's own does
@@ -342,15 +348,16 @@ impl View {
         self.caret
     }
 
-    /// The byte of `text`, which shows in `field`, that the caret goes before for a press at this point of the panel,
-    /// if the user is typing there.
-    pub(crate) fn place(&self, field: &Field, text: &str, [x, y]: [f32; 2]) -> Option<usize> {
+    /// The byte of `text`, which shows in `field`, the node `node`, that the caret goes before for a press at this
+    /// point of the panel, if the field shows.
+    pub(crate) fn place(&self, node: NodeId, field: &Field, text: &str, [x, y]: [f32; 2]) -> Option<usize> {
+        let (_, lines) = self.lines.iter().find(|(of, _)| *of == node)?;
         let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
-        let line = self.lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        let line = lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
         // Past an edge it is one that is out of sight, though part of its character shows.
-        let further = match self.sight {
-            Some([[left, _], _]) if x < left => -field.size / 2.0,
-            Some([_, [right, _]]) if x >= right => field.size / 2.0,
+        let further = match line.rect {
+            [[left, _], _] if line.goes_on && x < left => -field.size / 2.0,
+            [_, [right, _]] if line.goes_on && x >= right => field.size / 2.0,
             _ => 0.0,
         };
         let along = (x + further - line.rect[0][0] + line.past) / field.size;
@@ -372,13 +379,13 @@ impl View {
     }
 }
 
-/// A line of the field that the user is typing in: one drawn, or the next over those or under them, which a press
-/// past the edge is on.
+/// A line of a field: one drawn, or the next over those or under them, which a press past the edge is on.
 #[derive(Debug)]
 struct Line {
     rect: Rect,
-    /// How far it is moved left there, in pixels.
+    /// How far it is moved left there, in pixels, and whether a press past its ends has it move.
     past: f32,
+    goes_on: bool,
     /// Which bytes of what shows in the field are on it.
     text: Range<usize>,
 }
@@ -398,8 +405,9 @@ struct Pen {
     /// Whether it is on a plate, and whether it is on no ground at all.
     plated: bool,
     bare: bool,
-    /// The line drawn that the caret is on, and all those of its field.
+    /// The line drawn that the caret is on.
     caret: Option<Rect>,
+    /// The lines of the last field drawn.
     lines: Vec<Line>,
     /// What is not past an edge of that field's text ([`View::is_past`]).
     sight: Option<Rect>,
@@ -507,8 +515,8 @@ impl Pen {
         if at.is_some() {
             self.begins.past = past;
         }
-        self.lines.extend(at.map(|_| Line { rect, past, text: 0..text.len() }));
         let is_longer = at.is_some() && beyond > 0.0;
+        self.lines.push(Line { rect, past, goes_on: is_longer, text: 0..text.len() });
         self.sight = is_longer.then_some([[rect[0][0], f32::NEG_INFINITY], [rect[1][0], f32::INFINITY]]).or(self.sight);
         if at.is_some() {
             self.more = [past > 0.0, past + ROUNDING < beyond];
@@ -544,10 +552,11 @@ impl Pen {
             let y = top + (above as f32 + nth as f32 - first as f32) * high;
             [[left, y], [right, y + high]]
         };
+        let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
+        let near = near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, goes_on: false, text: line.clone() });
+        self.lines.extend(near);
         if at.is_some() {
             (self.begins.line, self.begins.above) = (lines.get(first).map_or(0, |line| line.start), above);
-            let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
-            self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
             let [[_, top], _] = place(first);
             self.more = [first > 0, first < last];
             self.sight = (last > 0).then_some([[f32::NEG_INFINITY, top], [f32::INFINITY, top + fit as f32 * high]]);
@@ -987,9 +996,9 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
-        let (Pen { caret, lines, sight, begins, .. }, view) = (drawing.pen, drawing.view);
+        let (Pen { caret, sight, begins, .. }, view) = (drawing.pen, drawing.view);
         kept.typing.begins = begins;
-        View { caret, lines, sight, ..view }
+        View { caret, sight, ..view }
     }
 
     /// The surface that all is on, and what that is filled with: the ground of what is on it, which one
@@ -1195,7 +1204,9 @@ impl Drawing<'_> {
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
                         let (text, caret, heard) = self.kept.shown(node, field);
-                        self.pen.field(field, &text, caret, heard, rect)
+                        let drawn = self.pen.field(field, &text, caret, heard, rect);
+                        self.view.lines.push((node, mem::take(&mut self.pen.lines)));
+                        drawn
                     }
                     _ if early => Some(()),
                     _ => self.pen.draw(what, rect, content, ground, ringed),
