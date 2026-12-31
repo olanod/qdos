@@ -23,7 +23,12 @@ use jni::{
 };
 use panels::{Holds, Key, Written};
 use qdos_shell::views::Typed;
-use winit::{event_loop::ActiveEventLoop, platform::android::ActiveEventLoopExtAndroid};
+use winit::{
+    event::KeyEvent as Event,
+    event_loop::ActiveEventLoop,
+    keyboard::{Key as Pressed, ModifiersState},
+    platform::android::ActiveEventLoopExtAndroid,
+};
 
 use super::{Activity, AndroidApp, Context, Size, Token, View, call, insets, knows_kinds, measured};
 use crate::{
@@ -55,6 +60,7 @@ jni::bind_java_type! {
         fn set_important_for_autofill(mode: jint),
         fn request_focus() -> bool,
         fn dispatch_key_event(event: KeyEvent) -> bool,
+        fn dispatch_key_shortcut_event(event: KeyEvent) -> bool,
         fn get_parent() -> Parent,
     }
 }
@@ -65,7 +71,10 @@ jni::bind_java_type! {
         fn replace(from: jint, to: jint, text: JCharSequence) -> Editable,
     }
 }
-jni::bind_java_type! { KeyEvent => "android.view.KeyEvent", constructors { fn new(action: jint, code: jint) } }
+jni::bind_java_type! {
+    KeyEvent => "android.view.KeyEvent",
+    constructors { fn new(down: jlong, at: jlong, action: jint, code: jint, repeat: jint, held: jint) }
+}
 jni::bind_java_type! { Parent => "android.view.ViewParent" }
 jni::bind_java_type! {
     Group => "android.view.ViewGroup",
@@ -104,10 +113,13 @@ const NO_ACTION: i32 = 0x4000_0000;
 const NO_AUTOFILL: i32 = 2;
 /// `WindowInsets.Type.ime()`.
 const KEYBOARD: i32 = 1 << 3;
-/// `KeyEvent.ACTION_DOWN`, `KEYCODE_DEL` and `KEYCODE_FORWARD_DEL`.
+/// `KeyEvent.ACTION_DOWN`, `KEYCODE_DEL`, `KEYCODE_FORWARD_DEL` and `KEYCODE_A`, `META_SHIFT_ON` and `META_CTRL_ON`.
 const DOWN: i32 = 0;
 const BACKSPACE: i32 = 67;
 const DELETE: i32 = 112;
+const A: i32 = 29;
+const SHIFT: i32 = 0x1;
+const CTRL: i32 = 0x1000;
 
 /// The phone's field, whether it is for many lines, and whether the keyboard came as it was asked for.
 struct Its {
@@ -186,6 +198,29 @@ impl Keys {
         self.looks = self.looks.map(|_| Instant::now());
     }
 
+    /// Has the phone's field do what it does by itself for a letter with Ctrl, as copy, paste and undo: whether `key`
+    /// is one, with these `held`. It copies no password.
+    pub fn edits(&self, key: &Event, held: ModifiersState, desktop: &ActiveEventLoop, wake: &Wake) -> bool {
+        let Pressed::Character(c) = &key.logical_key else { return false };
+        let &[letter @ b'a'..=b'z'] = c.to_ascii_lowercase().as_bytes() else { return false };
+        if !held.control_key() || !self.keyboard.is_open() {
+            return false;
+        }
+        // Once a press, as `Key::repeated` has it.
+        if key.repeat && b"cvx".contains(&letter) {
+            return true;
+        }
+        let held = CTRL | if held.shift_key() { SHIFT } else { 0 };
+        does(desktop.android_app(), wake, move |env, activity, its| {
+            // What came before it goes first.
+            look(env, activity, its)?;
+            let Some(Its { edit, .. }) = its else { return Ok(()) };
+            let event = KeyEvent::new(env, 0, 0, DOWN, A + i32::from(letter - b'a'), 0, held)?;
+            edit.dispatch_key_shortcut_event(env, event).map(|_| ())
+        });
+        true
+    }
+
     /// What was `typed` with a key: gives it back unless the phone's field takes it first.
     pub fn types(&self, typed: Typed, desktop: &ActiveEventLoop, wake: &Wake) -> Option<Typed> {
         if !self.keyboard.is_open() {
@@ -201,7 +236,7 @@ impl Keys {
                 Typed::Key { key: Key::Enter, .. } if *lines => '\n',
                 Typed::Key { key: key @ (Key::Backspace | Key::Delete), .. } => {
                     let code = if key == Key::Delete { DELETE } else { BACKSPACE };
-                    let event = KeyEvent::new(env, DOWN, code)?;
+                    let event = KeyEvent::new(env, 0, 0, DOWN, code, 0, 0)?;
                     return edit.dispatch_key_event(env, event).map(|_| ());
                 }
                 _ => {
