@@ -40,7 +40,7 @@ use crate::{
     over::{EDGE, GAP, Over, Stand},
     quads,
     role::dimmed,
-    typing::{self, Caret},
+    typing::{self, Begins, Caret},
 };
 
 pub use raised::Raised;
@@ -77,8 +77,8 @@ const TOO_ROUND: f32 = 16.0;
 /// it, with the focus's ring outside the frame and a gap inside.
 pub(crate) const FRAME: f32 = 3.0 * BORDER;
 pub(crate) const FRAMED: f32 = RING + RING_GAP + FRAME + RING_GAP;
-/// How wide a field's caret is, in pixels, and how far along the field it is, of its width,
-/// while there is more text after it than shows; the role of a placeholder; and what shows for
+/// How wide a field's caret is, in pixels, and how far along the field it is, of its width, once it went
+/// out of sight and there is more text after it than shows; the role of a placeholder; and what shows for
 /// a character of a password.
 const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
@@ -311,7 +311,8 @@ impl View {
     }
 }
 
-/// A line drawn of the field that the user is typing in.
+/// A line of the field that the user is typing in: one drawn, or the next over those or under them, which a press
+/// past the edge is on.
 #[derive(Debug)]
 struct Line {
     rect: Rect,
@@ -339,6 +340,8 @@ struct Pen {
     /// The line drawn that the caret is on, and all those of its field.
     caret: Option<Rect>,
     lines: Vec<Line>,
+    /// From where the text of that field shows.
+    begins: Begins,
     /// What stands out of the level and is not all drawn yet, each in those before it.
     rising: Vec<Rising>,
     left: Left,
@@ -394,8 +397,9 @@ impl Pen {
     }
 
     /// Draws `text`, that of `field`, in `rect`, with the words `heard` in it so far, and the `caret`,
-    /// if it is there. A line is moved left as far as shows the caret, and what is after it; with no
-    /// caret it shows from its start, cut.
+    /// if it is there. A line is moved left as it was before while that has the caret in sight, for a press to have
+    /// it where it was made; and else as far as shows the caret, and what is after it. With no caret it shows from
+    /// its start, cut.
     fn field(
         &mut self,
         field: &Field,
@@ -425,15 +429,22 @@ impl Pen {
         };
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
-        let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
+        let past = at.map_or(0.0, |at| {
+            let was = self.begins.past.min(beyond);
+            let is_in_sight = was <= at && at + CARET <= was + width + ROUNDING;
+            if is_in_sight { was } else { (at - CARET_AT * width).clamp(0.0, beyond) }
+        });
+        if at.is_some() {
+            self.begins.past = past;
+        }
         self.lines.extend(at.map(|_| Line { rect, past, text: 0..text.len() }));
         self.line(&shown, (size, role), past, at, marks, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`; with the
-    /// `marks` on them.
+    /// byte `at`, on as many as show whole of `rect`: from the same as before if the one with it is
+    /// among those, or else those around it; with the `marks` on them.
     fn field_lines(
         &mut self,
         text: &str,
@@ -449,9 +460,21 @@ impl Pen {
         let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
         let lines: Vec<_> = lines::of(text, width).collect();
         let caret_on = at.map(|at| lines::on(&lines, at));
-        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
+        let last = lines.len().saturating_sub(fit);
+        let first = caret_on.map_or(0, |on| {
+            let was = lines::on(&lines, self.begins.line).min(last);
+            if (was..was + fit).contains(&on) { was } else { on.saturating_sub(fit / 2).min(last) }
+        });
+        let place = |nth: usize| {
+            let y = top + (above as f32 + nth as f32 - first as f32) * high;
+            [[left, y], [right, y + high]]
+        };
+        if at.is_some() {
+            self.begins.line = lines.get(first).map_or(0, |line| line.start);
+            let near = lines.iter().enumerate().take(first + fit + 1).skip(first.saturating_sub(1));
+            self.lines.extend(near.map(|(nth, line)| Line { rect: place(nth), past: 0.0, text: line.clone() }));
+        }
         for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
-            let y = top + (above + nth - first) as f32 * high;
             let [from, to] = [marks.heard.start, marks.heard.end].map(|at| at.saturating_sub(line.start));
             let marks = Marks { heard: from..to, ..marks };
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
@@ -459,9 +482,7 @@ impl Pen {
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| Weight::Regular.cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line.clone())).unwrap_or_default();
-            let rect = [[left, y], [right, y + high]];
-            self.lines.extend(at.map(|_| Line { rect, past: 0.0, text: line }));
-            self.line(shown, look, 0.0, before, marks, rect)?;
+            self.line(shown, look, 0.0, before, marks, place(nth))?;
         }
         Some(())
     }
@@ -841,6 +862,7 @@ impl Layout {
                 bare: false,
                 caret: None,
                 lines: Vec::new(),
+                begins: kept.typing.begins,
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: 0.0 },
@@ -862,8 +884,9 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
-        (drawing.view.caret, drawing.view.lines) = (drawing.pen.caret, drawing.pen.lines);
-        drawing.view
+        let (Pen { caret, lines, begins, .. }, view) = (drawing.pen, drawing.view);
+        kept.typing.begins = begins;
+        View { caret, lines, ..view }
     }
 
     /// The surface that all is on, and what that is filled with: the ground of what is on it, which one

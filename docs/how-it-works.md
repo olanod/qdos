@@ -157,7 +157,8 @@ presses.
   one typed. A password, and the system's menu, have digits there instead. It learns nothing from what is typed, and
   never logs it.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
-  password too, and a character on by the arrows. The press that opens a field puts it at the end.
+  password too, and a character on by the arrows. The press that opens a field puts it at the end. A text longer
+  than its field stays where it is meanwhile, and a press at an edge that has more goes on to that.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 
