@@ -121,10 +121,29 @@ pub(crate) struct Dictation {
 /// Why a text is not said.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Unsaid {
+    /// It only just came.
+    NotTried,
     /// The microphone may be open, or is about to be.
     Microphone,
-    /// The user doesn't have its panel before them, or nothing is there to speak: it may be, soon.
-    NotYet,
+    /// Its panel doesn't show before the user: it may, soon.
+    NotAhead,
+    /// Nothing is there to speak, or it has too much to answer: it may be, soon.
+    NoSpeaker,
+    /// Its app has no grant for that.
+    NotAllowed,
+}
+
+impl Unsaid {
+    /// For the log.
+    pub fn text(self) -> &'static str {
+        match self {
+            Unsaid::NotTried => "a newer one came at once",
+            Unsaid::Microphone => "the microphone is open, or about to be",
+            Unsaid::NotAhead => "its panel didn't show before the user in time",
+            Unsaid::NoSpeaker => "nothing was there to speak in time",
+            Unsaid::NotAllowed => "its app may not speak",
+        }
+    }
 }
 
 /// What an app says. Dropped, it is cut.
@@ -338,8 +357,10 @@ impl Voice {
         if hears || state.speaker.yields(now).is_some() {
             return Err(Unsaid::Microphone);
         }
-        let faced = state.ahead == Some(panel) && !state.unseen;
-        let id = if faced { state.speaker.say(what) } else { None }.ok_or(Unsaid::NotYet)?;
+        if state.ahead != Some(panel) || state.unseen {
+            return Err(Unsaid::NotAhead);
+        }
+        let id = state.speaker.say(what).ok_or(Unsaid::NoSpeaker)?;
         Ok(Speech { voice: self.clone(), id })
     }
 
@@ -1130,7 +1151,7 @@ pub(crate) mod tests {
         let elsewhere = |away: &dyn Fn(), back: &dyn Fn(), mouth: &mut Mouth| {
             away();
             assert_eq!(mouth.asked(), ToSpeaker::Stop);
-            assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::NotYet));
+            assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::NotAhead));
             back();
             let speech = says(&played.voice, played.at).unwrap();
             assert!(matches!(mouth.asked(), ToSpeaker::Say { .. }));
@@ -1152,7 +1173,7 @@ pub(crate) mod tests {
         for _ in 0..500 {
             last = says(&played.voice, played.at);
         }
-        assert_eq!(last.err(), Some(Unsaid::NotYet));
+        assert_eq!(last.err(), Some(Unsaid::NoSpeaker));
         mouth.tells(1, Said::Cut);
         assert!(says(&played.voice, played.at).is_ok());
         while mouth.id < 9 {

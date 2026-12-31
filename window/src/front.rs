@@ -11,7 +11,8 @@
 //!
 //! If its app is told of that, the world is pulled instead: along by a finger or the button from where no panel is; and
 //! nearer by two fingers that go apart, or the wheel where no panel is, or farther off the other way. The app hears of
-//! a finger or the button there as it is put down, so that nothing else moves the world under it.
+//! a finger or the button there as it is put down, so that nothing else moves the world under it. But the first finger
+//! waits at a side of a phone from where a swipe aside is the phone's: it pulls once it goes up or down, never aside.
 //!
 //! While nothing changes, only the world behind the panels, if there is one, goes on, a few
 //! pictures a second, and none while the window is hidden. The views wake the window as they
@@ -107,6 +108,8 @@ pub struct Front {
     pub sways: bool,
     /// How far they lean as they tilt a phone, right and up, of 1.
     pub tilted: [f32; 2],
+    /// How wide the window's sides are, the left and the right one, from which a swipe aside is the phone's.
+    pub sides: [f32; 2],
 }
 
 /// What the window shows: since when, from where, what is seen on each panel, whether that
@@ -158,6 +161,7 @@ impl Front {
             focused: false,
             sways: true,
             tilted: [0.0; 2],
+            sides: [0.0; 2],
         }
     }
 
@@ -344,6 +348,12 @@ impl Front {
         self.panel_at(at).is_none() && !self.is_open() && self.views.is_pulled()
     }
 
+    /// Whether a swipe aside from there is the phone's: it takes the finger, and may do so once that went far.
+    fn is_at_side(&self, [x, _]: [f32; 2]) -> bool {
+        let [left, right] = self.sides;
+        x < left || x >= self.look.size[0] - right
+    }
+
     /// Whether something is open on the panel before the user, which a press anywhere beside it only closes.
     fn is_open(&self) -> bool {
         self.open[self.look.panel].as_ref().is_some_and(Shown::is_open)
@@ -376,6 +386,8 @@ impl Front {
         let is_alone = !pulls && self.fingers.iter().all(|finger| matches!(finger.does, Does::Presses | Does::Nothing));
         let does = if is_alone { Does::Presses } else { Does::Nothing };
         let holds = is_alone && self.may_pull(at);
+        // The phone takes no other than the first.
+        let waits = self.fingers.is_empty() && self.is_at_side(at);
         if self.fingers.is_empty() {
             // It is over, and so is a pull of the wheel.
             self.swiped = None;
@@ -388,7 +400,7 @@ impl Front {
         {
             self.pinch = Some(Pinch::new([one.at, other.at]));
         }
-        if holds {
+        if holds && !waits {
             self.pull_world([0.0; 3], None);
         }
     }
@@ -423,6 +435,11 @@ impl Front {
             return;
         }
         self.fingers.iter_mut().for_each(|finger| finger.does = Does::Nothing);
+        // It waited at the phone's side, and is the phone's.
+        if holds && self.pull.is_none() && matches!(swipe, Swipe::Left | Swipe::Right) {
+            self.fingers[nth].holds = false;
+            return;
+        }
         let is_swiped = |(panel, gaze): (usize, _)| {
             self.views.is_there(panel) && self.open[panel].as_ref().is_some_and(|shown| shown.is_swiped(gaze, swipe))
         };
@@ -481,9 +498,12 @@ impl Front {
 
     /// The `nth` finger presses what it was put on, if it is to.
     fn presses(&mut self, nth: usize) {
-        let Finger { from, behind, does, .. } = self.fingers[nth];
+        let Finger { from, behind, does, holds, .. } = self.fingers[nth];
         if does != Does::Presses {
             return;
+        }
+        if holds && self.pull.is_none() {
+            self.pull_world([0.0; 3], None);
         }
         if self.pointer != Some(from) {
             self.points(Some(from));
@@ -1782,6 +1802,64 @@ pub(crate) mod tests {
 
     const IN_WORLD: [f32; 2] = [200.0, 300.0];
     const ON_LIST: [f32; 2] = [1000.0, 300.0];
+
+    /// From a side of the window a swipe aside is the phone's, which takes the finger at some time: the app hears
+    /// nothing of it. One up or down pulls the world from there too, all the way it went, and a press is one.
+    #[test]
+    fn a_swipe_aside_from_a_side_is_the_phones() {
+        use TouchPhase::*;
+        let (mut front, _woken, told) = beside(true);
+        let [x, y] = IN_WORLD;
+        for (sides, beside) in [([x + 1.0, 0.0], x + 100.0), ([0.0, SIZE[0] as f32 - x], x - 100.0)] {
+            front.sides = sides;
+            for (right, down, last) in [(300.0, 100.0, Cancelled), (-150.0, 0.0, Ended)] {
+                front.touch(1, Started, [x, y], 1.0);
+                front.touch(1, Moved, [x + right / 10.0, y], 1.0);
+                front.due(None);
+                front.touch(1, Moved, [x + right, y + down], 1.0);
+                front.due(None);
+                // It went aside first.
+                front.touch(1, Moved, [x + right, y + 300.0], 1.0);
+                front.touch(1, last, [x + right, y + 300.0], 1.0);
+                assert_eq!(hears(&mut front, &told, |_| true), []);
+            }
+            front.touch(1, Started, [x, y], 1.0);
+            assert_eq!(hears(&mut front, &told, |_| true), []);
+            for down in [30.0, 100.0] {
+                front.touch(1, Moved, [x + 20.0, y - down], 1.0);
+                front.due(None);
+            }
+            front.touch(1, Ended, [x + 20.0, y - 100.0], 1.0);
+            let ([right, up, _], [.., speed, _]) = ended(&hears(&mut front, &told, is_over));
+            assert!((up / right - 5.0).abs() < 1e-3 && speed > 0.0, "{right} {up} {speed}");
+            front.touch(1, Started, [x, y], 1.0);
+            front.touch(1, Ended, [x + 5.0, y], 1.0);
+            assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0; 3], [0.0; 3]));
+            // One that went aside has hold of nothing, so that another's press ends as that is lifted.
+            front.touch(1, Started, [x, y], 1.0);
+            front.touch(1, Moved, [x + 30.0, y], 1.0);
+            front.touch(2, Started, [beside, y], 1.0);
+            front.touch(2, Ended, [beside, y], 1.0);
+            assert_eq!(ended(&hears(&mut front, &told, is_over)), ([0.0; 3], [0.0; 3]));
+            front.touch(1, Cancelled, [x + 30.0, y], 1.0);
+            // The phone never takes a second one, which goes on alone.
+            for first in [ON_LIST, [beside, y]] {
+                front.touch(1, Started, first, 1.0);
+                front.touch(2, Started, [x, y], 1.0);
+                front.touch(1, Ended, first, 1.0);
+                _ = hears(&mut front, &told, |heard| !heard.is_empty());
+                front.touch(2, Moved, [x + 200.0, y], 1.0);
+                front.touch(2, Ended, [x + 200.0, y], 1.0);
+                assert!(ended(&hears(&mut front, &told, is_over)).0[0] > 0.0);
+            }
+        }
+        // Beside that side it pulls, however it goes.
+        front.sides = [x, SIZE[0] as f32 - x - 1.0];
+        front.touch(1, Started, [x, y], 1.0);
+        front.touch(1, Moved, [x + 300.0, y], 1.0);
+        front.touch(1, Ended, [x + 300.0, y], 1.0);
+        assert!(ended(&hears(&mut front, &told, is_over)).0[0] > 0.0);
+    }
 
     /// The wheel pulls the world nearer or farther off where no panel is, and nothing but that, until it is quiet; and
     /// over a list it scrolls that.

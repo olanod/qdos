@@ -132,9 +132,10 @@ its world ([world.rs](../support/s4-conduit/src/world.rs)).
 The panels come first. If frames take the GPU too long, the world gives way: it loses fine detail,
 where that makes room, and the shades, only then the sharpness of pictures and views in it, as the
 user may be reading there, and then thing by thing what is seen least, but not the lightest. It
-gets all back once there is room, and what went while a panel was open as soon as that closes. What
-the user looks at stays, and so do the floor and the sky ([watch.rs](../shell/src/watch.rs)). A world
-has limits too, but the most that they let through is more than the A7Z's GPU can draw smoothly.
+gets all back once there is room, and what went while a panel was open as soon as that closes. While
+a field is open to type in, pictures and views in it are not sharp. What the user looks at stays, and so do the
+floor and the sky ([watch.rs](../shell/src/watch.rs)). A world has limits too, but the most that they
+let through is more than the A7Z's GPU can draw smoothly.
 
 On the glasses there is a world only if their display can lay the panels over it by itself, as on
 the A7Z with the driver that we build. Else the log says why there is none.
@@ -209,7 +210,12 @@ which the app is told. A press, a newer text, or a turn to another panel cuts it
 while it is open every text is refused, and it opens only once all is silent.
 
 The A7Z makes speech three times slower than it is heard. So on a device a text is said only if the
-app has had its sound made ahead.
+app has had its sound made ahead, by the device itself or by `just renders` for the image to bring. An app's
+`sounds = "<folder>"` in the distro names the folder of those. They lie in the initrd, and so in memory for as
+long as the device runs: 48 kB for each second.
+
+The log says as a text begins, or why it isn't said or kept, for each app the newest of these at most every 5 s;
+and how long each sound took to make, with what speaks loaded for it if it wasn't in memory. Never the text.
 
 ### The glasses
 

@@ -47,7 +47,7 @@ const THERE: f32 = 1e-4;
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     /// The window's size, in its pixels, and whether it is a high one.
-    size: [f32; 2],
+    pub size: [f32; 2],
     high: bool,
     /// How much of it is covered from its left, top, right and lower edge, as by a phone's own bars.
     edges: [f32; 4],

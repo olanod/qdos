@@ -834,6 +834,11 @@ impl Shown {
         !self.has_no_surface() || is_open || self.holds_line || on.any(|(rect, _)| within(*rect, at))
     }
 
+    /// Whether the user types in a field there: the keys on the screen are over it, which go counter to the head.
+    pub fn types(&self) -> bool {
+        self.levels.last().is_some_and(|level| level.counter.is_some())
+    }
+
     /// Whether something is open there that a press beside it closes wherever that is, also beside its panel: nobody
     /// sees where one with no surface of its own ends.
     pub fn is_open(&self) -> bool {
