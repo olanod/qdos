@@ -30,6 +30,8 @@ libraries = [
 modules = [
     # The watchdog, which the system process opens once all of these are loaded.
     "sunxi_wdt",
+    # The fan, whose steps by the heat are in the device tree.
+    "pwm_sun8i", "pwm_fan",
     # The root filesystem.
     "btrfs",
     # The companion MCU.

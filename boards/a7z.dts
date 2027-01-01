@@ -52,6 +52,22 @@
 		clock-output-names = "ext_osc32k";
 	};
 
+	/*
+	 * The fan of Radxa's heatsink 6530B, on J6: its 5 V are always on, and the duty of
+	 * PJ27 sets its speed. It pulls that pin up itself, so with no signal, as before this
+	 * driver is loaded, it runs at full speed and draws some 0.8 W. The driver ends the
+	 * signal for a level of 0: so 1 of 255 is what stands for still. No wire tells whether
+	 * it turns.
+	 *
+	 * The kernel alone runs it, by the steps below.
+	 */
+	fan: fan {
+		compatible = "pwm-fan";
+		#cooling-cells = <2>;
+		cooling-levels = <1 128 255>;
+		pwms = <&pwm1 9 40000 0>;
+	};
+
 	leds {
 		compatible = "gpio-leds";
 
@@ -145,6 +161,38 @@
 	/delete-node/ opp-1898000000;
 	/delete-node/ opp-1950000000;
 	/delete-node/ opp-2002000000;
+};
+
+/*
+ * When the fan turns, for each end of the CPU: at half speed from 65 degrees C on, and
+ * at full speed from 75 on, before the clocks are lowered at 90. Full speed
+ * holds the heat of the 3D picture below 80, half doesn't. The sensors' driver tells
+ * that it cools only 6 degrees below the highest reading since, so the first step ends
+ * somewhere from 63 down to 57, and the second from 70 to 64.
+ */
+#define FAN_STEP(zone, level, from, less)					\
+	trips {									\
+		zone##_fan##level: fan##level {					\
+			temperature = <from>;					\
+			hysteresis = <less>;					\
+			type = "active";					\
+		};								\
+	};									\
+	cooling-maps {								\
+		fan##level {							\
+			trip = <&zone##_fan##level>;				\
+			cooling-device = <&fan level level>;			\
+		};								\
+	};
+
+&{/thermal-zones/cpub-thermal} {
+	FAN_STEP(cpub, 1, 65000, 2000)
+	FAN_STEP(cpub, 2, 75000, 5000)
+};
+
+&{/thermal-zones/cpul-thermal} {
+	FAN_STEP(cpul, 1, 65000, 2000)
+	FAN_STEP(cpul, 2, 75000, 5000)
 };
 
 &combophy0 {
@@ -271,6 +319,24 @@
 /* 26 MHz as on the A7S; the vendor A7Z log shows the NPU clock at 26 MHz */
 &osc {
 	clock-frequency = <26000000>;
+};
+
+/*
+ * The fan's pin. The pin bank's 3.3 V, the PMIC's SWOUT1, are on since the boot firmware
+ * and stay so, as for every rail that has no node below.
+ */
+&pio {
+	pwm1_pj27_pin: pwm1-pj27-pin {
+		pins = "PJ27";
+		allwinner,pinmux = <3>;
+		function = "pwm1";
+	};
+};
+
+&pwm1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm1_pj27_pin>;
+	status = "okay";
 };
 
 &r_i2c0 {
