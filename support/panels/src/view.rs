@@ -254,7 +254,15 @@ pub struct View {
     /// (`kinds/system.rs`).
     pub(crate) main_menu: bool,
     pub(crate) system: Option<Rect>,
+    bar: Option<Rect>,
     room: Option<Rect>,
+}
+
+impl Field {
+    /// How wide this character of its text shows, in ems.
+    fn wide(&self, c: char) -> f32 {
+        if self.holds == Holds::Secret { measure(DOT) } else { glyph(c).advance }
+    }
 }
 
 impl View {
@@ -349,6 +357,11 @@ impl View {
         self.caret
     }
 
+    /// Where the app's bar is, if it shows, or would if it weren't left out ([`Kept::leave_out_bar`]).
+    pub fn bar(&self) -> Option<Rect> {
+        self.bar
+    }
+
     /// The byte of `text`, which shows in `field`, the node `node`, that the caret goes before for a press at this
     /// point of the panel, if the field shows.
     pub(crate) fn place(&self, node: NodeId, field: &Field, text: &str, at: [f32; 2]) -> Option<usize> {
@@ -358,8 +371,7 @@ impl View {
         // Past an edge the text goes on from where it glides to, and all else is where it is seen.
         let away = if is_past { self.away } else { 0.0 };
         let y = if is_across { y } else { y - away };
-        let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
-        let line = lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        let (line, _) = self.line_at(node, y)?;
         // Past an edge it is one that is out of sight, though part of its character shows.
         let further = match line.rect {
             _ if !is_past || !is_across => 0.0,
@@ -367,8 +379,23 @@ impl View {
             _ => -away + field.size / 2.0,
         };
         let along = (x + further - line.rect[0][0] + line.past) / field.size;
-        let wide = |c| if field.holds == Holds::Secret { measure(DOT) } else { glyph(c).advance };
-        Some(lines::nearest(text, &line.text, along, wide))
+        Some(lines::nearest(text, &line.text, along, |c| field.wide(c)))
+    }
+
+    /// Whether this point is beside the `text` that shows in `field`, the node `node`: past the end of its line, or
+    /// above or below them all, by more than half an em, or a whole one.
+    pub(crate) fn is_beside(&self, node: NodeId, field: &Field, text: &str, [x, y]: [f32; 2]) -> bool {
+        self.line_at(node, y).is_some_and(|(line, off)| {
+            let wide: f32 = text.get(line.text.clone()).unwrap_or_default().chars().map(|c| field.wide(c)).sum();
+            off > field.size || x - line.rect[0][0] + line.past > (wide + 0.5) * field.size
+        })
+    }
+
+    /// The line of the field `node` that is nearest to so far down the panel, and how far off it is.
+    fn line_at(&self, node: NodeId, y: f32) -> Option<(&Line, f32)> {
+        let (_, lines) = self.lines.iter().find(|(of, _)| *of == node)?;
+        let off = |line: &Line| (line.rect[0][1] - y).max(y - line.rect[1][1]);
+        lines.iter().map(|line| (line, off(line))).min_by(|(_, a), (_, b)| a.total_cmp(b))
     }
 
     /// Whether this point of the panel is past an edge that the text of the field that the user is typing in goes on
@@ -1180,6 +1207,8 @@ impl Drawing<'_> {
         // The scrolls that what is drawn is in, and the lines that have moved of the splitters that it is in, for
         // what goes over all that is in those; and where the last such line ends.
         let (mut open, mut line_end): (Vec<usize>, _) = (Vec::new(), 0);
+        // What is left out as the app's bar.
+        let mut bar = 0..0;
         for (i, item) in layout.on(stand).filter(|(i, _)| part.contains(i)) {
             if i < line_end {
                 continue;
@@ -1225,7 +1254,13 @@ impl Drawing<'_> {
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
-            let is_left_out = item.starved || self.aside.contains(&i);
+            if layout.bar == Some(i) {
+                self.view.bar = visible(intersect(rect, clip));
+                if self.kept.leaves_out_bar {
+                    bar = i..item.end;
+                }
+            }
+            let is_left_out = item.starved || self.aside.contains(&i) || bar.contains(&i);
             if !is_left_out && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 if layout.is_room(i) {
                     // What is in it is as wide as it is to be at least.

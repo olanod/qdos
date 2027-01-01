@@ -78,6 +78,10 @@ pub(super) fn named(name: &str) -> Option<Icon> {
         "moon" => Icon::Moon,
         "wifi" => Icon::Wifi,
         "wifi-off" => Icon::WifiOff,
+        // S4 has no words for these.
+        "qdos.cut" => Icon::Cut,
+        "qdos.paste" => Icon::Paste,
+        "qdos.select-all" => Icon::SelectAll,
         "sound" => Icon::Sound,
         "sound-off" => Icon::SoundOff,
         "microphone" => Icon::Microphone,

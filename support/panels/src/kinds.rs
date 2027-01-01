@@ -34,6 +34,7 @@ mod alert;
 mod app_shell;
 mod avatar;
 mod badge;
+mod bar;
 mod breadcrumb;
 mod button;
 mod card;
@@ -102,6 +103,9 @@ impl Tree {
                 self.other(node, at)
             } else if node.kind.as_str() == system::SYSTEM {
                 self.place_of_system(node, at)
+            } else if node.kind.as_str() == bar::BAR {
+                self.bar = self.surface_around(at);
+                Some(())
             } else {
                 Some(())
             };
