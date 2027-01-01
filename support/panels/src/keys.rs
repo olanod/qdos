@@ -405,7 +405,15 @@ impl Layout {
             kept.close();
             return None;
         }
-        kept.focus_on(Some(on?));
+        let on = on?;
+        // They type on in a field that they clear.
+        let field = Target { part: Part::Whole, ..on };
+        if on.part == Part::Clear && kept.is_at_work() && kept.focus() == Some(field) {
+            kept.press(on);
+            kept.edit(on.node, self.field(field)?, self.version, on.part);
+            return None;
+        }
+        kept.focus_on(Some(on));
         self.key(view, kept, Key::Select)
     }
 

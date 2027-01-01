@@ -61,6 +61,11 @@ impl Keyboard {
         self.open.as_ref().map(|open| open.holds)
     }
 
+    /// Whether the shell has anything to undo in that field, which the phone's knows nothing of.
+    pub fn undoes(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.undoes)
+    }
+
     /// Has the view know what the phone `told`, each of the `nth` field, and asks for what the phone's is to be by now.
     pub fn goes_on(&mut self, front: &mut Front, told: impl IntoIterator<Item = (u32, Told)>) -> Option<Asks> {
         self.waits.extend(told.into_iter().filter(|&(nth, _)| nth == self.nth).map(|(_, told)| told));
@@ -91,6 +96,7 @@ impl Keyboard {
         let is = |field: &Field| (field.panel, field.target, field.holds);
         match (&mut self.open, field) {
             (Some(open), Some(field)) if is(open) == is(&field) => {
+                open.undoes = field.undoes;
                 let was = mem::replace(&mut open.written, field.written.clone());
                 let has = (was != field.written).then_some(Asks::Has { was, written: field.written });
                 // Only once it has what they do that with.
@@ -169,9 +175,11 @@ mod tests {
 
     /// A point on the first letters in the first field.
     const WORD: [f32; 2] = [20.0, 20.0];
+    /// And one on the × of the second, which is as wide as its panel.
+    const CLEARS: [f32; 2] = [1270.0, 150.0];
 
-    /// Two fields, the first for lines, and what is in them, which it tells. What ends with `!` it takes from there, as
-    /// a message that was sent; and after `?` it has another page, whose field has a text.
+    /// Two fields, the first for lines and the other a search, and what is in them, which it tells. What ends with `!`
+    /// it takes from there, as a message that was sent; and after `?` it has another page, whose field has a text.
     struct Form([String; 2], Sender<[String; 2]>);
 
     impl App for Form {
@@ -180,7 +188,7 @@ mod tests {
         fn view(&self, _: &ViewContext) -> s4_rui::View<(usize, String)> {
             let [lines, line] = &self.0;
             let lines = view::field(lines, |text| (0, text)).multiline();
-            s4_rui::View::new(view::column().child(lines).child(view::field(line, |text| (1, text))))
+            s4_rui::View::new(view::column().child(lines).child(view::search(line, |text| (1, text))))
         }
 
         fn update(&mut self, (nth, text): (usize, String), _: &mut Cx<(usize, String)>) {
@@ -235,6 +243,10 @@ mod tests {
                         }
                     }
                     Some(Asks::Pastes) => self.told.push((self.keyboard.nth, Told::Pastes(self.copied))),
+                    Some(Asks::Does(Clip::Undo)) => {
+                        let undo = Typed::Key { key: Key::Undo, repeat: false };
+                        self.told.push((self.keyboard.nth, Told::Typed(undo)));
+                    }
                     Some(Asks::Does(clip)) => self.did.push(clip),
                     Some(Asks::Closes) => self.its = None,
                     None => {}
@@ -390,6 +402,44 @@ mod tests {
         }
         phone.until(|phone| phone.did.len() == 2);
         assert_eq!(phone.did, [Clip::All, Clip::Copy]);
+    }
+
+    /// As the user clears a search the phone's keyboard stays and has nothing in its field, which can't undo that; but
+    /// the shell can, until they type on, and what that brings back is there too.
+    #[test]
+    fn what_was_cleared_is_undone_by_the_shell() {
+        let mut phone = Phone::new();
+        phone.key(Key::Tab);
+        phone.key(Key::Tab);
+        phone.key(Key::Char('P'));
+        phone.until(|phone| phone.its.is_some());
+        phone.makes("Peas|");
+        phone.until(|_| true);
+        assert!(!phone.keyboard.undoes(), "the phone's can undo that");
+        touch(&mut phone.front, CLEARS, false);
+        phone.until(|phone| clips(&phone.front).is_some());
+        assert!(phone.has().as_deref() == Some("|") && phone.keyboard.undoes());
+        phone.key(Key::Undo);
+        phone.until(|phone| phone.has().as_deref() == Some("Peas|"));
+        assert!(!phone.keyboard.undoes() && phone.did.is_empty());
+        touch(&mut phone.front, CLEARS, false);
+        phone.until(|phone| phone.keyboard.undoes());
+        phone.makes("B|");
+        phone.until(|phone| !phone.keyboard.undoes());
+        phone.makes("Beans|");
+        phone.until(|_| true);
+        touch(&mut phone.front, CLEARS, false);
+        while phone.front.field().is_pending() {}
+        // A letter that the window knows nothing of as the user presses.
+        phone.makes("Beanss|");
+        phone.until(|phone| phone.has().as_deref() == Some("s|"));
+        phone.key(Key::Undo);
+        phone.until(|phone| phone.has().as_deref() == Some("Beans|"));
+        touch(&mut phone.front, CLEARS, false);
+        phone.until(|phone| clips(&phone.front).is_some());
+        let [[left, top], [_, bottom]] = clips(&phone.front).unwrap();
+        touch(&mut phone.front, [left + 10.0, (top + bottom) / 2.0], false);
+        phone.until(|phone| phone.has().as_deref() == Some("Beans|"));
     }
 
     /// Each field has one of the phone's of its own: what is still told of the last goes in none.

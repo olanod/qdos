@@ -7,9 +7,9 @@
 //!
 //! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are while the
 //! user types there. S4 has no word for how far it may go, and any text may still be typed, for the
-//! app to check. A search has a magnifier, and a × that clears it. After a press on one of these the
-//! user doesn't type, as they picked no field. While the text that the user types in goes on past
-//! them they aren't there, so that no press that is to have it go on is on them.
+//! app to check. A search has a magnifier, and a × that clears it, where they type on. After a
+//! press on the others the user doesn't type, as they picked no field. While the text that the user types in goes on
+//! past them they aren't there, so that no press that is to have it go on is on them.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, LengthPercentage, Style};
@@ -1472,8 +1472,9 @@ mod tests {
         }
     }
 
-    /// The × of a search clears it, and is faint while there is nothing to clear; but it stays a target,
-    /// and the user doesn't type then.
+    /// The × of a search clears it, and is faint while there is nothing to clear; but it stays a target. The user types
+    /// on if they did. Undo brings back what was there, with the caret where it was, also if they come to the field
+    /// later.
     #[test]
     fn a_search_is_cleared() {
         let mut app = Used::new(|| view::column().child(view::search("Peas", |text| text)));
@@ -1486,10 +1487,36 @@ mod tests {
         assert_eq!(cross(&mut app), Role::Text.color());
         app.kept.focus_on(Some(field));
         assert_eq!(app.key(Key::Char('s')), Some("Peass".into()));
+        app.key(Key::Left);
         assert_eq!(app.select(Some(clear)), Some(String::new()));
-        assert!(app.kept.focus() == Some(clear) && !app.kept.typing());
+        assert!(app.kept.focus() == Some(field) && app.kept.typing());
         assert_eq!(cross(&mut app), Role::Faint.color());
         assert_eq!(app.select(Some(clear)), None);
+        assert_eq!(app.key(Key::Undo), Some("Peass".into()));
+        assert_eq!(app.key(Key::Char('!')), Some("Peas!s".into()));
+        app.key(Key::Escape);
+        assert_eq!(app.select(Some(clear)), Some(String::new()));
+        assert!(app.kept.focus() == Some(clear) && !app.kept.typing());
+        assert_eq!(app.select(Some(field)), None);
+        assert_eq!(app.key(Key::Undo), Some("Peas!s".into()));
+    }
+
+    /// Undo brings what was cleared back in no other field, which may be as empty.
+    #[test]
+    fn what_was_cleared_is_back_in_its_field_only() {
+        for typing in [false, true] {
+            let search = |text| view::search(text, |_| ());
+            let (layout, mut kept, view) = shown(view::column().child(search("Peas")).child(search("")));
+            let of = |part| view.targets().iter().map(|(on, _)| *on).filter(|on| on.part == part).collect::<Vec<_>>();
+            let (fields, clears) = (of(Part::Whole), of(Part::Clear));
+            if typing {
+                layout.select(&view, &mut kept, Some(fields[0]));
+            }
+            layout.select(&view, &mut kept, Some(clears[0]));
+            assert!(kept.text(fields[0].node, "Peas").is_empty());
+            layout.select(&view, &mut kept, Some(fields[1]));
+            assert!(!layout.undoes(&view, &kept), "{typing}");
+        }
     }
 
     /// Tab goes to the field, and the app's word that it has the focus too; one that is disabled has no

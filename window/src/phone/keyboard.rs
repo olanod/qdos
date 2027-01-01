@@ -211,9 +211,16 @@ impl Keys {
                 lock(&TOLD).extend(its.as_ref().map(|its| (its.there.nth, Told::Pastes(pastes))));
                 Ok(())
             }),
-            Some(Asks::Does(clip)) => does(phone, wake, move |env, _, its| {
-                let Some(Its { edit, .. }) = its else { return Ok(()) };
+            Some(Asks::Does(clip)) => does(phone, wake, move |env, activity, its| {
+                // What came before it goes first.
+                look(env, activity, its)?;
+                let Some(Its { edit, there, .. }) = its else { return Ok(()) };
                 let clip = match clip {
+                    // The shell knows what there was.
+                    Clip::Undo => {
+                        lock(&TOLD).push((there.nth, Told::Typed(Typed::Key { key: Key::Undo, repeat: false })));
+                        return Ok(());
+                    }
                     Clip::Cut => CUT,
                     Clip::Copy => COPY,
                     Clip::Paste => PASTE,
@@ -241,13 +248,15 @@ impl Keys {
 
     /// Has the phone's field do what it does by itself for a letter with Ctrl, as copy, paste and undo; for ← and →
     /// with Shift, which select; and for those, Backspace and Delete with Ctrl, by words: whether `key` is one, with
-    /// these `held`. It copies no password.
+    /// these `held`. It copies no password. Undo is left to the shell where only that knows what there was, as in a
+    /// search that was cleared.
     pub fn edits(&self, key: &Event, held: ModifiersState, desktop: &ActiveEventLoop, wake: &Wake) -> bool {
         let (ctrl, shift) = (held.control_key(), held.shift_key());
         let code = match &key.logical_key {
             Pressed::Character(c) if ctrl => match c.to_ascii_lowercase().as_bytes() {
                 // Once a press, as `Key::repeated` has it.
                 b"c" | b"v" | b"x" if key.repeat => return self.keyboard.holds().is_some(),
+                b"z" if !shift && self.keyboard.undoes() => return false,
                 &[letter @ b'a'..=b'z'] => A + i32::from(letter - b'a'),
                 _ => return false,
             },
