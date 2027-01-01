@@ -4208,7 +4208,8 @@ fn has_radio(views: &Views, connected: bool) {
     }
 }
 
-/// The same, with a radio, the glasses' sound card and one that can't be set, or all muted and a third there.
+/// The same, with a radio, a battery, the glasses' sound card and one that can't be set, or all muted and a third
+/// there.
 pub(crate) fn sound_menu(open: bool, muted: bool, keys: &[Key]) -> Shown {
     use sound::Event::{Muted, Output};
     let (mut two, _) = with_menu();
@@ -4224,6 +4225,7 @@ pub(crate) fn sound_menu(open: bool, muted: bool, keys: &[Key]) -> Shown {
     for event in cards.into_iter().skip(usize::from(!muted)).chain([Muted(muted)]) {
         two.views.hears(Some(Event::Sound(event)));
     }
+    two.views.hears(Some(qdos::battery::Event::Left { percent: 40, low: false }.into()));
     menu_of(&mut two, open, Some(true), keys, wifi::Failure::NoRadio)
 }
 
@@ -4238,12 +4240,11 @@ pub(crate) fn low_menu(is_empty: bool) -> Shown {
 }
 
 /// Does the system's part for the menu's Wi-Fi: some networks are heard, and none can be joined
-/// anew, for the reason `why`. What was asked for.
+/// anew, for the reason `why`; nor does it sleep. What was asked for of the Wi-Fi.
 fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
     use wifi::Security::{Open, Wpa2, Wpa3};
     let mut asked = Vec::new();
     let ids = |request| {
-        let Request::Wifi(request) = request else { panic!("{request:?}") };
         asked.push(request);
         Ok::<_, ()>(asked.len() as u32)
     };
@@ -4266,13 +4267,15 @@ fn replies(views: &mut Views, why: wifi::Failure) -> Vec<wifi::Request> {
         views.replied(
             id,
             match request {
-                wifi::Request::List => Reply::Networks(heard.to_vec()),
-                wifi::Request::Join { .. } => Reply::Wifi(why),
+                Request::Wifi(wifi::Request::List) => Reply::Networks(heard.to_vec()),
+                Request::Wifi(wifi::Request::Join { .. }) => Reply::Wifi(why),
+                Request::Power(_) => Reply::Refused,
                 _ => Reply::Ok,
             },
         );
     }
-    asked
+    let wifi = |request| if let Request::Wifi(request) = request { Some(request) } else { None };
+    asked.into_iter().filter_map(wifi).collect()
 }
 
 /// A network is picked and joined by the keys alone, its password typed where the focus is, and each reply goes to
@@ -4330,6 +4333,7 @@ fn a_card_gets_louder_with_each_press() {
     two.views.hears(output(45));
     two.views.typed(0, Typed::Menu);
     shows_menu(&mut two, true);
+    settle(&mut two, wifi::Failure::NoRadio);
     two.keys(0, &[Key::Tab, Key::Tab, Key::Right]);
     for percent in [50, 55, 60] {
         two.keys(0, &[Key::Enter]);
@@ -4359,6 +4363,7 @@ fn a_password_that_shows_is_not_spoken() {
         has_radio(&two.views, false);
         two.views.typed(0, Typed::Menu);
         shows_menu(&mut two, true);
+        settle(&mut two, wifi::Failure::NotHeard);
         for keys in [&[Key::Tab, Key::Enter][..], &[Key::Tab, Key::Tab, Key::Enter], &[Key::Tab, Key::Enter]] {
             two.keys(0, keys);
             settle(&mut two, wifi::Failure::NotHeard);
@@ -5476,6 +5481,22 @@ fn a_field_is_forgotten_as_somebody_else_may_see_the_next_picture() {
         two.views.select(0, two.field, None);
         assert!(matches!(ear.asked(), Ok(ToVoice::Listen { .. })));
     }
+}
+
+/// So it is as the device goes to sleep, while the picture still shows: the microphone closes, and not only once the
+/// picture is gone, and doesn't open again with the next.
+#[test]
+fn a_field_is_forgotten_as_the_device_goes_to_sleep() {
+    let (mut two, mut ear) = heard_so_far("Water the");
+    two.views.forget();
+    assert!(matches!(ear.asked(), Ok(ToVoice::Finish { .. })));
+    two.views.marker_seen(false);
+    ear.hears(Heard::Ended(Ok(())));
+    two.until(|two, _| !two.views.views[0].as_ref().unwrap().shared.may_hold());
+    two.views.marker_seen(true);
+    two.keys(1, &typing("ok"));
+    two.gets(1, "ok", 0);
+    assert!(ear.is_asked_nothing());
 }
 
 /// If the process that hears ends as the user speaks, what was heard stays, once. Until it is

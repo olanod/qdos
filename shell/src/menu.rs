@@ -1,7 +1,7 @@
 //! The shell's own menu for what is the system's, whatever app is open: a sign, unless the app ahead has a place for
 //! the menu, and under it, once open, the Wi-Fi networks, how loud it is, whether the microphone may listen, how the
-//! battery is, and restart and switch off. It is an app of the shell's, on a thread, and its view one as any, beside
-//! the panel ahead ([`views`](crate::views)).
+//! battery is, and sleep, restart and switch off. It is an app of the shell's, on a thread, and its view one as any,
+//! beside the panel ahead ([`views`](crate::views)).
 //!
 //! What it asks of the system goes by the shell, which has the grants.
 
@@ -47,13 +47,14 @@ type Built = std::result::Result<Node<Message>, BuildError>;
 /// How wide what is on a page is, in `ch`: as a slider is.
 const WIDE: f64 = 33.5;
 /// The room that a page has inside of an app's main menu: how wide at least, in `ch`, and how high, in lines.
-pub(crate) const INSIDE: [f32; 2] = [24.5, 19.5];
+pub(crate) const INSIDE: [f32; 2] = [24.5, 22.5];
 /// The sign while it is open.
 const CLOSES: &str = "closes";
 
 const REFUSED: &str = "The system refused that.";
 /// How soon after the first press the second does nothing, as it may be of the same, on the page that came by the
-/// first too; and how long after it, in ms, it is a first one again.
+/// first too; and how long after it, in ms, it is a first one again. As long is a sleep under way, for all the user
+/// sees, if none came.
 pub(crate) const TWICE: Duration = Duration::from_millis(500);
 const FORGETS: u32 = 5000;
 /// How long there is a radio and no connection until that needs notice, in ms: it takes a while to come, and is back
@@ -65,9 +66,7 @@ pub(crate) struct Menu {
     open: AtomicBool,
     /// Whether it was closed, though it may be open again, which its thread has yet to see.
     closed: AtomicBool,
-    /// Whether it opened over a place in an app's main menu, where the user pressed.
-    over_place: AtomicBool,
-    /// Whether it is inside of that main menu, which has the ground, the edge and the sign then.
+    /// Whether it is inside of an app's main menu, which has the ground, the edge and the sign then.
     inside: AtomicBool,
     /// Whether it is to show alone, as a password is typed there: so an app's page that looks the same can be told
     /// from it.
@@ -97,9 +96,9 @@ impl Menu {
     pub(crate) fn begin(voice: Voice) -> Result<(Arc<Menu>, Receiver<Request>, OwnedFd)> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let ((says, said), (asks, asked)) = (channel(), channel());
-        let [open, closed, over_place, inside, alone, is_empty] = [false; 6].map(AtomicBool::new);
+        let [open, closed, inside, alone, is_empty] = [false; 5].map(AtomicBool::new);
         let system = Mutex::default();
-        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
+        let menu = Arc::new(Menu { open, closed, inside, alone, is_empty, system, says, wake });
         let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (same, power) = (menu.clone(), Asks::Nothing);
@@ -157,9 +156,8 @@ impl Menu {
         *self.system.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens it, over a place in an app's main menu or not, and `inside` of that or not.
-    pub(crate) fn opens_over(&self, place: bool, inside: bool) {
-        self.over_place.store(place, Ordering::Relaxed);
+    /// Opens it, `inside` of an app's main menu or not.
+    pub(crate) fn opens_inside(&self, inside: bool) {
         self.inside.store(inside, Ordering::Relaxed);
         self.opens(true);
     }
@@ -190,7 +188,7 @@ struct Page {
     voice: Voice,
     asks: Sender<Request>,
     /// Whether it shows open, and inside of an app's main menu; and since when the page is there that shows, and all on
-    /// it stands where it does, if something else was there to press before.
+    /// it stands where it does.
     open: bool,
     inside: bool,
     turned: Option<Instant>,
@@ -226,17 +224,18 @@ impl Off {
     }
 }
 
-/// What moves something on a page as it changes: whether there is a radio, the network that it is in, the sound's cards
-/// in their order, and whether there is a microphone, and a battery.
-type Stands = (bool, Option<Name>, Option<Vec<(u32, bool)>>, bool, bool);
+/// What moves something on a page as it changes: whether there is a connection, if there is a radio, the network that
+/// it is in, the sound's cards in their order, and whether there is a microphone, and a battery.
+type Stands = (Option<bool>, Option<Name>, Option<Vec<(u32, bool)>>, bool, bool);
 
-/// How far the user is with a restart, or switching off.
+/// How far the user is with a sleep, a restart, or switching off.
 enum Asks {
     Nothing,
     /// They pressed it then, and are to press again.
     Once(Power, Instant),
-    Twice(Power),
-    Refused,
+    /// The system was asked.
+    Asked(Power),
+    Refused(Power),
 }
 
 #[derive(Clone)]
@@ -286,8 +285,8 @@ impl Page {
     }
 
     fn stands(&self) -> Stands {
-        let has_radio = self.wifi.is_connected().is_some();
-        (has_radio, self.wifi.joined().cloned(), self.sound.order(), self.listens().is_some(), self.battery.is_some())
+        let (wifi, listens) = (&self.wifi, self.listens().is_some());
+        (wifi.is_connected(), wifi.joined().cloned(), self.sound.order(), listens, self.battery.is_some())
     }
 
     fn is_low(&self) -> bool {
@@ -371,7 +370,7 @@ impl Page {
         let button = |power, icon, [asks, again, does]: [&'static str; 3]| {
             let (says, variant) = match self.power {
                 Asks::Once(pressed, _) if pressed == power => (again, ButtonVariant::Danger),
-                Asks::Twice(pressed) if pressed == power => (does, ButtonVariant::Secondary),
+                Asks::Asked(pressed) if pressed == power => (does, ButtonVariant::Secondary),
                 _ => (asks, ButtonVariant::Secondary),
             };
             let button = view::button(says, Message::Press(power)).variant(variant);
@@ -383,9 +382,19 @@ impl Page {
         };
         let restart = button(Power::Reboot, Icon::Refresh, ["Restart", "Press again to restart", "Restarting"]);
         let off = button(Power::Shutdown, Icon::Power, ["Switch off", "Press again to switch off", "Stopping"]);
+        let is_asked = matches!(self.power, Asks::Asked(Power::Sleep));
+        let sleep = view::button(if is_asked { "Sleeping" } else { "Sleep" }, Message::Press(Power::Sleep));
+        let sleep = if self.inside { sleep } else { sleep.icon(Icon::Moon) }.build().width_units(0.0).grow(1.0);
+        let wakes = match self.power {
+            Asks::Refused(Power::Sleep) => view::text("It can't sleep now"),
+            _ => muted("Replug glasses to wake"),
+        };
+        // In a row of its own: it takes one press, and the others' second one mustn't come on it as they are forgotten.
+        let sleep = view::row().gap(1.0).align(CrossAlign::Center).child(sleep).child(wakes.width_units(4.0).grow(1.0));
         let power = restart.into_iter().chain(off).fold(view::row().gap(1.0), NodeBuilder::child);
-        let parts = parts.child(power);
-        Ok(if matches!(self.power, Asks::Refused) { parts.text(REFUSED) } else { parts }.build())
+        let parts = parts.child(sleep).child(power);
+        let is_refused = matches!(self.power, Asks::Refused(Power::Reboot | Power::Shutdown));
+        Ok(if is_refused { parts.text(REFUSED) } else { parts }.build())
     }
 
     fn page(&self) -> Built {
@@ -402,7 +411,8 @@ impl Page {
             }
             true => page.child(view::scroll().child(shows)),
             false => {
-                let shows = view::card().body(shows.width_units(WIDE));
+                // With two sound cards that say a lot it is higher than the panel.
+                let shows = view::card().body(view::scroll().child(shows).build().width_units(WIDE));
                 page.align(CrossAlign::Start).child(self.sign()?).child(shows)
             }
         }
@@ -417,14 +427,31 @@ impl Page {
             Message::Listens(listens) => self.voice.mute(!listens),
             Message::Press(power) => match self.power {
                 Asks::Once(pressed, at) if pressed == power => {
-                    if at.elapsed() >= TWICE && self.asks.send(Request::Power(power)).is_ok() {
-                        self.power = Asks::Twice(power);
+                    if at.elapsed() >= TWICE {
+                        self.asks_for(power);
                     }
                 }
-                Asks::Twice(_) => {}
+                Asks::Asked(_) => {}
+                // Nothing is lost by it.
+                _ if power == Power::Sleep => self.asks_for(power),
                 _ => self.power = Asks::Once(power, Instant::now()),
             },
             _ => self.power = Asks::Nothing,
+        }
+    }
+
+    /// What of the power is forgotten after a while: a first press alone, and a sleep, as the system says only that it
+    /// begins, not if it then fails.
+    fn forgets(&self) -> Option<Power> {
+        match self.power {
+            Asks::Once(power, _) | Asks::Asked(power @ Power::Sleep) => Some(power),
+            _ => None,
+        }
+    }
+
+    fn asks_for(&mut self, power: Power) {
+        if self.asks.send(Request::Power(power)).is_ok() {
+            self.power = Asks::Asked(power);
         }
     }
 
@@ -432,7 +459,7 @@ impl Page {
     fn told(&mut self, said: Told) -> bool {
         match said {
             Told::Reply(Request::Wifi(asked), reply) => return self.wifi.told(asked, reply),
-            Told::Reply(Request::Power(_), Reply::Refused) => self.power = Asks::Refused,
+            Told::Reply(Request::Power(power), Reply::Refused) => self.power = Asks::Refused(power),
             Told::Event(event @ (Event::Network(_) | Event::Wifi(_))) => self.wifi.hears(event),
             Told::Event(Event::Sound(event)) => self.sound.hears(event),
             Told::Event(Event::Battery(event)) => self.battery = Some(event).filter(|e| *e != battery::Event::Gone),
@@ -461,7 +488,6 @@ impl App for Page {
             (self.open, self.power) = (false, Asks::Nothing);
             self.wifi.closes();
         }
-        let had_others = self.open || self.menu.over_place.load(Ordering::Relaxed);
         let [just_turned, just_came] =
             [self.turned, self.came].map(|since| since.is_some_and(|at| at.elapsed() < TWICE));
         let turns = match message {
@@ -481,6 +507,7 @@ impl App for Page {
             }
             // What was pressed twice was not chosen on the page that came by the first. To mute is never wrong.
             Message::Sound(_) | Message::Listens(_) if just_came && !message.mutes() => false,
+            Message::Press(Power::Sleep) if just_came => false,
             Message::Wifi(message) if message.is_press() && just_came => false,
             Message::Wifi(wifi::Message::Enter) if just_turned => false,
             Message::Wifi(message) => self.wifi.update(message),
@@ -493,10 +520,10 @@ impl App for Page {
                 false
             }
         };
-        // As something moves, something else can come under what the user looks at.
+        // As something moves, or the menu opens over a panel, something else can come under what the user looks at.
         let stands = self.stands();
         if turns || stands != self.stood {
-            self.came = had_others.then(Instant::now);
+            self.came = Some(Instant::now());
         }
         if turns {
             self.turned = self.came;
@@ -516,10 +543,10 @@ impl App for Page {
         let looks = Subscriptions::new().with(woken(|| Message::Look));
         let is_off = !self.off.lost && self.wifi.is_connected() == Some(false);
         let looks = if is_off { looks.timer("lost", LOST, |_| Message::Lost) } else { looks };
-        match self.power {
+        match self.forgets() {
             // By a key of its own, for the time to begin anew with the other.
-            Asks::Once(power, _) => looks.timer(format!("{power:?}"), FORGETS, |_| Message::Forget),
-            _ => looks,
+            Some(power) => looks.timer(format!("{power:?}"), FORGETS, |_| Message::Forget),
+            None => looks,
         }
     }
 }
@@ -541,9 +568,9 @@ mod tests {
     pub(super) fn page(voice: Voice) -> (Page, Receiver<Request>) {
         let (asks, asked) = channel();
         let (wake, (says, said)) = (eventfd(0, EventfdFlags::NONBLOCK).unwrap(), channel());
-        let [closed, over_place, inside, alone, is_empty] = [false; 5].map(AtomicBool::new);
+        let [closed, inside, alone, is_empty] = [false; 4].map(AtomicBool::new);
         let (open, system) = (AtomicBool::new(true), Mutex::default());
-        let menu = Arc::new(Menu { open, closed, over_place, inside, alone, is_empty, system, says, wake });
+        let menu = Arc::new(Menu { open, closed, inside, alone, is_empty, system, says, wake });
         let (wifi, sound) = (Wifi::new(asks.clone()), Sound::new(asks.clone()));
         let (stood, battery, power, off) = (Stands::default(), None, Asks::Nothing, Off::default());
         let (open, inside, turned, came) = (true, false, None, None);
@@ -708,6 +735,75 @@ mod tests {
         }
     }
 
+    /// A sleep takes one press, but not one that was for what stood there before; and no other until it is forgotten,
+    /// as nobody says that it failed, or refused, which shows in place of how it wakes.
+    #[test]
+    fn a_sleep_takes_one_press() {
+        let (mut page, asked) = page(Voice::default());
+        let says = |page: &Page, what| {
+            let parts = View::new(page.parts().unwrap()).into_protocol();
+            format!("{parts:?}").contains::<&str>(what)
+        };
+        let [wakes, refused] = ["Replug glasses to wake", "It can't sleep now"];
+        let press = || Message::Press(Power::Sleep);
+        page.came = Some(Instant::now());
+        told(&mut page, press());
+        assert!(asked.try_recv().is_err() && says(&page, wakes));
+        for again in [Some(Message::Forget), Some(Message::Opens(false)), None] {
+            page.came = None;
+            told(&mut page, press());
+            page.menu.says(Told::Reply(Request::Power(Power::Sleep), Reply::Ok));
+            told(&mut page, Message::Look);
+            told(&mut page, press());
+            told(&mut page, Message::Press(Power::Shutdown));
+            assert!(says(&page, "Sleeping") && says(&page, wakes));
+            assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(Power::Sleep)]);
+            assert_eq!(page.forgets(), Some(Power::Sleep));
+            match again {
+                Some(message) => told(&mut page, message),
+                None => page.menu.says(Told::Reply(Request::Power(Power::Sleep), Reply::Refused)),
+            }
+            page.menu.opens(true);
+            told(&mut page, Message::Look);
+            assert!(!says(&page, "Sleeping"));
+        }
+        assert!(says(&page, refused) && !says(&page, wakes));
+        told(&mut page, press());
+        assert_eq!(asked.try_iter().count(), 1);
+        assert!(says(&page, wakes) && !says(&page, refused));
+    }
+
+    /// Nor does a press right after the menu opened, which was for the panel, or after the network's row changed, which
+    /// is higher without a connection though the network is the same.
+    #[test]
+    fn a_press_as_something_moves_is_not_for_sleep() {
+        let (mut page, asked) = page(Voice::default());
+        let interface = || "wlan0".to_string();
+        let (mac, link_state) = ("02:00:00:00:00:01".into(), LinkState::Up);
+        let radio =
+            InterfaceInfo { name: interface(), mac, kind: InterfaceKind::Wifi, link_state, index: 2, mtu: 1500 };
+        page.menu.opens(false);
+        told(&mut page, Message::Look);
+        page.came = None;
+        for moves in [
+            None,
+            Some(network::Event::InterfaceUp(radio)),
+            Some(network::Event::Connected { interface: interface() }),
+            Some(network::Event::Disconnected { interface: interface() }),
+        ] {
+            match moves {
+                Some(event) => page.menu.says(Told::Event(event.into())),
+                None => page.menu.opens(true),
+            }
+            told(&mut page, Message::Look);
+            told(&mut page, Message::Press(Power::Sleep));
+            assert!(asked.try_recv().is_err());
+            assert!(page.came.take().is_some());
+        }
+        told(&mut page, Message::Press(Power::Sleep));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Request::Power(Power::Sleep)]);
+    }
+
     /// The battery's row is there as long as one tells, and says no number on the charger. The sign has no words for
     /// it, only a picture as it is low, and a warning's beside that once it is nearly empty.
     #[test]
@@ -765,7 +861,7 @@ mod tests {
             let _ear = hears.then(|| Ear::new(&voice, || ()));
             let (mut page, _asked) = page(voice.clone());
             page.menu.says(Told::Event(battery::Event::Empty.into()));
-            page.menu.opens_over(inside, inside);
+            page.menu.opens_inside(inside);
             told(&mut page, Message::Look);
             page.came = None;
             for listens in [true, false] {
@@ -773,7 +869,9 @@ mod tests {
                 assert_eq!(page.listens(), hears.then_some(listens));
                 let once = |power| Asks::Once(power, Instant::now());
                 let [restart, off] = [Power::Reboot, Power::Shutdown];
-                for power in [once(restart), once(off), Asks::Twice(restart), Asks::Twice(off), Asks::Refused] {
+                let asked = [Power::Sleep, restart, off].map(Asks::Asked);
+                let refused = [Power::Sleep, off].map(Asks::Refused);
+                for power in [once(restart), once(off)].into_iter().chain(asked).chain(refused) {
                     page.power = power;
                     // And what is on each is one line.
                     let mut rects = shown(&page).into_iter().map(|(_, shown)| shown.unwrap());

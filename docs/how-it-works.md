@@ -173,8 +173,8 @@ The rules are in [views.rs](../shell/src/views.rs) and [keys.rs](../support/pane
 
 What is the system's is in a menu of the shell's own, whatever app is open or fails. Its sign is up
 left, beside the panel ahead, and Meta+S opens it too. There the user joins a Wi-Fi network, sets
-how loud it is, mutes the microphone, sees how the battery is, and restarts the device or switches
-it off, which take a second press.
+how loud it is, mutes the microphone, sees how the battery is, puts the device to sleep, and restarts
+it or switches it off, which take a second press.
 
 An app that may have a world can give the menu a place inside its own main menu. Then the sign isn't
 at its usual place, but it is back if the app ends, doesn't answer for 2 s, or doesn't show the

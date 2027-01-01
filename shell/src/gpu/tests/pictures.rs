@@ -304,8 +304,9 @@ fn the_menu_is_drawn_as_pictures() {
         ("open", true, Some(true), &[]),
         ("open-muted", true, Some(false), &[]),
         ("no-microphone", true, None, &[]),
-        ("restart", true, Some(true), &[Key::Tab, Key::Tab, Key::Enter]),
-        ("off", true, Some(true), &[Key::Tab, Key::Tab, Key::Tab, Key::Enter]),
+        ("sleep", true, Some(true), &[Key::Tab, Key::Tab, Key::Enter]),
+        ("restart", true, Some(true), &[Key::Tab, Key::Tab, Key::Tab, Key::Enter]),
+        ("off", true, Some(true), &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Enter]),
     ] {
         menus.push((name, (menu(open, listens, keys), false)));
     }
