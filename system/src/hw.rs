@@ -130,7 +130,7 @@ pub async fn start(
     // After the drivers: the kernel sets the clock from the board's own as that appears.
     clock::start();
     tokio::spawn(clock::run(bus.clone()));
-    battery::start(bus.clone(), stop);
+    let battery = battery::start(bus.clone(), stop);
     // The image holds no other module, and none may come from anywhere else: no
     // driver to bind to what is plugged in, and no code in the kernel. Until the
     // next boot.
@@ -158,7 +158,7 @@ pub async fn start(
         root: None,
         slot,
         uncommitted,
-        sleeps: sleep::Sleeps::new(bus.clone(), writing.clone(), uncommitted),
+        sleeps: sleep::Sleeps::new(bus.clone(), battery, writing.clone(), uncommitted),
         writing,
         bus,
         trust,

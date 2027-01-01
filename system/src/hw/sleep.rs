@@ -12,7 +12,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use super::{cgroup, port::Port, write_at};
+use super::{battery::Looks, cgroup, port::Port, write_at};
 use crate::{app::Writing, bus::Bus};
 
 const MODE: &str = "/sys/power/mem_sleep";
@@ -25,8 +25,8 @@ const ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 const CLOCK: &str = "/sys/class/rtc/rtc0/since_epoch";
 const DRM: &str = "/sys/class/drm";
 
-/// How long it sleeps at most, to look then whether the plug is as it was: the kernel may miss that one came as it fell
-/// asleep.
+/// How long it sleeps at most, to look then at the battery, and whether the plug is as it was: the kernel may miss that
+/// one came as it fell asleep.
 const LOOK: Duration = Duration::from_secs(15 * 60);
 /// How long the glasses keep their 5 V once the apps are told, for the sound that says so.
 const SIGN: Duration = Duration::from_millis(1500);
@@ -44,6 +44,7 @@ const PLUG: Duration = Duration::from_secs(10);
 
 pub struct Sleeps {
     bus: Bus,
+    battery: Option<Looks>,
     writing: Writing,
     /// Held until this boot committed its slot, if it is to.
     trial: Option<OwnedRwLockReadGuard<()>>,
@@ -53,9 +54,9 @@ pub struct Sleeps {
 
 impl Sleeps {
     /// In a boot that is `uncommitted`, none begins until it has [`committed`](Self::committed).
-    pub fn new(bus: Bus, writing: Writing, uncommitted: bool) -> Self {
+    pub fn new(bus: Bus, battery: Option<Looks>, writing: Writing, uncommitted: bool) -> Self {
         let trial = writing.clone().try_read_owned().ok().filter(|_| uncommitted);
-        Self { bus, writing, trial, task: JoinSet::new() }
+        Self { bus, battery, writing, trial, task: JoinSet::new() }
     }
 
     pub fn committed(&mut self) {
@@ -64,7 +65,7 @@ impl Sleeps {
 
     /// Begins one, if it can, and answers whether it does.
     pub fn ask(&mut self, answer: oneshot::Sender<Reply>) {
-        match self.may().and_then(|writing| Ok((writing, Kernel::find()?))) {
+        match self.may().and_then(|writing| Ok((writing, Kernel::find(self.battery.clone())?))) {
             // Dropped, the answer is `Refused`.
             Err(e) => info!("No sleep now: {e}"),
             Ok((writing, board)) => {
@@ -107,9 +108,11 @@ trait Board {
     fn is_plugged(&self) -> io::Result<bool>;
     /// Sleeps for `LOOK` at most, and says whether it was that long.
     fn sleep(&self) -> io::Result<bool>;
+    async fn is_empty(&self) -> bool;
 }
 
-/// Puts the board to sleep, again and again until glasses are plugged in. As it returns, all is as before.
+/// Puts the board to sleep, again and again until glasses are plugged in, or the battery is empty and the device is
+/// about to be switched off. As it returns, all is as before.
 async fn until_plugged(board: &impl Board, bus: &Bus) -> io::Result<()> {
     bus.lock().publish(Event::Sleeping);
     sleep(SIGN).await;
@@ -145,6 +148,9 @@ async fn until_plugged(board: &impl Board, bus: &Bus) -> io::Result<()> {
             Ok(to_its_end) => (slept, moved) = (true, !to_its_end),
             Err(e) if !slept && tries.next().is_none() => return Err(e),
             Err(e) => info!("Not asleep yet: {e}"),
+        }
+        if slept && !moved && board.is_empty().await {
+            return Ok(());
         }
         moved = moved || changes(board, was_plugged).await;
     }
@@ -223,22 +229,25 @@ async fn in_time(most: Duration, is: impl Fn() -> io::Result<bool>, why: &str) -
 }
 
 /// The board, by the kernel's files.
-struct Kernel(Port);
+struct Kernel {
+    port: Port,
+    battery: Option<Looks>,
+}
 
 impl Kernel {
     /// Fails if it can't sleep, or nothing would wake it.
-    fn find() -> io::Result<Self> {
+    fn find(battery: Option<Looks>) -> io::Result<Self> {
         if !read(MODE)?.contains("deep") {
             return Err(io::Error::other("this kernel has no deep sleep"));
         }
         read(ALARM)?;
-        Port::find().map(Self)
+        Ok(Self { port: Port::find()?, battery })
     }
 }
 
 impl Board for Kernel {
     fn cut(&self, on: bool) -> io::Result<()> {
-        self.0.feed(!on)
+        self.port.feed(!on)
     }
 
     fn freeze(&self, on: bool) -> io::Result<()> {
@@ -247,7 +256,7 @@ impl Board for Kernel {
     }
 
     fn is_cut(&self) -> io::Result<bool> {
-        self.0.is_sink()
+        self.port.is_sink()
     }
 
     /// No connector is in use.
@@ -260,15 +269,15 @@ impl Board for Kernel {
     }
 
     fn notice(&self) -> io::Result<()> {
-        self.0.notice()
+        self.port.notice()
     }
 
     fn notices(&self) -> io::Result<bool> {
-        self.0.notices()
+        self.port.notices()
     }
 
     fn is_plugged(&self) -> io::Result<bool> {
-        self.0.is_plugged()
+        self.port.is_plugged()
     }
 
     fn sleep(&self) -> io::Result<bool> {
@@ -290,6 +299,13 @@ impl Board for Kernel {
         info!("Woken after {slept} s");
         // The clock tells whole seconds.
         Ok(slept + 1 >= LOOK.as_secs())
+    }
+
+    async fn is_empty(&self) -> bool {
+        match &self.battery {
+            Some(battery) => battery.is_empty().await,
+            None => false,
+        }
     }
 }
 
@@ -348,6 +364,8 @@ mod tests {
         wakes: RefCell<Vec<Wake>>,
         plugged: Cell<bool>,
         comes: Cell<Option<Instant>>,
+        /// How many looks at the battery find some left.
+        looks: Cell<usize>,
         role: Cell<Role>,
         done: RefCell<Vec<&'static str>>,
         bus: Bus,
@@ -363,6 +381,7 @@ mod tests {
                 wakes: RefCell::new(wakes),
                 plugged: Cell::new(true),
                 comes: Cell::default(),
+                looks: Cell::new(usize::MAX),
                 role: Cell::new(Role::Feeds),
                 done: RefCell::default(),
                 bus: Bus::new(4),
@@ -439,6 +458,12 @@ mod tests {
             self.comes.set(wake.comes.map(|ms| Instant::now() + Duration::from_millis(ms)));
             Ok(wake.alarm)
         }
+
+        async fn is_empty(&self) -> bool {
+            let left = self.looks.get();
+            self.looks.set(left.saturating_sub(1));
+            left == 0
+        }
     }
 
     const DOWN: [&str; 4] = ["cut", "notice", "freeze", "sleep"];
@@ -490,6 +515,14 @@ mod tests {
         let (done, slept) = slept(&Fake::new([RANG, RANG, Wake { plugged: false, ..RANG }, RANG])).await;
         slept.unwrap();
         assert_eq!(done, [&["sleep", "sleep"], &AGAIN[..], &["feed"], &UP].concat());
+    }
+
+    /// The board stays awake then to be switched off.
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_battery_ends_the_sleep() {
+        let (done, slept) = slept(&Fake { looks: Cell::new(2), ..Fake::new([RANG, RANG, RANG]) }).await;
+        slept.unwrap();
+        assert_eq!(done, [&["sleep", "sleep"], &UP[..]].concat());
     }
 
     /// Each step that fails, or never comes true, undoes itself and those before it, the last first.
@@ -561,13 +594,13 @@ mod tests {
     #[test]
     fn none_begins_on_trial_or_while_something_is_written() {
         let writing = Writing::default();
-        let mut sleeps = Sleeps::new(Bus::new(4), writing.clone(), true);
+        let mut sleeps = Sleeps::new(Bus::new(4), None, writing.clone(), true);
         assert!(sleeps.may().is_err());
         sleeps.committed();
         assert!(sleeps.may().is_ok());
         let writes = writing.try_read().unwrap();
         assert!(sleeps.may().is_err());
         drop(writes);
-        assert!(Sleeps::new(Bus::new(4), writing, false).may().is_ok());
+        assert!(Sleeps::new(Bus::new(4), None, writing, false).may().is_ok());
     }
 }
