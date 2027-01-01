@@ -1115,7 +1115,14 @@ mod tests {
         let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
         let append = |_: &str, part: &fs::File, have, size| append(&agent, &address, part, have, size);
         let said = RefCell::new(Vec::new());
-        let say = |line: String| said.borrow_mut().push(line.split_once("/hello: ").unwrap().1.to_owned());
+        // Not that it waited: the `fsck.fat` that another test starts has this process's files for a moment, and so may
+        // still hold the lock of the download before.
+        let say = |line: String| {
+            let (_, line) = line.split_once("/hello: ").unwrap();
+            if !line.starts_with("another qdboot") {
+                said.borrow_mut().push(line.to_owned());
+            }
+        };
         let mirror = Mirror { cache: cache.into(), keys: KEYS, get: &|_, _| unreachable!(), append: &append, say: &say };
         let url = Url::try_from(format!("{PINNED}hello")).unwrap();
         let pin = Sha256::try_from(sha256_hex(b"hello")).unwrap();
