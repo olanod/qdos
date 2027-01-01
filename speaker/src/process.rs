@@ -277,7 +277,7 @@ impl Process {
             Ok(false) => Ok(()),
             Ok(true) => self.end(Said::Spoken),
             Err(error) => {
-                eprintln!("a text is not said: {error}");
+                eprintln!("a sound is not played: {error}");
                 self.end(if begun { Said::Cut } else { Said::Refused })
             }
         }
@@ -366,7 +366,8 @@ impl Speech {
     /// Plays on, without a wait but for the speakers to open: whether all is played. Fails if the text can't
     /// be said, or its sound not be played.
     fn go_on(&mut self, open: impl Fn() -> io::Result<Box<dyn Speakers>>) -> io::Result<bool> {
-        if self.plays() && self.since.elapsed() >= LATE {
+        let is_late = self.since.elapsed() >= LATE;
+        if is_late && self.plays() && self.speakers.is_some() {
             return Err(io::Error::new(ErrorKind::TimedOut, "the speakers take no more"));
         }
         loop {
@@ -375,7 +376,7 @@ impl Speech {
                     Some(speakers) => speakers,
                     none => {
                         let opened = match open() {
-                            Err(_) if self.waits => return Ok(false),
+                            Err(_) if self.waits && !is_late => return Ok(false),
                             opened => opened?,
                         };
                         let speakers = none.insert(opened);
@@ -772,6 +773,23 @@ mod tests {
         assert_eq!(test.said(), (1, Said::Begun));
         test.process.speech.as_mut().unwrap().since = Instant::now().checked_sub(LATE).unwrap();
         assert_eq!(test.said(), (1, Said::Cut));
+    }
+
+    #[test]
+    fn that_there_are_no_speakers_is_told_from_some_that_take_no_more() {
+        let none = || first(&[], speakers::open);
+        let why = |speech: &mut Speech| {
+            speech.since = Instant::now().checked_sub(LATE).unwrap();
+            speech.go_on(none).err().unwrap().to_string()
+        };
+        let mut waits = Speech { waits: true, ..Speech::new(1, whole(vec![1])) };
+        assert!(!waits.go_on(none).unwrap());
+        assert_eq!(why(&mut waits), "there are no speakers");
+
+        let (theirs, _speakers) = sockets();
+        let mut takes_none = Speech::new(1, whole(vec![1]));
+        assert!(!takes_none.go_on(|| Stand::open(&theirs)).unwrap());
+        assert_eq!(why(&mut takes_none), "the speakers take no more");
     }
 
     #[test]
