@@ -430,8 +430,8 @@ mod tests {
         }
     }
 
-    /// It is told to be silent, and so many ms later, or before it looked, to be loud. Its own changes, which it
-    /// hears of, are nobody else's.
+    /// It is told to be silent, and so many ms later, or before it looked, to be loud: then it is at once, for the first
+    /// sound to be whole. Its own changes, which it hears of, are nobody else's.
     #[tokio::test(start_paused = true)]
     async fn a_card_that_is_unmuted_as_it_comes_gets_loud() {
         for gap in std::iter::once(None).chain((0..120).map(Some)) {
@@ -450,7 +450,8 @@ mod tests {
                     tell.send_replace(50);
                 }
             };
-            let goes_on = timeout(Duration::from_secs(1), set_again(0, &mut mixer, &mut target, &told));
+            let long = if gap.is_none() { STEP / 2 } else { Duration::from_secs(1) };
+            let goes_on = timeout(long, set_again(0, &mut mixer, &mut target, &told));
             assert!(tokio::join!(goes_on, unmutes).0.is_err(), "it ended");
             assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1], "after {gap:?} ms");
         }
