@@ -12,12 +12,12 @@ use std::{
 };
 
 use pisugar::{Battery, EVERY, State};
-use qdos::{Power, battery::Event};
+use qdos::battery::Event;
 use tokio::sync::mpsc::Sender;
 use tracing::{debug, info, warn};
 
 use super::i2c::{Device, is_compatible};
-use crate::bus::Bus;
+use crate::{bus::Bus, system::Outcome};
 
 /// As the device tree has it, and the kernel after its bus and address: `0-0057`.
 const COMPATIBLE: &str = "pisugar,pisugar3";
@@ -31,11 +31,11 @@ const LOW: Duration = Duration::from_secs(5);
 const GRACE: usize = 6;
 
 /// Looks after the battery on a thread of its own, as a bus that hangs blocks for a second, if the board has a place
-/// for one. Asks for the device to be switched off, by `power`, before the battery is empty.
-pub fn start(bus: Bus, power: Sender<Power>) {
+/// for one. Asks for the device to be switched off, by `stop`, before the battery is empty.
+pub fn start(bus: Bus, stop: Sender<Outcome>) {
     let Some(device) = find(Path::new(DEVICES)) else { return };
     let started = Device::open(&device).and_then(|device| {
-        let run = move || run(&bus, &power, |register| device.read(register), thread::sleep);
+        let run = move || run(&bus, &stop, |register| device.read(register), thread::sleep);
         thread::Builder::new().name("battery".into()).spawn(run)
     });
     if let Err(e) = started {
@@ -50,7 +50,7 @@ fn find(devices: &Path) -> Option<String> {
     is_it.find_map(|device| device.file_name().into_string().ok())
 }
 
-fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sleep: impl Fn(Duration)) {
+fn run(bus: &Bus, stop: &Sender<Outcome>, read: impl Fn(u8) -> io::Result<u8>, sleep: impl Fn(Duration)) {
     let error = Cell::new(None);
     let mut battery = Battery::new(|register| read(register).map_err(|e| error.set(Some(e))).ok());
     let (mut told, mut silent, mut empty) = (None, false, 0);
@@ -69,7 +69,7 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
         if empty > GRACE {
             warn!("The battery is empty: the device is switched off");
             // Full only if a stop was asked for already.
-            let _ = power.try_send(Power::Shutdown);
+            let _ = stop.try_send(Outcome::Stop);
             return;
         }
         // One line for each look that failed, and one for all once there may be none.
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn an_empty_battery_switches_off_unless_it_is_charged() {
         let (bus, now) = (Bus::new(8), Cell::new(Duration::ZERO));
-        let (mut events, (power, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
+        let (mut events, (stop, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
         let read = |register| {
             let (millivolts, control) = match now.get().as_secs() {
                 0..150 => (3600_u16, 1 << 5),
@@ -147,7 +147,7 @@ mod tests {
                 _ => control,
             })
         };
-        run(&bus, &power, read, |time| now.set(now.get() + time));
+        run(&bus, &stop, read, |time| now.set(now.get() + time));
         let told = std::iter::from_fn(|| match events.try_recv().ok()?.1 {
             qdos::Event::Battery(event) => Some(event),
             _ => None,
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(Vec::from_iter(told), [low, Event::Empty, Event::OnCharger, Event::Empty]);
         // It is told after three readings.
         assert_eq!(now.get(), Duration::from_secs(305 + 2 * 15 + 30));
-        assert_eq!(asked.try_recv(), Ok(Power::Shutdown));
+        assert_eq!(asked.try_recv(), Ok(Outcome::Stop));
     }
 
     /// Each is told once, and the state goes with it.

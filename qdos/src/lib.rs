@@ -73,7 +73,7 @@ pub mod system;
 pub mod tokio;
 pub mod wifi;
 
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and its next start is at once, but a second after the last one at the soonest.
@@ -121,6 +121,9 @@ pub enum Request {
 pub enum Power {
     Shutdown,
     Reboot,
+    /// The device sleeps until glasses are plugged in. Refused while something is written that a
+    /// sleep could cut short, such as an update, and on a board that can't.
+    Sleep,
 }
 
 /// What the daemon sends: `Hello`, then the updates.
@@ -286,6 +289,7 @@ mod tests {
                 Request::Sound(sound::Request::Mute(true)),
                 Request::Power(Power::Shutdown),
                 Request::Power(Power::Reboot),
+                Request::Power(Power::Sleep),
                 Request::File(files::Endings::default()),
                 Request::File(longest.try_into().unwrap()),
             ] {

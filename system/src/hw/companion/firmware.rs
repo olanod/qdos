@@ -131,6 +131,11 @@ impl Firmware {
         self.committed
     }
 
+    /// Whether a firmware is handed over whose flash did not end yet.
+    pub fn is_flashing(&self) -> bool {
+        self.run.handed.is_some()
+    }
+
     /// When the MCU's silence is next an event.
     pub fn deadline(&self) -> Option<Instant> {
         self.run.wait.map(|(at, _)| at)
