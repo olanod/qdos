@@ -3435,6 +3435,36 @@ fn a_finger_is_held_on_a_text_alone() {
     assert_eq!((steps.written().caret, steps.written().selected), (4, 4));
 }
 
+/// However soon they press past the edge of a long search, they come to its end, and none of the presses clears it; one
+/// that they make once they saw that does.
+#[test]
+fn only_a_press_of_its_own_clears_a_long_search() {
+    let text = (0..60).map(|n| format!("w{n}")).collect::<Vec<_>>().join(" ");
+    for after in [100, 300] {
+        let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new(text.clone())), field: Field::search });
+        let clears = steps.viewer.stands(steps.target(1).0).unwrap();
+        let clears = Aim::from([0, 1].map(|n| (clears[0][n] + clears[1][n]) / 2.0));
+        let mut now = Instant::now();
+        steps.press(0);
+        steps.keys(&[Key::Home]);
+        for _ in 0..40 {
+            now += Duration::from_millis(after);
+            steps.press_at(clears, now);
+            assert_eq!(steps.written().text, text);
+        }
+        // The keys are as ever meanwhile, and push the end out of sight again.
+        let pad = steps.viewer.pad.as_ref().unwrap();
+        for key in ["q", "w"].map(|key| at(pad, key)) {
+            steps.press_at(key, now);
+        }
+        assert_eq!(steps.written().text.len(), text.len() + 2, "{after}");
+        for (wait, types) in [(DEAF, true), (2 * DEAF, false)] {
+            steps.press_at(clears, now + wait);
+            assert_eq!(steps.viewer.typed_in().is_some(), types, "{after}");
+        }
+    }
+}
+
 /// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
 /// selects a word, nor there; but two on the first word that shows, or on the last, do. Of a text that shows whole,
 /// two beside a word select it.
@@ -5336,6 +5366,19 @@ fn a_press_beside_everything_waits_for_nothing() {
     assert_eq!(spoken.steps.viewer.aimed(gaze_at(below)), Aimed::View(None));
     spoken.steps.select(below);
     assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Next { .. })));
+}
+
+/// Nor does one too many past the edge of a long search, which would be on its ×.
+#[test]
+fn a_press_too_many_waits_for_nothing() {
+    let text = Arc::new(Mutex::new("Peas".into()));
+    let Spoken { steps, .. } = &mut Spoken::so_far(Asked { text, field: Field::search });
+    let (clears, last) = (gaze_at(steps.target(1).1), Instant::now());
+    steps.viewer.past = Some((clears.gaze, last));
+    for (after, waits) in [(DEAF / 2, false), (DEAF, true)] {
+        let press = Input::Select { aim: clears, keymap: None, at: last + after, holds: false };
+        assert_eq!(steps.viewer.is_to_wait(&press), waits);
+    }
 }
 
 /// Only so many keys wait behind it: the others do nothing. Nor do those after them until Escape, unless

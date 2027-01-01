@@ -155,8 +155,7 @@ struct Edge {
     way: Way,
     /// The field.
     target: Target,
-    /// Where a press has the text go on: from the text to half a line outside the field's border, or to what is
-    /// beside the text in the field.
+    /// Where a press has the text go on: from the text to half a line outside the field's border.
     strip: Rect,
     /// Where its sign is on that, which nothing else there is over.
     tab: Rect,
@@ -985,6 +984,7 @@ impl Layout {
             inside: vec![None; self.items.len()],
             peeking: self.peeking(kept),
             early: None,
+            aside: 0..0,
             lines: self.moved_lines(kept),
             in_hand: false,
         };
@@ -1029,6 +1029,9 @@ struct Drawing<'a> {
     peeking: BTreeMap<usize, Target>,
     /// The item whose surface is drawn, and it not yet, by index.
     early: Option<usize>,
+    /// The items beside the text that the user types in, as a × is, while that goes on past them: they aren't drawn, so
+    /// that no press that is to have it go on is on them.
+    aside: Range<usize>,
     /// The splitters whose line has moved, and by how much of their room; and whether what is drawn is of the
     /// one in hand.
     lines: Vec<(NodeId, f32)>,
@@ -1184,7 +1187,8 @@ impl Drawing<'_> {
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
-            if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
+            let is_left_out = item.starved || self.aside.contains(&i);
+            if !is_left_out && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 if layout.is_room(i) {
                     // What is in it is as wide as it is to be at least.
                     let [from, to] = intersect(content, clip);
@@ -1305,18 +1309,17 @@ impl Drawing<'_> {
         let turned = |rect: Rect| if is_across { rect.map(|[x, y]| [y, x]) } else { rect };
         let shows = intersect(shifted(over.rect, around.gone), clip);
         let ([[left, top], [right, bottom]], [[_, from], [_, to]]) = (turned(shows), turned(sight));
-        // What is beside the text in the field, as a × is, stays free.
-        let beside = layout.items.get(at + 1).filter(|_| at + 1 < over.end);
-        let beside = beside.map(|next| turned(shifted(next.rect, within.gone))[0][1]);
+        if is_across && more[1] {
+            self.aside = at + 1..over.end;
+        }
         let line = LINE_HEIGHT * field.size;
         let (out, long) = (EDGE_OUT * line, if is_across { TAB_ACROSS } else { TAB });
-        let last = beside.map_or([bottom, bottom + out], |next| [(to + next) / 2.0, next]);
         let icons = if is_across {
             [Icon::ChevronLeft, Icon::ChevronRight]
         } else {
             [Icon::ChevronUp, Icon::ChevronDown]
         };
-        let ends = [(Way::Up, top, [top - out, from]), (Way::Down, last[0], [to, last[1]])];
+        let ends = [(Way::Up, top, [top - out, from]), (Way::Down, bottom, [to, bottom + out])];
         let (middle, half) = ((left + right) / 2.0, (long * line).min(right - left) / 2.0);
         for (((way, on, [start, end]), icon), _) in ends.into_iter().zip(icons).zip(more).filter(|&(_, more)| more) {
             let tab = turned([[middle - half, on - TAB_OUT * line], [middle + half, on + TAB_OUT * line]]);

@@ -8,10 +8,11 @@
 //! A number has a − and a + at its end, each a press for one less or more, as ↓ and ↑ are while the
 //! user types there. S4 has no word for how far it may go, and any text may still be typed, for the
 //! app to check. A search has a magnifier, and a × that clears it. After a press on one of these the
-//! user doesn't type, as they picked no field.
+//! user doesn't type, as they picked no field. While the text that the user types in goes on past
+//! them they aren't there, so that no press that is to have it go on is on them.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, Dimension, LengthPercentage, LengthPercentageAuto, Style};
+use taffy::{AlignItems, Dimension, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -85,10 +86,6 @@ impl Tree {
         }
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        if !edits.is_empty() {
-            // Room for the sign that the text goes on.
-            style.margin.right = LengthPercentageAuto::length(INSET * ch);
-        }
         self.add(Item::new(Some(node), What::Field(field)), style, inside)?;
         let radius = CONTROL_RADIUS * line;
         edits.iter().try_for_each(|&(part, icon)| {
@@ -843,24 +840,51 @@ mod tests {
         }
     }
 
-    /// What is beside a field that is typed in is still what a press there is on, in it too, as the × of a search is;
-    /// but the sign is the field's, also where it stands over what is beside it.
+    /// While a text goes on to the right, the parts beside it are neither seen nor pressed. They are where they were at
+    /// its end, clear of the text, and once it is shorter, or the user doesn't type. Those of another field stay.
+    #[test]
+    fn the_parts_beside_a_long_text_step_aside() {
+        let digits = "1234567890".repeat(40);
+        for (long, parts) in [(view::search(&digits, |_| ()), 1), (view::field(&digits, |_| ()).number(), 2)] {
+            let page = view::column().child(long.width_units(40.0)).child(view::search("Peas", |_| ()));
+            let (layout, mut kept) = typing(page);
+            let field = kept.focus().unwrap();
+            let shown = |view: &View| -> Vec<Rect> {
+                let parts = view.targets().iter().filter(|(at, _)| at.node == field.node && *at != field);
+                parts.filter_map(|&(_, shown)| shown).collect()
+            };
+            let resting = drawn(&layout, None);
+            let (there, border) = (shown(&resting), rects(&layout)[1]);
+            assert_eq!(there.len(), parts);
+            let icons = |view: &View| {
+                let icons = [Icon::Cross, Icon::Minus, Icon::Plus].map(|icon| icon.uv());
+                level(view).ink.iter().filter(|quad| icons.contains(&quad.uv)).count()
+            };
+            assert_eq!(icons(&resting), parts + 1);
+            let view = typed(&layout, &mut kept, &[Key::End]);
+            assert_eq!((shown(&view), icons(&view), signs(&view).len()), (there.clone(), parts + 1, 1));
+            assert!(view.caret().unwrap()[1][0] < there[0][0][0]);
+            let view = typed(&layout, &mut kept, &[Key::Home]);
+            assert_eq!((shown(&view).len(), icons(&view), signs(&view).len()), (0, 1, 1));
+            for [[left, top], [right, bottom]] in &there {
+                let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+                assert_eq!((view.target(middle), view.edge(middle)), (Some(field), Some(Way::Down)));
+            }
+            let [(_, [sign, _])] = signs(&layout.draw(&mut kept))[..] else { panic!() };
+            assert!(near(sign, border[1][0]), "on the border, as of any field");
+            typed(&layout, &mut kept, &[Key::Tab]);
+            assert!(shown(&layout.draw(&mut kept)) == there && kept.focus() != Some(field));
+            kept.focus_on(Some(field));
+            typed(&layout, &mut kept, &[Key::Select, Key::All, Key::Char('7')]);
+            assert_eq!((shown(&layout.draw(&mut kept)), kept.typing()), (there.clone(), true));
+        }
+    }
+
+    /// What is beside a field that is typed in is still what a press there is on; but the sign is the field's, also
+    /// where it stands over that.
     #[test]
     fn an_edge_leaves_what_is_beside_it() {
         let seeds = "Beans and peas by the wall, and dill beside them. ".repeat(9);
-        let search = view::search(&seeds, |_| ()).width_units(40.0);
-        let (layout, mut kept) = typing(view::column().child(search));
-        typed(&layout, &mut kept, &[Key::Home]);
-        let view = layout.draw(&mut kept);
-        let clear = view.targets().iter().find(|(target, _)| Some(*target) != kept.focus()).unwrap();
-        let [[left, top], [right, bottom]] = clear.1.unwrap();
-        let y = (top + bottom) / 2.0;
-        assert_eq!((view.edge([left + 1.0, y]), view.target([left + 1.0, y])), (None, Some(clear.0)));
-        assert_eq!((view.edge([right + 1.0, y]), view.edge([left - 1.0, y])), (None, Some(Way::Down)));
-        let [(_, [middle, _])] = signs(&view)[..] else { panic!("{:?}", signs(&view)) };
-        let is_clear = |quad: &Quad| quad.rect[1][0] < middle || quad.rect[0][0] > left;
-        assert!(glyphs(&view, Role::Text).iter().all(is_clear) && middle < left);
-
         let page = view::column().gap(0.0).child(field(&seeds).multiline()).child(view::button("Sow", ()));
         let (layout, mut kept) = typing(page);
         let view = typed(&layout, &mut kept, &[Key::Up; 20]);
