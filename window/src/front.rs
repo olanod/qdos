@@ -40,7 +40,7 @@ use winit::event::TouchPhase;
 #[cfg(any(target_os = "android", test))]
 use {
     panels::{Target, Written},
-    qdos_shell::views::Field,
+    qdos_shell::views::{Clip, Field},
     std::task::Poll,
 };
 
@@ -685,6 +685,23 @@ impl Front {
     #[cfg(any(target_os = "android", test))]
     pub fn edit(&mut self, panel: usize, target: Target, written: Option<(String, Written)>) -> bool {
         self.views.edit(panel, target, written)
+    }
+
+    /// Whether the phone is to offer what can be done with what is selected in the field, as [`Views::touched`] says.
+    #[cfg(any(target_os = "android", test))]
+    pub fn touched(&self) -> bool {
+        self.views.touched()
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub fn offer(&mut self, panel: usize, target: Target, pastes: bool) -> bool {
+        self.views.offer(panel, target, pastes)
+    }
+
+    /// What the user pressed of that.
+    #[cfg(any(target_os = "android", test))]
+    pub fn clip(&self) -> Option<Clip> {
+        self.views.clip()
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -1412,6 +1429,23 @@ pub(crate) mod tests {
         assert!(front.back(), "it ends the typing");
         until(&mut front, &woken, |front| written(front, 0) <= clicked);
         assert!(!front.back());
+    }
+
+    /// A finger presses this point of the first panel, or is held there.
+    pub fn touch(front: &mut Front, at: [f32; 2], holds: bool) {
+        let at = seen(&front.look, SIZE, 0, VIEWPORT, at);
+        front.touch(1, TouchPhase::Started, at, 1.0);
+        if holds {
+            front.holds_after = Duration::ZERO;
+            assert!(front.hold());
+        }
+        front.touch(1, TouchPhase::Ended, at, 1.0);
+    }
+
+    /// Where what can be done with a text is, if that shows: it is in front, and lower than the keys.
+    pub fn clips(front: &Front) -> Option<panels::Rect> {
+        let (rect, _) = front.views.shown()[0].as_ref()?.levels.last()?.surfaces[0];
+        Some(rect).filter(|[from, to]| (1.0..100.0).contains(&(to[1] - from[1])))
     }
 
     /// A field alone, that tells what is in it.

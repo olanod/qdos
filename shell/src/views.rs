@@ -54,7 +54,9 @@ use speech::{
     speaker::{self, Sign, Utterance},
 };
 
+pub use crate::clips::Clip;
 use crate::{
+    clips::Clips,
     clock,
     gpu::{Fills, Looked, Picture, Things},
     keymap::Keymap,
@@ -98,6 +100,8 @@ const GAZE_MOVES: f32 = 4.0;
 /// How far to the side of the last press on a pill one is at the same place, in these too; and how far from the
 /// first press on a word the second is, whichever way: about a degree.
 const STAYS_ON: f32 = 60.0;
+/// How high what shows in place of an app's bar is at least, in pixels.
+const BAR: f32 = 90.0;
 /// How long after the keys on the screen closed, by a press or as their field went, a press does
 /// nothing: what was under them is under the gaze then. So it is where a press past the edge of a long search
 /// brought its end: the × is there then.
@@ -170,8 +174,8 @@ enum Aimed {
 /// its app has yet to settle something with the user, and what stands in its world, if it has one,
 /// both as it last said, and where that rests; what it is to be told of how the user pulls at that, if it asks
 /// for it; the field that they type in, and what a keyboard of the system's made of those they typed in since;
-/// whether a select put anything down that the shell was not told of yet; and the CPU time the thread took, in
-/// nanoseconds.
+/// whether a select put anything down that the shell was not told of yet, or a finger was on a text that it is to
+/// offer `clips` for; which of those the user pressed, in order; and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
@@ -189,6 +193,8 @@ struct Shared {
     field: Mutex<Option<Field>>,
     edits: Mutex<VecDeque<Edit>>,
     went_down: AtomicBool,
+    touched: AtomicBool,
+    pressed: Mutex<VecDeque<Clip>>,
     cpu: AtomicU64,
 }
 
@@ -212,6 +218,10 @@ impl Shared {
 
     fn field(&self) -> MutexGuard<'_, Option<Field>> {
         self.field.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pressed(&self) -> MutexGuard<'_, VecDeque<Clip>> {
+        self.pressed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn edits(&self) -> MutexGuard<'_, VecDeque<Edit>> {
@@ -484,6 +494,8 @@ enum Input {
     PressBehind,
     /// The first of the `Shared::edits` is to be made.
     Edit,
+    /// What can be done by this field is to show, if the user types there (`Views::offer`).
+    Offer { target: Target, pastes: bool },
     /// The user types no more in the view, as after a select in another.
     StopTyping,
     /// Whether the view is to say that the keys are for none.
@@ -501,6 +513,15 @@ enum Input {
 }
 
 impl Input {
+    /// Where the user does something by it on the view, if it is that with a finger.
+    fn at(self) -> Option<[f32; 2]> {
+        match self {
+            Input::Select { aim: Aim { gaze, .. }, .. } => Some(gaze),
+            Input::Scroll(gaze, _) | Input::Swipe { gaze, .. } | Input::Swiped { gaze, .. } => Some(gaze),
+            _ => None,
+        }
+    }
+
     /// Whether it is something that the user presses, or its end.
     fn is_press(self) -> bool {
         matches!(self, Input::Key { .. } | Input::Speak { .. } | Input::Select { .. } | Input::StopTyping)
@@ -1248,6 +1269,27 @@ impl Views {
         given
     }
 
+    /// Whether the user selected something in the field that they type in by pressing it, or held a finger in that, or
+    /// copied something, since this was last asked. Who has a clipboard then [`offers`](Views::offer) what can be done
+    /// with that.
+    pub fn touched(&self) -> bool {
+        self.last.as_ref().is_some_and(|last| last.touched.swap(false, Ordering::Relaxed))
+    }
+
+    /// Shows what the user can do by the field `target` on that `panel` in place of its app's bar, as long as anything
+    /// is selected there: cut and copy that, unless it is a password, and paste, if there is anything for that. If
+    /// nothing is, it goes with the next thing that they do. Nothing shows if they type elsewhere by then. False if
+    /// there is no room yet.
+    pub fn offer(&mut self, panel: usize, target: Target, pastes: bool) -> bool {
+        let view = self.views.get(panel).and_then(Option::as_ref);
+        view.is_none_or(|view| view.inputs.give(Input::Offer { target, pastes }))
+    }
+
+    /// The next that they pressed of that, which is done by who offered it.
+    pub fn clip(&self) -> Option<Clip> {
+        self.last.as_ref()?.pressed().pop_front()
+    }
+
     /// Scrolls what is under the `gaze` in the view on the panel `ahead`, if any, `by` so many
     /// pixels, down or, if negative, up: a mouse's wheel turned.
     pub fn scroll(&mut self, ahead: usize, gaze: [f32; 2], by: f64) {
@@ -1445,6 +1487,8 @@ struct Viewer {
     dropped: bool,
     /// The keys on the screen, while the user types with them.
     pad: Option<Pad>,
+    /// What they can do by the field instead, where the keyboard is the system's.
+    clips: Option<Clips>,
     /// Until when a select is taken for a press of what is there no more.
     deaf: Option<Instant>,
     /// The last press in a field, if the user did nothing since, for one soon after it at the same place to select the
@@ -1541,6 +1585,8 @@ impl Viewer {
                 field: Mutex::default(),
                 edits: Mutex::default(),
                 went_down: AtomicBool::new(false),
+                touched: AtomicBool::new(false),
+                pressed: Mutex::default(),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -1571,6 +1617,7 @@ impl Viewer {
             held: VecDeque::new(),
             dropped: false,
             pad: None,
+            clips: None,
             deaf: None,
             put: None,
             comes_up: None,
@@ -2072,7 +2119,13 @@ impl Viewer {
     /// Does what this `input` asks by `now`, a key that was `accepted` as one for here before it waited, or
     /// not: whether the view is drawn again.
     fn act(&mut self, client: &mut Client, input: Input, accepted: bool, now: Instant) -> Result<bool, &'static str> {
+        if let Some(clip) = input.at().and_then(|at| self.clip_at(at)) {
+            return Ok(self.act_on(clip, input));
+        }
         let mut drawn = false;
+        if input.at().is_some() || input.is_press() {
+            drawn |= self.clips.take_if(|clips| !clips.are_for_text()).is_some();
+        }
         match input {
             Input::Gaze(gaze) => drawn |= self.look(gaze, now),
             Input::PutBack | Input::Seen(false) => {
@@ -2177,6 +2230,9 @@ impl Viewer {
                     if taken.is_some() && self.typed_in() == taken && !is_on_way && !holds {
                         self.put = Some(Put { gaze: aim.gaze, at, opened: is_at.filter(|_| typed_in != taken) });
                     }
+                    if holds || first.is_some() {
+                        self.shared.touched.store(true, Ordering::Relaxed);
+                    }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
                     // One that this took goes as far as the look does from here.
                     self.line_follows();
@@ -2262,6 +2318,15 @@ impl Viewer {
                 self.taken();
                 drawn |= self.draw();
             }
+            Input::Offer { target, pastes } => {
+                if let Some((field, (at, _))) = self.field().zip(self.bar())
+                    && field.target == target
+                {
+                    self.clips = Clips::new(field, pastes, at);
+                    self.draw();
+                    drawn = true;
+                }
+            }
             Input::StopTyping => drawn |= self.stop_typing(now),
             Input::SayLost(lost) => {
                 self.says_lost = lost;
@@ -2291,6 +2356,36 @@ impl Viewer {
             Input::System(_) => {}
         }
         Ok(drawn)
+    }
+
+    /// Does what this `input` asks on that `clip`, and nothing under it: whether the view is drawn again.
+    fn act_on(&mut self, clip: Clip, input: Input) -> bool {
+        let mut drawn = false;
+        match input {
+            Input::Select { at, .. } if self.deaf.is_none_or(|until| at >= until) => {
+                self.shared.pressed().push_back(clip);
+                self.shared.went_down.store(true, Ordering::Relaxed);
+                // One press too many would be on another that is there by then. But once a word is selected, Select all
+                // changes none of them, though a long text may have them make way, and Copy may come at once.
+                if clip != Clip::All || !self.clips.as_ref().is_some_and(Clips::are_for_text) {
+                    self.deaf = Some(at + DEAF);
+                }
+                match clip {
+                    Clip::Cut | Clip::Paste => {
+                        self.clips = None;
+                        self.draw();
+                        drawn = true;
+                    }
+                    // It may be all that there is to paste.
+                    Clip::Copy => self.shared.touched.store(true, Ordering::Relaxed),
+                    Clip::All => {}
+                }
+                self.taken();
+            }
+            Input::Select { .. } | Input::Swiped { .. } => self.taken(),
+            _ => {}
+        }
+        drawn
     }
 
     /// Whether this `input` is to wait: it takes the user out of the field where they speak, or sends that, and
@@ -2401,6 +2496,7 @@ impl Viewer {
     fn aimed(&self, aim: Aim) -> Aimed {
         match self.pad.as_ref().filter(|pad| pad.holds(aim)) {
             Some(pad) => Aimed::Pad(pad.does_at(aim)),
+            None if self.clip_at(aim.gaze).is_some() => Aimed::View(None),
             None => Aimed::View(self.shown.as_ref().and_then(|shown| shown.view.target(aim.gaze))),
         }
     }
@@ -2750,6 +2846,31 @@ impl Viewer {
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
     }
 
+    /// Where what they can do by the field shows: in place of the app's bar, over which it stands out if that is low,
+    /// or else along the panel's lower edge, or its upper, wherever it isn't over the line that they are on. And
+    /// whether it is the bar's.
+    fn bar(&self) -> Option<(Rect, bool)> {
+        let ([[_, from], [_, to]], [wide, high]) = (self.typed_on()?, pixels(self.size));
+        let along = |top| [[0.0, top], [wide, top + BAR]];
+        let bar = self.shown.as_ref()?.view.bar();
+        let bar = bar.map(|[[left, top], to]| ([[left, top.min(to[1] - BAR)], to], true));
+        let places = [bar, Some((along(high - BAR), false)), Some((along(0.0), false))];
+        places.into_iter().flatten().find(|([[_, top], [_, bottom]], _)| *bottom <= from || *top >= to)
+    }
+
+    /// Keeps that up with the field and the view as last drawn, in place of the app's bar: whether what shows changed.
+    fn keep_clips(&mut self) -> bool {
+        let Some(clips) = self.clips.take() else {
+            self.kept.leave_out_bar(false);
+            return false;
+        };
+        let was = (clips.all.clone(), clips.at);
+        let (field, place) = (self.field(), self.bar());
+        self.clips = field.zip(place).and_then(|(field, (at, _))| clips.goes_on(field, at));
+        self.kept.leave_out_bar(self.clips.is_some() && place.is_some_and(|(_, is_bars)| is_bars));
+        self.clips.as_ref().is_none_or(|clips| clips.all != was.0 || clips.at != was.1)
+    }
+
     /// Whether a key is for this view, by whether it is the one ahead.
     fn is_for_here(&self, faced: bool) -> bool {
         !self.lost && self.takes_keys() && (faced || self.is_at_work())
@@ -2893,10 +3014,15 @@ impl Viewer {
         }
     }
 
-    /// Where the user looks on the view, if they do, and not at the keys on the screen.
+    /// Where the user looks on the view, if they do, and not at what is over it here.
     fn looks_at(&self) -> Option<[f32; 2]> {
         let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
-        Some(aim.gaze)
+        self.clip_at(aim.gaze).is_none().then_some(aim.gaze)
+    }
+
+    /// Which of what they can do by the field is there, if any.
+    fn clip_at(&self, at: [f32; 2]) -> Option<Clip> {
+        self.clips.as_ref()?.pressed(at)
     }
 
     /// The target there, in the view as last drawn.
@@ -2913,7 +3039,7 @@ impl Viewer {
             self.kept.focus_on(None);
         }
         loop {
-            drawn |= self.keep_pad();
+            drawn |= self.keep_pad() | self.keep_clips();
             self.kept.look_at(self.gazed());
             let edge = self.looks_at().and_then(|at| self.shown.as_ref()?.view.edge(at));
             self.kept.look_past(edge);
@@ -3070,6 +3196,7 @@ impl Viewer {
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
                 levels.extend(self.pad.as_mut().map(|pad| pad.level(place, now)));
+                levels.extend(self.clips.as_ref().map(|clips| clips.level(place, self.size)));
                 levels.iter_mut().for_each(|level| level.glides = self.glides);
                 let room = match self.menu {
                     Some((_, spot)) => Some(spot).filter(|spot| spot.room.is_some()),
