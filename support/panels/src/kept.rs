@@ -21,6 +21,7 @@ use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     mem,
+    time::Duration,
 };
 
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
@@ -29,10 +30,10 @@ use crate::{
     Part, Rect, Target, Way,
     hand::Held,
     kinds::{RATIO, System},
-    layout::{Item, Layout, Version, What, first},
+    layout::{Field, GLIDES, GOES, Item, Layout, Version, What, first},
     over::{Over, Stand},
     press::{Does, Press},
-    typing::{TYPED, Typing},
+    typing::{Caret, TYPED, Typing},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -63,11 +64,11 @@ pub struct Kept {
     says: [Option<u64>; 2],
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
-    /// The scroll across that is on its way, if any, and from where; how much of the way is left, if they are
-    /// to glide; and whether one set out, until that was asked for.
+    /// The scroll across that is on its way, if any, or the field whose text is, and from where; how much of the way is
+    /// left, if they are to glide; and how long it takes one that set out, until that was asked for.
     way: Option<(NodeId, f64)>,
     left: Option<f32>,
-    sets_out: bool,
+    sets_out: Option<Duration>,
     /// The scroll a key last scrolled, until it was asked for.
     pub(crate) scrolled_by_key: Option<NodeId>,
     /// What was pressed, until it is let go.
@@ -501,8 +502,9 @@ impl Kept {
         }
     }
 
-    /// Has a scroll across glide to where it goes, not jump, with this part of the way `left`. To be called
-    /// before the view is drawn: once with 0, and once one [`sets out`](Self::sets_out) with ever less, down to 0.
+    /// Has a scroll across, or the text of a field, glide to where it goes, not jump, with this part of the way `left`.
+    /// To be called before the view is drawn: once with 0, and once one [`sets out`](Self::sets_out) with ever less,
+    /// down to 0.
     pub fn glides(&mut self, left: f32) {
         self.left = Some(left);
         self.redraw |= self.way.is_some();
@@ -514,16 +516,42 @@ impl Kept {
         self.way.is_some()
     }
 
-    /// Whether one set out since this was last asked, with all of the way left.
-    pub fn sets_out(&mut self) -> bool {
-        mem::take(&mut self.sets_out)
+    /// How long the way takes one that set out since this was last asked, with all of that left.
+    pub fn sets_out(&mut self) -> Option<Duration> {
+        self.sets_out.take()
     }
 
     /// Takes it that the scroll across `node`, which was `at` so far, goes elsewhere.
     pub(crate) fn set_out(&mut self, node: NodeId, at: f64) {
+        self.goes_from(node, self.on_way(node, at), GOES);
+    }
+
+    /// Takes it that the text of the `field` at `node`, which is seen to be `at` so far, goes elsewhere.
+    pub(crate) fn text_sets_out(&mut self, node: NodeId, field: &Field, at: f32) {
+        let (text, caret, _) = self.shown(node, field);
+        self.typing.glides_as = Some((text.len(), caret));
+        self.goes_from(node, at.into(), GLIDES);
+    }
+
+    fn goes_from(&mut self, node: NodeId, at: f64, takes: Duration) {
         if self.left.is_some() {
-            self.way = Some((node, self.on_way(node, at)));
-            (self.left, self.sets_out) = (Some(1.0), true);
+            (self.way, self.left, self.sets_out) = (Some((node, at)), Some(1.0), Some(takes));
+        }
+    }
+
+    /// From where the `text` of the field `node` glides, with the `caret` there, in pixels, and how much of the way is
+    /// left: none, if it doesn't.
+    pub(crate) fn text_glides(&self, node: NodeId, text: &str, caret: Option<Caret>) -> [f32; 2] {
+        let glides = caret.is_some() && self.typing.glides_as == Some((text.len(), caret));
+        let way = self.way.filter(|&(on_way, _)| glides && on_way == node);
+        way.map_or([0.0; 2], |(_, from)| [from as f32, self.left.unwrap_or_default()])
+    }
+
+    /// Takes it that the text that the user types in glides no more, whatever it is from now on.
+    pub(crate) fn text_stays(&mut self) {
+        if self.typing.glides_as.take().is_some() {
+            let field = self.focus().map(|focus| focus.node);
+            self.way.take_if(|&mut (node, _)| Some(node) == field);
         }
     }
 

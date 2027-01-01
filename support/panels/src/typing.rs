@@ -78,14 +78,16 @@ pub(crate) struct Typing {
     pub at_once: Option<AtOnce>,
     /// See [`Kept::knows_names`].
     pub is_name: Option<IsName>,
-    /// From where the text shows, as it was drawn last.
+    /// From where the text shows, as it was drawn last, or is to show once it is there; and how long the text was as it
+    /// set out for that, and its caret: it glides only while nothing is typed or heard.
     pub begins: Begins,
+    pub glides_as: Option<(usize, Option<Caret>)>,
 }
 
 /// From where the text of a field shows that the user types in, if that is longer than what shows of the field.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Begins {
-    /// How far a field's one line is moved left, in pixels.
+    /// How far a field's one line is moved left, or its lines up, in pixels.
     pub past: f32,
     /// In the first line that shows of many: a byte of the text.
     pub line: usize,

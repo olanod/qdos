@@ -1374,8 +1374,8 @@ struct Viewer {
     /// Where the panel of what shows is to stand, if not as any other, and how it went there.
     place: Option<panel::Place>,
     glides: [Went; 2],
-    /// How what goes across in it went to where it shows, as a part of that way.
-    slides: Went,
+    /// Since when what goes across in it, or a text, is on its way to where it shows, and how long that takes.
+    slides: [Duration; 2],
     /// Whether the last select was on something to press.
     pressed: bool,
     /// If by a pill it brought a scroll to its end, what of that pill was around it, until the user looks elsewhere on
@@ -1518,7 +1518,7 @@ impl Viewer {
             named: false,
             place: None,
             glides: Default::default(),
-            slides: Went::default(),
+            slides: Default::default(),
             pressed: false,
             ends: None,
             past: None,
@@ -1607,7 +1607,7 @@ impl Viewer {
             spent: Duration::ZERO,
         };
         thread::Builder::new().name(format!("view {}", self.app)).spawn(move || {
-            cores::leave();
+            cores::leave_fast();
             self.run(socket, &inputs)
         })?;
         Ok(view)
@@ -2122,6 +2122,7 @@ impl Viewer {
                     return Ok(true);
                 }
                 let (on, typed_in, pointer) = (self.gazed(), self.typed_in(), self.pointer);
+                let is_on_way = self.kept.is_on_way();
                 self.pressed = on.is_some();
                 // One too many for a pill that is gone does nothing.
                 let was_last = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
@@ -2172,7 +2173,8 @@ impl Viewer {
                         }
                         asks
                     })?;
-                    if taken.is_some() && self.typed_in() == taken && !holds {
+                    // Of a text on its way another word is there by the second.
+                    if taken.is_some() && self.typed_in() == taken && !is_on_way && !holds {
                         self.put = Some(Put { gaze: aim.gaze, at, opened: is_at.filter(|_| typed_in != taken) });
                     }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
@@ -2878,10 +2880,13 @@ impl Viewer {
         }
     }
 
-    /// Draws what goes across where it is by now, if it is on its way, at most once in `REDRAW`.
+    /// Draws what goes across, or a text, where it is by now, if it is on its way, at most once in `REDRAW`.
     fn slide(&mut self) {
         if self.kept.is_on_way() && Instant::now() >= self.next_draw {
-            self.kept.glides(self.slides.away(clock(ClockId::Monotonic)));
+            let [since, takes] = self.slides;
+            let gone = clock(ClockId::Monotonic).saturating_sub(since).div_duration_f32(takes).min(1.0);
+            // It slows down towards the end.
+            self.kept.glides((1.0 - gone).powi(3));
             if self.draw() {
                 self.hand_over(false);
             }
@@ -3093,8 +3098,8 @@ impl Viewer {
             None => Shown { place: self.place, ..waits(place, self.size, &self.app, ended) },
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
-        if self.kept.sets_out() {
-            self.slides = Went { from: 1.0, since: clock(ClockId::Monotonic) };
+        if let Some(takes) = self.kept.sets_out() {
+            self.slides = [clock(ClockId::Monotonic), takes];
         }
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.

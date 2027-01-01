@@ -250,6 +250,9 @@ impl Layout {
         let Some(to) = to else { return };
         self.keep_heard(kept);
         kept.caret_to(node, field, to);
+        if view.edge(at).is_some() || view.away != 0.0 {
+            kept.text_sets_out(node, field, kept.typing.begins.past + view.away);
+        }
         kept.typing.begins.past += view.goes_on(at).unwrap_or_default();
     }
 

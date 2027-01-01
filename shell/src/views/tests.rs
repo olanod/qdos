@@ -1235,13 +1235,10 @@ fn a_page_glides_in_as_it_is_pressed() {
     steps.viewer.watch(start + Duration::from_secs(9));
     assert!(!lock(&steps.viewer.shared).shown.levels[0].pills[0].1);
     steps.select([x, y]);
-    assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides.from == 1.0);
+    assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides[1] == panels::GOES);
     let mut last = lock(&steps.viewer.shared).shown.clone();
     for left in [0.6, 0.2, 0.0] {
-        // As of a time to come, so much is left whenever this gets to it.
-        steps.viewer.slides = Went { from: left, since: Duration::MAX };
-        thread::sleep(steps.viewer.next_draw.saturating_duration_since(Instant::now()));
-        steps.viewer.slide();
+        steps.slides(left);
         let shown = lock(&steps.viewer.shared).shown.clone();
         assert!(!shown.is(&last) && shown.levels[0].ink != last.levels[0].ink, "{left}");
         assert_eq!(steps.viewer.kept.is_on_way(), left > 0.0);
@@ -3029,6 +3026,15 @@ impl Steps {
         self.press_at(gaze_at(self.target(n).1), self.past_deaf());
     }
 
+    /// Has what glides be where so much of its way is `left`, as of its time.
+    fn slides(&mut self, left: f32) {
+        const TAKES: Duration = Duration::from_secs(3600);
+        let gone = TAKES.mul_f32(1.0 - left.cbrt());
+        self.viewer.slides = [clock(ClockId::Monotonic).saturating_sub(gone), TAKES];
+        thread::sleep(self.viewer.next_draw.saturating_duration_since(Instant::now()));
+        self.viewer.slide();
+    }
+
     /// The same, looking there, at this time.
     fn press_at(&mut self, aim: Aim, now: Instant) {
         self.presses(aim, now, false);
@@ -3293,6 +3299,39 @@ impl App for Cut {
     fn update(&mut self, _typed: Option<String>, _cx: &mut Cx<Option<String>>) {}
 }
 
+/// A long text goes on in steps, each handed over, and the keys on the screen stay where they are. Two presses on a
+/// word meanwhile select nothing, and two after that do.
+#[test]
+fn a_long_text_glides_and_then_has_words() {
+    let text = (0..200).map(|n| format!("w{n}")).collect::<Vec<_>>().join(" ");
+    let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new(text)), field: Field::multiline });
+    let [[left, top], _] = steps.viewer.stands(steps.target(0).0).unwrap();
+    let ([word, edge], mut now) = ([60.0, 2.0].map(|by| Aim::from([left + 60.0, top + by])), Instant::now());
+    steps.press_at(word, now);
+    assert!(!steps.viewer.kept.is_on_way(), "as it opens");
+    now += Duration::from_secs(1);
+    steps.press_at(edge, now);
+    assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides[1] == Duration::from_millis(250));
+    let keys = at(steps.viewer.pad.as_ref().unwrap(), "q");
+    let shown = |steps: &Steps| lock(&steps.viewer.shared).shown.clone();
+    let mut last = shown(&steps);
+    for left in [0.6, 0.2] {
+        steps.slides(left);
+        assert!(shown(&steps).levels[0].ink != last.levels[0].ink && steps.viewer.kept.is_on_way(), "{left}");
+        assert_eq!(at(steps.viewer.pad.as_ref().unwrap(), "q").gaze, keys.gaze);
+        last = shown(&steps);
+    }
+    let mut selects = |steps: &mut Steps| {
+        now += Duration::from_millis(300);
+        steps.press_at(word, now);
+        steps.written().selected > 0
+    };
+    assert!([(); 3].map(|_| selects(&mut steps)) == [false; 3] && steps.viewer.kept.is_on_way());
+    steps.slides(0.0);
+    assert!(!steps.viewer.kept.is_on_way());
+    assert_eq!([(); 2].map(|_| selects(&mut steps)), [false, true]);
+}
+
 /// The sign of the edge that they look at is lit until they look elsewhere.
 #[test]
 fn an_edge_is_lit_under_the_look() {
@@ -3452,6 +3491,7 @@ fn only_a_press_of_its_own_clears_a_long_search() {
             steps.press_at(clears, now);
             assert_eq!(steps.written().text, text);
         }
+        assert!(steps.viewer.kept.is_on_way(), "it goes by where the text glides to");
         // The keys are as ever meanwhile, and push the end out of sight again.
         let pad = steps.viewer.pad.as_ref().unwrap();
         for key in ["q", "w"].map(|key| at(pad, key)) {
@@ -3501,6 +3541,7 @@ fn presses_past_an_edge_go_on_and_select_nothing() {
         let word = if lines { [left + 30.0, low - 3.0] } else { [right - 40.0, y] };
         for (first, second, selected) in [(word, edges[1], 0), (edges[1], word, 0), (word, word, 3)] {
             now += Duration::from_secs(5);
+            steps.slides(0.0);
             steps.press_at(Aim::from(first), now);
             steps.press_at(Aim::from(second), now + Duration::from_millis(after));
             assert_eq!(steps.written().selected, selected, "{lines} {after}");
@@ -3510,6 +3551,7 @@ fn presses_past_an_edge_go_on_and_select_nothing() {
             steps.press_at(Aim::from(edges[0]), now + nth * Duration::from_millis(after));
         }
         now += Duration::from_secs(60);
+        steps.slides(0.0);
         let [[_, high], _] = steps.viewer.shown.as_ref().unwrap().view.caret().unwrap();
         let word = if lines { [left + 30.0, high + 3.0] } else { [left + 30.0, y] };
         steps.press_at(Aim::from(word), now);
