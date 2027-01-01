@@ -311,27 +311,25 @@ impl Kept {
     }
 
     /// Has `field` hold what is `written`, as far as it can: of a field for one line, a break is a space. If there
-    /// isn't what `was` when that was written, only what is new in that goes in.
+    /// isn't what `was` when that was written, only what is new in that goes in. But what was on its way as the field
+    /// was cleared goes too, for Undo to bring back with the rest.
     pub(crate) fn write(&mut self, node: NodeId, field: &Field, typed_in: Version, was: &str, written: &Written) {
-        if self.text(node, &field.value) != was {
-            let last = self.at_once(node, field).map(|last| (last.was.clone(), last.caret));
-            self.paste(node, field, typed_in, new_in(was, &written.text));
-            // After anything that went in at once, or the ×, a letter that was on its way is no reason to lose what was
-            // there before.
-            if let Some((last, now)) = last.zip(self.typing.at_once.as_mut()) {
-                (now.was, now.caret) = last;
-            }
-            return;
+        let now = self.text(node, &field.value);
+        if now == was {
+            let (text, caret) = taken(written, field.holds);
+            return self.typed(node, field, typed_in, text, caret);
         }
-        let Range { start, end } = marked_before(&written.text, written.caret, written.selected);
-        let parts = [written.text.get(..start), written.text.get(start..end), written.text.get(end..)];
-        let [before, marked, rest] = parts.map(|part| plain(part.unwrap_or_default(), field.holds));
-        let from = at_most(&before).len();
-        let before = before + &marked;
-        let before = at_most(&before);
-        let rest = rest.get(..rest.floor_char_boundary(MAX_TYPED.saturating_sub(before.len()))).unwrap_or_default();
-        let caret = Caret { after: rest.len(), along: None, selected: before.len() - from };
-        self.typed(node, field, typed_in, [before, rest].concat(), caret);
+        let goes_too = now.is_empty() && !written.text.is_empty();
+        let mut last = self.at_once(node, field).map(|last| (last.was.clone(), last.caret));
+        match &mut last {
+            Some(last) if goes_too && last.0 == was => *last = taken(written, field.holds),
+            _ => self.paste(node, field, typed_in, new_in(was, &written.text)),
+        }
+        // Nor is what was on its way as anything else went in at once a reason to lose what was there before.
+        if let Some((last, now)) = last.zip(self.typing.at_once.as_mut()) {
+            (now.was, now.caret) = last;
+            now.goes_on = None;
+        }
     }
 
     /// Whether the user may still speak in the field where [`Layout::listen`] began: until they end the
@@ -585,6 +583,19 @@ fn word(text: &str, at: usize) -> Option<Range<usize>> {
 fn around(text: &str, from: Caret) -> (&str, &str) {
     let Range { start, end } = marked(text, from);
     (text.get(..start).unwrap_or_default(), text.get(end..).unwrap_or_default())
+}
+
+/// What is `written` as a field that `holds` such has it, as much as it could take, and the caret in that.
+fn taken(written: &Written, holds: Holds) -> (String, Caret) {
+    let Range { start, end } = marked_before(&written.text, written.caret, written.selected);
+    let parts = [written.text.get(..start), written.text.get(start..end), written.text.get(end..)];
+    let [before, marked, rest] = parts.map(|part| plain(part.unwrap_or_default(), holds));
+    let from = at_most(&before).len();
+    let before = before + &marked;
+    let before = at_most(&before);
+    let rest = rest.get(..rest.floor_char_boundary(MAX_TYPED.saturating_sub(before.len()))).unwrap_or_default();
+    let caret = Caret { after: rest.len(), along: None, selected: before.len() - from };
+    ([before, rest].concat(), caret)
 }
 
 /// As much of `text` as a field could take, for no work on more than that.

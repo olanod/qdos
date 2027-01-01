@@ -731,6 +731,26 @@ mod tests {
         }
     }
 
+    /// What was on its way as all of a text was taken out went with it: the next letter is alone, and Undo brings back
+    /// all, or what there was if that was emptied too.
+    #[test]
+    fn a_text_taken_out_stays_out() {
+        for (late, key, has) in [
+            ("Beans and", Key::Char('y'), "y"),
+            ("Beans and", Key::Undo, "Beans and"),
+            ("", Key::Undo, "Beans"),
+        ] {
+            let (layout, mut kept, view) = shown(view::column().child(view::field("Beans", |_| ())));
+            layout.key(&view, &mut kept, Key::Tab);
+            kept.set_typing(true);
+            typed(&layout, &mut kept, &[Key::All, Key::Backspace]);
+            layout.write(&mut kept, "Beans", &Written { text: late.into(), caret: late.len(), selected: 0 });
+            assert_eq!(kept.written(&layout).unwrap().1.text, "");
+            typed(&layout, &mut kept, &[key]);
+            assert_eq!(kept.written(&layout).unwrap().1.text, has, "{late} {key:?}");
+        }
+    }
+
     /// Tab and Shift+Tab go round the stops: a button is one, and so is a list, or a tree,
     /// whose buttons are nodes of their own, entered at its selected row or button, or
     /// else its first. The arrows, Home and End walk the rows, or the tree's buttons,
