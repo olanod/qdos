@@ -5,20 +5,20 @@
 
 use std::{
     cell::Cell,
-    fs::{self, File},
-    io,
+    fs, io,
     path::Path,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::Duration,
 };
 
 use pisugar::{Battery, EVERY, State};
-use qdos::{Power, battery::Event};
-use rustix::ioctl::{Opcode, Updater, ioctl};
-use tokio::sync::mpsc::Sender;
+use qdos::battery::Event;
+use tokio::sync::{mpsc::Sender, oneshot};
 use tracing::{debug, info, warn};
 
-use crate::bus::Bus;
+use super::i2c::{Device, is_compatible};
+use crate::{bus::Bus, system::Outcome};
 
 /// As the device tree has it, and the kernel after its bus and address: `0-0057`.
 const COMPATIBLE: &str = "pisugar,pisugar3";
@@ -30,36 +30,66 @@ const SILENT: Duration = Duration::from_secs(60);
 /// device is switched off: half a minute, as long as none sees a charger.
 const LOW: Duration = Duration::from_secs(5);
 const GRACE: usize = 6;
+/// How many looks at once say how it is after a sleep: most of those that count for whether it is empty.
+const AFRESH: usize = 3;
+
+/// Asks for looks at once, as the time between them stands still in a sleep.
+#[derive(Clone)]
+pub struct Looks(mpsc::Sender<oneshot::Sender<bool>>);
+
+impl Looks {
+    /// Whether it is empty now, so that the device is about to be switched off.
+    pub async fn is_empty(&self) -> bool {
+        let (answer, answered) = oneshot::channel();
+        // Dropped if nobody looks after it any more.
+        let _ = self.0.send(answer);
+        answered.await.unwrap_or(false)
+    }
+}
 
 /// Looks after the battery on a thread of its own, as a bus that hangs blocks for a second, if the board has a place
-/// for one. Asks for the device to be switched off, by `power`, before the battery is empty.
-pub fn start(bus: Bus, power: Sender<Power>) {
-    let Some(device) = find(Path::new(DEVICES)) else { return };
+/// for one. Asks for the device to be switched off, by `stop`, before the battery is empty.
+pub fn start(bus: Bus, stop: Sender<Outcome>) -> Option<Looks> {
+    let device = find(Path::new(DEVICES))?;
+    let (looks, asked) = mpsc::channel();
     let started = Device::open(&device).and_then(|device| {
-        let run = move || run(&bus, &power, |register| device.read(register), thread::sleep);
+        let wait = move |time| {
+            asked.recv_timeout(time).inspect_err(|e| match e {
+                RecvTimeoutError::Timeout => {}
+                // The system is stopping, and nobody can ask any more.
+                RecvTimeoutError::Disconnected => thread::sleep(time),
+            })
+        };
+        let run = move || run(&bus, &stop, |register| device.read(register), |time| wait(time).ok());
         thread::Builder::new().name("battery".into()).spawn(run)
     });
-    if let Err(e) = started {
-        warn!("The battery at {device} is not looked after: {e}");
-    }
+    started.inspect_err(|e| warn!("The battery at {device} is not looked after: {e}")).ok()?;
+    Some(Looks(looks))
 }
 
 /// The name of the kernel's device for it.
 fn find(devices: &Path) -> Option<String> {
     let entries = fs::read_dir(devices).ok()?.flatten();
-    let is_it = |device: &fs::DirEntry| {
-        let compatible = fs::read_to_string(device.path().join("of_node/compatible")).unwrap_or_default();
-        compatible.split('\0').any(|name| name == COMPATIBLE)
-    };
-    entries.filter(is_it).find_map(|device| device.file_name().into_string().ok())
+    let mut is_it = entries.filter(|device| is_compatible(&device.path(), COMPATIBLE));
+    is_it.find_map(|device| device.file_name().into_string().ok())
 }
 
-fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sleep: impl Fn(Duration)) {
+/// `wait` takes so long, or until somebody asks whether it is empty, and gives where that is to be answered.
+fn run(
+    bus: &Bus,
+    stop: &Sender<Outcome>,
+    read: impl Fn(u8) -> io::Result<u8>,
+    wait: impl Fn(Duration) -> Option<oneshot::Sender<bool>>,
+) {
     let error = Cell::new(None);
     let mut battery = Battery::new(|register| read(register).map_err(|e| error.set(Some(e))).ok());
     let (mut told, mut silent, mut empty) = (None, false, 0);
+    let mut asked: Option<oneshot::Sender<bool>> = None;
     loop {
         let state = battery.look();
+        if let Some(answer) = asked.take() {
+            let _ = answer.send(state == Some(State::Empty));
+        }
         if state != told {
             tell(bus, state);
             told = state;
@@ -73,7 +103,7 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
         if empty > GRACE {
             warn!("The battery is empty: the device is switched off");
             // Full only if a stop was asked for already.
-            let _ = power.try_send(Power::Shutdown);
+            let _ = stop.try_send(Outcome::Stop);
             return;
         }
         // One line for each look that failed, and one for all once there may be none.
@@ -85,11 +115,15 @@ fn run(bus: &Bus, power: &Sender<Power>, read: impl Fn(u8) -> io::Result<u8>, sl
             true => debug!("The battery is not read: {why}"),
             false => {}
         }
-        sleep(match state {
+        asked = wait(match state {
             _ if silent => SILENT,
             Some(State::Left { low: true, .. } | State::Empty) => LOW,
             _ => EVERY,
         });
+        if asked.is_some() {
+            // The last of them is that at the top.
+            (1..AFRESH).for_each(|_| _ = battery.look());
+        }
     }
 }
 
@@ -109,54 +143,6 @@ fn tell(bus: &Bus, state: Option<State>) {
             warn!("The battery is nearly empty");
             bus.lock().retain(KEY, Event::Empty);
         }
-    }
-}
-
-/// A device on an I2C bus.
-struct Device {
-    bus: File,
-    address: u16,
-}
-
-/// `struct i2c_msg` of `linux/i2c.h`.
-#[repr(C)]
-struct Message {
-    address: u16,
-    flags: u16,
-    len: u16,
-    bytes: *mut u8,
-}
-
-/// `struct i2c_rdwr_ioctl_data` of `linux/i2c-dev.h`.
-#[repr(C)]
-struct Messages {
-    messages: *mut Message,
-    count: u32,
-}
-
-const I2C_RDWR: Opcode = 0x0707;
-const I2C_M_RD: u16 = 1;
-
-impl Device {
-    /// The one that the kernel names so.
-    fn open(name: &str) -> io::Result<Self> {
-        let (bus, address) = name.split_once('-').ok_or(io::ErrorKind::InvalidInput)?;
-        let address = u16::from_str_radix(address, 16).map_err(io::Error::other)?;
-        let bus = File::options().read(true).write(true).open(format!("/dev/i2c-{bus}"))?;
-        Ok(Self { bus, address })
-    }
-
-    /// Reads one register of a byte: all that is written is its number.
-    fn read(&self, mut register: u8) -> io::Result<u8> {
-        let mut value = 0;
-        let mut messages = [
-            Message { address: self.address, flags: 0, len: 1, bytes: &mut register },
-            Message { address: self.address, flags: I2C_M_RD, len: 1, bytes: &mut value },
-        ];
-        let mut all = Messages { messages: messages.as_mut_ptr(), count: messages.len() as u32 };
-        // SAFETY: I2C_RDWR takes such a `Messages`, whose two messages of a byte each live on until it returns.
-        unsafe { ioctl(&self.bus, Updater::<I2C_RDWR, Messages>::new(&mut all)) }?;
-        Ok(value)
     }
 }
 
@@ -184,7 +170,7 @@ mod tests {
     #[test]
     fn an_empty_battery_switches_off_unless_it_is_charged() {
         let (bus, now) = (Bus::new(8), Cell::new(Duration::ZERO));
-        let (mut events, (power, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
+        let (mut events, (stop, mut asked)) = (bus.subscribe(), tokio::sync::mpsc::channel(1));
         let read = |register| {
             let (millivolts, control) = match now.get().as_secs() {
                 0..150 => (3600_u16, 1 << 5),
@@ -199,7 +185,11 @@ mod tests {
                 _ => control,
             })
         };
-        run(&bus, &power, read, |time| now.set(now.get() + time));
+        let wait = |time| {
+            now.set(now.get() + time);
+            None
+        };
+        run(&bus, &stop, read, wait);
         let told = std::iter::from_fn(|| match events.try_recv().ok()?.1 {
             qdos::Event::Battery(event) => Some(event),
             _ => None,
@@ -208,7 +198,32 @@ mod tests {
         assert_eq!(Vec::from_iter(told), [low, Event::Empty, Event::OnCharger, Event::Empty]);
         // It is told after three readings.
         assert_eq!(now.get(), Duration::from_secs(305 + 2 * 15 + 30));
-        assert_eq!(asked.try_recv(), Ok(Power::Shutdown));
+        assert_eq!(asked.try_recv(), Ok(Outcome::Stop));
+    }
+
+    /// After a sleep it is asked for: what it has then counts at once, not only minutes later.
+    #[test]
+    fn who_asks_is_told_how_it_is_now() {
+        for (after, is_empty) in [(3600_u16, false), (3390, true)] {
+            let (now, (stop, mut asked)) = (Cell::new(0), tokio::sync::mpsc::channel(1));
+            let (answer, mut answered) = oneshot::channel();
+            let answer = Cell::new(Some(answer));
+            let read = |register| {
+                let [high, low] = if now.get() < 10 { 3600 } else { after.min(3600 - now.get()) }.to_be_bytes();
+                Ok(match register {
+                    0x22 => high,
+                    0x23 => low,
+                    _ => 1 << 5,
+                })
+            };
+            let wait = |_| {
+                now.set(now.get() + 1);
+                if now.get() == 10 { answer.take() } else { None }
+            };
+            run(&Bus::new(64), &stop, read, wait);
+            assert_eq!(answered.try_recv(), Ok(is_empty));
+            assert_eq!(asked.try_recv(), Ok(Outcome::Stop));
+        }
     }
 
     /// Each is told once, and the state goes with it.

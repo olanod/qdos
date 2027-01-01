@@ -18,12 +18,13 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
 use conduits::decode;
 use qdos::{
-    CONNECTION_FD, Power, Reply, SystemEnd,
+    CONNECTION_FD, Reply, SystemEnd,
     apps::{self, App, Grant, Name},
     sound, wifi,
 };
@@ -35,7 +36,7 @@ use rustix::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::unix::pipe,
-    sync::{mpsc, oneshot, watch},
+    sync::{RwLock, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep, timeout},
 };
@@ -44,6 +45,7 @@ use tracing::{error, info, warn};
 use crate::{
     bus::Bus,
     child::{Backoff, Child, Exit, Failure, KILLED},
+    system::Outcome,
 };
 use connection::{Connection, Device, Fault};
 use mailboxes::Mailboxes;
@@ -167,9 +169,10 @@ impl Essential {
 /// Those who take the apps' requests.
 #[derive(Clone)]
 pub struct Requests {
-    pub power: mpsc::Sender<Power>,
+    pub stop: mpsc::Sender<Outcome>,
     pub wifi: mpsc::Sender<AboutWifi>,
     pub sound: mpsc::Sender<AboutSound>,
+    pub sleep: mpsc::Sender<AboutSleep>,
 }
 
 /// A request, and where its answer goes: dropped, it is `Refused`.
@@ -180,17 +183,18 @@ pub struct About<R> {
 
 pub type AboutWifi = About<wifi::Request>;
 pub type AboutSound = About<sound::Request>;
+pub type AboutSleep = About<()>;
 
 /// Starts the apps of the image's manifest, each in a cgroup that `cgroup` makes
 /// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
-/// its requests to `requests`. One that ends is started again after a wait. Returns
-/// them, and a receiver of what became of their essential ones.
-pub fn start(bus: Bus, requests: Requests, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
+/// its requests to `requests`. One that ends is started again after a wait. None starts in a
+/// sleep, by `writing`. Returns them, and a receiver of what became of their essential ones.
+pub fn start(bus: Bus, requests: Requests, cgroup: Cgroup, writing: Writing) -> (Apps, watch::Receiver<Essential>) {
     let manifest = manifest(std::fs::read(apps::MANIFEST));
     let (essential, receiver) = watch::channel(manifest.as_deref().map_or_else(Essential::broken, Essential::of));
     let apps = manifest.unwrap_or_default();
     let count = u32::try_from(apps.len()).unwrap_or(u32::MAX);
-    let shared = Shared { bus, requests, essential, cgroup, mailboxes: Mailboxes::new(&apps), apps: count };
+    let shared = Shared { bus, requests, essential, cgroup, writing, mailboxes: Mailboxes::new(&apps), apps: count };
     let tasks = apps.into_iter().map(|app| {
         let (stop, stopped) = oneshot::channel();
         (stop, tokio::spawn(supervise(app, shared.clone(), stopped)))
@@ -203,6 +207,10 @@ pub fn start(bus: Bus, requests: Requests, cgroup: Cgroup) -> (Apps, watch::Rece
 /// cannot be removed.
 pub type Cgroup = fn(&str, u32) -> io::Result<Option<OwnedFd>>;
 
+/// Held for reading by whoever does what a sleep must not cut short, as to write an update or start an app, and for
+/// writing in one.
+pub type Writing = Arc<RwLock<()>>;
+
 /// What the tasks of the apps share.
 #[derive(Clone)]
 struct Shared {
@@ -210,6 +218,7 @@ struct Shared {
     requests: Requests,
     essential: watch::Sender<Essential>,
     cgroup: Cgroup,
+    writing: Writing,
     mailboxes: Mailboxes,
     /// How many apps there are.
     apps: u32,
@@ -219,13 +228,21 @@ struct Shared {
 /// did not start or its run failed, says why, fails it if it is essential, tells
 /// every app, and starts it afresh after a wait.
 async fn supervise(app: App, shared: Shared, mut stop: oneshot::Receiver<()>) {
-    let Shared { bus, requests, essential, cgroup, mailboxes, apps } = shared;
+    let Shared { bus, requests, essential, cgroup, writing, mailboxes, apps } = shared;
     let (name, key) = (&app.name, format!("apps/{}", app.name));
     let (mut log, mut backoff) = (None, Backoff::default());
     loop {
+        // In a sleep all apps stand still, and one started then would before its program begins, which its start waits
+        // for: this thread would never get to end the sleep.
+        let awake = tokio::select! {
+            biased;
+            _ = &mut stop => return,
+            awake = writing.read() => awake,
+        };
         let started = Instant::now();
         let spawned = log_writer(&mut log, name, apps)
             .and_then(|stderr| spawn(&app, cgroup(name, apps)?, stderr, essential.clone(), mailboxes.clone()));
+        drop(awake);
         let afresh = match spawned {
             Err(e) => {
                 error!("App {name} did not start: {e}");
@@ -740,23 +757,38 @@ mod tests {
     /// No start succeeds here: off root the privileges cannot be dropped, and as
     /// root there is no `/apps/vos`. Each is told to every app as `Ended`, under
     /// `apps/<name>`, fails the essential app, and is followed by a start after 1, 2
-    /// and 4 s. A stop in the wait returns at once, and nothing is started again.
+    /// and 4 s. A stop in the wait returns at once, and nothing is started again. The first waits for the end of
+    /// a sleep, or for a stop, and between two of them a sleep can begin.
     #[tokio::test(start_paused = true)]
     async fn an_app_is_started_again_after_a_growing_wait_until_the_stop() {
         let bus = Bus::new(16);
         let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
         let mut events = bus.subscribe();
-        let requests = Requests { power: mpsc::channel(1).0, wifi: mpsc::channel(1).0, sound: mpsc::channel(1).0 };
+        let requests = Requests {
+            stop: mpsc::channel(1).0,
+            wifi: mpsc::channel(1).0,
+            sound: mpsc::channel(1).0,
+            sleep: mpsc::channel(1).0,
+        };
         let cgroup = |_: &str, _| Ok(None);
-        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
+        let writing = Writing::default();
+        let sleeps = writing.clone().write_owned().await;
+        let (its, mailboxes) = (writing.clone(), Mailboxes::new(&[]));
+        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, writing: its, mailboxes, apps: 1 };
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(supervise(app("vos", false), shared, stopped));
+        let task = tokio::spawn(supervise(app("vos", false), shared.clone(), stopped));
+        assert!(timeout(Duration::from_secs(60), events.recv()).await.is_err(), "it starts in a sleep");
+        let (_, stopped) = oneshot::channel();
+        let stops = supervise(app("vos", false), shared.clone(), stopped);
+        assert!(timeout(Duration::from_secs(1), stops).await.is_ok(), "it doesn't stop in a sleep");
+        drop(sleeps);
         let started = Instant::now();
         let mut ended = Vec::new();
         for _ in 0..4 {
             let (_, event) = events.recv().await.unwrap();
             assert!(matches!(event, Event::Apps(apps::Event::Ended(app)) if app == name("vos")));
             ended.push(started.elapsed().as_secs());
+            assert!(writing.try_write().is_ok());
         }
         assert_eq!(ended, [0, 1, 3, 7]);
         assert!(bus.lock().retains("apps/vos"));

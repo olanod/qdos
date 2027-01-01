@@ -52,6 +52,22 @@
 		clock-output-names = "ext_osc32k";
 	};
 
+	/*
+	 * The fan of Radxa's heatsink 6530B, on J6: its 5 V are always on, and the duty of
+	 * PJ27 sets its speed. It pulls that pin up itself, so with no signal, as before this
+	 * driver is loaded, it runs at full speed and draws some 0.8 W. The driver ends the
+	 * signal for a level of 0: so 1 of 255 is what stands for still. No wire tells whether
+	 * it turns.
+	 *
+	 * The kernel alone runs it, by the steps below.
+	 */
+	fan: fan {
+		compatible = "pwm-fan";
+		#cooling-cells = <2>;
+		cooling-levels = <1 128 255>;
+		pwms = <&pwm1 9 40000 0>;
+	};
+
 	leds {
 		compatible = "gpio-leds";
 
@@ -73,7 +89,8 @@
 	 */
 	wakeup {
 		compatible = "allwinner,sun60i-a733-wakeup";
-		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>; /* the clock's alarm */
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>, /* the clock's alarm */
+			     <GIC_SPI 198 IRQ_TYPE_LEVEL_HIGH 0>; /* the pins PL: the USB-C port's chip, on PL3 */
 	};
 
 	/*
@@ -144,6 +161,38 @@
 	/delete-node/ opp-1898000000;
 	/delete-node/ opp-1950000000;
 	/delete-node/ opp-2002000000;
+};
+
+/*
+ * When the fan turns, for each end of the CPU: at half speed from 65 degrees C on, and
+ * at full speed from 75 on, before the clocks are lowered at 90. Full speed
+ * holds the heat of the 3D picture below 80, half doesn't. The sensors' driver tells
+ * that it cools only 6 degrees below the highest reading since, so the first step ends
+ * somewhere from 63 down to 57, and the second from 70 to 64.
+ */
+#define FAN_STEP(zone, level, from, less)					\
+	trips {									\
+		zone##_fan##level: fan##level {					\
+			temperature = <from>;					\
+			hysteresis = <less>;					\
+			type = "active";					\
+		};								\
+	};									\
+	cooling-maps {								\
+		fan##level {							\
+			trip = <&zone##_fan##level>;				\
+			cooling-device = <&fan level level>;			\
+		};								\
+	};
+
+&{/thermal-zones/cpub-thermal} {
+	FAN_STEP(cpub, 1, 65000, 2000)
+	FAN_STEP(cpub, 2, 75000, 5000)
+};
+
+&{/thermal-zones/cpul-thermal} {
+	FAN_STEP(cpul, 1, 65000, 2000)
+	FAN_STEP(cpul, 2, 75000, 5000)
 };
 
 &combophy0 {
@@ -272,6 +321,24 @@
 	clock-frequency = <26000000>;
 };
 
+/*
+ * The fan's pin. The pin bank's 3.3 V, the PMIC's SWOUT1, are on since the boot firmware
+ * and stay so, as for every rail that has no node below.
+ */
+&pio {
+	pwm1_pj27_pin: pwm1-pj27-pin {
+		pins = "PJ27";
+		allwinner,pinmux = <3>;
+		function = "pwm1";
+	};
+};
+
+&pwm1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm1_pj27_pin>;
+	status = "okay";
+};
+
 &r_i2c0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&r_i2c0_pl_pins>;
@@ -342,24 +409,37 @@
 		vbus-supply = <&reg_usbc_vbus>;
 
 		/*
-		 * Source and host only, as DockSeed's A7S has it; the vendor
-		 * A7Z tree has dual role, trying sink first. But this port's
-		 * VBUS is an output only (an SGM2576 switch from VCC5V0_SYS,
-		 * about 1.45 A limit, enabled by PL2): the board is powered
-		 * through the other USB-C port or the header, so as a sink it
-		 * would draw nothing, and `usb3` is a host only. The source
-		 * offers 5 V at 500 mA fixed and, as in the vendor tree, 5 V at
-		 * up to 1.2 A variable, for bus-powered sinks.
+		 * Host and source only in use, though it says dual; the vendor's
+		 * A7Z tree tries sink first. This port's VBUS is an output only (an
+		 * SGM2576 switch from VCC5V0_SYS, about 1.45 A limit, enabled by
+		 * PL2), and `usb3` is a host only: the board is powered through the
+		 * other USB-C port or the header. As a sink it would take a
+		 * charger's 5 V only to discharge them in that switch, through some
+		 * 50 ohm: more heat than it is made for.
+		 *
+		 * It is dual as only then `port_type` in sysfs can be set. The
+		 * system sets that to source as soon as the driver is there, and to
+		 * sink only to cut the 5 V before a sleep. A sink can't notice the
+		 * glasses, which are one too: for their plug to wake the board, the
+		 * system also has the chip pull up its CC lines (ROLE_CONTROL, 0x1a,
+		 * to 0x05), beside the driver.
+		 *
+		 * The source offers 5 V at 500 mA fixed and, as in the vendor tree,
+		 * 5 V at up to 1.2 A variable, for bus-powered sinks. A dual port
+		 * must have the sink's values too.
 		 */
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			data-role = "host";
-			power-role = "source";
+			power-role = "dual";
+			try-power-role = "source";
 			self-powered;
 			typec-power-opmode = "default";
 			source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)
 				       PDO_VAR(5000, 5000, 1200)>;
+			sink-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)>;
+			op-sink-microwatt = <2500000>;
 
 			/* DisplayPort alternate mode, pin assignments C, D and E */
 			altmodes {

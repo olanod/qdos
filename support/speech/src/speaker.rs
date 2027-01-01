@@ -4,9 +4,9 @@
 //! A sound may take longer to make than to hear. So the process can make that of a text ahead and keep it
 //! ([`ToSpeaker::Keep`]), and on a device, where one made meanwhile would hold up the frames, it says no other.
 //!
-//! One text is said at a time: a newer one cuts the older. Of each it hears that its sound begins, unless
-//! that never does, and then once how it ended. By then the process has closed its stream to the speakers:
-//! only what the sound server and the device still hold sounds on, for a moment.
+//! One text is said at a time: a newer one, or a [`Sign`], cuts the older. Of each it hears that its sound
+//! begins, unless that never does, and then once how it ended. By then the process has closed its stream to the
+//! speakers: only what the sound server and the device still hold sounds on, for a moment.
 
 use std::fmt;
 
@@ -33,6 +33,8 @@ pub enum ToSpeaker {
     Say { id: u32, what: Utterance },
     /// Be silent. Changes nothing if it is already.
     Stop,
+    /// Play this, without a word, in place of what is said. Its id is of those of `Say`, and it is answered as one.
+    Sign { id: u32, sign: Sign },
     /// Make the sound of this, of at most [`KEEP_MAX`] characters, and keep it, for when it is to be said. Its id is
     /// of those of `Keep` alone. One is made after the other, beside what is said, and each is answered once, by
     /// [`FromSpeaker::Kept`].
@@ -43,6 +45,16 @@ impl Message for ToSpeaker {
     /// The longest, a `Say` or a `Keep`: two tags, an id of five bytes, a name with a length of one, and a text with
     /// one of two.
     const MAX_LEN: usize = 2 + 5 + 1 + APP_MAX + 2 + 4 * TEXT_MAX;
+}
+
+/// What the device says of itself by a sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sign {
+    /// It begins, or wakes. The speakers may be of glasses that are there only just, and so it waits a few seconds for
+    /// them. Later it isn't played.
+    On,
+    /// It is about to end, or to sleep.
+    Off,
 }
 
 /// A text in a voice, and the app that it is of: what is kept for one is not there for another.
@@ -107,7 +119,7 @@ impl fmt::Debug for Text {
 /// What the shell hears.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FromSpeaker {
-    /// How far the text to say with this id is.
+    /// How far the text to say, or the sign, with this id is.
     Said { id: u32, said: Said },
     /// Whether the sound of the text to keep with this id is there now.
     Kept { id: u32, kept: Kept },
@@ -174,7 +186,8 @@ mod tests {
         assert_eq!(encode(&say).unwrap().len(), ToSpeaker::MAX_LEN);
         let text = Text::try_from("Hello".to_owned()).unwrap();
         let keep = ToSpeaker::Keep { id: 7, what: Utterance { app: "notes".into(), voice: Voice::Calm, text } };
-        for ask in [say, ToSpeaker::Stop, keep] {
+        let signs = [Sign::On, Sign::Off].map(|sign| ToSpeaker::Sign { id: u32::MAX, sign });
+        for ask in [say, ToSpeaker::Stop, keep].into_iter().chain(signs) {
             assert_eq!(decode(&encode(&ask).unwrap()), Ok(ask));
         }
         let said = [Said::Begun, Said::Spoken, Said::Cut, Said::Refused, Said::NotKept];

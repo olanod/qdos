@@ -10,7 +10,7 @@ use std::{
 };
 
 use conduits::{Error, TrySend};
-use speech::speaker::{FromSpeaker, Kept, Said, ShellEnd, ToSpeaker, Utterance};
+use speech::speaker::{FromSpeaker, Kept, Said, ShellEnd, Sign, ToSpeaker, Utterance};
 
 /// So long it may take to be silent. It answers within some 0.1 s, unless it hangs.
 const STOPS: Duration = Duration::from_secs(1);
@@ -30,9 +30,10 @@ const KEEPS: usize = 8;
 pub(crate) struct Speaker {
     /// The process, if there is one.
     conduit: Option<ShellEnd>,
-    /// The id of the last text, and how far that is.
+    /// The id of the last text or sign, how far that is, and whether it is a sign.
     id: u32,
     last: Last,
+    is_sign: bool,
     /// How many texts it is still to say the end of.
     out: usize,
     /// Until when it may be heard, by its last answer.
@@ -59,6 +60,7 @@ impl Default for Speaker {
             conduit: None,
             id: 0,
             last: Last::Over(Said::Refused),
+            is_sign: false,
             out: 0,
             rings: None,
             waits: None,
@@ -75,15 +77,34 @@ impl Speaker {
         self.conduit = ShellEnd::try_from(socket).inspect_err(|e| eprintln!("No speech: {e}")).ok();
     }
 
-    /// Has this said, in place of the last: its id, unless there is nothing to say it now.
+    /// Has this said, in place of the last text: its id, unless there is nothing to say it now, or a sign plays.
     pub fn say(&mut self, what: &Utterance) -> Option<u32> {
+        if self.signs() {
+            return None;
+        }
+        self.plays(false, |id| ToSpeaker::Say { id, what: what.clone() })
+    }
+
+    /// Has this sign played, in place of the last text, if there is something to play it now.
+    pub fn sign(&mut self, sign: Sign) {
+        self.plays(true, |id| ToSpeaker::Sign { id, sign });
+    }
+
+    /// Whether a sign plays, or is about to.
+    pub fn signs(&mut self) -> bool {
+        self.look();
+        self.is_sign && matches!(self.last, Last::Goes { .. })
+    }
+
+    fn plays(&mut self, is_sign: bool, ask: impl FnOnce(u32) -> ToSpeaker) -> Option<u32> {
         self.look();
         if self.conduit.is_none() || self.out >= OUT {
             return None;
         }
         (self.id, self.last) = (self.id.wrapping_add(1), Last::Goes { begun: false, stopped: None });
+        self.is_sign = is_sign;
         self.out += 1;
-        self.tell(&ToSpeaker::Say { id: self.id, what: what.clone() }).then_some(self.id)
+        self.tell(&ask(self.id)).then_some(self.id)
     }
 
     /// Has the sound of this kept: its id, unless there is nothing to do it now.
@@ -116,8 +137,14 @@ impl Speaker {
         self.waits.filter(|&until| now < until)
     }
 
-    /// Cuts the last text by `now`, unless it is over, or cut already.
-    pub fn stop(&mut self, now: Instant) {
+    /// Cuts the last text by `now`, unless it is over, or cut already. A sign plays on.
+    pub fn hush(&mut self, now: Instant) {
+        if !self.is_sign {
+            self.stop(now);
+        }
+    }
+
+    fn stop(&mut self, now: Instant) {
         if let Last::Goes { stopped: stopped @ None, .. } = &mut self.last {
             *stopped = Some(now);
             self.tell(&ToSpeaker::Stop);
@@ -213,7 +240,7 @@ pub(crate) mod tests {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use speech::speaker::SpeakerEnd;
 
-    /// The process that speaks, as a test plays it, and the id of the text it was given last.
+    /// The process that speaks, as a test plays it, and the id of the text or sign it was given last.
     pub(crate) struct Mouth {
         end: SpeakerEnd,
         pub id: u32,
@@ -232,7 +259,7 @@ pub(crate) mod tests {
             let soon = Timespec { tv_sec: 10, tv_nsec: 0 };
             assert_eq!(poll(&mut [PollFd::new(&self.end, PollFlags::IN)], Some(&soon)), Ok(1), "nothing is asked");
             let asked = self.end.recv().unwrap();
-            if let ToSpeaker::Say { id, .. } = asked {
+            if let ToSpeaker::Say { id, .. } | ToSpeaker::Sign { id, .. } = asked {
                 self.id = id;
             }
             asked

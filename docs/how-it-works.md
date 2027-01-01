@@ -46,7 +46,7 @@ network's and the apps' events.
 | `world` | to fill all that the user sees around the panels ("The shell") |
 | `say` | to have the shell say texts aloud; it does so only while no microphone is open |
 | `network` | the system's network. The app can also ask the kernel which Wi-Fi networks are near, and so learn where the device is |
-| `power` | to shut down and restart, and to know how the battery is |
+| `power` | to shut down, restart and sleep, and to know how the battery is |
 | `keep` | a folder of its own, for its files |
 
 Each grant has one holder at most, but for `say`, `network`, `power` and `keep` (#13). An app can pass
@@ -173,8 +173,8 @@ The rules are in [views.rs](../shell/src/views.rs) and [keys.rs](../support/pane
 
 What is the system's is in a menu of the shell's own, whatever app is open or fails. Its sign is up
 left, beside the panel ahead, and Meta+S opens it too. There the user joins a Wi-Fi network, sets
-how loud it is, mutes the microphone, sees how the battery is, and restarts the device or switches
-it off, which take a second press.
+how loud it is, mutes the microphone, sees how the battery is, puts the device to sleep, and restarts
+it or switches it off, which take a second press.
 
 An app that may have a world can give the menu a place inside its own main menu. Then the sign isn't
 at its usual place, but it is back if the app ends, doesn't answer for 2 s, or doesn't show the
@@ -222,6 +222,17 @@ long as the device runs: 48 kB for each second.
 
 The log says as a text begins, or why it isn't said or kept, for each app the newest of these at most every 5 s;
 and how long each sound took to make, with what speaks loaded for it if it wasn't in memory. Never the text.
+
+### The sounds for on and off
+
+Two notes say that the device begins or ends, made by `speaker` ([signs.rs](../speaker/src/signs.rs)). They rise as
+the first glasses come after a start or a sleep, and fall before a sleep, and before a restart or a switch-off
+that the menu asks for, which wait for it 1.3 s at most. Nothing sounds as the battery is empty or something fails.
+
+- The rising one waits up to 3 s for the glasses' speakers. Later it is left out, so as not to meet a greeting.
+- One cuts what is said, and no text begins until it is over. The microphone goes first: while it is open none of
+  the two plays, but for the falling one it closes.
+- They are as loud as the user set the sound, and silent if it is muted.
 
 ### The glasses
 
@@ -422,6 +433,9 @@ a card, over what was there. The system looks there on every disk but its own, a
   With a display that it powers from J4 and a weak supply, the A7Z has reset under full load, and a
   trial is lost then. So its fast cores are held at 1404 MHz (#230). A supply of 5 V and 3 A on J16
   should help too, but wasn't tried.
+- **The fan** of Radxa's heatsink 6530B, on J6, starts at half speed as the CPU reaches 65 °C, and
+  runs until that is some 60 °C again. From 75 °C it runs at full speed, until some 65 °C. The
+  magnets of a PiSugar right below it stop it: it isn't broken then, but nothing cools.
 
 ## The battery
 
@@ -447,6 +461,32 @@ each error of the bus to the console.
 The rules are in [pisugar](../support/pisugar/src/lib.rs) and
 [battery.rs](../system/src/hw/battery.rs).
 
+## Sleep
+
+An app with the grant `power` can put the board to sleep; plugging the glasses in wakes it. The board
+needs a kernel with a deep sleep, and a USB-C port that can stop feeding the glasses and still notice
+their plug, such as the A7Z's J4.
+
+- **On the way down** the apps are told, and let go of the display. After 1.5 s, in which the glasses can
+  still play a sound, their 5 V are cut, which takes them from the apps as if unplugged, and then the
+  apps stand still. If one keeps the display, or the GPU isn't off within a second, or any other step
+  fails, all is undone and the board stays awake; the log says why.
+- **It is refused** while an update is written or the companion's firmware flashed, before a trial has
+  committed, and on a board that can't sleep. No app starts in a sleep: one that ended does after it.
+- **It wakes as the plug is pulled,** and as it is put in. The glasses have power again then. If no plug
+  comes within 10 s, the board goes back to sleep. Glasses that stay plugged in have no power, so
+  putting them on does nothing.
+- **A loose plug** looks like one that was pulled and put back, and wakes the board for good.
+- **Every 15 minutes** it wakes for some 5 s to look at the battery, with the glasses and the apps left
+  as they are. If the battery is nearly empty, the board stays awake and stops as it does otherwise. A
+  plug that came just as it fell asleep, which can be missed, is found then at the latest. One that
+  was pulled and put back in that moment isn't: the glasses stay dark until it is pulled once more.
+- **Once it slept, it goes on trying** every 5 s if anything fails, as it may lie in a pocket.
+- **After a sleep** Wi-Fi joins its network anew.
+
+The rules are in [sleep.rs](../system/src/hw/sleep.rs), and the port's in
+[port.rs](../system/src/hw/port.rs).
+
 ## The network
 
 Every Ethernet interface gets its address by DHCP, for as long as it is there, unless it has one
@@ -460,11 +500,11 @@ library, as that would run `getent`, which no image has.
 
 **The clock** starts at the date of the commit that the image was built from, or at what the board's own
 clock says, if that is later. Once there is a network the system asks `time.cloudflare.com`, and again
-whenever a network is joined, as after a sleep, and every day. The apps are told the first time, for what needs the right time, such as a certificate's
-check. That may never come, so no app should wait for it for ever. An answer from before the image's
-date is refused, but any later one is believed: who controls the network can set the clock ahead, and it
-stays so, also through a restart, until an honest answer. The apps aren't told of later corrections,
-which can go backwards.
+whenever a network is joined, as after a sleep, and every day. The apps are told the first time, for what
+needs the right time, such as a certificate's check. That may never come, so no app should wait for it
+for ever. An answer from before the image's date is refused, but any later one is believed: who controls
+the network can set the clock ahead, and it stays so, also through a restart, until an honest answer. The
+apps aren't told of later corrections, which can go backwards.
 
 ### Wi-Fi
 

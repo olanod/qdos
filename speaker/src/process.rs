@@ -25,12 +25,13 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
 };
-use speech::speaker::{FromSpeaker, Kept, Said, SpeakerEnd, ToSpeaker, Utterance};
+use speech::speaker::{FromSpeaker, Kept, Said, Sign, SpeakerEnd, ToSpeaker, Utterance};
 
 use crate::{
     KEEP_SOUND_MAX, RATE, SOUND_MAX, Speaker,
     kept::{self, LONGEST, Sounds},
     maker::{Maker, Piece},
+    signs,
     speakers::{self, Speakers},
 };
 
@@ -40,7 +41,7 @@ const SHELL: &str = "shell";
 /// So long after the last text the model is let go of.
 const REST: Duration = Duration::from_secs(120);
 
-/// So long the speakers may take none of the sound, or not say that all is played.
+/// So long the speakers may take none of the sound, or not say that all is played; and so long a sign waits for them.
 const LATE: Duration = Duration::from_secs(3);
 
 /// So long after its start it waits for the storage, before it goes on without.
@@ -138,7 +139,7 @@ struct Making {
 type Stream = (StreamInfo, OwnedFd);
 type Open = fn(&[Stream]) -> io::Result<Box<dyn Speakers>>;
 
-/// The text that is being said.
+/// The text that is being said, or the sign.
 struct Speech {
     id: u32,
     sound: Receiver<Piece>,
@@ -147,6 +148,8 @@ struct Speech {
     played: usize,
     /// No other comes.
     last: bool,
+    /// Whether it waits for the first speakers, for [`LATE`].
+    waits: bool,
     /// None until there is sound; and whether they took any.
     speakers: Option<Box<dyn Speakers>>,
     begun: bool,
@@ -241,6 +244,11 @@ impl Process {
                     };
                     self.speech = Some(Speech::new(id, sound));
                 }
+                Ok(Some(ToSpeaker::Sign { id, sign })) => {
+                    self.end(Said::Cut)?;
+                    let speech = Speech::new(id, whole(signs::sound(sign)));
+                    self.speech = Some(Speech { waits: sign == Sign::On, ..speech });
+                }
                 Ok(Some(ToSpeaker::Stop)) => {
                     self.end(Said::Cut)?;
                     self.maker.forget();
@@ -269,7 +277,7 @@ impl Process {
             Ok(false) => Ok(()),
             Ok(true) => self.end(Said::Spoken),
             Err(error) => {
-                eprintln!("a text is not said: {error}");
+                eprintln!("a sound is not played: {error}");
                 self.end(if begun { Said::Cut } else { Said::Refused })
             }
         }
@@ -347,7 +355,7 @@ impl Process {
 impl Speech {
     fn new(id: u32, sound: Receiver<Piece>) -> Self {
         let (piece, since) = (Vec::new(), Instant::now());
-        Self { id, sound, piece, played: 0, last: false, speakers: None, begun: false, since }
+        Self { id, sound, piece, played: 0, last: false, waits: false, speakers: None, begun: false, since }
     }
 
     /// Whether it waits for the speakers, and not for the next piece.
@@ -358,7 +366,8 @@ impl Speech {
     /// Plays on, without a wait but for the speakers to open: whether all is played. Fails if the text can't
     /// be said, or its sound not be played.
     fn go_on(&mut self, open: impl Fn() -> io::Result<Box<dyn Speakers>>) -> io::Result<bool> {
-        if self.plays() && self.since.elapsed() >= LATE {
+        let is_late = self.since.elapsed() >= LATE;
+        if is_late && self.plays() && self.speakers.is_some() {
             return Err(io::Error::new(ErrorKind::TimedOut, "the speakers take no more"));
         }
         loop {
@@ -366,7 +375,11 @@ impl Speech {
                 let speakers = match &mut self.speakers {
                     Some(speakers) => speakers,
                     none => {
-                        let speakers = none.insert(open()?);
+                        let opened = match open() {
+                            Err(_) if self.waits && !is_late => return Ok(false),
+                            opened => opened?,
+                        };
+                        let speakers = none.insert(opened);
                         // That may have taken long, too.
                         self.since = Instant::now();
                         speakers
@@ -706,6 +719,52 @@ mod tests {
         assert_eq!(test.said(), (1, Said::Begun));
     }
 
+    /// It cuts what is said, and needs neither a model nor a sound that is kept.
+    #[test]
+    fn a_sign_is_played_in_place_of_a_text() {
+        let mut test = Test::new();
+        test.say(1, "one two three");
+        test.plays(10);
+        test.process.only_kept = true;
+        for (id, sign) in [(2, Sign::Off), (3, Sign::On)] {
+            test.shell.send(&ToSpeaker::Sign { id, sign }).unwrap();
+            test.plays(signs::sound(sign).len());
+            if id == 2 {
+                assert_eq!([test.said(), test.said()], [(1, Said::Begun), (1, Said::Cut)]);
+            }
+            send(&test.speakers, &[0], SendFlags::empty()).unwrap();
+            assert_eq!([test.said(), test.said()], [(id, Said::Begun), (id, Said::Spoken)]);
+        }
+    }
+
+    /// Glasses that come late aren't greeted any more, and as the device ends nobody waits for some.
+    #[test]
+    fn only_the_sign_that_it_begins_waits_for_speakers() {
+        let mut test = Test::new();
+        test.process.streams.clear();
+        test.shell.send(&ToSpeaker::Sign { id: 1, sign: Sign::Off }).unwrap();
+        assert_eq!(test.said(), (1, Said::Refused));
+        for (id, comes) in [(2, true), (3, false)] {
+            test.shell.send(&ToSpeaker::Sign { id, sign: Sign::On }).unwrap();
+            test.process.go_on().unwrap();
+            assert_eq!(test.shell.try_recv().unwrap(), None, "it waits");
+            let (theirs, speakers) = sockets();
+            if comes {
+                test.process.update(sound(1, Some("1-1"), theirs));
+                test.speakers = speakers;
+                test.process.go_on().unwrap();
+                test.plays(10);
+                assert_eq!(test.said(), (id, Said::Begun));
+                test.shell.send(&ToSpeaker::Stop).unwrap();
+                assert_eq!(test.said(), (id, Said::Cut));
+                test.process.streams.clear();
+            } else {
+                test.process.speech.as_mut().unwrap().since = Instant::now().checked_sub(LATE).unwrap();
+                assert_eq!(test.said(), (id, Said::Refused));
+            }
+        }
+    }
+
     #[test]
     fn it_does_not_wait_for_speakers_that_fail() {
         let mut test = Test::new();
@@ -714,6 +773,23 @@ mod tests {
         assert_eq!(test.said(), (1, Said::Begun));
         test.process.speech.as_mut().unwrap().since = Instant::now().checked_sub(LATE).unwrap();
         assert_eq!(test.said(), (1, Said::Cut));
+    }
+
+    #[test]
+    fn that_there_are_no_speakers_is_told_from_some_that_take_no_more() {
+        let none = || first(&[], speakers::open);
+        let why = |speech: &mut Speech| {
+            speech.since = Instant::now().checked_sub(LATE).unwrap();
+            speech.go_on(none).err().unwrap().to_string()
+        };
+        let mut waits = Speech { waits: true, ..Speech::new(1, whole(vec![1])) };
+        assert!(!waits.go_on(none).unwrap());
+        assert_eq!(why(&mut waits), "there are no speakers");
+
+        let (theirs, _speakers) = sockets();
+        let mut takes_none = Speech::new(1, whole(vec![1]));
+        assert!(!takes_none.go_on(|| Stand::open(&theirs)).unwrap());
+        assert_eq!(why(&mut takes_none), "the speakers take no more");
     }
 
     #[test]

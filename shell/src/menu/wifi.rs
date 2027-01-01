@@ -793,7 +793,7 @@ mod tests {
     }
 
     /// What brings a page is not pressed on it, too, by its second press: Forget stands where the network did. Going
-    /// back is, and what is typed counts at once. What opens the menu stands elsewhere, so there all counts at once.
+    /// back is, and what is typed counts at once. So it is as the menu opens, whose first press may be for the panel.
     #[test]
     fn a_second_press_is_not_for_the_page_that_comes() {
         let (mut page, asks) = listed(vec![network("Upstairs", Security::Wpa2, true)]);
@@ -813,9 +813,11 @@ mod tests {
             page.menu.opens(open);
             says_to(&mut page, super::super::Message::Look);
         }
+        says_to(&mut page, says(Message::Networks));
+        assert!(page.wifi.at.is_none());
         for press in [Message::Networks, Message::Another] {
-            says_to(&mut page, says(press));
-            assert!(matches!(page.wifi.at, Some(Page::Networks)));
+            told(&mut page, press);
+            assert!(page.wifi.at.is_some());
         }
     }
 
@@ -924,7 +926,7 @@ mod tests {
         let (mut page, _asks) = menu(Voice::default());
         let mut is = |event: network::Event, connected: Option<bool>| {
             tell(&mut page, event);
-            assert_eq!((page.wifi.is_connected(), page.stands().0), (connected, connected.is_some()));
+            assert_eq!((page.wifi.is_connected(), page.stands().0), (connected, connected));
         };
         let [wlan0, wlan1, eth0] = ["wlan0", "wlan1", "eth0"].map(|name| move || name.to_string());
         is(up("eth0", InterfaceKind::Ethernet), None);
@@ -955,7 +957,7 @@ mod tests {
         for (why, inside) in whys.into_iter().flat_map(|why| [(why, false), (why, true)]) {
             for joins in [false, true] {
                 let (mut page, _asks) = listed(networks());
-                page.menu.opens_over(inside, inside);
+                page.menu.opens_inside(inside);
                 says_to(&mut page, super::super::Message::Look);
                 // The button that goes back and the sign are there to press too, and that for another network.
                 let is_press = |&&(target, _): &&(Target, _)| matches!(target.part, Part::Whole | Part::Around);

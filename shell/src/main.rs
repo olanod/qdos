@@ -27,7 +27,9 @@
 //! - as the connector shown changes, unless only to prefer a mode of the size shown;
 //! - `SETTLE` after their display came back to the mode kept, if the connector did not change before;
 //! - once a connector is connected, or `AWAY` after, if the one shown was disconnected, as it is while
-//!   their mode changes. The display is kept until then.
+//!   their mode changes. The display is kept until then;
+//! - at once as the device goes to sleep, but it looks for one only `SLEEPS` after, or once a connector was
+//!   disconnected and one is connected.
 //!
 //! While the glasses say that their picture is off, as when nobody wears them, the shell rests: it draws one last
 //! frame, of the background alone, as that is what they show first when they are put on, and no field listens. It
@@ -63,6 +65,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     time::ClockId,
 };
+use speech::speaker::Sign;
 
 use device::{ANEW, Device, Told};
 use display::{Display, Found};
@@ -84,6 +87,10 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// another connector may be connected, or this one unannounced. After as long with no picture what the user was in the
 /// midst of is forgotten.
 const AWAY: Duration = Duration::from_secs(15);
+/// How long after word of a sleep the shell looks for a display again by itself: the glasses keep their power for
+/// 1.5 s, and their port may take 3 s more, before every app stands still. One that it finds earlier, as its connector
+/// is still connected, keeps the device awake.
+const SLEEPS: Duration = Duration::from_secs(6);
 /// How long the shell draws the background alone, and takes no press, from the first frame of the glasses' stereo mode.
 /// They may show that broken: the display's driver then starts its stream again, and keeps the screen blank meanwhile
 /// (`boards/a7z-dp-glasses-settle.patch`, `a7z-dp-blank.patch`). On the board the picture was right 1.27 s after that
@@ -122,6 +129,8 @@ enum Look {
     Now,
     /// None of its connectors is connected: again in a while.
     At(Instant),
+    /// The device goes to sleep: not before, unless a connector was disconnected and one is connected.
+    Sleeps(Instant),
     /// Its mode cannot be shown: once a connector changes.
     OnChange,
 }
@@ -131,8 +140,18 @@ impl Look {
     fn due(self) -> Option<Instant> {
         match self {
             Look::Now => Some(Instant::now()),
-            Look::At(at) => Some(at),
+            Look::At(at) | Look::Sleeps(at) => Some(at),
             Look::OnChange => None,
+        }
+    }
+
+    /// When, once a connector changed, and is `connected` now or not. As the device goes to sleep one still is for a
+    /// while, and may say so again; and as the glasses' goes, a monitor's may be connected still.
+    fn changed(self, connected: bool) -> Look {
+        match self {
+            Look::Sleeps(_) if connected => self,
+            Look::Sleeps(at) => Look::At(at),
+            _ => Look::Now,
         }
     }
 }
@@ -153,15 +172,27 @@ impl Screen {
 
     /// Closes the display shown or kept, if any, to be looked for afresh on its lease, as `why` says.
     fn afresh(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
+        self.lets_go(gpu, format_args!("{why}: set up afresh"))
+    }
+
+    /// Closes the display shown or kept, if any, which has it looked for on its lease, as `why` says.
+    fn lets_go(&mut self, gpu: &Gpu, why: impl std::fmt::Display) -> Result<()> {
         *self = match mem::replace(self, Screen::None) {
             Screen::Shown { display, .. } | Screen::Away { display, .. } => {
-                eprintln!("Display {}: {why}: set up afresh", display.card);
+                eprintln!("Display {}: {why}", display.card);
                 let card = display.card.clone();
                 Screen::Waiting { card, lease: display.close(gpu)?, look: Look::Now }
             }
             other => other,
         };
         Ok(())
+    }
+
+    /// Has a display waiting looked at only in `SLEEPS`, or as [`Look::Sleeps`] says.
+    fn sleeps(&mut self) {
+        if let Screen::Waiting { look, .. } = self {
+            *look = Look::Sleeps(Instant::now() + SLEEPS);
+        }
     }
 
     /// When the loop must look again without an event: when the frame committed
@@ -245,6 +276,9 @@ fn run(connection: OwnedFd) -> Result<()> {
     let mut unseen = None::<Instant>;
     // Whether it rests, as nobody wears the glasses.
     let mut rests = false;
+    // Whether no glasses came yet since the shell began, or the device slept. Any others, as those plugged in again,
+    // come without a sound.
+    let mut begins = true;
     // Where the microphone's marker showed last.
     let mut marks = Marks::default();
     let logo = Logo::read();
@@ -356,7 +390,7 @@ fn run(connection: OwnedFd) -> Result<()> {
         let anew_by = glasses.as_ref().and_then(|glasses| glasses.anew_by);
         fds.extend(reading.map(|device| PollFd::new(device, PollFlags::OUT)));
         fds.extend(keyboards.files().map(|file| PollFd::from_borrowed_fd(file, PollFlags::IN)));
-        let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).min();
+        let deadline = screen.deadline().into_iter().chain(settled).chain(anew_by).chain(views.ends_by()).min();
         let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
         poll(&mut fds, timeout.transpose()?.as_ref())?;
         // Each polled's, in order; none for one not polled.
@@ -461,6 +495,9 @@ fn run(connection: OwnedFd) -> Result<()> {
                         eprintln!("Display {}: not known as the glasses'", display.card);
                     }
                     glasses = Some(given);
+                    if mem::take(&mut begins) {
+                        views.sounds(Sign::On);
+                    }
                     // A display found before them is in the mode it prefers.
                     if let Some(display) = screen.display()
                         && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
@@ -491,7 +528,7 @@ fn run(connection: OwnedFd) -> Result<()> {
                 // The link of a connector still connected may have been trained again, or
                 // be about to be; one connected again needs its mode set again.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
-                    Screen::Waiting { look, .. } => *look = Look::Now,
+                    Screen::Waiting { look, .. } => *look = look.changed(info.connected),
                     // The shell often finds its display before the system tells of it: word
                     // that it prefers a mode of the size shown, or none known yet, is no change.
                     Screen::Shown { display, .. }
@@ -525,6 +562,15 @@ fn run(connection: OwnedFd) -> Result<()> {
                 }
                 Update::Lagged => views.hears(None),
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(()),
+                // Somebody else may wake it.
+                Update::Event(Event::System(SystemEvent::Sleeping)) => {
+                    // First: the glasses have no power soon, and the display takes a moment to go.
+                    views.sounds(Sign::Off);
+                    begins = true;
+                    views.forget();
+                    screen.lets_go(&gpu, "let go of, as the device goes to sleep")?;
+                    screen.sleeps();
+                }
                 _ => {}
             }
         }
@@ -764,7 +810,10 @@ fn facing(orientation: Quat) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::io::Errno;
+    use rustix::{
+        event::{EventfdFlags, eventfd},
+        io::Errno,
+    };
 
     /// Unplugged, taken back or reset, the glasses only stop telling; anything else ends the shell.
     #[test]
@@ -775,6 +824,28 @@ mod tests {
             assert_eq!(there::<()>("1-1", "read", Err(gone.into())).unwrap(), None, "{gone}");
         }
         assert!(there::<()>("1-1", "read", Err(Errno::PROTO.into())).is_err());
+    }
+
+    /// A display that is to be looked at now isn't as the device goes to sleep, but is a while later, though nothing
+    /// says that it woke, or didn't sleep.
+    #[test]
+    fn no_display_is_looked_for_as_a_sleep_begins() {
+        for look in [Look::Now, Look::At(Instant::now()), Look::OnChange] {
+            let lease = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
+            let mut screen = Screen::Waiting { card: "card0".into(), lease, look };
+            let from = Instant::now();
+            screen.sleeps();
+            assert!(screen.deadline().is_some_and(|at| (from + SLEEPS..=Instant::now() + SLEEPS).contains(&at)));
+        }
+        // Its connector may still say that it is connected; and as one goes another may be connected. But one that went
+        // may come back at once.
+        let at = Instant::now() + SLEEPS;
+        let (sleeps, went) = (Look::Sleeps(at), Look::Sleeps(at).changed(false));
+        assert!(sleeps.changed(true) == sleeps && went.due() == Some(at) && went.changed(true) == Look::Now);
+        assert!([Look::At(Instant::now()), Look::OnChange].iter().all(|look| look.changed(true) == Look::Now));
+        let mut none = Screen::None;
+        none.sleeps();
+        assert!(none.deadline().is_none());
     }
 
     /// The logo doesn't show across the halves of glasses that aren't known yet.

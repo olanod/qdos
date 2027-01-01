@@ -36,7 +36,7 @@ use std::{
 
 use models::Pose;
 use panels::{Holds, Kept, Key, Layout, Part, Quad, Rect, Role, Said, Swipe, System, Target, View, Way, Written};
-use qdos::{Event, Reply, Request};
+use qdos::{Event, Power, Reply, Request};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -51,7 +51,7 @@ use s4_conduit::{
 use spatial::{Cuboid, Volumes};
 use speech::{
     Language,
-    speaker::{self, Utterance},
+    speaker::{self, Sign, Utterance},
 };
 
 use crate::{
@@ -128,6 +128,8 @@ const LOST: &str = "keys go nowhere: press Escape";
 /// So long a text waits to be said for what may still come: that the view shows and is before the user, as when
 /// an app greets them as it starts, and that something is there to speak. Then it is refused.
 const SAYS_BY: Duration = Duration::from_secs(10);
+/// How long a restart, or switching off, waits for its sound to be over, if what plays it hangs. The sound takes 0.8 s.
+const ENDS: Duration = Duration::from_millis(1300);
 /// The app that hears what the user says. A name is enough: the distro names the apps, and a
 /// window lets none of its own have this one.
 pub const VOICE: &str = "voice";
@@ -334,6 +336,8 @@ struct Own {
     /// What it asks of the system, and what the system has yet to reply to, by the ids of that.
     asks: Receiver<Request>,
     asked: Vec<(u32, Request)>,
+    /// A restart, or switching off, that waits for its sound to be over, and until when.
+    ends: Option<(Request, Instant)>,
     view: AppView,
     /// The panel ahead; where it stands, as it was told last; how far left the place is that it opened from, if that is
     /// an app's; whose room there it is to be in, if it is, and since when; and whether the microphone may listen, if
@@ -719,7 +723,7 @@ impl Views {
             let spot = Spot::of_menu(0, None);
             let viewer = Viewer { voice, menu: Some((menu.clone(), spot)), ..Viewer::new(PANELS, MENU, "menu") };
             let (view, asked) = (viewer.begin(socket)?, Vec::new());
-            Ok(Own { menu, asks, asked, view, ahead: 0, spot, over: None, inside: None, listens: None })
+            Ok(Own { menu, asks, asked, ends: None, view, ahead: 0, spot, over: None, inside: None, listens: None })
         });
         match begun {
             Ok(own) => self.menu = Some(own),
@@ -765,7 +769,7 @@ impl Views {
     /// one's main menu if there is one. The next keys are for it, and none is for the view that the user typed in.
     fn opens_menu(&mut self, over: Option<f32>, inside: Option<Arc<Shared>>) {
         let Some(own) = &mut self.menu else { return };
-        own.menu.opens_over(over.is_some(), inside.is_some());
+        own.menu.opens_inside(inside.is_some());
         (own.over, own.inside) = (over, inside.map(|shared| (shared, Instant::now())));
         self.lost = false;
         self.stop_typing();
@@ -805,7 +809,7 @@ impl Views {
         own.inside.take_if(|_| !own.menu.is_open());
         // It has a place of its own after all if none came soon, or if the room that it is in goes or moves then.
         if own.inside.take_if(|(_, since)| room != Some(own.spot) && since.elapsed() >= TWICE).is_some() {
-            own.menu.opens_over(true, false);
+            own.menu.opens_inside(false);
         }
         let system = own.menu.system();
         for view in self.views.iter_mut().flatten() {
@@ -830,13 +834,33 @@ impl Views {
         }
     }
 
-    /// Asks the `system`, which gives each request an id, for what the menu asks of it.
+    /// Has the device say by a sound that it begins, or is about to sleep or to end.
+    pub fn sounds(&self, sign: Sign) {
+        self.voice.sign(sign, Instant::now());
+    }
+
+    /// When the menu's wait for a sound is over at the latest, if it waits.
+    pub fn ends_by(&self) -> Option<Instant> {
+        self.menu.as_ref()?.ends.as_ref().map(|(_, until)| *until)
+    }
+
+    /// Asks the `system`, which gives each request an id, for what the menu asks of it: to restart or switch off only
+    /// after the sound for that.
     pub fn asks<E>(
         &mut self,
         mut system: impl FnMut(Request) -> std::result::Result<u32, E>,
     ) -> std::result::Result<(), E> {
+        let now = Instant::now();
         let Some(own) = &mut self.menu else { return Ok(()) };
         while let Ok(request) = own.asks.try_recv() {
+            if let Request::Power(Power::Shutdown | Power::Reboot) = request {
+                self.voice.sign(Sign::Off, now);
+                own.ends = Some((request, now + ENDS));
+            } else {
+                own.asked.push((system(request.clone())?, request));
+            }
+        }
+        if let Some((request, _)) = own.ends.take_if(|(_, until)| now >= *until || !self.voice.signs(now)) {
             own.asked.push((system(request.clone())?, request));
         }
         Ok(())
