@@ -6,6 +6,7 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{self, ErrorKind},
+    iter::repeat_n,
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
     process::ExitCode,
@@ -67,7 +68,7 @@ pub fn run(connection: OwnedFd, models: PathBuf, through: Through) -> Result<Exi
     system.ready()?;
     let (open, on_a_device): (Open, bool) = match through {
         Through::System => (|streams| first(streams, speakers::open), true),
-        Through::Desktop => (|_| speakers::of_desktop(), false),
+        Through::Desktop => (|_| Ok((speakers::of_desktop()?, Duration::ZERO)), false),
     };
     let load = move || {
         // On the thread that makes the sound: the one that plays it is on any.
@@ -136,8 +137,16 @@ struct Making {
     made: Vec<i16>,
 }
 
-type Stream = (StreamInfo, OwnedFd);
-type Open = fn(&[Stream]) -> io::Result<Box<dyn Speakers>>;
+struct Stream {
+    info: StreamInfo,
+    file: OwnedFd,
+    /// From when on what plays there is heard.
+    heard: Instant,
+}
+
+/// With how long it still is until what plays there is heard.
+type Opened = (Box<dyn Speakers>, Duration);
+type Open = fn(&[Stream]) -> io::Result<Opened>;
 
 /// The text that is being said, or the sign.
 struct Speech {
@@ -191,13 +200,18 @@ impl Process {
 
     fn update(&mut self, update: Update) {
         match update {
-            Update::Sound { info, fd } if info.id.way == Way::Speaker => {
-                self.streams.retain(|(known, _)| known.id != info.id);
-                self.streams.push((info, fd));
+            Update::Sound { info, fd: file } if info.id.way == Way::Speaker => {
+                self.streams.retain(|known| known.info.id != info.id);
+                let mut heard = Instant::now();
+                if info.glasses.is_some() {
+                    // It doesn't say of which model they are.
+                    heard += glasses::MODELS.iter().map(|model| model.silent).max().unwrap_or_default();
+                }
+                self.streams.push(Stream { info, file, heard });
                 // The glasses' first.
-                self.streams.sort_by_key(|(info, _)| (info.glasses.is_none(), info.id.card, info.id.device));
+                self.streams.sort_by_key(|Stream { info, .. }| (info.glasses.is_none(), info.id.card, info.id.device));
             }
-            Update::Event(Event::Sound(sound::Event::Removed(id))) => self.streams.retain(|(info, _)| info.id != id),
+            Update::Event(Event::Sound(sound::Event::Removed(id))) => self.streams.retain(|known| known.info.id != id),
             Update::Folder { folder, .. } => {
                 if let Err(error) = self.kept.open(folder) {
                     eprintln!("what is made is kept only until this process ends: {error}");
@@ -363,27 +377,24 @@ impl Speech {
         self.last || self.played < self.piece.len()
     }
 
-    /// Plays on, without a wait but for the speakers to open: whether all is played. Fails if the text can't
-    /// be said, or its sound not be played.
-    fn go_on(&mut self, open: impl Fn() -> io::Result<Box<dyn Speakers>>) -> io::Result<bool> {
+    /// Plays on, without a wait but for the speakers to open: whether all is played. As long as nothing is heard there,
+    /// it plays silence. Fails if the text can't be said, or its sound not be played.
+    fn go_on(&mut self, open: impl Fn() -> io::Result<Opened>) -> io::Result<bool> {
         let is_late = self.since.elapsed() >= LATE;
         if is_late && self.plays() && self.speakers.is_some() {
             return Err(io::Error::new(ErrorKind::TimedOut, "the speakers take no more"));
         }
         loop {
             if let Some(rest) = self.piece.get(self.played..).filter(|rest| !rest.is_empty()) {
-                let speakers = match &mut self.speakers {
-                    Some(speakers) => speakers,
-                    none => {
-                        let opened = match open() {
-                            Err(_) if self.waits && !is_late => return Ok(false),
-                            opened => opened?,
-                        };
-                        let speakers = none.insert(opened);
-                        // That may have taken long, too.
-                        self.since = Instant::now();
-                        speakers
-                    }
+                let Some(speakers) = &mut self.speakers else {
+                    let (speakers, silent) = match open() {
+                        Err(_) if self.waits && !is_late => return Ok(false),
+                        opened => opened?,
+                    };
+                    self.piece.splice(..0, repeat_n(0, silent.as_millis() as usize * RATE / 1000));
+                    // That may have taken long, too.
+                    (self.speakers, self.since) = (Some(speakers), Instant::now());
+                    continue;
                 };
                 match speakers.write(rest)? {
                     0 => return Ok(false),
@@ -412,9 +423,11 @@ fn whole(sound: Vec<i16>) -> Receiver<Piece> {
 }
 
 /// The first of the `streams` that opens.
-fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Speakers>>) -> io::Result<Box<dyn Speakers>> {
-    let say = |info: &StreamInfo, error: &io::Error| eprintln!("the speakers {}: {error}", info.id);
-    let opened = streams.iter().find_map(|(info, file)| open(file).inspect_err(|error| say(info, error)).ok());
+fn first(streams: &[Stream], open: fn(&OwnedFd) -> io::Result<Box<dyn Speakers>>) -> io::Result<Opened> {
+    let opened = streams.iter().find_map(|Stream { info, file, heard }| {
+        let speakers = open(file).inspect_err(|error| eprintln!("the speakers {}: {error}", info.id)).ok()?;
+        Some((speakers, heard.saturating_duration_since(Instant::now())))
+    });
     opened.ok_or_else(|| io::Error::new(ErrorKind::NotFound, "there are no speakers"))
 }
 
@@ -491,7 +504,7 @@ mod tests {
             let (theirs, speakers) = sockets();
             let mut process =
                 Process::new(Maker::new(|| Ok(Words), REST).unwrap(), |streams| first(streams, Stand::open), false);
-            process.update(sound(1, Some("1-1"), theirs));
+            process.update(sound(1, None, theirs));
             let (shell, end) = ShellEnd::pair().unwrap();
             process.shell = Some(end);
             Self { process, shell, speakers }
@@ -696,7 +709,7 @@ mod tests {
             test.process.update(Update::Event(Event::Sound(sound::Event::Removed(gone))));
             test.say(10 + id, "one");
             assert_eq!(test.said(), (10 + id, Said::Refused));
-            test.process.update(sound(1, Some("1-1"), theirs));
+            test.process.update(sound(1, None, theirs));
         }
         test.say(3, "one");
         test.plays(10);
@@ -707,8 +720,9 @@ mod tests {
     #[test]
     fn the_glasses_speakers_go_first() {
         let mut test = Test::new();
-        let (theirs, _other) = sockets();
-        test.process.update(sound(0, None, theirs));
+        let (theirs, glasses) = sockets();
+        test.process.update(sound(2, Some("1-1"), theirs));
+        test.speakers = glasses;
         // It only plays, and so is none of its own.
         let microphone = StreamId { card: 0, device: 0, way: Way::Microphone };
         let info = StreamInfo { id: microphone, glasses: Some("1-1".into()) };
@@ -717,6 +731,37 @@ mod tests {
         test.say(1, "one");
         test.plays(10);
         assert_eq!(test.said(), (1, Said::Begun));
+    }
+
+    /// Whatever plays first in glasses that have just come, it is led by silence until they are heard.
+    #[test]
+    fn nothing_is_lost_in_glasses_that_have_just_come() {
+        let (none, some, full) = (Duration::ZERO, Duration::from_secs(1), glasses::MODELS[0].silent);
+        let its = Some("1-1");
+        let cases = [(None, none, none), (its, none, full), (its, some, full - some), (its, full, none)];
+        for (glasses, ago, left) in cases {
+            for (wants, plays) in [
+                (ToSpeaker::Say { id: 1, what: what("one") }, vec![3; 10]),
+                (ToSpeaker::Sign { id: 1, sign: Sign::On }, signs::sound(Sign::On)),
+            ] {
+                let mut test = Test::new();
+                test.process.streams.clear();
+                let (theirs, _speakers) = sockets();
+                let came = Instant::now();
+                test.process.update(sound(1, glasses, theirs));
+                test.process.streams[0].heard -= ago;
+                test.shell.send(&wants).unwrap();
+                while test.process.speech.as_ref().is_none_or(|speech| speech.speakers.is_none()) {
+                    test.go_on();
+                }
+                let silence = test.process.speech.unwrap().piece.strip_suffix(&plays[..]).unwrap().to_vec();
+                assert!(silence.iter().all(|sample| *sample == 0));
+                // To the millisecond, and less what this took.
+                let least = left.saturating_sub(came.elapsed() + Duration::from_millis(1));
+                let silence = Duration::from_secs_f64(silence.len() as f64 / RATE as f64);
+                assert!((least..=left).contains(&silence), "{silence:?} of {left:?}");
+            }
+        }
     }
 
     /// It cuts what is said, and needs neither a model nor a sound that is kept.
@@ -750,7 +795,7 @@ mod tests {
             assert_eq!(test.shell.try_recv().unwrap(), None, "it waits");
             let (theirs, speakers) = sockets();
             if comes {
-                test.process.update(sound(1, Some("1-1"), theirs));
+                test.process.update(sound(1, None, theirs));
                 test.speakers = speakers;
                 test.process.go_on().unwrap();
                 test.plays(10);
@@ -788,7 +833,7 @@ mod tests {
 
         let (theirs, _speakers) = sockets();
         let mut takes_none = Speech::new(1, whole(vec![1]));
-        assert!(!takes_none.go_on(|| Stand::open(&theirs)).unwrap());
+        assert!(!takes_none.go_on(|| Ok((Stand::open(&theirs)?, Duration::ZERO))).unwrap());
         assert_eq!(why(&mut takes_none), "the speakers take no more");
     }
 

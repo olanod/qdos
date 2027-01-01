@@ -53,6 +53,8 @@
 //! The glasses also hold a calibration (gyroscope and accelerometer biases), which
 //! neither source applies as it is stored; the fusion learns the gyroscope's bias.
 
+use std::time::Duration;
+
 use crate::{Answer, Event, G, Mode, Model, Sample, Stereo};
 
 pub const AIR_2_PRO: Model = Model {
@@ -71,6 +73,8 @@ pub const AIR_2_PRO: Model = Model {
     ask_mode: &ASK_MODE,
     set_mono: &request(WRITE_MODE, Some(MONO)),
     stereo: Some(Stereo { set: &request(WRITE_MODE, Some(STEREO)), size: [3840, 1080] }),
+    // By ear, in a board run: a sound was still cut that began 1.03 s after the card came, and whole after 1.33 s.
+    silent: Duration::from_millis(1500),
     event,
 };
 

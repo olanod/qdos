@@ -18,7 +18,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 mod fusion;
 mod neck;
@@ -78,6 +78,8 @@ pub struct Model {
     pub set_mono: &'static [u8],
     /// Its display's mode with a picture for each eye, if it has one.
     pub stereo: Option<Stereo>,
+    /// How long their sound card is there before anything that plays on it is heard.
+    pub silent: Duration,
     /// What a report the controller sent tells, if anything, and the report to
     /// answer it with, if any.
     pub event: fn(&[u8]) -> (Option<Event>, Answer),

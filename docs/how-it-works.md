@@ -233,6 +233,8 @@ the first glasses come after a start or a sleep, and fall before a sleep, and be
 that the menu asks for, which wait for it 1.3 s at most. Nothing sounds as the battery is empty or something fails.
 
 - The rising one waits up to 3 s for the glasses' speakers. Later it is left out, so as not to meet a greeting.
+- What plays on glasses in the first 1.5 s after their speakers came isn't heard, so whatever comes first there,
+  this sound or a text, begins with silence for the rest of that time.
 - One cuts what is said, and no text begins until it is over. The microphone goes first: while it is open none of
   the two plays, but for the falling one it closes.
 - They are as loud as the user set the sound, and silent if it is muted.
