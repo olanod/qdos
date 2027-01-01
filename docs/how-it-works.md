@@ -169,7 +169,8 @@ presses.
   was held beside a text until the next press. A search that was cleared has Undo there. An app with no bar has them
   at its panel's edge. A password only takes what is pasted. What was copied is read only once the user presses Paste.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
-- **A long page** has a pill to press at the edge that has more.
+- **A long page** has a pill to press at the edge that has more. It glides on, and so does a list that the arrows
+  take further.
 
 The rules are in [views.rs](../shell/src/views.rs) and [keys.rs](../support/panels/src/keys.rs).
 

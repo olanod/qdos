@@ -2523,6 +2523,7 @@ fn a_select_scrolls_by_a_pill() {
             .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now, holds: false }], now)
             .unwrap();
         steps.settle();
+        steps.slides(0.0);
         shown(&steps)
     };
     let middle = |rect: Rect| [0, 1].map(|axis| ((rect[0][axis] + rect[1][axis]) / 2.0) as u16);
@@ -2560,6 +2561,7 @@ fn a_press_too_many_presses_no_row() {
         let at = [left + across * (right - left), (top + bottom) / 2.0].map(|along| along as u16);
         let mut press = |at| {
             steps.select(at);
+            steps.slides(0.0);
             if is_lifted {
                 steps.gaze(None, Instant::now());
             }
@@ -6885,6 +6887,7 @@ fn a_key_that_scrolls_ends_a_dwell() {
     let row = |steps: &Steps| steps.viewer.gazed();
     let first = row(&steps);
     steps.keys(&[Key::PageDown]);
+    steps.slides(0.0);
     let paged = row(&steps);
     assert_ne!(paged, first);
     steps.dwell(start + DWELL);
@@ -7278,6 +7281,7 @@ fn a_list_goes_on_to_its_last_row() {
         steps.keys(&[key]);
         steps.settle();
         steps.lay_out();
+        steps.slides(0.0);
         let (rows, start) = rows(&steps);
         assert!(rows.len() > 10 && rows.is_sorted_by(|above, row| above + 1 == *row), "{key:?}: {rows:?}");
         assert!(steps.viewer.kept.focus().is_some(), "{key:?}");
@@ -7294,6 +7298,41 @@ fn a_list_goes_on_to_its_last_row() {
         steps.lay_out();
     }
     assert_eq!(steps.acknowledged(), acknowledged, "nothing more to tell");
+}
+
+/// A page of it glides in as its pill is pressed or by a key, each step handed over, though the app sends other rows
+/// meanwhile: there is no gap where those were, and what the app is told stays as it is.
+#[test]
+fn a_page_of_a_list_glides_in() {
+    let mut steps = Steps::new(Lazy);
+    steps.keys(&[Key::Tab]);
+    let tops = |steps: &Steps| {
+        let targets = steps.viewer.shown.as_ref().unwrap().view.targets().iter();
+        let rows = targets.filter(|(target, _)| !matches!(target.part, Part::Scroll(_)));
+        rows.filter_map(|(target, shown)| Some((target.node, shown.as_ref()?[0][1]))).collect::<Vec<_>>()
+    };
+    for page in 0..12 {
+        let was = tops(&steps);
+        steps.keys(&[Key::PageDown]);
+        assert!(steps.viewer.kept.is_on_way() && steps.viewer.slides[1] > panels::GOES);
+        // But for what the pill over them is on now.
+        assert!(tops(&steps).iter().all(|row| was.contains(row)), "{page}");
+        steps.settle();
+        steps.lay_out();
+        steps.settle();
+        let told = steps.acknowledged();
+        for left in [0.8, 0.5, 0.2, 0.0] {
+            let last = lock(&steps.viewer.shared).shown.levels[0].ink.clone();
+            steps.slides(left);
+            assert!(lock(&steps.viewer.shared).shown.levels[0].ink != last, "{page} {left}");
+            let tops = tops(&steps);
+            let is_whole = tops.len() >= 10 && tops.windows(2).all(|two| two[1].1 - two[0].1 < 80.0);
+            assert!(is_whole, "{page} {left} {tops:?}");
+            steps.viewer.report(&mut steps.client).unwrap();
+            steps.settle();
+        }
+        assert_eq!((steps.viewer.kept.is_on_way(), steps.acknowledged()), (false, told), "{page}");
+    }
 }
 
 /// What shows of a list is told once there is room for it, if there was none.
