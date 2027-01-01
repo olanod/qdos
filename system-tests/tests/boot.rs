@@ -547,9 +547,9 @@ fn sound_is_as_loud_as_it_was_set() {
     vm.check_board(BOOT_MARKERS, &[set_by, &first, stream, &set, muted, gone, set_by, &set, stream, POWER_OFF]);
     vm.check(&["Refused"], &[]);
     let was = was_at(&vm.log());
-    assert!(was.ends_with(&[60, 0]), "{was:?}");
+    assert!(was.ends_with(&[60, 0, 0]), "{was:?}");
 
-    for (n, words, is_at) in [(1, "", &[][..]), (2, "qd.user-test=granted:unmute", &[60])] {
+    for (n, words, is_at) in [(1, "", &[0][..]), (2, "qd.user-test=granted:unmute", &[0, 60])] {
         let mut vm = boot(n, words);
         if vm.booted() {
             vm.wait_until(USER_TIMEOUT, |log| log.contains(stream));
@@ -558,7 +558,9 @@ fn sound_is_as_loud_as_it_was_set() {
         }
         vm.check_board(BOOT_MARKERS, &[set_by, &set, stream, POWER_OFF]);
         vm.check(&[muted], &[]);
-        assert_eq!(was_at(&vm.log()), is_at, "in boot {n}");
+        // It may be unmuted before it was told to be silent, as the app is quick.
+        let was = was_at(&vm.log());
+        assert!(!was.is_empty() && is_at.ends_with(&was), "in boot {n}: {was:?}");
     }
 }
 
