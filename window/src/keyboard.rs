@@ -8,7 +8,7 @@
 use std::{collections::VecDeque, mem, task::Poll};
 
 use panels::{Holds, Written};
-use qdos_shell::views::{Field, Typed};
+use qdos_shell::views::{Clip, Field, Typed};
 
 use crate::front::Front;
 
@@ -26,6 +26,10 @@ pub enum Asks {
         was: Written,
         written: Written,
     },
+    /// It tells whether there is anything to paste.
+    Pastes,
+    /// Its field does this.
+    Does(Clip),
     Closes,
 }
 
@@ -36,6 +40,8 @@ pub enum Told {
     Has { was: String, written: Written },
     /// A key that isn't for it came after that.
     Typed(Typed),
+    /// Whether there is anything to paste, asked as the user pressed a text.
+    Pastes(bool),
     /// The user closed the keyboard.
     Closed,
 }
@@ -71,6 +77,7 @@ impl Keyboard {
                     front.typed(typed);
                     true
                 }
+                Told::Pastes(pastes) => front.offer(open.panel, open.target, pastes),
                 Told::Closed => front.edit(open.panel, open.target, None),
             };
             if !given {
@@ -85,13 +92,17 @@ impl Keyboard {
         match (&mut self.open, field) {
             (Some(open), Some(field)) if is(open) == is(&field) => {
                 let was = mem::replace(&mut open.written, field.written.clone());
-                (was != field.written).then_some(Asks::Has { was, written: field.written })
+                let has = (was != field.written).then_some(Asks::Has { was, written: field.written });
+                // Only once it has what they do that with.
+                has.or_else(|| front.clip().map(Asks::Does)).or_else(|| front.touched().then_some(Asks::Pastes))
             }
             (None, None) => None,
             (open, field) => {
                 let closes = open.is_some().then_some(Asks::Closes);
                 self.nth += 1;
                 self.waits.clear();
+                // Nor is what was pressed for the last one done in this.
+                while front.clip().is_some() {}
                 *open = field;
                 let opens = open.as_ref().map(|Field { holds, written, .. }| Asks::Opens {
                     nth: self.nth,
@@ -154,7 +165,10 @@ mod tests {
     use s4_conduit::s4_rui::{self, App, Cx, ViewContext, view};
 
     use super::*;
-    use crate::front::tests::{QUIET, SOON, with_app};
+    use crate::front::tests::{QUIET, SOON, clips, touch, with_app};
+
+    /// A point on the first letters in the first field.
+    const WORD: [f32; 2] = [20.0, 20.0];
 
     /// Two fields, the first for lines, and what is in them, which it tells. What ends with `!` it takes from there, as
     /// a message that was sent; and after `?` it has another page, whose field has a text.
@@ -187,13 +201,17 @@ mod tests {
         keyboard: Keyboard,
         its: Option<(There, Holds, Written)>,
         told: Vec<(u32, Told)>,
+        /// Whether there is anything to paste, and what the phone did.
+        copied: bool,
+        did: Vec<Clip>,
     }
 
     impl Phone {
         fn new() -> Phone {
             let (tells, form) = channel();
             let (front, woken) = with_app(Form(Default::default(), tells));
-            Phone { front, woken, form, keyboard: Keyboard::default(), its: None, told: Vec::new() }
+            let keyboard = Keyboard::default();
+            Phone { front, woken, form, keyboard, its: None, told: Vec::new(), copied: false, did: Vec::new() }
         }
 
         /// The user presses this key of a keyboard with a cable, before the phone's has a field.
@@ -216,6 +234,8 @@ mod tests {
                             (there.has, *has) = (written.clone(), written);
                         }
                     }
+                    Some(Asks::Pastes) => self.told.push((self.keyboard.nth, Told::Pastes(self.copied))),
+                    Some(Asks::Does(clip)) => self.did.push(clip),
                     Some(Asks::Closes) => self.its = None,
                     None => {}
                 }
@@ -320,6 +340,56 @@ mod tests {
             phone.until(|phone| phone.has() == Some(format!("{then}x|")));
             assert!(phone.fills(&format!("{then}x"), ""));
         }
+    }
+
+    /// As a finger is held on a word the phone tells whether there is anything to paste, for what can be done to show,
+    /// and does what is pressed of that, once, but not in another field that the user is in by then.
+    #[test]
+    fn what_is_pressed_is_done() {
+        for leaves in [false, true] {
+            let mut phone = Phone::new();
+            phone.copied = true;
+            phone.key(Key::Tab);
+            phone.key(Key::Char('T'));
+            phone.until(|phone| phone.its.is_some());
+            phone.makes("Thyme|");
+            phone.until(|phone| clips(&phone.front).is_none());
+            touch(&mut phone.front, WORD, false);
+            phone.until(|phone| phone.its.as_ref().unwrap().2.caret == 0);
+            assert!(clips(&phone.front).is_none());
+            touch(&mut phone.front, WORD, true);
+            phone.until(|phone| phone.its.as_ref().unwrap().2.selected == 5 && clips(&phone.front).is_some());
+            let [[left, top], [_, bottom]] = clips(&phone.front).unwrap();
+            touch(&mut phone.front, [left + 10.0, (top + bottom) / 2.0], false);
+            if leaves {
+                phone.key(Key::Tab);
+                phone.key(Key::Char('s'));
+                phone.until(|phone| phone.its.as_ref().is_some_and(|(.., has)| has.text == "s"));
+                let asks = phone.keyboard.goes_on(&mut phone.front, Vec::new());
+                assert!(phone.did.is_empty() && !matches!(asks, Some(Asks::Does(_))));
+            } else {
+                phone.until(|phone| clips(&phone.front).is_none() && phone.did == [Clip::Cut]);
+            }
+        }
+    }
+
+    /// What is pressed before the phone did the last is done after that, as all that was selected is copied.
+    #[test]
+    fn what_is_pressed_soon_is_done_in_order() {
+        let mut phone = Phone::new();
+        phone.copied = true;
+        phone.key(Key::Tab);
+        phone.key(Key::Char('T'));
+        phone.until(|phone| phone.its.is_some());
+        touch(&mut phone.front, WORD, true);
+        phone.until(|phone| clips(&phone.front).is_some());
+        let [[left, top], [right, bottom]] = clips(&phone.front).unwrap();
+        // Of four, the last and the second.
+        for nth in [3.5, 1.5] {
+            touch(&mut phone.front, [left + nth * (right - left) / 4.0, (top + bottom) / 2.0], false);
+        }
+        phone.until(|phone| phone.did.len() == 2);
+        assert_eq!(phone.did, [Clip::All, Clip::Copy]);
     }
 
     /// Each field has one of the phone's of its own: what is still told of the last goes in none.

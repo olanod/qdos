@@ -3,6 +3,7 @@
 //! what keys type (`keymap`), what the user says (`voice`), and the GPU that draws it all (`gpu`).
 //! `main.rs` shows them on the glasses.
 
+mod clips;
 pub mod gpu;
 pub mod keymap;
 pub mod logo;

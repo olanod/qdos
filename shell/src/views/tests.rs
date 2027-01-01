@@ -3369,8 +3369,8 @@ fn a_long_text_that_opens_has_no_word_selected() {
     }
 }
 
-/// A finger held on a word selects it, also as that has a text that is longer than its field open at its end. The next
-/// press only puts the caret there, however soon.
+/// A finger held on a word selects it, also as that has a text that is longer than its field open at its end. Beside
+/// the text it only puts the caret there, and so does the next press, however soon.
 #[test]
 fn a_word_that_a_finger_is_held_on_is_selected() {
     let now = Instant::now();
@@ -3398,7 +3398,7 @@ fn a_word_that_a_finger_is_held_on_is_selected() {
             let Written { text, caret, selected } = steps.written();
             let end = word.map_or(0, |word| text.find(word).unwrap() + word.len());
             let end = if nth == 3 { text.len() } else { end };
-            assert_eq!((caret, selected), (end, word.map_or(0, str::len)), "{nth} {typing}");
+            assert_eq!((caret, selected), (end, word.filter(|_| nth != 2).map_or(0, str::len)), "{nth} {typing}");
             assert!(steps.viewer.pad.is_some());
             steps.press_at(aim, now + Duration::from_millis(500));
             assert_eq!(steps.written().selected, 0, "{nth}");
@@ -7916,4 +7916,228 @@ fn the_log_has_why_a_text_is_not_kept() {
     steps.viewer.kept(&mut steps.client).unwrap();
     let line = steps.viewer.says_log.due(Instant::now()).unwrap();
     assert_eq!(line, "Speech for panel 1: a sound is not made ahead: nothing was there to speak in time");
+}
+
+/// A name, lines and a password, and under them a bar, if it has one.
+struct Notes {
+    bar: bool,
+}
+
+impl App for Notes {
+    type Message = String;
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
+        let lines = view::field("peas\nand dill\nby the wall", |text| text).multiline();
+        let secret = view::field("I sow", |text| text).password();
+        let page = view::column().gap(1.0).child(view::field("", |text| text)).child(lines);
+        let page = page.child(view::field("peas and dill", |text| text)).child(secret);
+        let way = view::row().button("Beds", String::new()).child(panel::bar().unwrap());
+        let bar = self.bar.then(|| view::card().body(way).build().padding(0.2));
+        s4_rui::View::new(bar.into_iter().fold(page, NodeBuilder::child))
+    }
+
+    fn update(&mut self, _typed: String, _cx: &mut Cx<String>) {}
+}
+
+impl Steps {
+    /// Offers what can be done by the field that the user types in: what shows, from the left.
+    fn offer(&mut self, pastes: bool) -> Vec<Clip> {
+        let target = self.viewer.typed_in().unwrap();
+        self.gives(Input::Offer { target, pastes });
+        self.clips()
+    }
+
+    fn gives(&mut self, input: Input) {
+        // As `AppView::give` does.
+        let waits = matches!(input, Input::Key { .. } | Input::Select { .. } | Input::Swiped { .. } | Input::Edit);
+        self.viewer.shared.waiting.store(waits.into(), Ordering::Relaxed);
+        self.viewer.input(&mut self.client, [input], Instant::now()).unwrap();
+        assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0);
+    }
+
+    /// The keyboard makes this of the field's text.
+    fn edits(&mut self, from: String, to: Written) {
+        let target = self.viewer.typed_in().unwrap();
+        self.viewer.shared.edits().push_back((target, Some((from, to))));
+        self.gives(Input::Edit);
+    }
+
+    /// The same, if anything is offered. It has all of its place on the panel, and nothing else is pressed there.
+    fn clips(&self) -> Vec<Clip> {
+        let Some(clips) = &self.viewer.clips else { return Vec::new() };
+        assert_eq!(lock(&self.viewer.shared).shown.levels.last().unwrap().surfaces, [(clips.at, 0.0)]);
+        assert!(!self.has_bar());
+        let [[left, top], [right, bottom]] = clips.at.map(|at| at.map(|at| at as u32));
+        let mut all: Vec<_> = (left + 1..right).map(|x| clips.pressed([x as f32, top as f32 + 1.0]).unwrap()).collect();
+        assert!(clips.pressed([left as f32, bottom as f32 + 1.0]).is_none());
+        all.dedup();
+        all
+    }
+
+    /// Whether the app's bar is there to press.
+    fn has_bar(&self) -> bool {
+        let view = &self.viewer.shown.as_ref().unwrap().view;
+        view.targets().iter().filter(|(_, shows)| shows.is_some()).count() > 4
+    }
+
+    /// A finger presses this: where that is.
+    fn press_clip(&mut self, clip: Clip) -> Aim {
+        let Clips { all, at: [[left, top], [right, bottom]], .. } = self.viewer.clips.as_ref().unwrap();
+        let nth = all.iter().position(|one| *one == clip).unwrap() as f32 + 0.5;
+        let at = [left + nth * (right - left) / all.len() as f32, (top + bottom) / 2.0];
+        self.press_at(Aim::from(at), self.past_deaf());
+        Aim::from(at)
+    }
+
+    /// Where a finger is on the first word in that field, or beside its text.
+    fn in_field(&self, nth: usize, beside: bool) -> [f32; 2] {
+        let [[left, top], [right, _]] = self.viewer.stands(self.target(nth).0).unwrap();
+        [if beside { right - 30.0 } else { left + 30.0 }, top + 20.0]
+    }
+
+    fn hold(&mut self, nth: usize, beside: bool) {
+        self.hold_at(Aim::from(self.in_field(nth, beside)), self.past_deaf());
+    }
+}
+
+/// By what a finger was held on the app's bar is what can be done with it: cut and copy what is selected, but for a
+/// password, paste, if there is anything, and select all. A press on that is told of, and leaves all
+/// else as it was. After that the bar is back, but once it was copied that may be pasted.
+#[test]
+fn what_is_selected_has_clips() {
+    use Clip::{All, Copy, Cut, Paste};
+    for (nth, beside, pastes, all) in [
+        (2, false, true, &[Cut, Copy, Paste, All][..]),
+        (2, false, false, &[Cut, Copy, All]),
+        (2, true, true, &[Paste, All]),
+        (2, true, false, &[All]),
+        (1, false, true, &[Cut, Copy, Paste, All]),
+        (3, false, true, &[Paste]),
+        (3, false, false, &[]),
+        (0, false, true, &[Paste]),
+        (0, false, false, &[]),
+    ] {
+        for &clip in all {
+            let mut steps = Steps::new(Notes { bar: true });
+            let bar = steps.viewer.shown.as_ref().unwrap().view.bar();
+            let touched = |steps: &Steps| steps.viewer.shared.touched.swap(false, Ordering::Relaxed);
+            steps.hold(nth, beside);
+            assert!(touched(&steps) && !touched(&steps) && steps.clips().is_empty() && steps.has_bar());
+            let was = steps.written();
+            assert_eq!(steps.offer(pastes), all, "{nth} {beside}");
+            // As that is low, they stand out over it.
+            let [[left, top], to] = bar.unwrap();
+            assert!(steps.viewer.clips.as_ref().unwrap().at == [[left, to[1] - BAR], to] && top > to[1] - BAR);
+            let at = steps.press_clip(clip);
+            assert_eq!((steps.viewer.shared.pressed().pop_front(), steps.written()), (Some(clip), was.clone()));
+            assert_eq!((steps.has_bar(), touched(&steps)), (matches!(clip, Cut | Paste), clip == Copy), "{clip:?}");
+            // One press too many is for nothing that is there by then, as what all that is selected has, or the bar.
+            // But once a word is selected nothing goes elsewhere as all is, which may be copied at once.
+            if clip == All {
+                let all = Written { selected: was.text.len(), caret: was.text.len(), ..was.clone() };
+                steps.edits(was.text, all);
+                assert_eq!(steps.clips(), if pastes { &[Cut, Copy, Paste, All][..] } else { &[Cut, Copy, All] });
+            }
+            let is_more = clip == All && was.selected > 0;
+            let soon = steps.viewer.deaf.map(|until| until - DEAF / 2);
+            assert_eq!(soon.is_none(), is_more);
+            steps.press_at(at, soon.unwrap_or_else(Instant::now));
+            assert_eq!(steps.viewer.shared.pressed().pop_front(), is_more.then_some(All));
+            assert!(steps.viewer.typed_in().is_some());
+        }
+        let mut steps = Steps::new(Notes { bar: true });
+        steps.hold(nth, beside);
+        assert!(steps.offer(pastes) == all && steps.has_bar() == all.is_empty());
+    }
+}
+
+/// They stay as long as anything is selected, and else go with the next thing that the user does, but not as the finger
+/// only points. What is done on them with a finger is for nothing under them.
+#[test]
+fn clips_stay_with_what_is_selected() {
+    let now = Instant::now();
+    let select = |gaze: [f32; 2]| Input::Select { aim: Aim::from(gaze), keymap: None, at: now, holds: false };
+    let swipe = |gaze| Input::Swipe { gaze, way: Way::Down, pressed: false };
+    for beside in [false, true] {
+        let steps = || {
+            let mut steps = Steps::new(Notes { bar: true });
+            steps.hold(2, beside);
+            assert_eq!(steps.offer(true).len(), if beside { 2 } else { 4 });
+            steps
+        };
+        let (on, bar) = (steps().in_field(2, true), steps().viewer.clips.unwrap().at[0].map(|at| at + 20.0));
+        let does = [
+            (Input::Gaze(Some(Aim::from(on))), true),
+            (Input::Gaze(None), true),
+            (swipe(bar), true),
+            (Input::Swiped { gaze: bar, swipe: Swipe::Up }, true),
+            (Input::Scroll(bar, 9.0), true),
+            (swipe(on), !beside),
+            (Input::Scroll(on, 0.0), !beside),
+            (select(on), false),
+            (faced(Key::Left), false),
+            (Input::StopTyping, false),
+        ];
+        for (nth, (input, stays)) in does.into_iter().enumerate() {
+            let mut steps = steps();
+            assert_eq!(steps.viewer.aimed(Aim::from(bar)), Aimed::View(None));
+            steps.gives(input);
+            assert_eq!((!steps.clips().is_empty(), steps.has_bar()), (stays, !stays), "{beside} {nth}");
+        }
+    }
+    // As all is selected by what the keyboard has, and then typed over.
+    let mut steps = Steps::new(Notes { bar: true });
+    steps.hold(2, false);
+    let was = steps.written();
+    steps.offer(true);
+    let all = Written { selected: was.text.len(), caret: was.text.len(), ..was.clone() };
+    let typed = Written { text: "p".into(), caret: 1, selected: 0 };
+    for (from, to, clips) in [(was, all.clone(), 4), (all, typed, 0)] {
+        steps.edits(from.text, to);
+        assert_eq!(steps.clips().len(), clips);
+    }
+    // Nor are there any for a field that they type in no more.
+    steps.gives(Input::Offer { target: steps.target(0).0, pastes: true });
+    assert!(steps.clips().is_empty());
+}
+
+/// A message to write in the bar itself, over what sends it.
+struct Writes;
+
+impl App for Writes {
+    type Message = String;
+
+    fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
+        let sends = view::column().child(panel::bar().unwrap()).child(view::field("peas and dill", |text| text));
+        let sends = sends.child(view::column().grow(1.0)).button("Send", String::new());
+        s4_rui::View::new(view::column().child(view::card().body(sends.grow(1.0)).build().grow(1.0)))
+    }
+
+    fn update(&mut self, _typed: String, _cx: &mut Cx<String>) {}
+}
+
+/// A bar that the user types in stays, and they are along the panel's edge that it reaches.
+#[test]
+fn clips_leave_a_bar_that_is_typed_in() {
+    let mut steps = Steps::new(Writes);
+    steps.hold(0, false);
+    let target = steps.viewer.typed_in().unwrap();
+    steps.gives(Input::Offer { target, pastes: true });
+    let (view, [_, high]) = (&steps.viewer.shown.as_ref().unwrap().view, pixels(VIEWPORT));
+    let ([_, [_, low]], [[_, top], [_, bottom]]) = (view.bar().unwrap(), steps.viewer.clips.as_ref().unwrap().at);
+    assert_eq!([low, top, bottom], [high, high - BAR, high]);
+    assert!(view.targets().iter().all(|(_, shows)| shows.is_some()));
+}
+
+/// An app with no bar has them along the lower edge, or the upper one if they type at that.
+#[test]
+fn clips_are_clear_of_the_field() {
+    let mut steps = Steps::new(Notes { bar: false });
+    steps.hold(2, false);
+    let ([wide, high], [_, [_, below]]) = (pixels(VIEWPORT), steps.viewer.typed_on().unwrap());
+    for (high, top) in [(high, high - BAR), (below.ceil(), 0.0)] {
+        steps.viewer.size.pixel_height = high as u32;
+        steps.offer(true);
+        assert_eq!(steps.viewer.clips.as_ref().unwrap().at, [[0.0, top], [wide, top + BAR]]);
+    }
 }

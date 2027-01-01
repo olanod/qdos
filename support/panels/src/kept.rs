@@ -77,6 +77,7 @@ pub struct Kept {
     pub(crate) held: Option<Held>,
     /// Whether nothing stands out of its level.
     pub(crate) flat: bool,
+    pub(crate) leaves_out_bar: bool,
     /// Whether what does has no shade.
     pub(crate) unshaded: bool,
     /// Whether the focus does not show.
@@ -274,6 +275,11 @@ impl Kept {
     /// shell draws over it.
     pub fn flatten(&mut self, flat: bool) {
         self.redraw |= mem::replace(&mut self.flat, flat) != flat;
+    }
+
+    /// Has the view drawn without the app's bar, if it `leaves` that out: something else shows in its place.
+    pub fn leave_out_bar(&mut self, leaves: bool) {
+        self.redraw |= mem::replace(&mut self.leaves_out_bar, leaves) != leaves;
     }
 
     /// Has what stands out of the view drawn without its shade, which costs the GPU more than it shows where there is much

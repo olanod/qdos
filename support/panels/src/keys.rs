@@ -268,16 +268,21 @@ impl Layout {
     }
 
     /// Presses the field `on`, if it is one, as [`select`](Layout::select) does, and selects the word at this point of
-    /// it, or beside that, as [`mark`](Layout::mark) does: the one that is there in `view`, also if another is once the
-    /// user types there, as the end of a long text.
+    /// it, as [`mark`](Layout::mark) does: the one that is there in `view`, also if another is once the user types
+    /// there, as the end of a long text. Beside its text, unless that is a password, the caret only goes to the end of
+    /// that, or of the line.
     pub fn select_word(&self, view: &View, kept: &mut Kept, on: Target, at: [f32; 2]) -> Option<UiEvent> {
         let field = self.field(on)?;
         let text = &kept.shown(on.node, field).0;
         let to = view.place(on.node, field, text, at)?;
+        let marks = field.holds == Holds::Secret || !view.is_beside(on.node, field, text, at);
         let asks = self.select(view, kept, Some(on));
         if kept.typing() && kept.focus() == Some(on) {
+            self.keep_heard(kept);
             kept.caret_to(on.node, field, to);
-            self.mark(kept);
+            if marks {
+                self.mark(kept);
+            }
         }
         asks
     }

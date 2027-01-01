@@ -14,6 +14,7 @@ const BOTTOM: &str = "bottom";
 const BACK: &str = "qdos.back";
 const SYSTEM: &str = "qdos.system";
 const TABBED: &str = "qdos.tabbed";
+const BAR: &str = "qdos.bar";
 /// The command that opens the app's main menu, as the shell knows it.
 const MAIN_MENU: &str = "qdos.menu";
 
@@ -216,6 +217,25 @@ pub fn main_menu<M>(button: impl Into<Node<M>>, message: M) -> Result<Node<M>, B
     button.into().command(Command::new(MAIN_MENU, "Menu", message)?)?.invoke(MAIN_MENU)
 }
 
+/// Says that the card it is in, however deep, is the app's bar, and takes no room there. The shell may show something
+/// of its own in place of that for a while, as what can be done with a text that the user selected, of which the app is
+/// told nothing. In no card it does nothing.
+///
+/// ```
+/// use s4_conduit::{
+///     panel::bar,
+///     s4_rui::{BuildError, View, view},
+/// };
+///
+/// fn page() -> Result<View<()>, BuildError> {
+///     let way = view::card().body(view::row().text("Garden").child(bar()?));
+///     Ok(View::new(view::column().text("Beans").child(way)))
+/// }
+/// ```
+pub fn bar<M>() -> Result<NodeBuilder<M>, BuildError> {
+    Ok(extension::node(BAR, MAJOR)?.optional())
+}
+
 /// Has the app told this `message` as the user swipes so with a finger that they put down on this `node`: once for each
 /// swipe, as soon as it is far enough. `label` says what it does. A press there is as ever.
 ///
@@ -247,7 +267,7 @@ pub fn swiped<M>(node: impl Into<Node<M>>, to: Swipe, label: &str, message: M) -
 
 /// The kinds that any shell takes, for both sides to say that they speak them.
 pub(crate) fn kinds() -> impl Iterator<Item = TypeRef> {
-    [STANDS, TABBED].into_iter().filter_map(|name| crate::kind(name, MAJOR))
+    [STANDS, TABBED, BAR].into_iter().filter_map(|name| crate::kind(name, MAJOR))
 }
 
 /// That of the place for the shell's own menu.

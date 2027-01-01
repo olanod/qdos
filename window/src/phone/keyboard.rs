@@ -22,7 +22,7 @@ use jni::{
     refs::Global,
 };
 use panels::{Holds, Key, Written};
-use qdos_shell::views::Typed;
+use qdos_shell::views::{Clip, Typed};
 use winit::{
     event::KeyEvent as Event,
     event_loop::ActiveEventLoop,
@@ -61,8 +61,18 @@ jni::bind_java_type! {
         fn request_focus() -> bool,
         fn dispatch_key_event(event: KeyEvent) -> bool,
         fn dispatch_key_shortcut_event(event: KeyEvent) -> bool,
+        fn on_text_context_menu_item(item: jint) -> bool,
         fn get_parent() -> Parent,
     }
+}
+jni::bind_java_type! {
+    Clipboard => "android.content.ClipboardManager",
+    type_map { About => "android.content.ClipDescription" },
+    methods { fn get_primary_clip_description() -> About }
+}
+jni::bind_java_type! {
+    About => "android.content.ClipDescription",
+    methods { fn has_mime_type(kind: JString) -> bool }
 }
 jni::bind_java_type! {
     Editable => "android.text.Editable",
@@ -108,6 +118,12 @@ const NUMBER: i32 = 0x2 | 0x1000 | 0x2000;
 const OPTIONS: i32 = 0x100_0000 | 0x200_0000 | 0x1000_0000;
 const GOES_ON: i32 = 0x2;
 const NO_ACTION: i32 = 0x4000_0000;
+
+/// `android.R.id`'s of what a field does.
+const CUT: i32 = 0x102_0020;
+const COPY: i32 = 0x102_0021;
+const PASTE: i32 = 0x102_0022;
+const ALL: i32 = 0x102_001f;
 
 /// `View.IMPORTANT_FOR_AUTOFILL_NO`.
 const NO_AUTOFILL: i32 = 2;
@@ -183,6 +199,27 @@ impl Keys {
                     there.has = written;
                 }
                 Ok(())
+            }),
+            Some(Asks::Pastes) => does(phone, wake, |env, activity, its| {
+                // What came before it goes first.
+                look(env, activity, its)?;
+                let found = service(env, activity, "clipboard")?;
+                // What it is, and not the text itself: of that the phone would tell the user.
+                let about = Clipboard::cast_local(env, found)?.get_primary_clip_description(env)?;
+                let text = JString::new(env, "text/*")?;
+                let pastes = !about.is_null() && about.has_mime_type(env, text)?;
+                lock(&TOLD).extend(its.as_ref().map(|its| (its.there.nth, Told::Pastes(pastes))));
+                Ok(())
+            }),
+            Some(Asks::Does(clip)) => does(phone, wake, move |env, _, its| {
+                let Some(Its { edit, .. }) = its else { return Ok(()) };
+                let clip = match clip {
+                    Clip::Cut => CUT,
+                    Clip::Copy => COPY,
+                    Clip::Paste => PASTE,
+                    Clip::All => ALL,
+                };
+                edit.on_text_context_menu_item(env, clip).map(|_| ())
             }),
             Some(Asks::Closes) => does(phone, wake, |env, activity, its| {
                 let token = activity.get_window(env)?.get_decor_view(env)?.get_window_token(env)?;
@@ -387,8 +424,12 @@ fn remove(env: &mut Env, edit: &Edit) -> Java<()> {
 }
 
 fn manager<'a>(env: &mut Env<'a>, activity: &Activity) -> Java<Manager<'a>> {
-    let name = JString::new(env, "input_method")?;
-    let context: &Context = activity.as_ref();
-    let found: JObject = context.get_system_service(env, name)?;
+    let found = service(env, activity, "input_method")?;
     Manager::cast_local(env, found)
+}
+
+fn service<'a>(env: &mut Env<'a>, activity: &Activity, name: &str) -> Java<JObject<'a>> {
+    let name = JString::new(env, name)?;
+    let context: &Context = activity.as_ref();
+    context.get_system_service(env, name)
 }

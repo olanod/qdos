@@ -122,6 +122,8 @@ pub struct Layout {
     pub(crate) system: Option<System>,
     /// The item that has the page, or its room, if its place is among the tabs beside that (`kinds/tabbed.rs`).
     pub(crate) by_system: Option<usize>,
+    /// The item that is the app's bar, if any says so (`kinds/bar.rs`).
+    pub(crate) bar: Option<usize>,
     /// The nodes that are told of swipes, and of which.
     pub(crate) swipes: BTreeMap<NodeId, Vec<Swipe>>,
     /// How many texts and nodes were cut or have no room, and how many items starved: a view drawn
@@ -206,6 +208,7 @@ impl Layout {
             shares: Vec::new(),
             system: kept.system,
             by_system: None,
+            bar: None,
             boxed: None,
             swipes: BTreeMap::new(),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
@@ -243,7 +246,7 @@ impl Layout {
             Size { width: AvailableSpace::Definite(metrics.width), height: AvailableSpace::Definite(metrics.height) };
         compute_root_layout(&mut tree, taffy::NodeId::from(0usize), available);
         tree.lay_out_overs();
-        let Tree { mut items, nodes, shares, by_system, swipes, cut, work, .. } = tree;
+        let Tree { mut items, nodes, shares, by_system, bar, swipes, cut, work, .. } = tree;
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
@@ -292,7 +295,7 @@ impl Layout {
         });
         let empty = Self::empty(viewport);
         let max_quads = empty.max_quads.min(max_quads);
-        (Self { items, version, asked, shares, system, by_system, swipes, cut, starved, max_quads, ..empty }, work)
+        (Self { items, version, asked, shares, system, by_system, bar, swipes, cut, starved, max_quads, ..empty }, work)
     }
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
@@ -1028,6 +1031,7 @@ pub(crate) struct Tree {
     pub shares: Vec<(NodeId, f64, f64)>,
     pub system: Option<System>,
     pub by_system: Option<usize>,
+    pub bar: Option<usize>,
     /// A node that is not yet added and goes in a box of its own, and the style of that.
     pub boxed: Option<(NodeId, Style)>,
     pub swipes: BTreeMap<NodeId, Vec<Swipe>>,
@@ -1068,6 +1072,15 @@ impl Tree {
     /// How many items there are.
     pub fn items(&self) -> usize {
         self.items.len()
+    }
+
+    /// The innermost item around this place that shows as a surface, as a card does.
+    pub fn surface_around(&self, at: At) -> Option<usize> {
+        let mut around = iter::successors(at.parent, |&i| self.items.get(i)?.parent);
+        around.find(|&i| match self.items.get(i).map(|item| &item.what) {
+            Some(What::Box(surface)) => surface.fill.or(surface.border).is_some(),
+            _ => false,
+        })
     }
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where

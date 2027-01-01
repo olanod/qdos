@@ -164,6 +164,9 @@ presses.
   typed or said next takes its place, and Delete takes it out. A press elsewhere only puts the caret there. What is
   said for it is written with a capital or a full stop only if it had one, but a name that the shell knows keeps its
   own. Undo brings the word back.
+- **On a phone** the app's bar gives way to Cut, Copy, Paste and Select all while a word is marked, and where a finger
+  was held beside a text until the next press. An app with no bar has them at its panel's edge. A password only takes
+  what is pasted. What was copied is read only once the user presses Paste.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 
